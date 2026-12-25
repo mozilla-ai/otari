@@ -1,11 +1,13 @@
 import {
   keepPreviousData,
+  replaceEqualDeep,
   useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
 import type {
+  TraceActivity,
   TraceBreakGlassReadList,
   TraceContentPolicy,
   TraceContentReadList,
@@ -22,8 +24,12 @@ import type {
   TraceSummary,
 } from "@/client"
 import { apiFetch, retryUnlessNotFound } from "@/shared/api/client"
-import { useDeploymentOperator } from "@/shared/api/organizations"
+import {
+  useDeploymentOperator,
+  useOrganizationContext,
+} from "@/shared/api/organizations"
 import { TRACES, workspaceMeta } from "@/shared/api/queryKeys"
+import { mergeActivity } from "@/shared/helpers/mergeActivity"
 import type { ChartBucket } from "@/shared/helpers/timeRange"
 
 // What narrows the session list. An empty string is "no filter", the same
@@ -441,5 +447,72 @@ export function useSessionCountSince(
       ),
     enabled: isEnabled && Boolean(userId),
     staleTime: 30_000,
+  })
+}
+
+/** As far back as it is read, or as far as the deployment keeps. */
+const ACTIVITY_HELD_MS = 90 * 86_400_000
+const ACTIVITY_EVERY_MS = 30_000
+/** A call is recorded as it ends, so the next read starts a little before the last one did. */
+const ACTIVITY_OVERLAP_MS = 120_000
+/** Reads everything again this often, for what was recorded late or has expired. */
+const ACTIVITY_WHOLE_EVERY_MS = 20 * 60_000
+
+interface HeldActivity {
+  activity: TraceActivity
+  /** What the last short read brought, to tell when the next brings nothing new. */
+  tail: TraceActivity | null
+  /** When everything was last read. */
+  wholeAt: number
+}
+
+/**
+ * What one person's agents did in this organization, kept up to date while the
+ * page is open. Reads nothing until it knows who.
+ */
+export function useTraceActivity(userId: string) {
+  // One person is the same user in each of their organizations.
+  const organization = useOrganizationContext().data?.organization.id ?? ""
+  return useQuery({
+    queryKey: [TRACES, "activity", organization, userId],
+    enabled: userId !== "",
+    queryFn: async ({ client, queryKey, signal }): Promise<HeldActivity> => {
+      const now = Date.now()
+      const held = client.getQueryData<HeldActivity>(queryKey)
+      const isWhole = !held || now - held.wholeAt > ACTIVITY_WHOLE_EVERY_MS
+      const start = isWhole
+        ? now - ACTIVITY_HELD_MS
+        : held.activity.end - ACTIVITY_OVERLAP_MS
+      const params = traceParams({
+        workspaceId: "",
+        start: new Date(start).toISOString(),
+        q: "",
+        userIds: [userId],
+      })
+      const read = await apiFetch<TraceActivity>(
+        `${ORGANIZATION_TRACES}/activity?${params}`,
+        { signal },
+      )
+      if (isWhole) return { activity: read, tail: null, wholeAt: now }
+      const { tail } = held
+      const isSame =
+        tail !== null &&
+        (["sessions", "work"] as const).every(
+          (part) => replaceEqualDeep(tail[part], read[part]) === tail[part],
+        )
+      // The same object back, so nothing on the page renders for it.
+      if (isSame) return held
+      return {
+        activity: mergeActivity(held.activity, read),
+        tail: read,
+        wholeAt: held.wholeAt,
+      }
+    },
+    select: (held) => held.activity,
+    refetchInterval: ACTIVITY_EVERY_MS,
+    refetchOnWindowFocus: "always",
+    staleTime: ACTIVITY_EVERY_MS,
+    // Comparing this much deeply costs more than drawing it.
+    structuralSharing: false,
   })
 }

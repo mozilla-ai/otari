@@ -18,6 +18,8 @@ export interface HomeAccountTile {
   subline: string
   /** The graphic row: a meter, the tile's one action, or both. */
   graphic?: ReactNode
+  /** When the money it holds is spent at the usual pace. Activity draws the day. */
+  runsOutAt?: number
 }
 
 export interface HomeAccount {

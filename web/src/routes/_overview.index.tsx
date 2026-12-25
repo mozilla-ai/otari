@@ -1,6 +1,6 @@
 import { createFileRoute, redirect } from "@tanstack/react-router"
 
-import { Home } from "@/features/home/Home"
+import { DashboardPage } from "@/features/activityDashboard/DashboardPage"
 import { searchWithRememberedPeriod } from "@/features/home/rememberedPeriod"
 import type { DashboardSearch } from "@/shared/helpers/search"
 
@@ -14,5 +14,5 @@ export const Route = createFileRoute("/_overview/")({
       throw redirect({ to: "/", search: next, replace: true })
     }
   },
-  component: Home,
+  component: DashboardPage,
 })
