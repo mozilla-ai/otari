@@ -36,6 +36,7 @@ if "gateway" in sys.modules:
     del sys.modules["gateway"]
 
 from _roster_support import SeededMember, SeedMember, operator_organization_id, write_member_rows
+from gateway.api.deps import auth as auth_deps
 from gateway.api.deps import (
     build_hosted_provider_service,
     build_invitation_link,
@@ -489,6 +490,15 @@ def _refresh_process_state(app: FastAPI, config: GatewayConfig) -> None:
     )
     app.state.unavailable_model_reporter = build_unavailable_model_reporter(config)
     install_rate_limits(app, config)
+
+
+def drain_last_used_bumps(client: TestClient) -> None:
+    """Wait for the ``last_used_at`` writes that requests so far scheduled off their request path."""
+
+    async def drain() -> None:
+        await asyncio.gather(*auth_deps._bump_tasks)
+
+    client.portal.call(drain)  # type: ignore[union-attr]
 
 
 def dispose_async_engine(async_engine: AsyncEngine) -> None:

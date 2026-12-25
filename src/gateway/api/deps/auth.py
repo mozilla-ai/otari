@@ -1,3 +1,4 @@
+import asyncio
 import secrets
 import time
 import uuid
@@ -197,7 +198,7 @@ async def _admit_api_key(db: AsyncSession, api_key: APIKey) -> APIKey:
     )
 
     if should_update_last_used:
-        await _bump_last_used_at(api_key.id, now)
+        _schedule_last_used_bump(api_key, now)
 
     return api_key
 
@@ -304,13 +305,34 @@ def _require_route_scope(request: Request, api_key: APIKey) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=missing.message, headers=missing.headers)
 
 
-async def _bump_last_used_at(api_key_id: str, now: datetime) -> None:
-    """Runs outside the request's transaction so it never commits the caller's session; best-effort
-    and throttled.
+_bumps_in_flight: set[str] = set()
+_bump_tasks: set["asyncio.Task[None]"] = set()
+
+
+def _schedule_last_used_bump(api_key: APIKey, now: datetime) -> None:
+    """Never awaited: the request holds a pooled connection, so waiting on a second one here
+    deadlocks the pool once enough requests do it at once. A key already being bumped in this
+    process is skipped; a bump lost to shutdown or an error is retried by the next request.
     """
+    key_id = api_key.id
+    if key_id in _bumps_in_flight:
+        return
+    _bumps_in_flight.add(key_id)
+    task = asyncio.create_task(_bump_last_used_at(key_id, api_key.key_hash, now))
+    _bump_tasks.add(task)
+
+    def _done(finished: "asyncio.Task[None]") -> None:
+        _bump_tasks.discard(finished)
+        _bumps_in_flight.discard(key_id)
+
+    task.add_done_callback(_done)
+
+
+async def _bump_last_used_at(api_key_id: str, key_hash: str, now: datetime) -> None:
+    """Runs on its own session so it never commits the caller's; best-effort and throttled."""
     try:
         async with create_session() as session:
-            await ApiKeyRepository(session).touch_last_used(api_key_id, now)
+            await ApiKeyRepository(session).touch_last_used(api_key_id, key_hash, now)
             await session.commit()
     except DATABASE_ERRORS as exc:
         # Widened past SQLAlchemyError because this promises never to fail the request and a connect
