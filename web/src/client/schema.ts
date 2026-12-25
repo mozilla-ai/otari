@@ -19581,6 +19581,7 @@ export interface components {
             created: number;
             /**
              * Deployment Managed
+             * @description Whether the deployment pays for this model in at least one of the caller's organization's workspaces, so the organization may not set its own rate for it. False for a master key or an operator, who may price any model, and for an alias or policy, which is a name rather than a model.
              * @default false
              */
             deployment_managed: boolean;
