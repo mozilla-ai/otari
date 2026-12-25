@@ -168,8 +168,14 @@ class ModelObject(BaseModel):
     description: str | None = None
     release_date: str | None = None
     knowledge_cutoff: str | None = None
-    # An alias or policy is a name, not a model, so always False.
-    deployment_managed: bool = False
+    deployment_managed: bool = Field(
+        default=False,
+        description=(
+            "Whether the deployment pays for this model in at least one of the caller's organization's "
+            "workspaces, so the organization may not set its own rate for it. False for a master key or an "
+            "operator, who may price any model, and for an alias or policy, which is a name rather than a model."
+        ),
+    )
     private_inference: "list[PrivateOffering] | None" = None
     private_only: bool | None = None
     own_key: bool | None = Field(
@@ -650,11 +656,16 @@ async def catalog_scope(
             organization_id=session_identity.active_organization_id,
         )
     api_key, is_master_key = auth
-    # An API key's hosted models stay unflagged: its organization is resolved to ask the port, not
-    # to say who pays.
     workspace_id = api_key.workspace_id if api_key is not None else None
     organization_id = None if workspace_id is None else await organization_for_workspace_id(db, workspace_id)
     hosted_models = await resolve_hosted_models(model_provider, None if is_master_key else organization_id)
+    # Decided before the workspace narrowing below, as the session path decides it: the flag says
+    # whether the organization may price the model, which is an organization-wide question. A
+    # master key stays unflagged, because an operator may price any model.
+    deployment_supplied_providers: frozenset[str] = frozenset()
+    if not is_master_key and organization_id is not None and hosted_models:
+        organization_byo_providers = await OrgProviderKeyService(db).get_byo_providers(organization_id=organization_id)
+        deployment_supplied_providers = frozenset(hosted_models) - organization_byo_providers
     if not is_master_key:
         await load_request_provider_filter(db, organization_id, workspace_id)
         hosted_models = narrow_hosted_models(hosted_models, workspace_id)
@@ -679,7 +690,7 @@ async def catalog_scope(
         organization_id=organization_id if include_offered else None,
         allowlist=None if is_master_key else await resolve_request_allowlist(db, api_key),
         reads_workspace_layer=True,
-        deployment_supplied_providers=frozenset(),
+        deployment_supplied_providers=deployment_supplied_providers,
         # A master key lands in the default workspace; a real key is shown what its own workspace's
         # organization offers.
         offered_keys=(
