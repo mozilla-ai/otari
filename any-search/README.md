@@ -615,8 +615,8 @@ TinySearch reports no cost. It takes no result count and answers one page of at 
 so `max_results` only cuts the hits. `time_range` becomes `recency_minutes` (a day, a week, 30 days
 or 365 days) and wins over the `recency_minutes`, `after_date` and `before_date` options. The other
 native options are TinySearch's own: `location`, `language`, `domain_type` (`web`, `news` or
-`research_paper`), `include_domains` and `exclude_domains` (lists, sent joined by commas) and
-`page`; `--describe tinyfish` lists them. An option set to `None` is not sent.
+`research_paper`), `pub_year_min` and `pub_year_max` (with `research_paper`), `include_domains` and
+`exclude_domains` (lists, sent joined by commas, and not sent when empty) and `page`; `--describe tinyfish` lists them. An option set to `None` is not sent.
 
 TinySearch signals every failure with an HTTP status and an `error` object holding a `code`, such
 as `INVALID_API_KEY`, and a sentence. Any status from 400 raises `ProviderError`, tagged by the code

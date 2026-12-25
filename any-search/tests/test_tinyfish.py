@@ -113,6 +113,21 @@ async def test_options_pass_through_as_parameters_and_lists_are_joined_by_commas
 
 
 @pytest.mark.asyncio
+async def test_include_domains_are_joined_and_an_empty_list_is_not_sent() -> None:
+    _, request = await _search(include_domains=["github.com", "python.org"], exclude_domains=[])
+    params = _params(request)
+    assert params["include_domains"] == "github.com,python.org"
+    assert "exclude_domains" not in params
+
+
+@pytest.mark.asyncio
+async def test_research_paper_takes_its_year_filters() -> None:
+    _, request = await _search(domain_type="research_paper", pub_year_min=2020, pub_year_max=2026)
+    params = _params(request)
+    assert (params["domain_type"], params["pub_year_min"], params["pub_year_max"]) == ("research_paper", "2020", "2026")
+
+
+@pytest.mark.asyncio
 async def test_an_option_set_to_null_is_not_sent() -> None:
     options: dict[str, Any] = {"location": None, "page": None, "include_domains": None}
     _, request = await _search(**options)
@@ -124,10 +139,12 @@ async def test_an_option_set_to_null_is_not_sent() -> None:
     ("time_range", "minutes"), [("day", "1440"), ("week", "10080"), ("month", "43200"), ("year", "525600")]
 )
 async def test_time_range_is_recency_minutes_and_wins_over_the_date_options(time_range: str, minutes: str) -> None:
-    _, request = await _search(time_range=time_range, recency_minutes=5, after_date="2026-01-01")
+    _, request = await _search(
+        time_range=time_range, recency_minutes=5, after_date="2026-01-01", before_date="2026-02-01"
+    )
     params = _params(request)
     assert params["recency_minutes"] == minutes
-    assert "after_date" not in params
+    assert "after_date" not in params and "before_date" not in params
 
 
 @pytest.mark.asyncio

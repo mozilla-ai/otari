@@ -25,6 +25,8 @@ _QUERY_OPTIONS = (
     "recency_minutes",
     "after_date",
     "before_date",
+    "pub_year_min",
+    "pub_year_max",
     "page",
 )
 
@@ -68,6 +70,7 @@ class TinyFishProvider(AnySearch):
             OptionSpec(
                 name="domain_type",
                 type="string",
+                enum=["web", "news", "research_paper"],
                 default="web",
                 description="What to search: web, news or research_paper. Dates are refused with research_paper.",
             ),
@@ -103,6 +106,16 @@ class TinyFishProvider(AnySearch):
                 description="Only results dated before a date (YYYY-MM-DD), on or after after_date.",
             ),
             OptionSpec(
+                name="pub_year_min",
+                type="integer",
+                description="With research_paper, only papers published in or after a year.",
+            ),
+            OptionSpec(
+                name="pub_year_max",
+                type="integer",
+                description="With research_paper, only papers published in or before a year.",
+            ),
+            OptionSpec(
                 name="page",
                 type="integer",
                 default=0,
@@ -124,7 +137,10 @@ class TinyFishProvider(AnySearch):
         params.update({name: options[name] for name in _QUERY_OPTIONS if options.get(name) is not None})
         for name in _LIST_OPTIONS:
             if isinstance(params.get(name), list):
-                params[name] = ",".join(str(domain) for domain in params[name])
+                if params[name]:
+                    params[name] = ",".join(str(domain) for domain in params[name])
+                else:
+                    del params[name]
         if time_range is not None:
             for name in _DATE_OPTIONS:
                 params.pop(name, None)

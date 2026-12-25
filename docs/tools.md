@@ -1568,7 +1568,8 @@ refuse such a value when a tool is saved.
   price set on the dashboard's Web search page or through the API). A search
   returns at most 10 results, one page, and its hits carry a snippet but no page
   text. Set `domain_type: news` in the tool's `options` to search news, whose
-  results carry a date.
+  results carry a date. Each call names the app `any-search` in
+  `X-TF-Client-Name`.
 - **You.com** (`youdotcom`) needs an API key, read from the tool's `api_key`, such
   as `${YDC_API_KEY}`. It reports no cost, so a search is billed at the tool's own
   rate (its `price_per_call`, or a `search` price set on the dashboard's Web
