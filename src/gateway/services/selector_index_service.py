@@ -17,6 +17,7 @@ from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work_with_sessi
 from gateway.log_config import logger
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.services.catalog import (
+    SOLE_ENDPOINT,
     Identities,
     ModelArchitecture,
     ModelReasoning,
@@ -26,6 +27,8 @@ from gateway.services.catalog import (
     build_organization_selectors,
     build_selector_index,
     metadata_entry,
+    offering_model_type,
+    provider_supports,
     reset_selector_index,
     resolve_catalog_offerings,
     set_selector_index,
@@ -145,6 +148,11 @@ def models_by_identity(
     unreachable: set[str] = set()
     for selector, (_seed, _metadata, instance, model_id, provider_type) in seeded.items():
         implementation = offering_implementation(instance, provider_type)
+        capability = SOLE_ENDPOINT.get(offering_model_type(catalog, instance, provider_type, model_id) or "other")
+        if capability is not None and not provider_supports(implementation, capability):
+            # Its one endpoint always refuses this provider, so listing it offers nothing to use.
+            unreachable.add(selector)
+            continue
         route = private_route(implementation, instance)
         if route is not None and private_inference_allowed and offerings[selector].pricing is not None:
             private[selector] = PrivateInference.of(implementation, route, model_id)

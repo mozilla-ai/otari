@@ -29,7 +29,13 @@ from gateway.core.error_codes import PROVIDER_NOT_CONFIGURED
 from gateway.core.provider_params import FORBIDDEN_ENDPOINT_DEFAULTS
 from gateway.log_config import logger
 from gateway.services.alias_service import resolve_effective_alias
-from gateway.services.catalog import resolve_catalog_offerings, resolve_catalog_selector, resolve_undated_selector
+from gateway.services.catalog import (
+    EndpointCapability,
+    provider_supports,
+    resolve_catalog_offerings,
+    resolve_catalog_selector,
+    resolve_undated_selector,
+)
 from gateway.services.policy_store import resolve_effective_policy
 from gateway.services.tenancy.org_provider_key_service import cached_org_provider_kwargs, cached_org_slug_provider
 from gateway.types.endpoint_auth import ENDPOINT_AUTH_HEADERS_KEY
@@ -715,12 +721,20 @@ def resolve_provider_selector(
     workspace_id: uuid.UUID | None = None,
     owned_endpoints: bool = False,
     tinfoil_relay: bool = False,
+    capability: EndpointCapability | None = None,
 ) -> ResolvedProvider:
     """Tinfoil is served only through its relay: elsewhere the gateway would attest and encrypt for
     the caller and so read the plaintext.
+
+    A catalog id lands on its first offering whose provider has ``capability``.
     """
     resolved = _resolve_selector(
-        config, model_selector, user_id, workspace_id=workspace_id, owned_endpoints=owned_endpoints
+        config,
+        model_selector,
+        user_id,
+        workspace_id=workspace_id,
+        owned_endpoints=owned_endpoints,
+        capability=capability,
     )
     if resolved.provider == LLMProvider.TINFOIL and not tinfoil_relay:
         raise ValueError(tinfoil_relay_only_detail(model_selector))
@@ -741,6 +755,31 @@ def _filtered_offering(config: GatewayConfig, model_selector: str, best: str, wo
     return next((offering for offering in offerings if workspace_serves_target(config, workspace_id, offering)), best)
 
 
+def _capable_offering(
+    config: GatewayConfig,
+    model_selector: str,
+    best: str,
+    capability: EndpointCapability,
+    user_id: str | None,
+    workspace_id: uuid.UUID | None,
+) -> str:
+    """``best`` where no offering has the capability, so the refusal names what was reached."""
+    # Imported here because it imports this module.
+    from gateway.services.model_access import workspace_serves_target
+
+    offerings = resolve_catalog_offerings(model_selector, workspace_id=workspace_id)
+    for offering in dict.fromkeys((best, *offerings)):
+        if workspace_id is not None and not workspace_serves_target(config, workspace_id, offering):
+            continue
+        try:
+            provider = _resolve_selector(config, offering, user_id, workspace_id=workspace_id).provider
+        except (ValueError, AnyLLMError):
+            continue
+        if provider_supports(provider, capability):
+            return offering
+    return best
+
+
 def _resolve_selector(
     config: GatewayConfig,
     model_selector: str,
@@ -748,6 +787,7 @@ def _resolve_selector(
     *,
     workspace_id: uuid.UUID | None = None,
     owned_endpoints: bool = False,
+    capability: EndpointCapability | None = None,
 ) -> ResolvedProvider:
     """user_id and workspace_id are omitted only for operator-configured selectors; omitting them
     for caller input would ignore the caller's own aliases.
@@ -759,6 +799,8 @@ def _resolve_selector(
         alias = resolve_catalog_selector(model_selector, workspace_id=workspace_id)
         if alias is not None and workspace_id is not None:
             alias = _filtered_offering(config, model_selector, alias, workspace_id)
+        if alias is not None and capability is not None:
+            alias = _capable_offering(config, model_selector, alias, capability, user_id, workspace_id)
     if (
         alias is None
         and (written := split_selector(model_selector)) is not None
