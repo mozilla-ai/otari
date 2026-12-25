@@ -696,13 +696,42 @@ async def run_passthrough(
     # Read before the model resolves, so an endpoint's capability picks among the offerings the key may use.
     key_allowlist = await resolve_request_allowlist(db, api_key)
 
+    async def _serving(resolved: ResolvedProvider) -> ResolvedProvider | None:
+        """The upstream a hosted credential serves ``resolved`` on, which may implement what its name does
+        not. None when the lookup failed, which the dispatch after this answers with its own status.
+        """
+        try:
+            served = await serve_on_hosted_provider(
+                config,
+                model_provider_port_on(raw_request, db),
+                resolved,
+                organization_id=organization_id,
+                workspace_id=workspace_id,
+                country_gate=country_gate,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            try:
+                await db.rollback()
+            except DATABASE_ERRORS as rollback_error:
+                logger.warning(
+                    "Could not roll back a failed hosted lookup: %s", describe_database_error(rollback_error)
+                )
+            return None
+        return resolved if served is None else served
+
     async def _refuse_unsupported(resolved: ResolvedProvider, reservation: ReservationHandle) -> None:
         """The allow-list's own 403 comes first for an offering the key may not use."""
         if capability is None or provider_supports(resolved.provider, capability):
             return
         if not is_model_allowed(key_allowlist, f"{resolved.instance}:{resolved.model}"):
             return
-        # Shielded, so a request cancelled during the refusal still gives its reservation back.
+        serving = await _serving(resolved)
+        if serving is None or provider_supports(serving.provider, capability):
+            return
+        resolved = serving
+        # Shielded, so a request canceled during the refusal still gives its reservation back.
         raise await run_to_completion(
             _refuse(
                 reservation,
@@ -813,8 +842,9 @@ async def run_passthrough(
                 if not _can_price(hosted_rate, billing):
                     raise await _refuse_unpriced(resolved, reservation, pricing)
 
-    # The reservation is already taken, so refund before rejecting.
-    if not is_model_allowed(key_allowlist, f"{resolved.instance}:{resolved.model}"):
+    # The reservation is already taken, so refund before rejecting. Read again: routing used the list from
+    # before the reservation, and a narrowing committed since must still refuse.
+    if not is_model_allowed(await resolve_request_allowlist(db, api_key), f"{resolved.instance}:{resolved.model}"):
         await refund_reservation(db, reservation)
         not_allowed_detail = model_not_allowed_detail(model)
         await _log_rejection(

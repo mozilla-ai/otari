@@ -46,6 +46,7 @@ async def test_ingestion_pins_a_catalog_id_to_a_provider_with_embeddings(
     config: GatewayConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ingestion, "create_session", _session)
+    monkeypatch.setattr(ingestion, "resolve_request_allowlist", AsyncMock(return_value=None))
     embedder = ingestion.GatewayEmbedder(MagicMock(), config)
     key = MagicMock(user_id="u", workspace_id=uuid.uuid4())
     monkeypatch.setattr(embedder, "_key", AsyncMock(return_value=key))
@@ -53,6 +54,30 @@ async def test_ingestion_pins_a_catalog_id_to_a_provider_with_embeddings(
     pinned = await embedder.resolve(ActingKey("k", "u", key.workspace_id), _ID)
 
     assert pinned == _OPENAI
+
+
+@pytest.mark.asyncio
+async def test_ingestion_pins_only_a_provider_the_key_may_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    mistral = "mistral:embed-x"
+    rows = [
+        selectors.OfferingRow(_ANTHROPIC, "anthropic", "anthropic", 0.1),
+        selectors.OfferingRow(_OPENAI, "openai", "openai", 0.2),
+        selectors.OfferingRow(mistral, "mistral", "mistral", 0.3),
+    ]
+    selectors.set_selector_index(
+        selectors.build_selector_index(rows, {_ID: ("embed-x", (_ANTHROPIC, _OPENAI, mistral))})
+    )
+    config = GatewayConfig(
+        master_key="k",
+        providers={"anthropic": {"api_key": "x"}, "openai": {"api_key": "x"}, "mistral": {"api_key": "x"}},
+    )
+    monkeypatch.setattr(ingestion, "create_session", _session)
+    monkeypatch.setattr(ingestion, "resolve_request_allowlist", AsyncMock(return_value=["anthropic:*", "mistral:*"]))
+    embedder = ingestion.GatewayEmbedder(MagicMock(), config)
+    key = MagicMock(user_id="u", workspace_id=uuid.uuid4())
+    monkeypatch.setattr(embedder, "_key", AsyncMock(return_value=key))
+
+    assert await embedder.resolve(ActingKey("k", "u", key.workspace_id), _ID) == mistral
 
 
 @pytest.mark.asyncio

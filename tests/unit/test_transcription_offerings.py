@@ -245,6 +245,23 @@ def test_a_catalog_id_that_reads_as_provider_slash_model_moves_to_a_capable_offe
     assert resolve_provider_selector(config, _MINIMAX, capability=SPEECH).instance == "minimax"
 
 
+def test_a_policy_targeting_a_slash_spelled_catalog_id_reaches_a_capable_offering() -> None:
+    config = GatewayConfig(
+        master_key="k",
+        providers={"minimax": {"api_key": "x"}, "together": {"api_key": "x"}},
+        routing=RoutingConfig.model_validate({"policies": {"voice": {"select": [{"default": _SPEECH_ID}]}}}),
+    )
+    rows = [
+        selectors.OfferingRow(_MINIMAX, "minimax", "minimax", 0.1),
+        selectors.OfferingRow(_TOGETHER_SPEECH, "together", "together", 0.2),
+    ]
+    selectors.set_selector_index(
+        selectors.build_selector_index(rows, {_SPEECH_ID: ("speech-2.6-turbo", (_MINIMAX, _TOGETHER_SPEECH))})
+    )
+
+    assert resolve_provider_selector(config, "voice", capability=SPEECH).instance == "together"
+
+
 def test_a_catalog_id_skips_the_offerings_the_key_may_not_use(config: GatewayConfig) -> None:
     _index(_OVH, _TOGETHER, _DEEPINFRA)
 

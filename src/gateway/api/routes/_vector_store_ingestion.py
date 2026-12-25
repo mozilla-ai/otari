@@ -45,6 +45,7 @@ from gateway.log_config import logger
 from gateway.services.api_keys import key_refusal
 from gateway.services.catalog import EMBEDDING
 from gateway.services.inference import EMBEDDINGS_BILLING, upstream_exception_chain, upstream_exception_shape
+from gateway.services.model_access import resolve_request_allowlist
 from gateway.services.provider_kwargs import ResolvedProvider, resolve_provider_selector
 from gateway.services.vector_stores import (
     ActingKey,
@@ -239,9 +240,15 @@ class GatewayEmbedder:
         # As the embeddings route resolves it for this key's user and workspace, which their aliases may change.
         async with create_session() as db:
             key = await self._key(db, acting.api_key_id, acting.workspace_id, acting.user_id)
+            allowlist = await resolve_request_allowlist(db, key)
         try:
             resolved = resolve_provider_selector(
-                self._config, model, key.user_id, workspace_id=key.workspace_id, capability=EMBEDDING
+                self._config,
+                model,
+                key.user_id,
+                workspace_id=key.workspace_id,
+                capability=EMBEDDING,
+                allowlist=allowlist,
             )
         except (ValueError, AnyLLMError):
             return None
