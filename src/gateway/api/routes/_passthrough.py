@@ -587,6 +587,17 @@ async def run_passthrough(
             ) from exc
         if served is None:
             return None
+        if capability is not None and not provider_supports(served.provider, capability):
+            # The upstream a hosted credential names may lack what the provider asked for has.
+            raise await run_to_completion(
+                _refuse(
+                    reservation,
+                    served,
+                    status.HTTP_400_BAD_REQUEST,
+                    unsupported_detail(served.provider, capability, alias=served.alias),
+                    **error_headers(UNSUPPORTED_ENDPOINT),
+                )
+            )
         try:
             charge = await admit_deployment_paid(
                 billing_port_on(raw_request, db),
@@ -727,7 +738,11 @@ async def run_passthrough(
             return
         if not is_model_allowed(key_allowlist, f"{resolved.instance}:{resolved.model}"):
             return
-        serving = await _serving(resolved)
+        try:
+            serving = await _serving(resolved)
+        except asyncio.CancelledError:
+            await run_to_completion(refund_reservation(db, reservation))
+            raise
         if serving is None or provider_supports(serving.provider, capability):
             return
         resolved = serving
