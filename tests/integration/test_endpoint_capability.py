@@ -16,8 +16,9 @@ from gateway.core.error_codes import ERROR_CODE_HEADER, UNSUPPORTED_ENDPOINT
 from gateway.core.run_to_completion import run_to_completion
 from gateway.models.routing import RoutingConfig
 from gateway.services import catalog as selectors
+from gateway.services.provider_kwargs import ResolvedProvider
 
-from .conftest import ALL_KEY_SCOPES, build_test_client
+from .conftest import ALL_KEY_SCOPES, build_test_client, shared_test_config
 
 _PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 _OVH = "ovhcloud:whisper-large-v3"
@@ -204,9 +205,8 @@ def test_the_refusal_comes_before_pricing_and_hides_the_provider_behind_an_alias
     assert row["error_message"] == detail
 
 
-def test_the_refusal_gives_its_reservation_back_even_if_the_caller_disconnects(
-    client: TestClient, api_key_header: dict[str, str]
-) -> None:
+def test_the_refusal_runs_under_run_to_completion(client: TestClient, api_key_header: dict[str, str]) -> None:
+    """Proves the refusal is shielded the way the provider-error path is; it does not cancel a request."""
     shielded: list[object] = []
 
     async def spy(work: Any) -> Any:
@@ -218,3 +218,76 @@ def test_the_refusal_gives_its_reservation_back_even_if_the_caller_disconnects(
 
     assert response.status_code == 400
     assert len(shielded) == 1
+
+
+@pytest.fixture
+def hosted_client(postgres_url: str) -> Generator[TestClient]:
+    """Declares no provider, so a request is served on the hosted credential the port supplies."""
+    yield from build_test_client(shared_test_config(postgres_url, {}))
+
+
+def _hosted(provider: LLMProvider) -> AsyncMock:
+    return AsyncMock(
+        side_effect=lambda _config, _port, resolved, **_: ResolvedProvider(
+            instance=resolved.instance,
+            provider=provider,
+            model=resolved.model,
+            kwargs={"api_key": "hosted"},
+            alias=resolved.alias,
+            deployment_paid=True,
+        )
+    )
+
+
+def test_a_hosted_provider_without_the_endpoint_is_refused_before_funds_are_taken(
+    hosted_client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    admit = AsyncMock()
+    with (
+        patch("gateway.api.routes._passthrough.serve_on_hosted_provider", _hosted(LLMProvider("ovhcloud"))),
+        patch("gateway.api.routes._passthrough.admit_deployment_paid", admit),
+        patch("gateway.api.routes.audio.atranscription", new_callable=AsyncMock) as mock,
+    ):
+        response = _transcribe(hosted_client, _key(hosted_client, master_key_header, ["ovhcloud:*"]), _OVH)
+
+    assert response.status_code == 400, response.text
+    assert response.headers[ERROR_CODE_HEADER] == UNSUPPORTED_ENDPOINT
+    assert "'ovhcloud' does not offer audio transcription" in response.json()["detail"]
+    admit.assert_not_awaited()
+    mock.assert_not_awaited()
+
+
+def test_a_hosted_upstream_with_the_endpoint_serves_though_the_name_in_front_has_none(
+    hosted_client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    with (
+        patch("gateway.api.routes._passthrough.serve_on_hosted_provider", _hosted(LLMProvider.OPENAI)),
+        patch(
+            "gateway.api.routes.audio.atranscription", new_callable=AsyncMock, return_value=Transcription(text="hi")
+        ) as mock,
+    ):
+        response = _transcribe(hosted_client, _key(hosted_client, master_key_header, ["ovhcloud:*"]), _OVH)
+
+    assert response.status_code == 200, response.text
+    assert mock.await_args is not None
+    assert mock.await_args.kwargs["provider"] == LLMProvider.OPENAI
+
+
+def test_the_final_authorization_reads_the_key_allow_list_again(
+    client: TestClient, api_key_header: dict[str, str]
+) -> None:
+    """Routing uses the list read first; a narrowing committed since must still refuse before anything is sent."""
+    reads = [None, ["anthropic:*"]]
+    with (
+        patch("gateway.api.routes._passthrough.resolve_request_allowlist", AsyncMock(side_effect=reads)),
+        patch("gateway.api.routes.embeddings.aembedding", new_callable=AsyncMock) as mock,
+    ):
+        response = client.post(
+            f"{API_ROOT}/embeddings",
+            json={"model": "openai:text-embedding-3-small", "input": "hello"},
+            headers=api_key_header,
+        )
+
+    assert response.status_code == 403, response.text
+    assert response.json()["code"] == "model_not_allowed"
+    mock.assert_not_awaited()

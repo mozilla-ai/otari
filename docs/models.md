@@ -681,8 +681,11 @@ what was sent, and pricing, budgets and usage key on the offering reached.
 - `instance:<catalog id>` (`nebius:deepseek/deepseek-v4.1-flash`) pins the instance and resolves to the model's first offering there by the same order, never elsewhere. This is the spelling the catalog shows as an offering's `short_selector`.
 - On an organization's own provider key, a provider's undated name (`anthropic:claude-haiku-4-5`) resolves to the dated build the key serves under it (`claude-haiku-4-5-20251001`), where exactly one serving model is that name plus a release date (`-YYYYMMDD` or `-YYYY-MM-DD`). The dated build's serving switch, price and allow-lists apply as if it had been sent. A name with two dated builds, at least one of them serving, is refused as not found (404 `model_not_found`), and the detail names both; a name whose dated builds are all switched off is refused as not serving (403 `model_not_serving`). Neither detail names the dated builds to a caller who reached the model through an alias. A selector whose prefix names a `providers:` instance is never rewritten this way, even for a caller whose organization also holds a key for that provider: the instance sends any id to the provider as written.
 
-A selector that already names an offering is never rewritten, so a provider's
-own id keeps working verbatim.
+On the audio, image, embeddings and rerank endpoints, a catalog id skips the
+offerings whose provider lacks the endpoint and those the API key may not use.
+A `provider/model` spelling of a catalog id moves the same way when its named
+provider lacks the endpoint. Otherwise a selector that already names an offering
+is never rewritten, so a provider's own id keeps working verbatim.
 
 The index behind this is rebuilt every minute, on
 `POST /api/v1/catalog/selectors/refresh`, an operator call, and after each

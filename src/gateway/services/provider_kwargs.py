@@ -924,6 +924,15 @@ def resolve_static_policy_target(
         return None
     offering = resolve_catalog_selector(spec.default_target, workspace_id=workspace_id)
     if offering is None:
+        if capability is not None:
+            # A ``provider/model`` target reads as that offering, though it also spells the catalog id.
+            named = resolve_catalog_offerings(spec.default_target, workspace_id=workspace_id)
+            if named and not _provider_can(config, named[0], capability, user_id, workspace_id):
+                moved = _capable_offering(
+                    config, spec.default_target, named[0], capability, user_id, workspace_id, allowlist
+                )
+                if moved != named[0]:
+                    return moved
         return spec.default_target
     if workspace_id is not None:
         offering = _filtered_offering(config, spec.default_target, offering, workspace_id)
