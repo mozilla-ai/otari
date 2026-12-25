@@ -6051,6 +6051,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/traces/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Trace Activity
+         * @description What the sessions of a window spent and used, by session, model and branch for each quarter of an hour.
+         *
+         *     ``end`` defaults to now and never passes it, ``start`` defaults to a day before ``end``, and the
+         *     window is at most the deployment's trace retention long. One that holds too much starts later, at
+         *     the ``start`` of the answer. The filters pick sessions as the list does, and each session comes
+         *     whole, with what ran before ``start`` or after ``end``. One that called no model is left out.
+         */
+        get: operations["organization-traces-trace_activity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/traces/audit/break-glass": {
         parameters: {
             query?: never;
@@ -8418,6 +8443,31 @@ export interface paths {
          * @description List agent sessions, most recently active first unless ``sort`` says otherwise.
          */
         get: operations["traces-list_traces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/traces/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Trace Activity
+         * @description What the sessions of a window spent and used, by session, model and branch for each quarter of an hour.
+         *
+         *     ``end`` defaults to now and never passes it, ``start`` defaults to a day before ``end``, and the
+         *     window is at most the deployment's trace retention long. One that holds too much starts later, at
+         *     the ``start`` of the answer. The filters pick sessions as the list does, and each session comes
+         *     whole, with what ran before ``start`` or after ``end``. One that called no model is left out.
+         */
+        get: operations["traces-trace_activity"];
         put?: never;
         post?: never;
         delete?: never;
@@ -11114,6 +11164,101 @@ export interface components {
         ActiveOrganizationUpdateRequest: {
             /** Name */
             name: string;
+        };
+        /** ActivityModelPublic */
+        ActivityModelPublic: {
+            /** Id */
+            id: string;
+            /** Provider */
+            provider: string | null;
+        };
+        /**
+         * ActivitySessionsPublic
+         * @description One entry per session that called a model, by start.
+         */
+        ActivitySessionsPublic: {
+            /** Harness */
+            harness: (string | null)[];
+            /** Id */
+            id: string[];
+            /** Name */
+            name: (string | null)[];
+            /** Workspace Id */
+            workspace_id: string[];
+        };
+        /**
+         * ActivityTaskPublic
+         * @description A branch of a repository, as sessions with receipts on report it.
+         */
+        ActivityTaskPublic: {
+            /** Branch */
+            branch: string;
+            /** Repo */
+            repo: string;
+        };
+        /**
+         * ActivityWorkPublic
+         * @description One entry per session, model and branch in each quarter of an hour, by time. A call is in the quarter it
+         *     began in. Times are epoch milliseconds.
+         */
+        ActivityWorkPublic: {
+            /**
+             * At
+             * @description When the first call began.
+             */
+            at: number[];
+            /**
+             * Cache Read
+             * @description Tokens of `tokens_in` read from the provider's cache, 0 when unknown.
+             */
+            cache_read: number[];
+            /**
+             * Cost
+             * @description USD. What a session cost beside its calls is with its last one, so they add up to its cost.
+             */
+            cost: number[];
+            /**
+             * Failed
+             * @description How many calls failed. With those of `took`, they are all the calls.
+             */
+            failed: number[];
+            /**
+             * Model
+             * @description Index into `models`, or -1.
+             */
+            model: number[];
+            /**
+             * Ms
+             * @description How long all of the calls took, added up.
+             */
+            ms: number[];
+            /**
+             * Session
+             * @description Index into `sessions`.
+             */
+            session: number[];
+            /**
+             * Task
+             * @description Index into `tasks` of the branch its receipt is under, or -1.
+             */
+            task: number[];
+            /**
+             * Tokens In
+             * @description Input tokens, cache reads and writes included.
+             */
+            tokens_in: number[];
+            /** Tokens Out */
+            tokens_out: number[];
+            /**
+             * Took
+             * @description How long each call that did not fail took, in tenths of a second.
+             */
+            took: number[][];
+            /**
+             * Until
+             * @description When the last call ended, which can be after the quarter has.
+             */
+            until: number[];
         };
         /**
          * AgentModelRecommendation
@@ -26032,6 +26177,25 @@ export interface components {
              */
             object: "list";
         };
+        /**
+         * TraceActivityPublic
+         * @description What the sessions of a window came to, by column.
+         */
+        TraceActivityPublic: {
+            /** End */
+            end: number;
+            /** Models */
+            models: components["schemas"]["ActivityModelPublic"][];
+            sessions: components["schemas"]["ActivitySessionsPublic"];
+            /**
+             * Start
+             * @description The window served, in epoch milliseconds.
+             */
+            start: number;
+            /** Tasks */
+            tasks: components["schemas"]["ActivityTaskPublic"][];
+            work: components["schemas"]["ActivityWorkPublic"];
+        };
         /** TraceBucketPublic */
         TraceBucketPublic: {
             /**
@@ -39601,6 +39765,56 @@ export interface operations {
             };
         };
     };
+    "organization-traces-trace_activity": {
+        parameters: {
+            query?: {
+                /** @description Only sessions in this workspace. Narrows the caller's scope; never widens it. */
+                workspace_id?: string | null;
+                /** @description Sessions active at or after this instant (ISO 8601). */
+                start?: string | null;
+                /** @description Sessions started before this instant (ISO 8601). */
+                end?: string | null;
+                /** @description Owning users. */
+                user_id?: string[] | null;
+                /** @description API keys. */
+                api_key_id?: string[] | null;
+                /** @description Sessions with an LLM call recorded under any of these model ids (exact match). */
+                model?: string[] | null;
+                /** @description Agent harnesses. */
+                harness?: string[] | null;
+                /** @description What grouped the session. */
+                session_source?: ("client" | "harness" | "otlp" | "none")[] | null;
+                /** @description Only sessions with, or without, an unrecovered error. */
+                has_error?: boolean | null;
+                /** @description Part of a trace id, session name, harness or user id, in any case. */
+                q?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceActivityPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "organization-traces-list_organization_break_glass_reads": {
         parameters: {
             query?: {
@@ -43507,6 +43721,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TraceListPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "traces-trace_activity": {
+        parameters: {
+            query?: {
+                /** @description Only sessions in this workspace. Narrows the caller's scope; never widens it. */
+                workspace_id?: string | null;
+                /** @description Sessions active at or after this instant (ISO 8601). */
+                start?: string | null;
+                /** @description Sessions started before this instant (ISO 8601). */
+                end?: string | null;
+                /** @description Owning users. */
+                user_id?: string[] | null;
+                /** @description API keys. */
+                api_key_id?: string[] | null;
+                /** @description Sessions with an LLM call recorded under any of these model ids (exact match). */
+                model?: string[] | null;
+                /** @description Agent harnesses. */
+                harness?: string[] | null;
+                /** @description What grouped the session. */
+                session_source?: ("client" | "harness" | "otlp" | "none")[] | null;
+                /** @description Only sessions with, or without, an unrecovered error. */
+                has_error?: boolean | null;
+                /** @description Part of a trace id, session name, harness or user id, in any case. */
+                q?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceActivityPublic"];
                 };
             };
             /** @description Validation Error */

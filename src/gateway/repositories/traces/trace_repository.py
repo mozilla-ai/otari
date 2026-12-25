@@ -11,6 +11,7 @@ from sqlalchemy import (
     DateTime,
     Integer,
     Numeric,
+    Select,
     String,
     Uuid,
     and_,
@@ -38,6 +39,7 @@ from gateway.models.base import UtcDateTime
 from gateway.models.traces import Trace
 from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.traces.span_repository import has_span_on_models, traces_of_request
+from gateway.types.trace_activity import ActivitySession
 from gateway.types.traces import TraceFilter, TraceKey, TraceReach, TraceSort
 
 
@@ -220,6 +222,29 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
             .limit(limit)
         )
         return result.scalars().all()
+
+    async def active(self, reach: TraceReach, query: TraceFilter, *, limit: int) -> list[ActivitySession]:
+        """The ``limit`` sessions the list would give for ``query`` that were active last, newest first."""
+        result = await self.db.execute(
+            select(
+                Trace.workspace_id,
+                Trace.trace_id,
+                Trace.name,
+                Trace.harness,
+                Trace.started_at,
+                Trace.last_activity_at,
+                Trace.span_count,
+                Trace.cost_snapshot.label("cost"),
+            )
+            .where(*_scoped(reach, _conditions(query)))
+            .order_by(Trace.last_activity_at.desc(), Trace.workspace_id, Trace.trace_id)
+            .limit(limit)
+        )
+        return [ActivitySession(**row._mapping) for row in result.all()]
+
+    def matching(self, reach: TraceReach, query: TraceFilter) -> Select[uuid.UUID, str]:
+        """The keys of those sessions, for a read of their spans to join."""
+        return select(Trace.workspace_id, Trace.trace_id).where(*_scoped(reach, _conditions(query)))
 
     def _sort_expression(self, sort: TraceSort) -> ColumnElement[Any] | InstrumentedAttribute[Any]:
         match sort.key:

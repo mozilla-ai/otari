@@ -36,6 +36,7 @@ from gateway.repositories.tenancy import (
     WorkspaceRepository,
 )
 from gateway.repositories.traces import TracesRepositories
+from gateway.repositories.usage_and_telemetry import TaskContextRepository
 from gateway.services.catalog import ModelNames, served_context_window
 from gateway.services.tenancy import OrganizationService, resolve_visible_workspace_scope
 from gateway.services.tenancy import VisibleWorkspaces as VisibleWorkspaces
@@ -59,6 +60,7 @@ def build_trace_service(uow: UnitOfWork, content: SpanContent, owners: SessionOw
         served_context_window,
         _model_labels,
         charges=get_usage_service(uow),
+        session_tasks=TaskContextRepository(uow).for_sessions,
     )
 
 
