@@ -249,29 +249,6 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
         )
         return bool(result.rowcount)
 
-    async def set_full_name_if_unset(self, identity: User, name: str) -> bool:
-        """A signup can commit a name while the caller awaits, so the condition in the UPDATE
-        decides; a staged write would flush that name away.
-        """
-        result = cast(
-            "CursorResult[Any]",
-            await self.db.execute(
-                update(User)
-                .where(
-                    col(User.id) == identity.id,
-                    or_(col(User.full_name).is_(None), col(User.full_name) == ""),
-                    col(User.is_active).is_(True),
-                    col(User.hashed_password).is_(None),
-                    col(User.email_verified_at).is_(None),
-                )
-                .values(full_name=name)
-                .execution_options(synchronize_session=False)
-            ),
-        )
-        if result.rowcount:
-            set_committed_value(identity, "full_name", name)
-        return bool(result.rowcount)
-
     async def reload(self, identity: User) -> User:
         await self.db.refresh(identity)
         return identity

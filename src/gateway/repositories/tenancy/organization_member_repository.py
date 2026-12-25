@@ -152,22 +152,6 @@ class OrganizationMemberRepository(
         )
         return result.scalars().first()
 
-    async def get_by_id_and_user(
-        self,
-        organization_member_id: uuid.UUID,
-        user_id: uuid.UUID,
-    ) -> OrganizationMember | None:
-        """Scoped by identity: another identity's member id resolves to nothing rather than being
-        read and checked in Python.
-        """
-        result = await self.db.execute(
-            select(OrganizationMember).where(
-                col(OrganizationMember.id) == organization_member_id,
-                col(OrganizationMember.user_id) == user_id,
-            )
-        )
-        return result.scalars().first()
-
     async def get_by_user(
         self, user_id: uuid.UUID, *, active_only: bool = False, refresh: bool = False
     ) -> list[OrganizationMember]:
