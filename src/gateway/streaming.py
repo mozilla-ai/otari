@@ -182,7 +182,10 @@ def merge_stream_usage(current: CompletionUsage, update: CompletionUsage) -> Com
 
 
 def summed_stream_usage(first: CompletionUsage, second: CompletionUsage) -> CompletionUsage:
-    """The usage of two rounds the provider billed separately, added field by field."""
+    """The usage of two rounds the provider billed separately, added field by field.
+
+    A cache-read count reported by either round stays reported.
+    """
     return GatewayUsage(
         **(GatewayUsage.external_extras(first) | GatewayUsage.external_extras(second)),
         prompt_tokens=(first.prompt_tokens or 0) + (second.prompt_tokens or 0),
