@@ -21,10 +21,8 @@ import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { Tab, TabRow } from "@/design-system/navigation/TabRow"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
 import { useIsOrganizationManager } from "@/features/organization/access"
-import {
-  INVITATIONS_PAGE_SIZE,
-  OrganizationInvitationsTable,
-} from "@/features/organization/OrganizationInvitationsTable"
+import { INVITATIONS_PAGE_SIZE } from "@/features/organization/invitationModel"
+import { OrganizationInvitationsTable } from "@/features/organization/OrganizationInvitationsTable"
 import {
   canManageWorkspace,
   membershipLabel,

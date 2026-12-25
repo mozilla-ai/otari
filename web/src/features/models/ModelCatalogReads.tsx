@@ -1,9 +1,9 @@
 import {
   catalogRequest,
   EMPTY_CATALOG_LIST,
+  readStoredView,
   SORT_OPTIONS,
 } from "@/features/models/catalog"
-import { readStoredView } from "@/features/models/ModelCatalogPage"
 import { canManage } from "@/features/organization/roles"
 import {
   filterPayload,
