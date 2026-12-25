@@ -23,6 +23,14 @@ _READY_SINCE = {
 }
 
 
+def _ingest_job(status: VectorStoreJobStatus) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
+    # Written into the statement: a partial index is used only where the planner can see its condition holds.
+    return (
+        VectorStoreJob.status == literal_column(f"'{status.value}'"),
+        VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
+    )
+
+
 @dataclass(frozen=True)
 class JobBacklog:
     waiting: int
@@ -102,11 +110,10 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         lease_expired_before: datetime,
         below_cap: int = 0,
     ) -> Select[Any]:
-        # Written into the statement: a partial index is used only where the planner can see its condition holds.
-        is_status = VectorStoreJob.status == literal_column(f"'{status.value}'")
+        is_status, is_ingest = _ingest_job(status)
         since = _READY_SINCE[status]
         ready = since <= now if status == VectorStoreJobStatus.QUEUED else since < lease_expired_before
-        query = select(VectorStoreJob).where(is_status, ready, VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE)
+        query = select(VectorStoreJob).where(is_status, ready, is_ingest)
         if below_cap > 0:
             running = aliased(VectorStoreJob)
             full = (
@@ -132,16 +139,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
 
     async def any_unfinished(self) -> bool:
         """Whether any job is queued, waiting for its next try, or running in some process."""
-        # Written into the statement, as in ``claim_probe``, so the partial indexes serve it.
-        waiting = (
-            select(VectorStoreJob.id)
-            .where(
-                VectorStoreJob.status == literal_column(f"'{status.value}'"),
-                VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
-            )
-            .exists()
-            for status in _READY_SINCE
-        )
+        waiting = (select(VectorStoreJob.id).where(*_ingest_job(status)).exists() for status in _READY_SINCE)
         result = await self.db.execute(select(or_(*waiting)))
         return bool(result.scalar_one())
 
@@ -152,14 +150,9 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         stale = now - lease
 
         def counted(status: VectorStoreJobStatus, *where: ColumnElement[bool]) -> Subquery:
-            # Written into the statement, as in ``claim_probe``, so the partial indexes serve it.
             return (
                 select(func.count().label("jobs"), func.min(_READY_SINCE[status]).label("since"))
-                .where(
-                    VectorStoreJob.status == literal_column(f"'{status.value}'"),
-                    VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
-                    *where,
-                )
+                .where(*_ingest_job(status), *where)
                 .subquery()
             )
 

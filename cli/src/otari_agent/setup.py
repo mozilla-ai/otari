@@ -1906,8 +1906,7 @@ def _current_settings(manifest: dict[str, Any], key: str | None, *, store: KeySt
 
 
 def _moved_start(manifest: dict[str, Any], start: str, chat: picker.Catalog) -> str | None:
-    retired = manifest.get("model") == picker.RETIRED_START and picker.saved_start(manifest) is None
-    if not retired or start == picker.RETIRED_START:
+    if not picker.on_retired_start(manifest) or start == picker.RETIRED_START:
         return None
     back = f" To go back, run otari setup --model {picker.RETIRED_START}." if picker.RETIRED_START in chat else ""
     return (
