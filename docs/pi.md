@@ -116,10 +116,11 @@ your gateway serves.
   reported when its run ends, unless pi closed first. One that would have
   started on a model outside Otari is counted with no saving, unless Otari
   lists a model by that same id.
-- **Guardrails.** With the `otari` CLI on `PATH`, pi checks the rules in your
+- **Guardrails.** With the `otari` CLI on `PATH`, pi checks the rules in the
   repository's `.otari/guardrails.yml` before each `bash`, `read`, `edit` and
-  `write` call, and when the agent is about to stop. If `otari` cannot run or
-  times out, the call is allowed with a warning; see
+  `write` call, and when the agent is about to stop. An edit or read outside
+  the session's repository is checked against the target's repository. If
+  `otari` cannot run or times out, the call is allowed with a warning; see
   [Guardrails](https://github.com/mozilla-ai/pi-otari#guardrails) in the
   extension's README.
 - **Read your usage.** pi can also answer questions about your spend, requests
