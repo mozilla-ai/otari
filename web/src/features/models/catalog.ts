@@ -23,6 +23,41 @@ import type { UrlState } from "@/shared/helpers/urlState"
 // What the list can be narrowed by, and how a row is sorted. Pure, so the page
 // stays a composition and these can be pinned on their own.
 
+export const CATALOG_VIEWS = ["list", "table"] as const
+export type CatalogView = (typeof CATALOG_VIEWS)[number]
+
+export const CATALOG_VIEW_OPTIONS = [
+  { value: "list", label: "List" },
+  { value: "table", label: "Table" },
+] as const satisfies { value: CatalogView; label: string }[]
+
+export function isCatalogView(value: string | null): value is CatalogView {
+  return (CATALOG_VIEWS as readonly string[]).includes(value ?? "")
+}
+
+const VIEW_STORAGE_KEY = "otari.dashboard.modelsView"
+
+export function readStoredView(): CatalogView {
+  if (typeof window === "undefined") return "list"
+  try {
+    const stored = window.localStorage.getItem(VIEW_STORAGE_KEY)
+    return isCatalogView(stored) ? stored : "list"
+  } catch {
+    // Private-mode Safari and a disabled-storage policy both throw. The list is
+    // the view a first visit gets, so it is what a blocked read falls back to.
+    return "list"
+  }
+}
+
+/** Keeps the chosen view for the next visit; storage may be unavailable. */
+export function storeCatalogView(view: CatalogView): void {
+  try {
+    window.localStorage.setItem(VIEW_STORAGE_KEY, view)
+  } catch {
+    // Keep the control usable when browser storage is unavailable.
+  }
+}
+
 export const MODALITY_LABELS: Record<string, string> = {
   text: "Text",
   image: "Image",

@@ -7,6 +7,7 @@ import { TablePagination } from "@/design-system/data/TablePagination"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Dot } from "@/design-system/indicators/Dot"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
+import { INVITATIONS_PAGE_SIZE } from "@/features/organization/invitationModel"
 import {
   isManagementRole,
   listNames,
@@ -16,9 +17,6 @@ import type { InvitationActions } from "@/features/organization/useInvitationAct
 import { useOrganizationInvitations } from "@/shared/api/organizations"
 import { useWorkspaces } from "@/shared/api/workspaces"
 import { formatDateTime } from "@/shared/helpers/format"
-
-/** The page size the table opens at, which a count read elsewhere can share. */
-export const INVITATIONS_PAGE_SIZE = 25
 
 function StateMark({ state }: { state: OrganizationInvitation["state"] }) {
   const expired = state === "expired"
