@@ -597,6 +597,36 @@ result whose `url`, `title` or `content` is missing or not a string, or whose `r
 `published_date` is neither a string nor null, raises `ProviderError` with the tag
 `unexpected_response`.
 
+## TinySearch
+
+`tinyfish` calls TinyFish's [TinySearch API](https://docs.tinyfish.ai/tinysearch/api/search),
+`GET /` on `api.search.tinyfish.ai`, with the key read from `TINYFISH_API_KEY` when not passed. The
+key travels in the `X-API-Key` header; the query travels in the URL, which the log filter above
+keeps out of httpx's log. Each request also sends `X-TF-Client-Name: any-search`, a fixed name that
+tells TinyFish which integration made the call and carries no user data.
+
+| `SearchHit` | From TinySearch |
+|---|---|
+| `url`, `title` | `url`, `title` of each item in `results` |
+| `snippet` | `snippet`; TinySearch returns no page text here, so `text` is always `None` |
+| `published` | `date` when it is an ISO 8601 date such as `2026-07-17T18:22:00Z`; `None` when TinySearch sends none or display text such as `Jul 17, 2026`, which stays in `raw` |
+
+TinySearch reports no cost. It takes no result count and answers one page of at most 10 results,
+so `max_results` only cuts the hits. `time_range` becomes `recency_minutes` (a day, a week, 30 days
+or 365 days) and wins over the `recency_minutes`, `after_date` and `before_date` options. The other
+native options are TinySearch's own: `location`, `language`, `domain_type` (`web`, `news` or
+`research_paper`), `include_domains` and `exclude_domains` (lists, sent joined by commas) and
+`page`; `--describe tinyfish` lists them. An option set to `None` is not sent.
+
+TinySearch signals every failure with an HTTP status and an `error` object holding a `code`, such
+as `INVALID_API_KEY`, and a sentence. Any status from 400 raises `ProviderError`, tagged by the code
+in lower case, else `http_error`; the sentence never reaches the error.
+
+Every field read from a successful answer is checked: an answer without a `results` list, or with
+an item whose `url` or `title` is missing or not a string, or whose `snippet` or `date` is present
+and not a string, raises `ProviderError` with the tag `unexpected_response`. A `url` that is not an
+http or https URL with a host is dropped, and the count is filled from the items after it.
+
 ## You.com
 
 `youdotcom` calls You.com's [Search API](https://you.com/docs/api-reference/search/v1-search),

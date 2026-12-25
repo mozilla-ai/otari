@@ -1561,6 +1561,14 @@ refuse such a value when a tool is saved.
   offer, each at its own price. A search returns at most 20 results, with a
   snippet; set `include_raw_content: true` in the tool's `options` for each
   page's full text, which spares the in-loop tool reading the pages itself.
+- **TinySearch** (`tinyfish`) needs an API key, read from the tool's `api_key`,
+  such as `${TINYFISH_API_KEY}`. It takes the key in a header and the query in
+  the request URL, which Otari keeps out of its logs. It reports no cost, so a
+  search is billed at the tool's own rate (its `price_per_call`, or a `search`
+  price set on the dashboard's Web search page or through the API). A search
+  returns at most 10 results, one page, and its hits carry a snippet but no page
+  text. Set `domain_type: news` in the tool's `options` to search news, whose
+  results carry a date.
 - **You.com** (`youdotcom`) needs an API key, read from the tool's `api_key`, such
   as `${YDC_API_KEY}`. It reports no cost, so a search is billed at the tool's own
   rate (its `price_per_call`, or a `search` price set on the dashboard's Web

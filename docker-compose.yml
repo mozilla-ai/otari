@@ -92,6 +92,7 @@ services:
       - PERPLEXITY_API_KEY=${PERPLEXITY_API_KEY:-}
       - SEARCHAPI_API_KEY=${SEARCHAPI_API_KEY:-}
       - SPECSTREAM_API_KEY=${SPECSTREAM_API_KEY:-}
+      - TINYFISH_API_KEY=${TINYFISH_API_KEY:-}
       # And for fetch providers, under `fetch_tools:` as
       # `api_key: ${TABSTACK_API_KEY}`.
       - TABSTACK_API_KEY=${TABSTACK_API_KEY:-}
