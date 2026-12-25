@@ -36,8 +36,6 @@ if TYPE_CHECKING:
     from gateway.services._tool_loop import ToolBackend
     from gateway.services.tools._web_fetch._backend import PageRead
 
-OTARI_SEARCH_TRACE_FIELD = "otari_search_trace"
-
 _RUN_BY = "otari"
 # A URL stops at whitespace, at a bracket, double quote or backtick that closes what holds it, and
 # at CJK punctuation; it keeps one level of its own parentheses, and the brackets of an IPv6 host.

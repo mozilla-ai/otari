@@ -132,7 +132,7 @@ REGISTRY = CollectorRegistry()
 # rather than prometheus_client's default one, which is where these live by
 # default, so without this /metrics reports no process memory at all and the
 # only way to see the resident set is a shell inside the container.
-PROCESS_COLLECTOR = ProcessCollector(registry=REGISTRY)
+ProcessCollector(registry=REGISTRY)
 
 REQUESTS = Counter(
     "gateway_requests",

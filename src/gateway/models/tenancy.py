@@ -33,8 +33,6 @@ ORGANIZATION_MEMBER_STATUSES = {"active", "suspended"}
 WORKSPACE_MEMBER_ROLES = {"owner", "admin", "member", "viewer"}
 WORKSPACE_MEMBER_STATUSES = {"active", "invited", "suspended"}
 
-WorkspaceActivationClassification = Literal["eligible", "internal", "automated", "migrated", "enterprise_assisted"]
-
 # A ``Literal`` puts the allowed values in the OpenAPI schema and generated dashboard client, which
 # a ``field_validator`` on ``str`` does not; table columns stay ``str``.
 OrganizationMemberRole = Literal["owner", "admin", "member", "viewer"]
@@ -274,11 +272,6 @@ class OrganizationPublic(OrganizationBase):
     private_inference_enabled: bool | None = None
     created_at: datetime
     updated_at: datetime | None = None
-
-
-class OrganizationsPublic(SQLModel):
-    data: list[OrganizationPublic]
-    count: int
 
 
 class Organization(OrganizationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
@@ -590,11 +583,6 @@ class OrganizationMemberPublic(OrganizationMemberBase):
     id: uuid.UUID
     created_at: datetime
     updated_at: datetime | None = None
-
-
-class OrganizationMembersPublic(SQLModel):
-    data: list[OrganizationMemberPublic]
-    count: int
 
 
 class MemberCeilingPublic(SQLModel):
@@ -999,10 +987,6 @@ class WorkspaceMemberBase(SQLModel):
         return _validate_membership(value, allowed=WORKSPACE_MEMBER_STATUSES, kind="workspace member status")
 
 
-class WorkspaceMemberCreate(WorkspaceMemberBase):
-    pass
-
-
 class WorkspaceMemberUpdate(SQLModel):
     role: str | None = Field(default=None, max_length=32)
     status: str | None = Field(default=None, max_length=32)
@@ -1091,7 +1075,6 @@ MAX_CREDENTIAL_ID_LENGTH = 1364
 # No longer, because until it expires the row is a live half of an in-flight sign-in.
 OAUTH_STATE_TTL_SECONDS = 600
 
-WebAuthnCeremony = Literal["registration", "authentication"]
 WEBAUTHN_CEREMONIES: set[str] = {"registration", "authentication"}
 
 
@@ -1350,29 +1333,24 @@ __all__ = [
     "OrganizationMemberPublic",
     "OrganizationMemberRole",
     "OrganizationMemberUpdate",
-    "OrganizationMembersPublic",
     "OrganizationMembershipContextPublic",
     "OrganizationPublic",
     "OrganizationUpdate",
-    "OrganizationsPublic",
     "SignInMeans",
     "SwitchActiveOrganizationRequest",
     "User",
     "UserCreate",
-    "WebAuthnCeremony",
     "WebAuthnChallenge",
     "WebAuthnCredential",
     "WebAuthnCredentialPublic",
     "WebAuthnCredentialUpdate",
     "WebAuthnCredentialsPublic",
     "Workspace",
-    "WorkspaceActivationClassification",
     "WorkspaceActivationState",
     "WorkspaceAssignmentRequest",
     "WorkspaceCreate",
     "WorkspaceMember",
     "WorkspaceMemberActivationState",
-    "WorkspaceMemberCreate",
     "WorkspaceMemberPublic",
     "WorkspaceMemberUpdate",
     "WorkspaceMemberRole",

@@ -169,10 +169,6 @@ def _state_of(entry: _Held) -> BuildState:
     return "built" if entry.guardrail is not None else "failed"
 
 
-def runner_is_stale(ttl: float = GUARDRAIL_RUNNER_REFRESH_SECONDS) -> bool:
-    return _loaded_at is None or (time.monotonic() - _loaded_at) >= ttl
-
-
 def reset_guardrail_runner() -> None:
     global _loaded_at, _threads  # noqa: PLW0603
 
@@ -426,5 +422,4 @@ __all__ = [
     "refresh_guardrail_runner",
     "reset_guardrail_runner",
     "run_guardrail_runner_refresher",
-    "runner_is_stale",
 ]
