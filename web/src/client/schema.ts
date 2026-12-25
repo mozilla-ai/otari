@@ -3623,6 +3623,9 @@ export interface paths {
          *
          *     A model a request tries first on the organization's own provider key is marked
          *     `own_key`, for a caller acting in one workspace.
+         *
+         *     A listing read with an API key can be a few seconds old, while the dashboard and the master key read the
+         *     current state.
          */
         get: operations["models-list_models"];
         put?: never;
