@@ -3,7 +3,7 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Never
 
-from sqlalchemy import Update, case, select, update
+from sqlalchemy import Update, case, inspect, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +13,12 @@ from gateway.repositories.base_repository import BaseRepository
 from gateway.types.key_scope import KeyScopeSet
 
 _NAMES_BATCH = 10_000
+
+
+def detached_copy(api_key: APIKey, *, allowed_models: list[str] | None) -> APIKey:
+    """A copy no session tracks, so a rollback of the session that loaded the key cannot expire it."""
+    values = {column.key: getattr(api_key, column.key) for column in inspect(APIKey).mapper.column_attrs}
+    return APIKey(**{**values, "allowed_models": allowed_models})
 
 
 class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):

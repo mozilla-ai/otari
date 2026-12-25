@@ -1,0 +1,274 @@
+"""Callers of one key share a build, and its result is kept for a short while."""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+
+import pytest
+
+from gateway.core.single_flight import SingleFlightCache
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _cache(clock: _Clock, *, max_entries: int = 8, ttl: float = 5.0, turns: int = 8) -> SingleFlightCache[str, str]:
+    return SingleFlightCache(ttl_seconds=ttl, max_entries=max_entries, max_concurrent_builds=turns, clock=clock)
+
+
+class _Builds:
+    """Counts builds and holds each open until released."""
+
+    def __init__(self) -> None:
+        self.started = 0
+        self.release = asyncio.Event()
+
+    async def build(self, value: str = "built") -> str:
+        self.started += 1
+        number = self.started
+        await self.release.wait()
+        return f"{value}-{number}"
+
+
+@pytest.mark.asyncio
+async def test_callers_in_flight_share_one_build() -> None:
+    builds = _Builds()
+    cache = _cache(_Clock())
+
+    waiting = [asyncio.create_task(cache.get("k", builds.build)) for _ in range(20)]
+    await asyncio.sleep(0)
+    builds.release.set()
+
+    assert set(await asyncio.gather(*waiting)) == {"built-1"}
+    assert builds.started == 1
+
+
+@pytest.mark.asyncio
+async def test_a_result_is_kept_until_its_build_is_older_than_the_ttl() -> None:
+    clock = _Clock()
+    builds = _Builds()
+    builds.release.set()
+    cache = _cache(clock)
+
+    assert await cache.get("k", builds.build) == "built-1"
+    clock.now += 4.9
+    assert await cache.get("k", builds.build) == "built-1"
+    clock.now += 0.2
+    assert await cache.get("k", builds.build) == "built-2"
+
+
+@pytest.mark.asyncio
+async def test_a_slow_build_is_as_old_as_the_moment_it_began() -> None:
+    clock = _Clock()
+    release = asyncio.Event()
+
+    async def slow() -> str:
+        await release.wait()
+        return "slow"
+
+    cache = _cache(clock)
+    waiting = asyncio.create_task(cache.get("k", slow))
+    await asyncio.sleep(0.01)
+    clock.now += 4.0
+    release.set()
+    await waiting
+    clock.now += 1.5
+
+    builds = _Builds()
+    builds.release.set()
+    assert await cache.get("k", builds.build) == "built-1"
+
+
+@pytest.mark.asyncio
+async def test_keys_do_not_share_builds_or_results() -> None:
+    builds = _Builds()
+    builds.release.set()
+    cache = _cache(_Clock())
+
+    first = await cache.get("a", lambda: builds.build("a"))
+    second = await cache.get("b", lambda: builds.build("b"))
+
+    assert (first, second) == ("a-1", "b-2")
+    assert await cache.get("a", lambda: builds.build("a")) == "a-1"
+
+
+@pytest.mark.asyncio
+async def test_a_caller_that_is_cancelled_leaves_the_build_to_the_others() -> None:
+    builds = _Builds()
+    cache = _cache(_Clock())
+
+    first = asyncio.create_task(cache.get("k", builds.build))
+    others = [asyncio.create_task(cache.get("k", builds.build)) for _ in range(3)]
+    await asyncio.sleep(0)
+    first.cancel()
+    await asyncio.sleep(0)
+    builds.release.set()
+
+    assert set(await asyncio.gather(*others)) == {"built-1"}
+    assert first.cancelled()
+    assert builds.started == 1
+
+
+@pytest.mark.asyncio
+async def test_a_build_nobody_waits_for_still_finishes_and_is_kept() -> None:
+    builds = _Builds()
+    cache = _cache(_Clock())
+
+    only = asyncio.create_task(cache.get("k", builds.build))
+    await asyncio.sleep(0)
+    only.cancel()
+    builds.release.set()
+    await asyncio.sleep(0.01)
+
+    assert await cache.get("k", builds.build) == "built-1"
+    assert builds.started == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_build_reaches_everyone_waiting_and_is_not_kept() -> None:
+    cache = _cache(_Clock())
+    started = 0
+    release = asyncio.Event()
+
+    async def fails() -> str:
+        nonlocal started
+        started += 1
+        await release.wait()
+        msg = "database went away"
+        raise RuntimeError(msg)
+
+    waiting = [asyncio.create_task(cache.get("k", fails)) for _ in range(3)]
+    await asyncio.sleep(0)
+    release.set()
+    results = await asyncio.gather(*waiting, return_exceptions=True)
+
+    assert all(isinstance(result, RuntimeError) for result in results)
+    assert started == 1
+
+    builds = _Builds()
+    builds.release.set()
+    assert await cache.get("k", builds.build) == "built-1"
+
+
+@pytest.mark.asyncio
+async def test_clear_drops_what_is_kept_and_what_is_running() -> None:
+    builds = _Builds()
+    cache = _cache(_Clock())
+
+    running = asyncio.create_task(cache.get("k", builds.build))
+    await asyncio.sleep(0)
+    cache.clear()
+    later = asyncio.create_task(cache.get("k", builds.build))
+    await asyncio.sleep(0)
+    builds.release.set()
+
+    assert await running == "built-1"
+    assert await later == "built-2"
+    # The build that ended after the clear is not kept; the one begun after it is.
+    assert await cache.get("k", builds.build) == "built-2"
+
+
+@pytest.mark.asyncio
+async def test_the_oldest_entries_go_when_the_cache_is_full() -> None:
+    builds = _Builds()
+    builds.release.set()
+    cache = _cache(_Clock(), max_entries=2)
+
+    await cache.get("a", builds.build)
+    await cache.get("b", builds.build)
+    await cache.get("a", builds.build)
+    await cache.get("c", builds.build)
+
+    assert builds.started == 3
+    await cache.get("a", builds.build)
+    assert builds.started == 3
+    await cache.get("b", builds.build)
+    assert builds.started == 4
+
+
+@pytest.mark.asyncio
+async def test_builds_beyond_the_limit_wait_without_starting() -> None:
+    cache = _cache(_Clock(), turns=2)
+    running = 0
+    peak = 0
+    entered: list[str] = []
+    release = asyncio.Event()
+
+    def build(name: str) -> "Callable[[], Awaitable[str]]":
+        async def run() -> str:
+            nonlocal running, peak
+            entered.append(name)
+            running += 1
+            peak = max(peak, running)
+            await release.wait()
+            running -= 1
+            return name
+
+        return run
+
+    waiting = [asyncio.create_task(cache.get(f"k{n}", build(f"k{n}"))) for n in range(6)]
+    await asyncio.sleep(0.01)
+
+    assert entered == ["k0", "k1"]
+
+    release.set()
+    assert await asyncio.gather(*waiting) == [f"k{n}" for n in range(6)]
+    assert peak == 2
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_build_is_as_old_as_the_moment_it_got_its_turn() -> None:
+    clock = _Clock()
+    cache = _cache(clock, turns=1)
+    first_release = asyncio.Event()
+
+    async def first() -> str:
+        await first_release.wait()
+        return "first"
+
+    holding = asyncio.create_task(cache.get("a", first))
+    await asyncio.sleep(0.01)
+    queued_builds = _Builds()
+    queued_builds.release.set()
+    queued = asyncio.create_task(cache.get("b", queued_builds.build))
+    await asyncio.sleep(0.01)
+    clock.now += 4.0
+    first_release.set()
+    await asyncio.gather(holding, queued)
+    clock.now += 4.0
+
+    assert await cache.get("b", queued_builds.build) == "built-1"
+    assert queued_builds.started == 1
+
+
+@pytest.mark.asyncio
+async def test_a_zero_ttl_shares_a_build_between_callers_in_flight_and_keeps_nothing() -> None:
+    builds = _Builds()
+    cache = _cache(_Clock(), ttl=0.0)
+
+    waiting = [asyncio.create_task(cache.get("k", builds.build)) for _ in range(5)]
+    await asyncio.sleep(0)
+    builds.release.set()
+
+    assert set(await asyncio.gather(*waiting)) == {"built-1"}
+    assert await cache.get("k", builds.build) == "built-2"
+
+
+@pytest.mark.asyncio
+async def test_expired_entries_are_dropped_when_another_is_stored() -> None:
+    clock = _Clock()
+    builds = _Builds()
+    builds.release.set()
+    cache = _cache(clock)
+
+    for key in ("a", "b", "c"):
+        await cache.get(key, builds.build)
+    assert cache.size == 3
+    clock.now += 6.0
+    await cache.get("d", builds.build)
+
+    assert cache.size == 1
