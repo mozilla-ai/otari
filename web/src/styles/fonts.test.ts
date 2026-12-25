@@ -3,8 +3,7 @@ import { join } from "node:path"
 
 import { describe, expect, it } from "vitest"
 
-// Resolved from the Vitest root (web/) rather than import.meta.url, which the
-// jsdom environment reports as an http URL. Same reason as src/routes.test.ts.
+// The Vitest root (web/).
 const WEB = process.cwd()
 const FONTS_DIR = join(WEB, "public", "fonts")
 const CSS = readFileSync(join(WEB, "src", "styles", "globals.css"), "utf8")

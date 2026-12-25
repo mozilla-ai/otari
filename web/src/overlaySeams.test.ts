@@ -3,8 +3,7 @@ import { dirname, join, relative, resolve, sep } from "node:path"
 
 import { describe, expect, it } from "vitest"
 
-// Resolved from the Vitest root (web/) rather than import.meta.url, which the
-// jsdom environment reports as an http URL. Same reason as src/routes.test.ts.
+// The Vitest root (web/).
 const SRC = join(process.cwd(), "src")
 
 // Both suffixes `vitest.config` collects.
