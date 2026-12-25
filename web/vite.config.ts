@@ -155,6 +155,9 @@ export default defineConfig({
     // test suite wants from `localStorage`. Opting the test process out hands
     // both globals back to the DOM environment that owns them.
     execArgv: [webStorageOptOut],
+    // Vitest takes every core but one, so two checkouts testing at once fight over
+    // the machine. Half the cores finishes as fast; CI has its runner to itself.
+    maxWorkers: process.env.CI ? undefined : "50%",
     css: true,
     // Vitest owns the component tests under src/; the Playwright specs in e2e/
     // run in a real browser and must not be collected here.
