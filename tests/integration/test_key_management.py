@@ -560,6 +560,7 @@ def test_api_key_last_used_tracking_throttles_db_writes(
         )
         assert response.status_code == 200
 
+    drain_last_used_bumps(client)
     second_state = client.get(f"{API_ROOT}/keys/{api_key['id']}", headers=master_key_header)
     second_last_used = second_state.json()["last_used_at"]
 
