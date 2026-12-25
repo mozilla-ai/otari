@@ -135,7 +135,6 @@ def rate_limited_client(postgres_url: str) -> Generator[TestClient]:
 def test_a_looping_key_writes_one_row_and_spends_none_of_its_owners_quota(
     rate_limited_client: TestClient, master_key_header: dict[str, str]
 ) -> None:
-    """A refusal used no quota before it was recorded, so recording it must not use any either."""
     client = rate_limited_client
     headers = _make_key(client, master_key_header, "looping", ["inference:run"])
 

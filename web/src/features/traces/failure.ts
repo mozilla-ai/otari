@@ -313,6 +313,20 @@ function classify(facts: FailureFacts, hasMessage: boolean): Failure {
       charge: NOT_CHARGED,
     }
   }
+  if (facts.errorCode === "key_scope_missing") {
+    return {
+      ...base,
+      kind: "forbidden",
+      isOtariRefusal: true,
+      title: "Missing key scope",
+      short: "Missing scope",
+      tone: "danger",
+      origin: "Refused by Otari, not the provider",
+      copy: "This API key lacks a scope the request needs. Add the scope the message names in API keys, or take the tool out of the request.",
+      charge: NOT_CHARGED,
+      isMessageOpen: true,
+    }
+  }
   if (status === 403 && facts.errorCode !== "provider_credential_rejected") {
     const policy = [
       "country_not_supported",

@@ -839,10 +839,15 @@ def test_search_needs_the_read_scope_the_files_scope_and_the_inference_scope(
     no_files = _search(client, _key(client, master_key_header, scopes=["vector-stores:read", "inference:run"]), store)
     assert no_files.status_code == 403
     assert "files:read" in no_files.json()["detail"]
+    assert no_files.headers["Otari-Error-Code"] == "key_scope_missing"
+    assert no_files.json()["code"] == "key_scope_missing"
+    assert no_files.headers["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="files:read"'
 
     no_inference = _search(client, _key(client, master_key_header, scopes=["vector-stores:read", "files:read"]), store)
     assert no_inference.status_code == 403
     assert "inference:run" in no_inference.json()["detail"]
+    assert no_inference.headers["Otari-Error-Code"] == "key_scope_missing"
+    assert no_inference.headers["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="inference:run"'
 
     no_route = _search(client, _key(client, master_key_header, scopes=["files:read", "inference:run"]), store)
     assert no_route.status_code == 403

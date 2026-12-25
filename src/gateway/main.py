@@ -1423,7 +1423,7 @@ async def _tenancy_error_handler(request: Request, exc: Exception) -> Response:
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.message, "code": exc.error_code},
-        headers=error_headers(exc.error_code),
+        headers={**error_headers(exc.error_code), **getattr(exc, "challenge", {})},
     )
 
 

@@ -68,7 +68,6 @@ from gateway.api.routes._pipeline_types import (
     budget_exhausted_mid_failover_detail,
     domain_error,
     hosted_model_not_offered_detail,
-    scope_refusal_row_due,
     spend_ceiling_refusal,
 )
 from gateway.api.routes._sponsorship import (
@@ -131,7 +130,7 @@ from gateway.rate_limit import (
     check_rate_limit,
     open_rate_limit_grant,
 )
-from gateway.services.api_keys import names_end_user, resolve_user_id
+from gateway.services.api_keys import names_end_user, resolve_user_id, scope_refusal_row_due
 from gateway.services.budgets import (
     ZERO,
     BudgetScopeRequest,
@@ -272,6 +271,42 @@ async def log_usage(*args: Any, **kwargs: Any) -> Any:
 
     fn = _facade_attr("log_usage", _s.log_usage, _s._orig_log_usage)
     return await fn(*args, **kwargs)
+
+
+async def log_missing_scope_rejection(
+    *,
+    db: AsyncSession,
+    log_writer: LogWriter,
+    api_key_id: str | None,
+    user_id: str | None,
+    model: str,
+    requested_model: str | None,
+    provider: str | None,
+    endpoint: str,
+    missing: KeyScopeMissingError,
+    started_at: float,
+    request_id: str | None,
+    tags: dict[str, str] | None,
+) -> None:
+    if not scope_refusal_row_due(api_key_id, missing.scope):
+        return
+    await log_gateway_rejection(
+        db=db,
+        log_writer=log_writer,
+        api_key_id=api_key_id,
+        user_id=user_id,
+        model=model,
+        requested_model=requested_model,
+        provider=provider,
+        endpoint=endpoint,
+        detail=missing.message,
+        status_code=missing.status_code,
+        started_at=started_at,
+        request_id=request_id,
+        tags=tags,
+        error_code=missing.error_code,
+        key_without_user=True,
+    )
 
 
 async def release_reservation(*args: Any, **kwargs: Any) -> None:
@@ -1908,8 +1943,8 @@ async def resolve_request_context(
         # resolving one may create it.
         if (missing := _missing_tool_scope(api_key, declared, config)) is not None:
             # api_key is set here: the master key holds every scope.
-            if api_key is not None and scope_refusal_row_due(api_key_id, missing.scope):
-                await log_gateway_rejection(
+            if api_key is not None:
+                await log_missing_scope_rejection(
                     db=db,
                     log_writer=log_writer,
                     api_key_id=api_key_id,
@@ -1918,13 +1953,10 @@ async def resolve_request_context(
                     requested_model=model,
                     provider=None,
                     endpoint=adapter.endpoint,
-                    detail=missing.message,
-                    status_code=missing.status_code,
+                    missing=missing,
                     started_at=started_at,
                     request_id=request_id,
                     tags=tags,
-                    error_code=missing.error_code,
-                    key_without_user=True,
                 )
             raise domain_error(adapter, missing)
         workspace_id = await resolve_workspace_id(db, api_key)
@@ -2605,6 +2637,21 @@ async def resolve_request_context(
             raise
         except TenancyError as exc:
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
+            if isinstance(exc, KeyScopeMissingError):
+                await log_missing_scope_rejection(
+                    db=db,
+                    log_writer=log_writer,
+                    api_key_id=api_key_id,
+                    user_id=user_id,
+                    model=gate_model,
+                    requested_model=requested_model,
+                    provider=gate_instance,
+                    endpoint=adapter.endpoint,
+                    missing=exc,
+                    started_at=started_at,
+                    request_id=request_id,
+                    tags=tags,
+                )
             raise domain_error(adapter, exc) from exc
         except CountryNotServedError as exc:
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)

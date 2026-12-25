@@ -746,8 +746,7 @@ async def log_gateway_rejection(
     key_without_user: bool = False,
 ) -> None:
     """counts_toward_budget stays True: the dashboard treats False rows as imported usage and offers
-    them for bulk delete and set-price. ``key_without_user`` records a row for an authenticated key
-    that has no user, which any other unnamed user still skips.
+    them for bulk delete and set-price. ``key_without_user`` records a key that has no user.
     """
     if user_id is None and not key_without_user:
         return

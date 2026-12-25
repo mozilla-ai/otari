@@ -81,6 +81,22 @@ describe("classifyFailure", () => {
     })
   })
 
+  it("says a missing key scope was refused by Otari and what to do", () => {
+    expect(
+      classifyFailure(
+        facts({ statusCode: 403, errorCode: "key_scope_missing" }),
+        true,
+      ),
+    ).toMatchObject({
+      kind: "forbidden",
+      title: "Missing key scope",
+      origin: "Refused by Otari, not the provider",
+      copy: "This API key lacks a scope the request needs. Add the scope the message names in API keys, or take the tool out of the request.",
+      isOtariRefusal: true,
+      isMessageOpen: true,
+    })
+  })
+
   it("reads a 402 with no code as payment required", () => {
     const failure = classifyFailure(facts({ statusCode: 402 }), true)
     expect(failure).toMatchObject({

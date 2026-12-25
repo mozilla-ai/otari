@@ -95,7 +95,6 @@ from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.rate_limit import (
     RateLimitGrant,
     RateLimitInfo,
-    SlidingWindowLog,
 )
 from gateway.schemas.inference import SettledCost
 from gateway.schemas.usage_and_telemetry import (
@@ -191,7 +190,6 @@ from gateway.streaming import (
     StreamFormat,
 )
 from gateway.types.attempt import Attempt
-from gateway.types.key_scope import KeyScope
 from gateway.types.offering_rates import OfferingRates
 from gateway.types.session_principal import SessionPrincipal
 
@@ -402,18 +400,6 @@ _DOMAIN_ERROR_KINDS = {
     status.HTTP_403_FORBIDDEN: ErrorKind.PERMISSION,
     status.HTTP_404_NOT_FOUND: ErrorKind.NOT_FOUND,
 }
-
-
-_scope_refusal_rows = SlidingWindowLog()
-_SCOPE_REFUSAL_ROW_WINDOW_SEC = 60.0
-
-
-def scope_refusal_row_due(api_key_id: str | None, scope: KeyScope) -> bool:
-    """One Activity row per key and scope a minute, so a client looping on the 403 cannot fill the
-    table. It counts in this process only, never against the owner's rate limits, which a refused
-    request has not used before.
-    """
-    return _scope_refusal_rows.hit(f"{api_key_id}:{scope.value}", 1, _SCOPE_REFUSAL_ROW_WINDOW_SEC).allowed
 
 
 def domain_error(adapter: FormatAdapter[Any, Any], exc: TenancyError) -> HTTPException:

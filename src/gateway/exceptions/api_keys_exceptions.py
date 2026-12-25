@@ -12,6 +12,14 @@ from gateway.models.api_keys import DisabledReason
 from gateway.types.key_scope import KeyScope
 
 
+def scope_challenge(scope: KeyScope) -> dict[str, str]:
+    """The ``WWW-Authenticate`` header naming the scope, as RFC 6750 section 3.1 shapes it.
+
+    NOTE: the value is quoted, which is safe only while every scope is drawn from ``KeyScope``.
+    """
+    return {"WWW-Authenticate": f'Bearer error="insufficient_scope", scope="{scope.value}"'}
+
+
 class DeclaredKeySecretInUseError(TenancyConflictError):
     """Names the declared key only: the other row's name could be anyone's, and the secret is never
     quoted.
@@ -33,11 +41,7 @@ class KeyScopeMissingError(TenancyForbiddenError):
 
     @property
     def challenge(self) -> dict[str, str]:
-        """The ``WWW-Authenticate`` header naming the scope, as RFC 6750 section 3.1 shapes it.
-
-        NOTE: the value is quoted, which is safe only while every scope is drawn from ``KeyScope``.
-        """
-        return {"WWW-Authenticate": f'Bearer error="insufficient_scope", scope="{self.scope.value}"'}
+        return scope_challenge(self.scope)
 
     @property
     def headers(self) -> dict[str, str]:
