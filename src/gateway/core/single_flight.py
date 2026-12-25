@@ -12,19 +12,12 @@ V = TypeVar("V")
 
 
 class SingleFlightCache(Generic[K, V]):
-    """The build runs in a task of its own, so a caller that is canceled leaves it running for the
-    others. A failed build is raised to everyone waiting on it and never kept.
+    """A caller that is canceled does not stop the build; a failed or timed-out one is raised to
+    everyone waiting on it and never kept.
 
-    At most ``max_concurrent_builds`` builds run at once. A build waits for its turn before it calls
-    ``build``, so the waiting holds nothing the builder would open, such as a database connection.
-    What a build reads over the network belongs in ``prepare``, which runs before the turn so a slow
-    read keeps nobody else waiting.
-
-    With ``group_of``, the builds of one group go one at a time, so a group has at most one build
-    waiting for a turn or holding it and the others' turns come next.
-
-    An entry is as old as the moment its build began, since that is when it read what it holds. A
-    ``ttl_seconds`` of zero shares a build between callers in flight and keeps nothing.
+    ``prepare`` runs before the build waits for its group and its turn, so what it read can be older
+    than the entry's age says. ``timeout_seconds`` covers the waiting and the build together. A
+    ``ttl_seconds`` of zero shares builds in flight and keeps nothing.
     """
 
     def __init__(
@@ -33,12 +26,14 @@ class SingleFlightCache(Generic[K, V]):
         ttl_seconds: float,
         max_entries: int,
         max_concurrent_builds: int,
+        timeout_seconds: float,
         group_of: Callable[[K], Hashable] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._ttl_seconds = ttl_seconds
         self._max_entries = max_entries
         self._clock = clock
+        self._timeout_seconds = timeout_seconds
         self._turns = asyncio.Semaphore(max_concurrent_builds)
         self._group_of = group_of
         self._groups: dict[Hashable, tuple[asyncio.Lock, int]] = {}
@@ -69,12 +64,11 @@ class SingleFlightCache(Generic[K, V]):
         self, key: K, build: Callable[[], Awaitable[V]], prepare: Callable[[], Awaitable[object]] | None
     ) -> V:
         try:
-            async with self._group_turn(key):
-                if prepare is not None:
-                    await prepare()
-                async with self._turns:
-                    started = self._clock()
-                    value = await build()
+            if prepare is not None:
+                await prepare()
+            async with asyncio.timeout(self._timeout_seconds), self._group_turn(key), self._turns:
+                started = self._clock()
+                value = await build()
         finally:
             del self._in_flight[key]
         self._keep(key, started + self._ttl_seconds, value)
