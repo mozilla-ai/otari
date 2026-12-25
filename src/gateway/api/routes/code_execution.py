@@ -216,7 +216,7 @@ async def execute_code(
     if request.file_ids:
         if api_key is not None and KeyScope.FILES_READ not in api_key.scopes:
             missing = KeyScopeMissingError(KeyScope.FILES_READ, "staging stored files")
-            raise await refuse(missing.message, status.HTTP_403_FORBIDDEN, missing.challenge)
+            raise await refuse(missing.message, status.HTTP_403_FORBIDDEN, missing.headers)
         if file_bridge is None or files is None:
             raise await refuse(FILES_NOT_ENABLED_DETAIL, status.HTTP_400_BAD_REQUEST)
         scope = FileScope(user_id, None if api_key is None else workspace_id)
@@ -245,8 +245,8 @@ async def execute_code(
         )
         admitted = await declared.admit(claimed=False, beside_sandbox=False, environment=request.environment)
     except TenancyError as exc:
-        challenge = exc.challenge if isinstance(exc, KeyScopeMissingError) else None
-        raise await refuse(exc.message, exc.status_code, challenge) from exc
+        headers = exc.headers if isinstance(exc, KeyScopeMissingError) else None
+        raise await refuse(exc.message, exc.status_code, headers) from exc
 
     claimed = admitted.container_lease
     containers = admitted.containers

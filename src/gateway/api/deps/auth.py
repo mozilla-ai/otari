@@ -301,7 +301,7 @@ def _require_route_scope(request: Request, api_key: APIKey) -> None:
             "Refused API key %s on %s: it lacks the %s scope", api_key.id, getattr(route, "path", "?"), required
         )
         missing = KeyScopeMissingError(required, "this endpoint")
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=missing.message, headers=missing.challenge)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=missing.message, headers=missing.headers)
 
 
 async def _bump_last_used_at(api_key_id: str, now: datetime) -> None:

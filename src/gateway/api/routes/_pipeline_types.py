@@ -95,6 +95,7 @@ from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.rate_limit import (
     RateLimitGrant,
     RateLimitInfo,
+    SlidingWindowLog,
 )
 from gateway.schemas.inference import SettledCost
 from gateway.schemas.usage_and_telemetry import (
@@ -190,6 +191,7 @@ from gateway.streaming import (
     StreamFormat,
 )
 from gateway.types.attempt import Attempt
+from gateway.types.key_scope import KeyScope
 from gateway.types.offering_rates import OfferingRates
 from gateway.types.session_principal import SessionPrincipal
 
@@ -402,6 +404,18 @@ _DOMAIN_ERROR_KINDS = {
 }
 
 
+_scope_refusal_rows = SlidingWindowLog()
+_SCOPE_REFUSAL_ROW_WINDOW_SEC = 60.0
+
+
+def scope_refusal_row_due(api_key_id: str | None, scope: KeyScope) -> bool:
+    """One Activity row per key and scope a minute, so a client looping on the 403 cannot fill the
+    table. It counts in this process only, never against the owner's rate limits, which a refused
+    request has not used before.
+    """
+    return _scope_refusal_rows.hit(f"{api_key_id}:{scope.value}", 1, _SCOPE_REFUSAL_ROW_WINDOW_SEC).allowed
+
+
 def domain_error(adapter: FormatAdapter[Any, Any], exc: TenancyError) -> HTTPException:
     """A 4xx message is written for the caller and sent as it is; a 5xx message describes the
     deployment, so it goes to the log.
@@ -411,7 +425,7 @@ def domain_error(adapter: FormatAdapter[Any, Any], exc: TenancyError) -> HTTPExc
         return adapter.error(exc.status_code, "Internal server error", ErrorKind.API)
     headers = error_headers(exc.error_code) if exc.error_code is not None else {}
     if isinstance(exc, KeyScopeMissingError):
-        headers = {**headers, **exc.challenge}
+        headers = {**headers, **exc.headers}
     return adapter.error(
         exc.status_code,
         exc.message,

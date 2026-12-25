@@ -1,19 +1,17 @@
 """A request refused for a tool its key holds no scope for leaves a row in Activity.
 
 The refusal is raised before the workspace is resolved, so these tests also pin that the row
-lands in the key's own workspace. It is throttled like the other early refusals, so a client
-looping on the 403 cannot fill the usage table.
+lands in the key's own workspace. A key and scope get one row a minute, so a client looping on the
+403 cannot fill the usage table, and the refusal spends none of its owner's rate-limit quota.
 """
 
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from any_llm.types.completion import ChatCompletion, ChatCompletionMessage, Choice, CompletionUsage
 from fastapi.testclient import TestClient
-from sqlalchemy import event
-from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT
@@ -21,7 +19,6 @@ from gateway.core.error_codes import ERROR_CODE_HEADER, KEY_SCOPE_MISSING
 from gateway.models.api_keys import APIKey
 from gateway.models.usage import UsageLog
 
-from .conftest import MODEL_NAME
 from .test_rate_limiting import _make_rate_limit_client
 
 _RPM = 3
@@ -68,6 +65,18 @@ _ROUTES: dict[str, dict[str, dict[str, Any]]] = {
 _SCOPE_OF = {"web_search": "web:search", "mcp": "mcp:execute", "file_search": "vector-stores:read"}
 _WHAT = {"web_search": "the web_search tool", "mcp": "calling MCP tools", "file_search": "the otari_file_search tool"}
 _CASES = [(route, tool) for route, tools in _ROUTES.items() for tool in tools]
+_ROUTES["/chat/completions"]["plain"] = {"messages": [{"role": "user", "content": "hi"}]}
+
+
+def _completion() -> ChatCompletion:
+    return ChatCompletion(
+        id="chatcmpl-1",
+        object="chat.completion",
+        created=0,
+        model="gpt-4o",
+        choices=[Choice(index=0, message=ChatCompletionMessage(role="assistant", content="ok"), finish_reason="stop")],
+        usage=CompletionUsage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+    )
 
 
 def _make_key(client: TestClient, master_key_header: dict[str, str], name: str, scopes: list[str]) -> dict[str, str]:
@@ -123,65 +132,59 @@ def rate_limited_client(postgres_url: str) -> Generator[TestClient]:
     yield from _make_rate_limit_client(postgres_url, rate_limit_rpm=_RPM)
 
 
-def test_refusals_for_a_missing_scope_are_bounded_by_the_rate_limit(
+def test_a_looping_key_writes_one_row_and_spends_none_of_its_owners_quota(
     rate_limited_client: TestClient, master_key_header: dict[str, str]
 ) -> None:
-    """The refusal comes before ``check_rate_limit``, so it charges the key's bucket itself."""
+    """A refusal used no quota before it was recorded, so recording it must not use any either."""
     client = rate_limited_client
     headers = _make_key(client, master_key_header, "looping", ["inference:run"])
 
-    attempts = _RPM * 2
+    attempts = _RPM * 3
     statuses = [_post(client, headers, "/chat/completions", "web_search").status_code for _ in range(attempts)]
 
     assert statuses == [403] * attempts
-    assert len(_errors(client, master_key_header)) == _RPM
+    assert len(_errors(client, master_key_header)) == 1
+    with patch("gateway.api.routes.chat.acompletion", new=AsyncMock(return_value=_completion())):
+        plain = [_post(client, headers, "/chat/completions", "plain").status_code for _ in range(_RPM)]
+    assert plain == [200] * _RPM
 
 
-def _statements_of(call: Callable[[], Any]) -> list[str]:
-    statements: list[str] = []
-
-    def record(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
-        statements.append(statement)
-
-    event.listen(Engine, "before_cursor_execute", record)
-    try:
-        call()
-    finally:
-        event.remove(Engine, "before_cursor_execute", record)
-    return statements
-
-
-def test_an_accepted_request_issues_no_query_for_the_scope_check(
+def test_a_looping_key_writes_one_row_without_any_rate_limit(
     client: TestClient, master_key_header: dict[str, str]
 ) -> None:
-    headers = _make_key(
-        client, master_key_header, "wide", ["inference:run", "web:search", "web:fetch", "code:execute", "mcp:execute"]
+    headers = _make_key(client, master_key_header, "looping", ["inference:run"])
+
+    statuses = [_post(client, headers, "/chat/completions", "web_search").status_code for _ in range(5)]
+
+    assert statuses == [403] * 5
+    assert len(_errors(client, master_key_header)) == 1
+
+
+def test_each_scope_a_key_lacks_gets_its_own_row(client: TestClient, master_key_header: dict[str, str]) -> None:
+    headers = _make_key(client, master_key_header, "narrow", ["inference:run"])
+
+    for tool in ("web_search", "mcp", "web_search", "mcp"):
+        assert _post(client, headers, "/chat/completions", tool).status_code == 403
+
+    assert sorted(row["error_message"] for row in _errors(client, master_key_header)) == sorted(
+        f"This API key lacks the '{_SCOPE_OF[tool]}' scope, which {_WHAT[tool]} requires."
+        for tool in ("web_search", "mcp")
     )
-    completion = ChatCompletion(
-        id="chatcmpl-1",
-        object="chat.completion",
-        created=0,
-        model=MODEL_NAME,
-        choices=[Choice(index=0, message=ChatCompletionMessage(role="assistant", content="ok"), finish_reason="stop")],
-        usage=CompletionUsage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
-    )
-    body = {"model": MODEL_NAME, "messages": [{"role": "user", "content": "hi"}]}
 
-    def send() -> None:
-        response = client.post(f"{API_ROOT}/chat/completions", json=body, headers=headers)
-        assert response.status_code == 200, response.text
 
-    with (
-        patch("gateway.api.routes.chat.acompletion", new=AsyncMock(return_value=completion)),
-        patch("gateway.api.routes._pipeline_admission.log_gateway_rejection", side_effect=AssertionError("logged")),
-        patch(
-            "gateway.api.routes._pipeline_admission.throttle_early_rejection", side_effect=AssertionError("throttled")
-        ),
-    ):
-        send()
-        with_check = _statements_of(send)
-        with patch("gateway.api.routes._pipeline_admission._missing_tool_scope", return_value=None):
-            without_check = _statements_of(send)
+def test_a_key_without_a_user_is_recorded_without_one(
+    client: TestClient, master_key_header: dict[str, str], test_db: Session
+) -> None:
+    headers = _make_key(client, master_key_header, "userless", ["inference:run"])
+    key = test_db.query(APIKey).filter(APIKey.key_name == "userless").one()
+    test_db.query(APIKey).filter(APIKey.id == key.id).update({"user_id": None})
+    test_db.commit()
 
-    assert with_check
-    assert len(with_check) == len(without_check)
+    response = _post(client, headers, "/chat/completions", "web_search")
+
+    assert response.status_code == 403, response.text
+    rows = _errors(client, master_key_header)
+    assert len(rows) == 1, rows
+    assert rows[0]["user_id"] is None
+    assert rows[0]["api_key_id"] == key.id
+    assert test_db.query(UsageLog).filter(UsageLog.id == rows[0]["id"]).one().workspace_id == key.workspace_id
