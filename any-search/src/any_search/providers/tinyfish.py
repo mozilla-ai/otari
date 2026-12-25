@@ -136,7 +136,7 @@ class TinyFishProvider(AnySearch):
         params: dict[str, Any] = {"query": query}
         params.update({name: options[name] for name in _QUERY_OPTIONS if options.get(name) is not None})
         for name in _LIST_OPTIONS:
-            if isinstance(params.get(name), list):
+            if isinstance(params.get(name), (list, tuple)):
                 if params[name]:
                     params[name] = ",".join(str(domain) for domain in params[name])
                 else:
