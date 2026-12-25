@@ -2,8 +2,9 @@
 
 import asyncio
 import re
+import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -364,7 +365,7 @@ def test_a_failed_release_leaves_the_listing_able_to_build(
     assert len(_listed(client, headers)) == 3
 
 
-def test_a_provider_that_is_slow_to_answer_discovery_holds_up_no_other_listing(
+def test_a_provider_that_is_slow_to_answer_discovery_holds_up_no_other_listing_of_any_key(
     client: TestClient, priced: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """What a build reads from providers is read before it takes its turn, so one slow dial queues nobody."""
@@ -383,36 +384,83 @@ def test_a_provider_that_is_slow_to_answer_discovery_holds_up_no_other_listing(
     with ThreadPoolExecutor(max_workers=2) as pool:
         slow = pool.submit(client.get, f"{API_ROOT}/models?provider=slow", headers=slow_key)
         time.sleep(0.3)
-        started = time.monotonic()
-        other = client.get(f"{API_ROOT}/models", headers=other_key)
-        waited = time.monotonic() - started
+        for headers in (other_key, slow_key):
+            started = time.monotonic()
+            answered = client.get(f"{API_ROOT}/models", headers=headers)
+            assert answered.status_code == 200
+            assert time.monotonic() - started < slow_seconds / 2
         assert slow.result().status_code == 200
-
-    assert other.status_code == 200
-    assert waited < slow_seconds / 2
 
 
 def test_one_key_s_burst_of_provider_values_does_not_queue_every_other_key_behind_it(
     client: TestClient, priced: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    noisy = _bearer(_key(client))
+    noisy_key = _key(client)
+    noisy = _bearer(noisy_key)
     quiet_key = _key(client)
     started: list[str] = []
+    first_build_may_end = threading.Event()
     real = models_route._listing
 
     async def counted(*args: Any, **kwargs: Any) -> Any:
         started.append(args[2][0].id)
-        await asyncio.sleep(0.02)
+        if len(started) == 1:
+            while not first_build_may_end.is_set():
+                await asyncio.sleep(0.01)
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(models_route, "_listing", counted)
+    cache = client.app.state.models_listing  # type: ignore[attr-defined]
+
+    def admitted(key_id: str) -> int:
+        return sum(1 for waiting in list(cache._in_flight) if waiting[0] == key_id)
+
+    def wait_until(condition: Callable[[], bool]) -> None:
+        deadline = time.monotonic() + 30
+        while not condition():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
 
     with ThreadPoolExecutor(max_workers=48) as pool:
         burst = [pool.submit(client.get, f"{API_ROOT}/models?provider=p{n}", headers=noisy) for n in range(40)]
-        time.sleep(0.3)
+        wait_until(lambda: admitted(noisy_key["id"]) == 40)
         quiet = pool.submit(client.get, f"{API_ROOT}/models", headers=_bearer(quiet_key))
+        wait_until(lambda: admitted(quiet_key["id"]) == 1)
+        before_release = len(started)
+        first_build_may_end.set()
         assert quiet.result().status_code == 200
         assert {future.result().status_code for future in burst} == {200}
 
-    # Behind at most the build running when it arrived, and one more of the noisy key's.
-    assert started.index(quiet_key["id"]) < 12
+    # Of the builds that began once the quiet key was waiting, it was the first or second.
+    assert quiet_key["id"] in started[before_release : before_release + 2]
+
+
+def test_a_build_that_never_finishes_answers_503_to_its_callers_and_the_next_one_builds(
+    client: TestClient, priced: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.app.state.models_listing = models_route.new_listing_cache(  # type: ignore[attr-defined]
+        ttl_seconds=3600.0, timeout_seconds=0.5
+    )
+    headers = _bearer(_key(client))
+    real = models_route._listing
+    stuck = True
+
+    async def hangs_after_reading(*args: Any, **kwargs: Any) -> Any:
+        listed = await real(*args, **kwargs)
+        if stuck:
+            await asyncio.Event().wait()
+        return listed
+
+    monkeypatch.setattr(models_route, "_listing", hangs_after_reading)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(pool.map(lambda _: client.get(f"{API_ROOT}/models", headers=headers), range(4)))
+
+    assert {response.status_code for response in responses} == {503}
+    assert {response.json()["detail"] for response in responses} == {
+        "Authentication temporarily unavailable, please retry"
+    }
+    assert database.pool_stats()[database.REQUEST_POOL].checked_out == 0
+
+    stuck = False
+    assert _listed(client, headers)

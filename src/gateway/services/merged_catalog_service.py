@@ -716,8 +716,8 @@ class MergedCatalog:
 async def discovered_models(
     config: GatewayConfig, *, provider: str | None = None, cached_only: bool = False
 ) -> list[tuple[str, "Model"]]:
-    """The one network read of a catalog build: it dials a provider never dialed on this worker, and on
-    every call when ``model_cache_ttl_seconds`` is 0.
+    """What a catalog build asks providers: it dials one never dialed on this worker, and every call when
+    ``model_cache_ttl_seconds`` is 0. The models.dev catalog is read separately.
     """
     if not config.model_discovery:
         return []

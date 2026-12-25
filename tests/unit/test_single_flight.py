@@ -17,12 +17,19 @@ class _Clock:
 
 
 def _cache(clock: _Clock, *, max_entries: int = 8, ttl: float = 5.0, turns: int = 8) -> SingleFlightCache[str, str]:
-    return SingleFlightCache(ttl_seconds=ttl, max_entries=max_entries, max_concurrent_builds=turns, clock=clock)
+    return SingleFlightCache(
+        ttl_seconds=ttl, max_entries=max_entries, max_concurrent_builds=turns, timeout_seconds=60.0, clock=clock
+    )
 
 
 def _grouped(*, turns: int = 1) -> SingleFlightCache[tuple[str, int], str]:
     return SingleFlightCache(
-        ttl_seconds=5.0, max_entries=1000, max_concurrent_builds=turns, group_of=lambda key: key[0], clock=_Clock()
+        ttl_seconds=5.0,
+        max_entries=1000,
+        max_concurrent_builds=turns,
+        timeout_seconds=60.0,
+        group_of=lambda key: key[0],
+        clock=_Clock(),
     )
 
 
@@ -350,3 +357,54 @@ async def test_what_a_build_reads_first_is_read_before_it_takes_a_turn() -> None
     await holding_turn.wait()
     finished.set()
     assert await slow == "slow"
+
+
+@pytest.mark.asyncio
+async def test_a_slow_prepare_does_not_hold_up_the_same_groups_other_builds() -> None:
+    cache = _grouped()
+    read_ends = asyncio.Event()
+
+    async def slow_prepare() -> None:
+        await read_ends.wait()
+
+    async def build() -> str:
+        return "built"
+
+    slow = asyncio.create_task(cache.get(("g", 1), build, prepare=slow_prepare))
+    await asyncio.sleep(0)
+
+    assert await asyncio.wait_for(cache.get(("g", 2), build), timeout=1) == "built"
+
+    read_ends.set()
+    assert await slow == "built"
+
+
+@pytest.mark.asyncio
+async def test_a_build_that_never_finishes_fails_everyone_waiting_and_releases_what_it_held() -> None:
+    cache: SingleFlightCache[tuple[str, int], str] = SingleFlightCache(
+        ttl_seconds=5.0,
+        max_entries=8,
+        max_concurrent_builds=1,
+        timeout_seconds=0.05,
+        group_of=lambda key: key[0],
+        clock=_Clock(),
+    )
+    cleaned_up = asyncio.Event()
+
+    async def never_finishes() -> str:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaned_up.set()
+        return "unreachable"
+
+    async def finishes() -> str:
+        return "built"
+
+    stuck = [asyncio.create_task(cache.get(("g", 1), never_finishes)) for _ in range(3)]
+    results = await asyncio.gather(*stuck, return_exceptions=True)
+
+    assert all(isinstance(result, TimeoutError) for result in results)
+    assert cleaned_up.is_set()
+    assert await cache.get(("g", 2), finishes) == "built"
+    assert cache._groups == {}
