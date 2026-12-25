@@ -60,6 +60,7 @@ from gateway.core.error_codes import (
     PROVIDER_CREDENTIAL_REJECTED,
     PROVIDER_FILTERED,
     PROVIDER_NOT_CONFIGURED,
+    UNSUPPORTED_ENDPOINT,
     USER_MISMATCH,
     RefusalException,
     body_fields_of,
@@ -692,6 +693,26 @@ async def run_passthrough(
     # The gate found no rate and the hosted lookup that could have answered failed, so the hosted
     # dispatch answers.
     pricing_refusal_deferred = False
+    # Read before the model resolves, so an endpoint's capability picks among the offerings the key may use.
+    key_allowlist = await resolve_request_allowlist(db, api_key)
+
+    async def _refuse_unsupported(resolved: ResolvedProvider, reservation: ReservationHandle) -> None:
+        """The allow-list's own 403 comes first for an offering the key may not use."""
+        if capability is None or provider_supports(resolved.provider, capability):
+            return
+        if not is_model_allowed(key_allowlist, f"{resolved.instance}:{resolved.model}"):
+            return
+        # Shielded, so a request cancelled during the refusal still gives its reservation back.
+        raise await run_to_completion(
+            _refuse(
+                reservation,
+                resolved,
+                status.HTTP_400_BAD_REQUEST,
+                unsupported_detail(resolved.provider, capability, alias=resolved.alias),
+                **error_headers(UNSUPPORTED_ENDPOINT),
+            )
+        )
+
     if reserve_before_resolve:
         reservation = await _reserve(
             estimate(None) if estimate else ZERO,
@@ -702,7 +723,7 @@ async def run_passthrough(
         # 400.
         try:
             resolved = resolve_provider_selector(
-                config, model, user_id, workspace_id=workspace_id, capability=capability
+                config, model, user_id, workspace_id=workspace_id, capability=capability, allowlist=key_allowlist
             )
         except (ValueError, AnyLLMError) as exc:
             await refund_reservation(db, reservation)
@@ -715,6 +736,7 @@ async def run_passthrough(
                 error_code=INVALID_MODEL,
             )
             _raise_for_unresolvable_model(model, exc, detail=detail)
+        await _refuse_unsupported(resolved, reservation)
         if lookup_pricing:
             # The reservation is already held, so a failed lookup must refund before propagating.
             try:
@@ -735,7 +757,7 @@ async def run_passthrough(
     else:
         try:
             resolved = resolve_provider_selector(
-                config, model, user_id, workspace_id=workspace_id, capability=capability
+                config, model, user_id, workspace_id=workspace_id, capability=capability, allowlist=key_allowlist
             )
         except (ValueError, AnyLLMError) as exc:
             detail = unresolvable_selector_detail(config, model, user_id, workspace_id=workspace_id)
@@ -763,6 +785,7 @@ async def run_passthrough(
             row_model=resolved.model,
             row_provider=resolved.instance,
         )
+        await _refuse_unsupported(resolved, reservation)
         # A budget-exempt key is never debited, so the require_pricing gate does not apply and the
         # call logs cost=null when unpriced.
         if (
@@ -791,8 +814,7 @@ async def run_passthrough(
                     raise await _refuse_unpriced(resolved, reservation, pricing)
 
     # The reservation is already taken, so refund before rejecting.
-    key_allowlist = await resolve_request_allowlist(db, api_key)
-    if key_allowlist is not None and not is_model_allowed(key_allowlist, f"{resolved.instance}:{resolved.model}"):
+    if not is_model_allowed(key_allowlist, f"{resolved.instance}:{resolved.model}"):
         await refund_reservation(db, reservation)
         not_allowed_detail = model_not_allowed_detail(model)
         await _log_rejection(
@@ -901,10 +923,6 @@ async def run_passthrough(
                     raise refused from exc
 
     refused_model = refuse_model(resolved) if refuse_model is not None else None
-    if refused_model is None and capability is not None and not provider_supports(resolved.provider, capability):
-        refused_model = HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=unsupported_detail(resolved.provider, capability)
-        )
     if refused_model is not None:
         raise await _refuse(
             reservation, resolved, refused_model.status_code, str(refused_model.detail), **(refused_model.headers or {})

@@ -47,6 +47,8 @@ UNSUPPORTED_CONTENT = "unsupported_content"
 UNSUPPORTED_PARAMETER = "unsupported_parameter"
 STRUCTURED_OUTPUT_FAILED = "structured_output_failed"
 WRONG_MODEL_TYPE = "wrong_model_type"
+# The provider has no such endpoint (audio transcription, embeddings, rerank), whatever the model.
+UNSUPPORTED_ENDPOINT = "unsupported_endpoint"
 PRICING_REQUIRED = "pricing_required"
 PRIVATE_INFERENCE_NOT_ALLOWED = "private_inference_not_allowed"
 MCP_SIGN_IN_REQUIRED = "mcp_sign_in_required"

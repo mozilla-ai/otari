@@ -2,7 +2,7 @@
 that is not is refused by name, before anything is sent.
 """
 
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -11,8 +11,13 @@ from any_llm import LLMProvider
 from any_llm.types.audio import Transcription
 from fastapi.testclient import TestClient
 
-from gateway.core.config import API_ROOT
+from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
+from gateway.core.error_codes import ERROR_CODE_HEADER, UNSUPPORTED_ENDPOINT
+from gateway.core.run_to_completion import run_to_completion
+from gateway.models.routing import RoutingConfig
 from gateway.services import catalog as selectors
+
+from .conftest import ALL_KEY_SCOPES, build_test_client
 
 _PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 _OVH = "ovhcloud:whisper-large-v3"
@@ -49,6 +54,7 @@ def test_a_catalog_id_is_transcribed_by_the_offering_that_can(
         response = _transcribe(client, api_key_header, _ID)
 
     assert response.status_code == 200
+    assert mock.await_args is not None
     assert mock.await_args.kwargs["provider"] == LLMProvider.OPENAI
 
 
@@ -105,3 +111,110 @@ def test_every_endpoint_refuses_a_provider_it_cannot_serve(
         f"Provider '{provider}' does not offer {noun} through Otari. Choose another model from /api/v1/models."
     )
     mock.assert_not_awaited()
+
+
+def _key(client: TestClient, master_key_header: dict[str, str], allowed_models: list[str]) -> dict[str, str]:
+    minted = client.post(
+        f"{API_ROOT}/keys",
+        json={"key_name": "narrow", "scopes": ALL_KEY_SCOPES, "allowed_models": allowed_models},
+        headers=master_key_header,
+    )
+    assert minted.status_code == 200, minted.text
+    return {API_KEY_HEADER: f"Bearer {minted.json()['key']}"}
+
+
+@pytest.mark.parametrize(
+    ("allowed", "status_code", "provider"),
+    [
+        (["ovhcloud:*", "openai:*"], 200, LLMProvider.OPENAI),
+        (["ovhcloud:*"], 403, None),
+        (["together:*"], 403, None),
+        ([], 403, None),
+    ],
+)
+def test_a_key_is_only_ever_sent_to_an_offering_it_may_use(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    ovhcloud_first: None,
+    allowed: list[str],
+    status_code: int,
+    provider: LLMProvider | None,
+) -> None:
+    headers = _key(client, master_key_header, allowed)
+    with patch(
+        "gateway.api.routes.audio.atranscription", new_callable=AsyncMock, return_value=Transcription(text="hi")
+    ) as mock:
+        response = _transcribe(client, headers, _ID)
+
+    assert response.status_code == status_code, response.text
+    if provider is None:
+        mock.assert_not_awaited()
+    else:
+        assert mock.await_args is not None
+        assert mock.await_args.kwargs["provider"] == provider
+
+
+@pytest.fixture
+def strict_client(postgres_url: str) -> Generator[TestClient]:
+    """Priced strictly, so a request that reached the pricing gate would be refused 402."""
+    config = GatewayConfig(
+        database_url=postgres_url,
+        master_key="test-master-key",
+        host="127.0.0.1",
+        port=8000,
+        auto_migrate=False,
+        require_pricing=True,
+        default_pricing=False,
+        model_discovery=False,
+        providers={"anthropic": {"api_key": "sk-test"}},
+        aliases={"house-voice": "anthropic:claude-x"},
+        routing=RoutingConfig.model_validate(
+            {"policies": {"voice-policy": {"select": [{"default": "anthropic:claude-x"}]}}}
+        ),
+    )
+    yield from build_test_client(config)
+
+
+@pytest.mark.parametrize(
+    ("model", "names_the_provider"),
+    [("anthropic:claude-x", True), ("house-voice", False), ("voice-policy", False)],
+)
+def test_the_refusal_comes_before_pricing_and_hides_the_provider_behind_an_alias_or_policy(
+    strict_client: TestClient, master_key_header: dict[str, str], model: str, names_the_provider: bool
+) -> None:
+    strict_client.post(f"{API_ROOT}/users", json={"user_id": "u"}, headers=master_key_header)
+    with patch("gateway.api.routes.audio.aspeech", new_callable=AsyncMock) as mock:
+        response = strict_client.post(
+            f"{API_ROOT}/audio/speech",
+            json={"model": model, "input": "Hello", "voice": "alloy", "user": "u"},
+            headers=master_key_header,
+        )
+
+    # An unpriced model would be refused 402 once it reached the pricing gate.
+    assert response.status_code == 400, response.text
+    assert response.headers[ERROR_CODE_HEADER] == UNSUPPORTED_ENDPOINT
+    detail = response.json()["detail"]
+    assert ("anthropic" in detail) is names_the_provider
+    if not names_the_provider:
+        assert detail.startswith(f"The provider behind model '{model}' does not offer speech generation")
+    mock.assert_not_awaited()
+
+    (row,) = strict_client.get(f"{API_ROOT}/usage", params={"status": "error"}, headers=master_key_header).json()
+    assert row["status_code"] == 400
+    assert row["error_message"] == detail
+
+
+def test_the_refusal_gives_its_reservation_back_even_if_the_caller_disconnects(
+    client: TestClient, api_key_header: dict[str, str]
+) -> None:
+    shielded: list[object] = []
+
+    async def spy(work: Any) -> Any:
+        shielded.append(work)
+        return await run_to_completion(work)
+
+    with patch("gateway.api.routes._passthrough.run_to_completion", spy):
+        response = client.post(f"{API_ROOT}/embeddings", json=_EMBEDDING, headers=api_key_header)
+
+    assert response.status_code == 400
+    assert len(shielded) == 1
