@@ -5,6 +5,7 @@ from typing import Any, ClassVar
 
 from sqlalchemy import JSON, CheckConstraint, DateTime, Enum, ForeignKey, Index, String, Uuid, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm.attributes import flag_modified
 
 from gateway.core.change_audit import ScopeKind
 from gateway.models.base import Base, KeyScopeColumn, UtcDateTime
@@ -139,6 +140,11 @@ class APIKey(Base):
 
     user = relationship("User", back_populates="api_keys")
     usage_logs = relationship("UsageLog", back_populates="api_key", passive_deletes=True)
+
+    def clear_last_used(self) -> None:
+        """Written even when the row was read as unused: another transaction may have recorded a use since."""
+        self.last_used_at = None
+        flag_modified(self, "last_used_at")
 
     def is_organization_service_key(self) -> bool:
         """True for an organization's own self-service service key; only an operator's service key

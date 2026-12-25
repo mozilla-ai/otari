@@ -10,7 +10,6 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import col
 
 from gateway.api.deps import (
@@ -523,9 +522,7 @@ async def rotate_own_key(
     key.key_hash = hash_key(new_api_key)
     key.key_prefix = key_format.fingerprint(new_api_key)
     key.key_suffix = key_suffix(new_api_key)
-    key.last_used_at = None
-    # A use of the old secret may have been recorded since the row was read as unused.
-    flag_modified(key, "last_used_at")
+    key.clear_last_used()
 
     try:
         await db.commit()
