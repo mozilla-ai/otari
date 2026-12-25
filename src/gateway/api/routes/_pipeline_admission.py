@@ -1905,7 +1905,26 @@ async def resolve_request_context(
         api_key_id = api_key.id if api_key else None
         # Runs before the reservation and pricing gate, and before the end user is resolved, because
         # resolving one may create it.
-        _require_declared_tool_scopes(adapter, api_key, declared, config)
+        if (missing := _missing_tool_scope(api_key, declared, config)) is not None:
+            # api_key is set here: the master key holds every scope.
+            if api_key is not None and not await throttle_early_rejection(raw_request, str(api_key.user_id)):
+                await log_gateway_rejection(
+                    db=db,
+                    log_writer=log_writer,
+                    api_key_id=api_key_id,
+                    user_id=api_key.user_id,
+                    model=model,
+                    requested_model=model,
+                    provider=None,
+                    endpoint=adapter.endpoint,
+                    detail=missing.message,
+                    status_code=missing.status_code,
+                    started_at=started_at,
+                    request_id=request_id,
+                    tags=tags,
+                    error_code=missing.error_code,
+                )
+            raise domain_error(adapter, missing)
         workspace_id = await resolve_workspace_id(db, api_key)
         # Limited before the end user is resolved because resolving one may create it; the limit
         # bounds how fast a service key adds end users.
@@ -2782,19 +2801,20 @@ def _declares_mcp(declared: DeclaredTools) -> bool:
     return bool(declared.mcp_servers or declared.mcp_server_ids or declares_provider_mcp(declared.tools))
 
 
-def _require_declared_tool_scopes(
-    adapter: FormatAdapter[Any, Any], api_key: APIKey | None, declared: DeclaredTools, config: GatewayConfig
-) -> None:
+def _missing_tool_scope(
+    api_key: APIKey | None, declared: DeclaredTools, config: GatewayConfig
+) -> KeyScopeMissingError | None:
     for tool in BUILTIN_TOOLS:
-        if not tool.declares(declared.tools):
-            continue
-        if missing := _missing_scope(api_key, tool.key_scope, f"the {tool.name} tool"):
-            raise domain_error(adapter, missing)
+        if tool.declares(declared.tools) and (
+            missing := _missing_scope(api_key, tool.key_scope, f"the {tool.name} tool")
+        ):
+            return missing
     if _declares_mcp(declared) and (missing := _missing_scope(api_key, KeyScope.MCP_EXECUTE, "calling MCP tools")):
-        raise domain_error(adapter, missing)
+        return missing
     for scope in FileSearchAdmission.scopes_declared(declared.tools, config):
         if missing := _missing_scope(api_key, scope, f"the {AdmittedFileSearch.TOOL_NAME} tool"):
-            raise domain_error(adapter, missing)
+            return missing
+    return None
 
 
 def _missing_scope(api_key: APIKey | None, scope: KeyScope, what: str) -> KeyScopeMissingError | None:

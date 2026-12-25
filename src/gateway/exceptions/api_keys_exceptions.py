@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
+from gateway.core.error_codes import KEY_SCOPE_MISSING
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyForbiddenError,
@@ -24,6 +25,8 @@ class DeclaredKeySecretInUseError(TenancyConflictError):
 
 
 class KeyScopeMissingError(TenancyForbiddenError):
+    error_code = KEY_SCOPE_MISSING
+
     def __init__(self, scope: KeyScope, what: str):
         super().__init__(f"This API key lacks the '{scope.value}' scope, which {what} requires.")
         self.scope = scope
