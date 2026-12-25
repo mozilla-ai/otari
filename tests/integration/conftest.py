@@ -103,7 +103,8 @@ def alembic_config(database_url: str) -> Config:
 class _ResetPlan:
     """What it takes to put a migrated database back the way the migrations left it."""
 
-    truncate: str
+    used_tables: str
+    used_sequences: str
     seeds: tuple[tuple[str, tuple[dict[str, Any], ...]], ...]
 
 
@@ -143,7 +144,14 @@ def _build_reset_plan(database_url: str) -> _ResetPlan:
             for table in tables
             if (rows := tuple(dict(row) for row in conn.execute(text(f'SELECT * FROM "{table}"')).mappings()))
         )
-    return _ResetPlan(truncate=", ".join(f'"{table}"' for table in tables), seeds=seeds)
+        sequences = conn.execute(text("SELECT relname FROM pg_class WHERE relkind = 'S'")).scalars().all()
+    return _ResetPlan(
+        used_tables=" UNION ALL ".join(f"SELECT '{table}' WHERE EXISTS (SELECT FROM \"{table}\")" for table in tables),
+        used_sequences=" UNION ALL ".join(
+            f"SELECT '{sequence}' FROM \"{sequence}\" WHERE is_called" for sequence in sequences
+        ),
+        seeds=seeds,
+    )
 
 
 def _run_alembic_migrations(database_url: str) -> None:
@@ -166,15 +174,21 @@ def _run_alembic_migrations(database_url: str) -> None:
 
 
 def reset_database(database_url: str) -> None:
-    """Empty every table and put the migration-seeded rows back.
+    """Empty every table a test used and put the migration-seeded rows back.
 
-    ``CASCADE`` frees TRUNCATE from foreign-key order and ``RESTART IDENTITY``
-    puts the sequences back where a freshly built schema would have them, so a
-    test cannot tell this from a database created a moment ago.
+    DELETE on the used tables rather than TRUNCATE on them all: TRUNCATE costs the
+    same for an empty table as for a full one, and ``CASCADE`` from ``organization``
+    alone reaches most of the schema. The ``replica`` role skips the foreign-key
+    triggers, so the deletes need no order; it takes a superuser, which the role
+    that creates each worker's database is.
     """
     plan = _RESET_PLANS[database_url]
     with _reset_engine(database_url).begin() as conn:
-        conn.execute(text(f"TRUNCATE {plan.truncate} RESTART IDENTITY CASCADE"))
+        conn.execute(text("SET LOCAL session_replication_role = replica"))
+        for table in conn.execute(text(plan.used_tables)).scalars().all():
+            conn.execute(text(f'DELETE FROM "{table}"'))
+        for sequence in conn.execute(text(plan.used_sequences)).scalars().all():
+            conn.execute(text(f'ALTER SEQUENCE "{sequence}" RESTART'))
         for table, rows in plan.seeds:
             columns = list(rows[0])
             column_list = ", ".join(f'"{column}"' for column in columns)
