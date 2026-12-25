@@ -6,9 +6,7 @@ import { describe, expect, it } from "vitest"
 import { TELEMETRY_EVENTS } from "./events"
 import { useTelemetry } from "./overlayTelemetry"
 
-// Resolved from the Vitest root (web/) rather than from import.meta.url, which
-// the jsdom environment reports as an http URL. Same reason as
-// `src/architecture.test.ts`.
+// The Vitest root (web/).
 const WEB = process.cwd()
 
 /**
