@@ -415,6 +415,24 @@ def test_messages_stream_delta_bills_compaction_iterations() -> None:
     assert usage.cache_write_tokens == 10
 
 
+def test_summed_stream_usage_keeps_a_cache_read_reported_by_one_round() -> None:
+    from gateway.streaming import summed_stream_usage
+
+    reported = CompletionUsage(
+        prompt_tokens=100,
+        completion_tokens=5,
+        total_tokens=105,
+        prompt_tokens_details=PromptTokensDetails(cached_tokens=8),
+    )
+    omitted = CompletionUsage(prompt_tokens=100, completion_tokens=5, total_tokens=105)
+    combined = summed_stream_usage(
+        GatewayUsage.from_completion_usage(omitted),
+        GatewayUsage.from_completion_usage(reported),
+    )
+    assert combined.cache_read_tokens == 8
+    assert reported_cache_read_tokens_of(combined) == 8
+
+
 def test_responses_captures_cached_tokens() -> None:
     from openai.types.responses import ResponseUsage
     from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
