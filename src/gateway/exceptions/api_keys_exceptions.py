@@ -45,7 +45,6 @@ class KeyScopeMissingError(TenancyForbiddenError):
 
     @property
     def headers(self) -> dict[str, str]:
-        """What every refusal for this error sends: the challenge and the error code."""
         return {**error_headers(KEY_SCOPE_MISSING), **self.challenge}
 
 

@@ -91,7 +91,7 @@ describe("classifyFailure", () => {
       kind: "forbidden",
       title: "Missing key scope",
       origin: "Refused by Otari, not the provider",
-      copy: "This API key lacks a scope the request needs. Add the scope the message names in API keys, or take the tool out of the request.",
+      copy: "This API key isn't allowed to do something this request asks for. Edit the key in API keys and turn on the scope named below, or send the request without that tool.",
       isOtariRefusal: true,
       isMessageOpen: true,
     })
