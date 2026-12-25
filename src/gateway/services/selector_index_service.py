@@ -149,7 +149,11 @@ def models_by_identity(
     for selector, (_seed, _metadata, instance, model_id, provider_type) in seeded.items():
         implementation = offering_implementation(instance, provider_type)
         capability = SOLE_ENDPOINT.get(offering_model_type(catalog, instance, provider_type, model_id) or "other")
-        if capability is not None and not provider_supports(implementation, capability):
+        # Dispatch reads a configured instance or a key's slug ahead of a hosted provider of the same name.
+        dispatched = (
+            provider_type if instance in config.providers or instance in (slug_providers or {}) else implementation
+        )
+        if capability is not None and not provider_supports(dispatched, capability):
             # Its one endpoint always refuses this provider, so listing it offers nothing to use.
             unreachable.add(selector)
             continue

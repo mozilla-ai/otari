@@ -29,6 +29,7 @@ from gateway.api.routes.embeddings import (
 from gateway.core.config import GatewayConfig
 from gateway.models.api_keys import APIKey
 from gateway.services.budgets import BudgetService
+from gateway.services.catalog import EMBEDDING
 from gateway.services.inference import EMBEDDINGS_BILLING
 from gateway.services.log_writer import LogWriter
 from gateway.services.provider_kwargs import ResolvedProvider, resolve_provider_selector
@@ -124,6 +125,7 @@ class PassthroughQueryEmbedder:
                 estimate=embedding_estimate(inputs),
                 enforce_require_pricing=True,
                 billing=EMBEDDINGS_BILLING,
+                capability=EMBEDDING,
                 rate_limit_checked=True,
                 within_request=self._within_request,
             )

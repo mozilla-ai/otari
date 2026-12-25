@@ -9,6 +9,7 @@ from any_llm import AnyLLM, LLMProvider
 from any_llm.providers.together import TogetherProvider
 
 from gateway.core.config import GatewayConfig
+from gateway.models.routing import RoutingConfig
 from gateway.services import catalog as selectors
 from gateway.services.catalog import (
     EMBEDDING,
@@ -139,6 +140,16 @@ def test_support_is_read_from_the_any_llm_flag(provider: LLMProvider, capability
     assert provider_supports(provider, capability) is supported  # type: ignore[arg-type]
 
 
+def test_the_refusal_for_an_alias_or_policy_names_the_model_sent_not_the_provider() -> None:
+    detail = unsupported_detail(LLMProvider("ovhcloud"), TRANSCRIPTION, alias="house-stt")
+
+    assert detail == (
+        "The provider behind model 'house-stt' does not offer audio transcription through Otari. "
+        "Choose another model from /api/v1/models."
+    )
+    assert "ovhcloud" not in detail
+
+
 def test_the_refusal_names_the_provider_and_points_at_the_listing() -> None:
     detail = unsupported_detail(LLMProvider("ovhcloud"), TRANSCRIPTION)
 
@@ -198,3 +209,69 @@ def test_an_embedding_model_on_a_provider_without_embeddings_is_not_listed(confi
     listed = models_by_identity(config, catalog, [_offering("anthropic:embed-x"), _offering("openai:embed-y")])
 
     assert [row.id for row in listed] == ["embed-y"]
+
+
+def test_a_policy_targeting_a_catalog_id_reaches_the_offering_that_can_transcribe() -> None:
+    config = GatewayConfig(
+        master_key="k",
+        providers={"ovhcloud": {"api_key": "x"}, "deepinfra": {"api_key": "x"}},
+        routing=RoutingConfig.model_validate({"policies": {"stt": {"select": [{"default": _ID}]}}}),
+    )
+    _index(_OVH, _DEEPINFRA)
+
+    assert resolve_provider_selector(config, "stt").instance == "ovhcloud"
+    resolved = resolve_provider_selector(config, "stt", capability=TRANSCRIPTION)
+    assert (resolved.instance, resolved.alias) == ("deepinfra", "stt")
+
+
+_MINIMAX = "minimax:speech-2.6-turbo"
+_TOGETHER_SPEECH = "together:minimax/speech-2.6-turbo"
+_SPEECH_ID = "minimax/speech-2.6-turbo"
+
+
+def test_a_catalog_id_that_reads_as_provider_slash_model_moves_to_a_capable_offering() -> None:
+    config = GatewayConfig(master_key="k", providers={"minimax": {"api_key": "x"}, "together": {"api_key": "x"}})
+    rows = [
+        selectors.OfferingRow(_MINIMAX, "minimax", "minimax", 0.1),
+        selectors.OfferingRow(_TOGETHER_SPEECH, "together", "together", 0.2),
+    ]
+    selectors.set_selector_index(
+        selectors.build_selector_index(rows, {_SPEECH_ID: ("speech-2.6-turbo", (_MINIMAX, _TOGETHER_SPEECH))})
+    )
+
+    assert resolve_provider_selector(config, _SPEECH_ID).instance == "minimax"
+    assert resolve_provider_selector(config, _SPEECH_ID, capability=SPEECH).instance == "together"
+    # A pinned spelling is the caller's choice.
+    assert resolve_provider_selector(config, _MINIMAX, capability=SPEECH).instance == "minimax"
+
+
+def test_a_catalog_id_skips_the_offerings_the_key_may_not_use(config: GatewayConfig) -> None:
+    _index(_OVH, _TOGETHER, _DEEPINFRA)
+
+    picked = resolve_provider_selector(config, _ID, capability=TRANSCRIPTION, allowlist=["ovhcloud:*", "deepinfra:*"])
+    assert picked.instance == "deepinfra"
+    # Nothing the key may use can transcribe, so the first offering stays and the allow-list refuses it.
+    refused = resolve_provider_selector(config, _ID, capability=TRANSCRIPTION, allowlist=["ovhcloud:*", "together:*"])
+    assert refused.instance == "ovhcloud"
+    assert resolve_provider_selector(config, _ID, capability=TRANSCRIPTION, allowlist=[]).instance == "ovhcloud"
+
+
+def test_a_configured_instance_is_judged_by_its_own_provider_not_a_hosted_one_of_the_same_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "gateway.services.selector_index_service.hosted_implementation",
+        lambda name: "anthropic" if name == "my-provider" else None,
+    )
+    catalog = ModelsDevCatalog(
+        providers={
+            "openai": ModelsDevProvider(
+                id="openai", name="m", doc=None, models={"embed-z": ModelsDevModel(id="embed-z", type="embedding")}
+            )
+        }
+    )
+    config = GatewayConfig(master_key="k", providers={"my-provider": {"provider_type": "openai", "api_key": "x"}})
+
+    listed = models_by_identity(config, catalog, [_offering("my-provider:embed-z")])
+
+    assert [row.id for row in listed] == ["embed-z"]

@@ -43,6 +43,7 @@ from gateway.exceptions import TenancyError
 from gateway.inflight import get_registry, release_scope
 from gateway.log_config import logger
 from gateway.services.api_keys import key_refusal
+from gateway.services.catalog import EMBEDDING
 from gateway.services.inference import EMBEDDINGS_BILLING, upstream_exception_chain, upstream_exception_shape
 from gateway.services.provider_kwargs import ResolvedProvider, resolve_provider_selector
 from gateway.services.vector_stores import (
@@ -239,7 +240,9 @@ class GatewayEmbedder:
         async with create_session() as db:
             key = await self._key(db, acting.api_key_id, acting.workspace_id, acting.user_id)
         try:
-            resolved = resolve_provider_selector(self._config, model, key.user_id, workspace_id=key.workspace_id)
+            resolved = resolve_provider_selector(
+                self._config, model, key.user_id, workspace_id=key.workspace_id, capability=EMBEDDING
+            )
         except (ValueError, AnyLLMError):
             return None
         return f"{resolved.instance}:{resolved.model}"
@@ -283,6 +286,7 @@ class GatewayEmbedder:
                         estimate=embedding_estimate(inputs),
                         enforce_require_pricing=True,
                         billing=EMBEDDINGS_BILLING,
+                        capability=EMBEDDING,
                     )
                 except _TargetMoved:
                     raise EmbeddingTargetMovedError from None

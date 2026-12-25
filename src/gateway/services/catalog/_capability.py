@@ -42,9 +42,10 @@ def provider_supports(provider: LLMProvider | str, capability: EndpointCapabilit
     return bool(getattr(provider_class, capability.flag, True))
 
 
-def unsupported_detail(provider: LLMProvider | str, capability: EndpointCapability) -> str:
-    name = provider.value if isinstance(provider, LLMProvider) else provider
-    return (
-        f"Provider '{name}' does not offer {capability.noun} through Otari. "
-        f"Choose another model from {API_ROOT}/models."
-    )
+def unsupported_detail(provider: LLMProvider | str, capability: EndpointCapability, alias: str | None = None) -> str:
+    """An alias or policy keeps the provider behind it private, as ``MissingCredential.behind_alias`` does."""
+    if alias is not None:
+        subject = f"The provider behind model '{alias}'"
+    else:
+        subject = f"Provider '{provider.value if isinstance(provider, LLMProvider) else provider}'"
+    return f"{subject} does not offer {capability.noun} through Otari. Choose another model from {API_ROOT}/models."

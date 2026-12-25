@@ -73,6 +73,31 @@ def client(alias_config: GatewayConfig) -> Generator[TestClient]:
 
 
 @pytest.fixture
+def endpoint_config(alias_config: GatewayConfig) -> GatewayConfig:
+    """Anthropic has no embeddings, rerank or image generation, so these endpoints alias a provider that has."""
+    return alias_config.model_copy(
+        update={
+            "providers": {
+                **alias_config.providers,
+                "openai": {"api_key": "sk-oai"},
+                "cohere": {"api_key": "co-test"},
+            },
+            "aliases": {
+                **alias_config.aliases,
+                "myembedder": "openai:text-embedding-3-small",
+                "myreranker": "cohere:rerank-v3.5",
+                "myimager": "openai:gpt-image-1",
+            },
+        }
+    )
+
+
+@pytest.fixture
+def endpoint_client(endpoint_config: GatewayConfig) -> Generator[TestClient]:
+    yield from build_test_client(endpoint_config)
+
+
+@pytest.fixture
 def default_priced_client(alias_config: GatewayConfig) -> Generator[TestClient]:
     """A gateway that meters unpriced models off the models.dev fallback."""
     yield from build_test_client(alias_config.model_copy(update={"default_pricing": True}))
@@ -92,32 +117,35 @@ def _create_user(client: TestClient) -> None:
 
 
 @pytest.mark.parametrize(
-    ("path", "payload"),
+    ("path", "alias", "target", "provider", "payload"),
     [
-        (f"{API_ROOT}/embeddings", {"input": "hello"}),
-        (f"{API_ROOT}/rerank", {"query": "q", "documents": ["a", "b"]}),
-        (f"{API_ROOT}/images/generations", {"prompt": "a cat"}),
+        (f"{API_ROOT}/embeddings", "myembedder", "text-embedding-3-small", "openai", {"input": "hello"}),
+        (f"{API_ROOT}/rerank", "myreranker", "rerank-v3.5", "cohere", {"query": "q", "documents": ["a", "b"]}),
+        (f"{API_ROOT}/images/generations", "myimager", "gpt-image-1", "openai", {"prompt": "a cat"}),
     ],
 )
 def test_unpriced_alias_402_echoes_alias_not_target(
-    client: TestClient,
-    alias_config: GatewayConfig,
+    endpoint_client: TestClient,
+    endpoint_config: GatewayConfig,
     path: str,
+    alias: str,
+    target: str,
+    provider: str,
     payload: dict[str, Any],
 ) -> None:
     # The app holds this config object, so the gate reads the flipped flag. With
     # no pricing on the target, the 402 must name the alias: echoing
     # "{instance}:{model}" would hand back the string aliases exist to hide.
-    alias_config.require_pricing = True
-    _create_user(client)
+    endpoint_config.require_pricing = True
+    _create_user(endpoint_client)
 
-    resp = client.post(path, json={"model": "myopusmodel", "user": "test-user", **payload}, headers=HEADERS)
+    resp = endpoint_client.post(path, json={"model": alias, "user": "test-user", **payload}, headers=HEADERS)
 
     assert resp.status_code == 402
     detail = resp.json()["detail"]
-    assert "myopusmodel" in detail
-    assert "claude-opus-4" not in detail
-    assert "anthropic" not in detail
+    assert alias in detail
+    assert target not in detail
+    assert provider not in detail
 
 
 # ---------------------------------------------------------------------------
@@ -522,24 +550,24 @@ async def test_embeddings_response_model_echoes_alias(client: TestClient) -> Non
 
 
 @pytest.mark.asyncio
-async def test_rerank_response_model_echoes_alias(client: TestClient) -> None:
-    _create_user(client)
+async def test_rerank_response_model_echoes_alias(endpoint_client: TestClient) -> None:
+    _create_user(endpoint_client)
 
     mock_response = RerankResponse(
         id="rerank-alias",
-        model="claude-opus-4",  # what the provider returns
+        model="rerank-v3.5",  # what the provider returns
         results=[RerankResult(index=0, relevance_score=0.9)],
     )
 
     with patch("gateway.api.routes.rerank.arerank", new_callable=AsyncMock, return_value=mock_response):
-        resp = client.post(
+        resp = endpoint_client.post(
             f"{API_ROOT}/rerank",
-            json={"model": "myopusmodel", "query": "q", "documents": ["a"], "user": "test-user"},
+            json={"model": "myreranker", "query": "q", "documents": ["a"], "user": "test-user"},
             headers=HEADERS,
         )
     assert resp.status_code == 200
     # The caller sees the alias they sent, not the underlying model name.
-    assert resp.json()["model"] == "myopusmodel"
+    assert resp.json()["model"] == "myreranker"
 
 
 @pytest.mark.asyncio
