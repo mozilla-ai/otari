@@ -1,8 +1,6 @@
 """Admitting an API key never needs a second pooled connection while the request holds its first.
 
-The ``last_used_at`` write used to wait for a connection of its own, so a burst of cold-key
-requests each held one connection while waiting for another and the pool deadlocked until its
-timeout. The pool here holds one connection, so any request that needs two cannot finish.
+The pool here holds one connection, so any request that needs two cannot finish.
 """
 
 import asyncio
@@ -133,7 +131,7 @@ async def test_a_bump_canceled_before_it_starts_does_not_block_the_next_one() ->
         await asyncio.gather(task, return_exceptions=True)
 
     assert not started.is_set()
-    assert "sk-cancel" not in auth_deps._bumps_in_flight
+    assert "hash-cancel" not in auth_deps._bumps_in_flight
     assert not auth_deps._bump_tasks
 
 

@@ -314,16 +314,16 @@ def _schedule_last_used_bump(api_key: APIKey, now: datetime) -> None:
     deadlocks the pool once enough requests do it at once. A key already being bumped in this
     process is skipped; a bump lost to shutdown or an error is retried by the next request.
     """
-    key_id = api_key.id
-    if key_id in _bumps_in_flight:
+    key_hash = api_key.key_hash
+    if key_hash in _bumps_in_flight:
         return
-    _bumps_in_flight.add(key_id)
-    task = asyncio.create_task(_bump_last_used_at(key_id, api_key.key_hash, now))
+    _bumps_in_flight.add(key_hash)
+    task = asyncio.create_task(_bump_last_used_at(api_key.id, key_hash, now))
     _bump_tasks.add(task)
 
     def _done(finished: "asyncio.Task[None]") -> None:
         _bump_tasks.discard(finished)
-        _bumps_in_flight.discard(key_id)
+        _bumps_in_flight.discard(key_hash)
 
     task.add_done_callback(_done)
 
