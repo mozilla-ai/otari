@@ -22,9 +22,14 @@ _LOCAL_PROVIDERS: frozenset[LLMProvider] = frozenset(
     }
 )
 
-# Seen live: deepseek-v4-pro accepts an image and answers as if none came.
 _MODEL_EXCEPTIONS: dict[tuple[LLMProvider, str], tuple[bool, bool]] = {
+    # Seen live: deepseek-v4-pro accepts an image and answers as if none came.
     (LLMProvider.DEEPSEEK, "deepseek-v4-pro"): (False, False),
+    # Mistral 5 accepts images under both names for each model, despite the provider-wide flag.
+    (LLMProvider.MISTRAL, "mistral-5-flash"): (True, False),
+    (LLMProvider.MISTRAL, "mistral-5-0-flash"): (True, False),
+    (LLMProvider.MISTRAL, "mistral-5-nano"): (True, False),
+    (LLMProvider.MISTRAL, "mistral-5-0-nano"): (True, False),
 }
 
 

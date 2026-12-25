@@ -7,6 +7,7 @@ failure naming the lock. These compile the statements and read the mode off them
 
 import uuid
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -22,6 +23,9 @@ class _CapturingSession:
 
     def __init__(self) -> None:
         self.statements: list[Select[Any]] = []
+
+    def get_bind(self) -> SimpleNamespace:
+        return SimpleNamespace(dialect=PGDialect())  # type: ignore[no-untyped-call]
 
     async def execute(self, statement: Select[Any], *_args: Any, **_kwargs: Any) -> None:
         self.statements.append(statement)

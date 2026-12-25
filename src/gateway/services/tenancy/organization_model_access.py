@@ -27,6 +27,7 @@ from gateway.services.tenancy.authorization import (
     VisibleWorkspaceScope,
     resolve_visible_workspace,
     resolve_visible_workspace_scope,
+    workspace_organizations,
 )
 from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService, has_credential, key_is_usable
 from gateway.services.tenancy.organization_service import OrganizationService
@@ -216,11 +217,6 @@ async def resolve_all_organizations_slug_providers(db: AsyncSession) -> dict[uui
     return by_organization
 
 
-async def workspace_organizations(db: AsyncSession) -> dict[uuid.UUID, uuid.UUID]:
-    rows = await db.execute(select(col(Workspace.id), col(Workspace.organization_id)))
-    return {workspace_id: organization_id for workspace_id, organization_id in rows.all()}
-
-
 async def resolve_default_workspace_offered_keys(db: AsyncSession) -> frozenset[str]:
     """Uses ``lookup_default_workspace_id`` because ``default_workspace_id`` provisions a workspace,
     which a catalog read must not do.
@@ -286,7 +282,7 @@ async def resolve_session_catalog_scope(
         byo_allowlist = await _get_byo_allowlist(db, active_keys)
         reachable: dict[str, set[str] | None] = {}
         for workspace_id, keys in active_keys.items():
-            for provider, roster in narrow_hosted_models(hosted_models, workspace_id).items():
+            for provider, roster in narrow_hosted_models(hosted_models, workspace_id, scope.organization.id).items():
                 if (key := keys.get(provider)) is not None and has_credential(key):
                     continue
                 if roster is None or (provider in reachable and reachable[provider] is None):

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { API_ROOT } from "@/shared/api/client"
 import type { RequestPolicy } from "@/shared/api/requestPolicy"

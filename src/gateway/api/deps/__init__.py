@@ -46,6 +46,7 @@ from gateway.api.deps.auth import (
     SERVICE_KEY_REQUIRED_DETAIL,
     CallingKey,
     ServiceKey,
+    authentication_unavailable,
     build_personal_access_token_service,
     catalog_reader_operates_deployment,
     catalog_reader_organization,
@@ -74,7 +75,13 @@ from gateway.api.deps.budgets import (
     build_budget_service,
     get_budget_service,
 )
-from gateway.api.deps.catalog import SelectorReindexDep, get_selector_reindex
+from gateway.api.deps.catalog import (
+    ListingServices,
+    SelectorReindexDep,
+    detached_key,
+    get_selector_reindex,
+    listing_services_on,
+)
 from gateway.api.deps.files import (
     SessionFileScopeDep,
     SessionFilesWritableDep,
@@ -292,10 +299,12 @@ from gateway.repositories.providers import (
     HostedProviderRegionRepository,
     HostedProviderRepository,
     HostedProviderVendorRepository,
+    OrganizationProviderFilterRepository,
     OrgProviderKeyModelRepository,
     PlatformConnectRepository,
     ProviderEndpointRepository,
     WorkspaceHostedAccessRepository,
+    WorkspaceProviderFilterRepository,
     WorkspaceProviderPolicyRepository,
 )
 from gateway.repositories.rate_limits import RateLimitRuleRepository
@@ -657,9 +666,12 @@ def get_workspace_hosted_access_service(
         uow,
         rules=WorkspaceHostedAccessRepository(uow),
         policies=WorkspaceProviderPolicyRepository(uow),
+        filters=OrganizationProviderFilterRepository(uow),
+        workspace_filters=WorkspaceProviderFilterRepository(uow),
         access=access,
         hosted_models=hosted_models,
         byo_providers=byo_providers,
+        key_names=org_provider_keys.filter_key_names,
         refresh_cache=lambda: refresh_workspace_hosted_access_cache(uow),
     )
 
@@ -1110,6 +1122,7 @@ __all__ = [
     "InvitationLinkDep",
     "InvitationMailLimitDep",
     "InvitationsDep",
+    "ListingServices",
     "MaintenanceModeDep",
     "McpCatalogServiceDep",
     "McpServerRequestServiceDep",
@@ -1196,6 +1209,7 @@ __all__ = [
     "build_workspace_mcp_server_urls",
     "catalog_reader_operates_deployment",
     "catalog_reader_organization",
+    "authentication_unavailable",
     "cookie_may_authenticate",
     "extract_credential_token",
     "get_acting_member",
@@ -1252,6 +1266,7 @@ __all__ = [
     "get_search_catalog_caller",
     "get_search_tool_service",
     "get_search_tool_tester",
+    "detached_key",
     "get_selector_reindex",
     "get_session_identity",
     "get_signup_address_port",
@@ -1291,6 +1306,7 @@ __all__ = [
     "is_personal_access_token_request",
     "is_valid_master_key",
     "is_workspace_member",
+    "listing_services_on",
     "misdirected_key_detail",
     "model_provider_port_on",
     "oauth_app_issuer",

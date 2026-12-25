@@ -1,6 +1,7 @@
 import { useRouter } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 
+import { isSpeculating } from "@/app/speculation"
 import { useDashboardBuild } from "@/shared/api/deployment"
 
 // How long after a stale-chunk reload another one is refused, so a chunk that is
@@ -58,14 +59,15 @@ export function AutoUpdate() {
 // `vite:preloadError`; reloading fetches the new build, and the page with it.
 // A full navigation cancels in-flight chunk loads and Vite reports those too, so
 // once the page is unloading a failure is not a stale build and reloading would
-// interrupt the navigation the operator asked for.
+// interrupt the navigation the operator asked for. A warm-up must not reload
+// either, unless a navigation is waiting on it.
 export function reloadOnStaleChunk(): () => void {
   let unloading = false
   const onBeforeUnload = () => {
     unloading = true
   }
   const onPreloadError = () => {
-    if (unloading) {
+    if (unloading || isSpeculating()) {
       return
     }
     try {

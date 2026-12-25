@@ -83,7 +83,7 @@ export interface SetPriceDialogProps {
   /**
    * Saves the rates. Awaited, and a rejection is reported inside this dialog:
    * the pending and error state live here, below the caller's key, so a refused
-   * save cannot greet the next open (feedback.md). The callers each own a
+   * save cannot greet the next open (dialogs.md). The callers each own a
    * different endpoint, which is why the mutation itself stays with them.
    */
   onSubmit: (rates: ManualRates, modelKey: string) => Promise<unknown>

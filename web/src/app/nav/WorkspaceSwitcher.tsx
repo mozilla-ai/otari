@@ -123,7 +123,7 @@ export function WorkspaceSwitcher({
   // Bumped on each open, and the create form is keyed on it, so the draft is
   // fresh every time and untouched through the exit: the dialog keeps its
   // content while it animates out, so clearing on the way out would blank the
-  // body in front of the operator. See feedback.md, "A draft is fresh on every
+  // body in front of the operator. See dialogs.md, "A draft is fresh on every
   // open and untouched through the exit".
   const [creatingCount, setCreatingCount] = useState(0)
   const openCreateWorkspace = () => {
@@ -213,7 +213,10 @@ export function WorkspaceSwitcher({
           {isCollapsed ? null : (
             <>
               <span className="flex min-w-0 flex-1 flex-col gap-px">
-                <span className="truncate text-sm leading-[1.125rem] font-semibold tracking-[-0.01em] text-foreground">
+                <span
+                  title={workspaceName}
+                  className="truncate text-sm leading-[1.125rem] font-semibold tracking-[-0.01em] text-foreground"
+                >
                   {workspaceName}
                 </span>
                 <span className="truncate text-shell-secondary font-medium text-muted">

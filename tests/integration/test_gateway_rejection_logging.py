@@ -97,6 +97,7 @@ def test_model_not_allowed_for_key_is_recorded(client: TestClient, master_key_he
     assert row["user_id"] == "scoped-user"
     assert row["endpoint"] == "/v1/chat/completions"
     assert "not permitted" in row["error_message"]
+    assert row["error_code"] == "model_not_allowed"
     # The resolved target, matching the form every success row uses, so a model's
     # failures and successes group together in the activity log and its filter.
     assert row["model"] == "gpt-4o"
@@ -119,6 +120,7 @@ def test_blocked_user_rejection_is_recorded(client: TestClient, master_key_heade
     row = _one_error(client, master_key_header)
     assert row["user_id"] == "blocked-user"
     assert "blocked" in row["error_message"]
+    assert row["error_code"] == "user_blocked"
     assert row["model"] == "gpt-4o"
     assert row["provider"] == "openai"
 
@@ -133,6 +135,7 @@ def test_over_budget_rejection_is_recorded(client: TestClient, master_key_header
     row = _one_error(client, master_key_header)
     assert row["user_id"] == "broke-user"
     assert "budget" in row["error_message"]
+    assert row["error_code"] == "budget_exceeded"
 
 
 def test_user_key_mismatch_rejection_is_recorded_against_the_keys_user(
@@ -184,6 +187,7 @@ def test_unresolvable_selector_rejection_is_recorded(client: TestClient, master_
     assert row["model"] == "nosuchprovider:some-model"
     assert row["provider"] is None
     assert "Unknown or unsupported model" in row["error_message"]
+    assert row["error_code"] == "invalid_model"
 
 
 def test_unresolvable_selector_releases_the_reservation(

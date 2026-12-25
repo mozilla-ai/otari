@@ -9,6 +9,7 @@ import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Toggle } from "@/design-system/forms/Toggle"
 import { Badge } from "@/design-system/indicators/Badge"
+import { Section } from "@/design-system/layout/Section"
 import {
   useRemoveHostedProviderRegion,
   useUpdateHostedProviderRegion,
@@ -239,10 +240,7 @@ export function RegionsCard({
   ]
 
   return (
-    <section
-      aria-label={`Regions of ${provider.name}`}
-      className="flex flex-col gap-3"
-    >
+    <Section aria-label={`Regions of ${provider.name}`}>
       <div className="flex min-w-0 flex-col">
         <h2 className="text-title">Regions</h2>
         <p className="text-caption">
@@ -321,6 +319,6 @@ export function RegionsCard({
           })
         }
       />
-    </section>
+    </Section>
   )
 }

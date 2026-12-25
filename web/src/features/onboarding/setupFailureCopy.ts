@@ -62,7 +62,7 @@ const FAILURES: Record<ActivationErrorCategory, SetupFailure> = {
       "A budget, a model allow-list, or a rate limit rejected the request.",
     // Guardrails lists the first two for whoever is asking. Spend & budgets
     // is the organization's page, which a member may not open, and an
-    // operator's own budgets are on the deployment rail.
+    // operator's own budgets are in the Deployment group.
     hint: { label: "Open guardrails", to: "/guardrails" },
   },
   upstream: {

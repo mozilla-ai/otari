@@ -26,7 +26,12 @@ from gateway.exceptions.providers_exceptions import (
 )
 from gateway.models.tenancy import Organization, User, Workspace
 from gateway.ports.model_provider_port import HostedModels
-from gateway.repositories.providers import WorkspaceHostedAccessRepository, WorkspaceProviderPolicyRepository
+from gateway.repositories.providers import (
+    OrganizationProviderFilterRepository,
+    WorkspaceHostedAccessRepository,
+    WorkspaceProviderFilterRepository,
+    WorkspaceProviderPolicyRepository,
+)
 from gateway.repositories.tenancy import (
     OrganizationMemberRepository,
     OrganizationRepository,
@@ -263,13 +268,19 @@ def _service(
     async def byo_providers(_workspace_id: uuid.UUID) -> frozenset[str]:
         return own_key
 
+    async def key_names(_organization_id: uuid.UUID) -> dict[uuid.UUID, tuple[str, ...]]:
+        return {}
+
     return WorkspaceHostedAccessService(
         uow,
         rules=WorkspaceHostedAccessRepository(uow),
         policies=WorkspaceProviderPolicyRepository(uow),
+        filters=OrganizationProviderFilterRepository(uow),
+        workspace_filters=WorkspaceProviderFilterRepository(uow),
         access=WorkspaceAccess(db, OrganizationService(db, membership_listener=None)),
         hosted_models=hosted_models,
         byo_providers=byo_providers,
+        key_names=key_names,
         refresh_cache=lambda: refresh_workspace_hosted_access_cache(uow),
     )
 

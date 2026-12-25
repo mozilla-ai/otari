@@ -10,6 +10,7 @@ import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { Chip } from "@/design-system/indicators/Chip"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { useIsOrganizationManager } from "@/features/organization/access"
 import { canManageWorkspace } from "@/features/organization/roles"
 import { McpAvailabilitySelect } from "@/features/tools/McpAvailabilitySelect"
@@ -188,7 +189,7 @@ export function McpServerDetailPage({
   const availability = availabilityOf(server)
 
   return (
-    <div className="flex min-w-0 flex-col gap-4">
+    <PageStack>
       {back}
       <McpConnectionNoticeBanner onAddClient={addClient} />
       <PageIntro
@@ -304,7 +305,7 @@ export function McpServerDetailPage({
         <McpOwnAccountNotes own={own} onAddClient={addClient} />
       ) : null}
 
-      <div className="flex flex-col gap-8">
+      <PageStack>
         {canManage && isOrganizations ? (
           <McpWorkspaceServerSettings workspaceId={workspaceId} server={read} />
         ) : null}
@@ -366,7 +367,7 @@ export function McpServerDetailPage({
             ) : null}
           </>
         ) : null}
-      </div>
+      </PageStack>
 
       {canEditDefinition ? (
         <McpServerSettingsDialog
@@ -405,6 +406,6 @@ export function McpServerDetailPage({
           })
         }}
       />
-    </div>
+    </PageStack>
   )
 }

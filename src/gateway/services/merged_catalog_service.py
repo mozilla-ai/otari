@@ -51,7 +51,16 @@ from gateway.services.provider_kwargs import (
     normalize_pricing_key,
     split_selector,
 )
-from gateway.services.providers import narrow_hosted_models, workspace_requires_zero_data_retention
+from gateway.services.providers import (
+    filter_names_of,
+    hosted_implementation,
+    load_request_provider_filter,
+    narrow_hosted_models,
+    org_provider_filter,
+    org_provider_filter_refusal,
+    workspace_provider_filters,
+    workspace_requires_zero_data_retention,
+)
 from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService
 from gateway.services.tenancy.organization_model_access import (
     hosted_allowlist_entries,
@@ -69,6 +78,7 @@ from gateway.services.workspace_scope import (
     organization_for_workspace_id,
 )
 from gateway.types.key_scope import KeyScope
+from gateway.types.model_endpoint import ModelEndpoint
 from gateway.types.models_dev import ModelsDevCatalog
 from gateway.types.price_rates import RatesDocument, stored_rates
 from gateway.types.price_unit import PriceUnit
@@ -162,6 +172,21 @@ class ModelObject(BaseModel):
     deployment_managed: bool = False
     private_inference: "list[PrivateOffering] | None" = None
     private_only: bool | None = None
+    own_key: bool | None = Field(
+        default=None,
+        description=(
+            "Whether a request for this model is tried first on the organization's own provider key. It can still "
+            "fall back to an offering that needs funds here, as when the key is failing. Sent only where it is true, "
+            "to a caller acting in one workspace."
+        ),
+    )
+    endpoints: list[ModelEndpoint] | None = Field(
+        default=None,
+        description=(
+            "The routes, below the API base, that models.dev says the offering tried first takes. Listed under a "
+            "catalog id only."
+        ),
+    )
 
 
 class PrivateOffering(PrivateInference):
@@ -611,6 +636,8 @@ async def catalog_scope(
                 deployment_key_models=deployment_key_models,
                 hosted_keys=_listed_hosted_keys(deployment_key_models),
             )
+        # Before the narrowing, which would otherwise read this worker's last snapshot.
+        await load_request_provider_filter(db, session_identity.active_organization_id, workspace_id)
         scope = await resolve_session_catalog_scope(
             db, config, user=session_identity, model_provider=model_provider, workspace_id=workspace_id
         )
@@ -629,6 +656,7 @@ async def catalog_scope(
     organization_id = None if workspace_id is None else await organization_for_workspace_id(db, workspace_id)
     hosted_models = await resolve_hosted_models(model_provider, None if is_master_key else organization_id)
     if not is_master_key:
+        await load_request_provider_filter(db, organization_id, workspace_id)
         hosted_models = narrow_hosted_models(hosted_models, workspace_id)
     withheld_providers: frozenset[str] = frozenset()
     deployment_hosts = frozenset[str]()
@@ -685,6 +713,28 @@ class MergedCatalog:
     """Canonical keys of the caller's alias targets, whether or not the listing withheld them."""
 
 
+async def discovered_models(
+    config: GatewayConfig, *, provider: str | None = None, cached_only: bool = False
+) -> list[tuple[str, "Model"]]:
+    """What a catalog build asks providers: it dials one never dialed on this worker, and every call when
+    ``model_cache_ttl_seconds`` is 0. The models.dev catalog is read separately.
+    """
+    if not config.model_discovery:
+        return []
+    try:
+        # Cache-only: forcing a fanout across every provider is an operator action, so the
+        # listing has no refresh.
+        return await discover_all_models(
+            config,
+            provider_filter=provider,
+            serve_stale=background_discovery_enabled(config),
+            cached_only=cached_only,
+        )
+    except Exception:
+        logger.exception("Model discovery failed unexpectedly")
+        return []
+
+
 async def build_merged_catalog(
     db: AsyncSession,
     config: GatewayConfig,
@@ -698,9 +748,11 @@ async def build_merged_catalog(
     include_offered: bool = True,
     withhold_alias_targets: bool = True,
     workspace_id: uuid.UUID | None = None,
+    discovered: list[tuple[str, "Model"]] | None = None,
 ) -> MergedCatalog:
     """withhold_alias_targets=False keeps an alias's target listed, or a real-models-only reader
-    would list the model nowhere once aliased.
+    would list the model nowhere once aliased. ``discovered`` is what ``discovered_models`` returned
+    for this ``provider``, read beforehand so this call dials nothing.
     """
     # Aliases are scoped to the caller's workspace and user layer; a master key sees the configured
     # layer plus the default workspace's.
@@ -716,6 +768,9 @@ async def build_merged_catalog(
         model_provider=model_provider,
         include_offered=include_offered,
         workspace_id=workspace_id,
+    )
+    await load_request_provider_filter(
+        db, scope.organization_id, caller_workspace_id if session_identity is None else workspace_id
     )
     pricing_map = _one_spelling_per_model(config, await get_pricing_map(db, provider_filter=provider))
     # Snapshot before phase 1 pops matched keys; canonicalized because legacy provider/model rows
@@ -745,33 +800,21 @@ async def build_merged_catalog(
     merged: dict[str, ModelObject] = {}
     discovered_keys: set[str] = set()
 
-    if config.model_discovery:
-        try:
-            # Cache-only: forcing a fanout across every provider is an operator action, so the
-            # listing has no refresh.
-            discovered = await discover_all_models(
-                config,
-                provider_filter=provider,
-                serve_stale=background_discovery_enabled(config),
-                cached_only=cached_only,
-            )
-        except Exception:
-            logger.exception("Model discovery failed unexpectedly")
-            discovered = []
-
-        for provider_name, model in discovered:
-            model_key = f"{provider_name}:{model.id}"
-            if normalize_pricing_key(config, model_key) in alias_targets:
-                continue
-            discovered_keys.add(model_key)
-            pricing = pricing_map.pop(model_key, None) or pricing_map.pop(f"{provider_name}/{model.id}", None)
-            merged[model_key] = ModelObject(
-                id=model_key,
-                created=created_timestamp(model),
-                owned_by=provider_name,
-                pricing=pricing_info(pricing) if pricing else None,
-                pricing_source="configured" if pricing else "none",
-            )
+    if discovered is None:
+        discovered = await discovered_models(config, provider=provider, cached_only=cached_only)
+    for provider_name, model in discovered:
+        model_key = f"{provider_name}:{model.id}"
+        if normalize_pricing_key(config, model_key) in alias_targets:
+            continue
+        discovered_keys.add(model_key)
+        pricing = pricing_map.pop(model_key, None) or pricing_map.pop(f"{provider_name}/{model.id}", None)
+        merged[model_key] = ModelObject(
+            id=model_key,
+            created=created_timestamp(model),
+            owned_by=provider_name,
+            pricing=pricing_info(pricing) if pricing else None,
+            pricing_source="configured" if pricing else "none",
+        )
 
     # An alias target is skipped: billing forces it a pricing entry, and listing that entry would
     # expose the hidden name.
@@ -853,28 +896,66 @@ async def build_merged_catalog(
         merged = {mid: obj for mid, obj in merged.items() if _permitted(mid)}
 
     # Workspace narrowing reaches an alias or policy only through its target, so each is judged by
-    # the gate dispatch applies.
+    # the gate dispatch applies. An organization's own filter applies without a workspace selected.
     narrowing_workspace = caller_workspace_id if session_identity is None else workspace_id
-    if narrowing_workspace is not None and provider is None:
+    organization_id = scope.organization_id
+    org_filter = org_provider_filter(organization_id)
+    slug_providers: dict[str, str] = {}
+    if org_filter is not None and narrowing_workspace is None and organization_id is not None:
+        slug_providers = await OrgProviderKeyService(db).slug_providers(organization_id)
+
+    def org_filter_admits(target: str) -> bool:
+        split = split_selector(target)
+        if split is None:
+            return True
+        instance, model = split
+        slug_provider = slug_providers.get(instance)
+        return (
+            org_provider_filter_refusal(
+                organization_id,
+                names=filter_names_of(instance, slug_provider),
+                implementation=slug_provider
+                or hosted_implementation(instance)
+                or config.provider_instance_type(instance),
+                model=model,
+            )
+            is None
+        )
+
+    if provider is None and (narrowing_workspace is not None or org_filter is not None):
         named = {alias: [aliases[alias]] for alias in aliases if alias in merged}
         named.update({name: list(spec.static_selectors()) for name, spec in dynamic_policies.items() if name in merged})
+
+        def target_admitted(target: str) -> bool:
+            normalized = normalize_pricing_key(config, target)
+            if key_allowlist is not None and not is_model_allowed(key_allowlist, normalized):
+                return False
+            if narrowing_workspace is not None:
+                return workspace_serves_target(config, narrowing_workspace, normalized)
+            return org_filter_admits(normalized)
+
         merged = {
             mid: obj
             for mid, obj in merged.items()
-            if mid not in named
-            or any(
-                workspace_serves_target(config, narrowing_workspace, normalize_pricing_key(config, target))
-                for target in named[mid]
-            )
+            if mid not in named or any(target_admitted(target) for target in named[mid])
         }
-    # A zero-data-retention workspace is refused every undeclared-provider model, so none is listed.
-    if narrowing_workspace is not None and workspace_requires_zero_data_retention(narrowing_workspace):
+    # A zero-data-retention workspace is refused every undeclared-provider model, so none is listed;
+    # nor is a model on a provider, or by a maker, the organization's or workspace's filters exclude.
+    if narrowing_workspace is not None and (
+        workspace_requires_zero_data_retention(narrowing_workspace) or workspace_provider_filters(narrowing_workspace)
+    ):
         merged = {
             mid: obj
             for mid, obj in merged.items()
             if mid in aliases
             or mid in dynamic_policies
             or workspace_serves_target(config, narrowing_workspace, normalize_pricing_key(config, mid))
+        }
+    elif narrowing_workspace is None and org_filter is not None:
+        merged = {
+            mid: obj
+            for mid, obj in merged.items()
+            if mid in aliases or mid in dynamic_policies or org_filter_admits(normalize_pricing_key(config, mid))
         }
 
     for obj in merged.values():

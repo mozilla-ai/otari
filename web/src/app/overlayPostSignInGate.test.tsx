@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react"
+import { screen, waitFor } from "@testing-library/react"
 import type { ReactElement, ReactNode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -68,17 +68,19 @@ describe("the base post-sign-in gate", () => {
   })
 
   it("renders its children unchanged for someone it has no step for", async () => {
-    // An organization's owner who is not the deployment's operator: the first
-    // run is not theirs, and it asks nothing beyond who they are.
-    mockGateway({ operator: false, role: "owner" })
-    await renderWithGateway(
+    // The usage count is the last read the first run is decided on.
+    const gateway = mockGateway({ operator: false, role: "owner", requests: 1 })
+    const { queryClient } = await renderWithGateway(
       <PostSignInGate>
         <p>CHILD</p>
       </PostSignInGate>,
     )
 
+    await waitFor(() => {
+      expect(gateway.calls).toContain("GET /organizations/me/usage/count")
+      expect(queryClient.isFetching()).toBe(0)
+    })
     expect(screen.getByText("CHILD")).toBeInTheDocument()
-    await screen.findByText("CHILD")
   })
 })
 

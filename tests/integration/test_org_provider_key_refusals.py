@@ -58,6 +58,19 @@ def narrowed_overlay(client: TestClient, master_key_header: dict[str, str]) -> I
     org_store._org_key_offers.pop(key, None)
 
 
+@pytest.fixture
+def narrowed_embedding_overlay(client: TestClient, master_key_header: dict[str, str]) -> Iterator[None]:
+    """One openai key named ``primary`` serving ``embed-on`` with ``embed-off`` switched off; openai has embeddings."""
+    key = (_default_workspace_id(client, master_key_header), "openai")
+    org_store._org_cache[key] = {"api_key": "test"}
+    org_store._org_model_restrictions[key] = ["embed-on"]
+    org_store._org_key_offers[key] = KeyOffer(key_name="primary", offered={"embed-on": True, "embed-off": False})
+    yield
+    org_store._org_cache.pop(key, None)
+    org_store._org_model_restrictions.pop(key, None)
+    org_store._org_key_offers.pop(key, None)
+
+
 def _api_key(
     client: TestClient, master_key_header: dict[str, str], allowed_models: list[str] | None = None
 ) -> dict[str, str]:
@@ -126,13 +139,13 @@ def test_chat_keeps_the_permission_refusal_for_the_keys_own_allowlist(
     assert resp.json()["detail"] == "Model 'anthropic:claude-on' is not permitted for this API key."
 
 
-@pytest.mark.usefixtures("narrowed_overlay")
+@pytest.mark.usefixtures("narrowed_embedding_overlay")
 def test_embeddings_refuse_a_switched_off_model_as_not_serving(
     client: TestClient, master_key_header: dict[str, str]
 ) -> None:
     resp = client.post(
         f"{API_ROOT}/embeddings",
-        json={"model": "anthropic:claude-off", "input": "hi"},
+        json={"model": "openai:embed-off", "input": "hi"},
         headers=_api_key(client, master_key_header),
     )
     assert resp.status_code == 403, resp.text
@@ -144,13 +157,13 @@ def test_embeddings_refuse_a_switched_off_model_as_not_serving(
     assert "not serving" in row["error_message"]
 
 
-@pytest.mark.usefixtures("narrowed_overlay")
+@pytest.mark.usefixtures("narrowed_embedding_overlay")
 def test_embeddings_refuse_a_model_no_key_offers_as_not_found(
     client: TestClient, master_key_header: dict[str, str]
 ) -> None:
     resp = client.post(
         f"{API_ROOT}/embeddings",
-        json={"model": "anthropic:claude-nope", "input": "hi"},
+        json={"model": "openai:embed-nope", "input": "hi"},
         headers=_api_key(client, master_key_header),
     )
     assert resp.status_code == 404, resp.text

@@ -84,7 +84,7 @@ describe("TableScrollFrame", () => {
         <Scroller />
       </TableScrollFrame>,
     )
-    expect(frame(container).className).toBe("fixture-frame")
+    expect(frame(container)).toHaveClass("fixture-frame")
   })
 
   it("keeps working across a re-render", () => {

@@ -280,8 +280,7 @@ def test_a_parameter_the_driver_accepts_is_left_on_the_url(query: str) -> None:
     "key", ["sslcert=/etc/ssl/client.pem", "sslkey=/etc/ssl/client.key", "options=-csearch_path=x"]
 )
 def test_a_libpq_option_that_is_not_mapped_is_refused(key: str) -> None:
-    name = key.partition("=")[0]
-    with pytest.raises(ValueError, match=f"does not translate for asyncpg: {name}"):
+    with pytest.raises(ValueError, match="1 PostgreSQL parameter"):
         _to_async_url(f"{_DATABASE}?{key}")
 
 
@@ -292,9 +291,17 @@ def test_the_refusal_never_carries_the_password() -> None:
     assert "s3cret" not in str(refused.value)
 
 
+@pytest.mark.parametrize("query", ["unrecognized=1", "sslmode=unrecognized"])
+def test_the_refusal_omits_unrecognized_names_and_values(query: str) -> None:
+    with pytest.raises(ValueError) as refused:
+        _to_async_url(f"{_DATABASE}?{query}")
+
+    assert "unrecognized" not in str(refused.value)
+
+
 def test_a_configuring_deployment_is_refused_at_startup() -> None:
     config = GatewayConfig(database_url="postgresql://otari:otari@localhost:5432/otari?sslcert=/etc/ssl/client.pem")
 
-    with pytest.raises(ValueError, match="sslcert"):
+    with pytest.raises(ValueError, match="1 PostgreSQL parameter"):
         init_db(config)
     reset_db()

@@ -33,13 +33,21 @@ test("look at a session", async ({ page }) => {
 test("find the content switch", async ({ page }) => {
   await login(page)
   const menu = await openAccountMenu(page)
-  await menu.getByRole("link", { name: "Organization settings" }).click()
-  await nav(page).getByRole("link", { name: "Workspaces" }).click()
-  await page
-    .getByRole("main")
-    .getByRole("link", { name: "Default workspace", exact: true })
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  // The steps send another workspace's pages through this list.
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("link", { name: "Workspaces" })
     .click()
-  await page.getByRole("main").getByRole("button", { name: "General" }).click()
+  await expect(
+    page
+      .getByRole("main")
+      .getByRole("link", { name: "Default workspace", exact: true }),
+  ).toBeVisible()
+  await nav(page)
+    .getByRole("region", { name: "Workspace" })
+    .getByRole("link", { name: "General" })
+    .click()
   await expect(
     page.getByRole("switch", { name: "Keep what agent sessions were about" }),
   ).toBeVisible()

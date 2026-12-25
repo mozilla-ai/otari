@@ -82,23 +82,28 @@ def test_setup_link_uses_the_interface_address_when_one_is_set() -> None:
     assert setup_link(config, "otari-mk-abc") == "https://otari.example.com/ui/setup#key=otari-mk-abc"
 
 
-def _startup_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+def _startup_records(records: list[logging.LogRecord]) -> list[logging.LogRecord]:
     """What the start logged, apart from the note a checkout with no built dashboard gets.
 
     That note depends on whether ``make dashboard`` has run here, and it stays
     visible on purpose: without a bundle the setup link has no page to open.
     """
-    return [record for record in caplog.records if not record.getMessage().startswith("No dashboard bundle found")]
+    return [record for record in records if not record.getMessage().startswith("No dashboard bundle found")]
 
 
-def _start(config: GatewayConfig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> list[str]:
-    """Boot ``config`` at the CLI's default level and return the plain lines it printed."""
+def _start(
+    config: GatewayConfig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> tuple[list[str], list[logging.LogRecord]]:
+    """Boot ``config`` at the CLI's default level and return the plain lines it printed and what it logged.
+
+    Read before the shutdown, where SQLAlchemy logs an error for a refresher canceled while closing its connection.
+    """
     printed: list[str] = []
     monkeypatch.setattr("gateway.main.log_plain", lambda *lines, level: printed.extend(lines))
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="gateway"), TestClient(create_app(config)):
-        pass
-    return printed
+        logged = _startup_records(caplog.records)
+    return printed, logged
 
 
 def test_a_first_start_prints_only_where_it_runs_and_the_setup_link(
@@ -108,7 +113,7 @@ def test_a_first_start_prints_only_where_it_runs_and_the_setup_link(
     monkeypatch.setattr("gateway.main.__version__", "1.2.3")
     config = GatewayConfig(database_url=f"sqlite:///{tmp_path / 'mk.db'}", port=8000)
 
-    printed = _start(config, monkeypatch, caplog)
+    printed, logged = _start(config, monkeypatch, caplog)
 
     link = printed[5]
     assert link.startswith("http://localhost:8000/setup#key=otari-mk-")
@@ -126,7 +131,7 @@ def test_a_first_start_prints_only_where_it_runs_and_the_setup_link(
     key = link.split("key=", 1)[1]
     assert hash_master_key(key) == _stored_hashes(config.database_url)[0]
     # Nothing else at the default level: no log record, so no key in one either.
-    assert [record.getMessage() for record in _startup_records(caplog)] == []
+    assert [record.getMessage() for record in logged] == []
 
 
 def test_a_later_start_says_where_to_sign_in_and_shows_no_key(
@@ -136,11 +141,11 @@ def test_a_later_start_says_where_to_sign_in_and_shows_no_key(
     database_url = f"sqlite:///{tmp_path / 'mk.db'}"
     _start(GatewayConfig(database_url=database_url, port=8000), monkeypatch, caplog)
 
-    printed = _start(GatewayConfig(database_url=database_url, port=8000), monkeypatch, caplog)
+    printed, logged = _start(GatewayConfig(database_url=database_url, port=8000), monkeypatch, caplog)
 
     assert printed == ["Otari 1.2.3 is running at http://localhost:8000", "Sign in at http://localhost:8000/"]
     # The reminders the first start held back, and nothing below a warning.
-    assert {record.levelno for record in _startup_records(caplog)} == {logging.WARNING}
+    assert {record.levelno for record in logged} == {logging.WARNING}
 
 
 def test_a_first_start_with_a_generated_master_key_creates_no_bootstrap_api_key(

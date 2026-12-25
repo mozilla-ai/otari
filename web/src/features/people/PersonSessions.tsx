@@ -97,7 +97,6 @@ export function PersonSessions({
           All sessions
         </Link>
       }
-      isLast
     >
       <ErrorBanner error={traces.error} />
       <TableScrollFrame className="">

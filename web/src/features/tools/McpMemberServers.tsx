@@ -11,6 +11,7 @@ import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Chip, type ChipTone } from "@/design-system/indicators/Chip"
 import { Dot } from "@/design-system/indicators/Dot"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { McpConnectDialog } from "@/features/tools/McpConnectDialog"
 import { McpNotice } from "@/features/tools/McpNotice"
 import { McpRequestAnswers } from "@/features/tools/McpRequestAnswers"
@@ -118,7 +119,7 @@ export function McpMemberServers({
   )
 
   return (
-    <div className="flex flex-col gap-4">
+    <PageStack>
       <ErrorBanner error={mine.error} />
       {signIn.error ? (
         <McpNotice message={signIn.error} onDismiss={signIn.clearError} />
@@ -248,7 +249,7 @@ export function McpMemberServers({
           )
         }}
       />
-    </div>
+    </PageStack>
   )
 }
 

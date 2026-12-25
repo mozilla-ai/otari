@@ -24,11 +24,7 @@ export function IpConsentCard() {
   }
 
   return (
-    <Section
-      aria-labelledby="account-ip-consent-title"
-      className="border-t border-border pt-6 pb-5"
-      contentClassName="flex flex-col gap-4"
-    >
+    <Section aria-labelledby="account-ip-consent-title">
       <h2 id="account-ip-consent-title" className="text-title">
         IP address
       </h2>

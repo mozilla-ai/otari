@@ -2,6 +2,7 @@ import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { ChartLegend, TrendChart } from "@/design-system/metrics/charts"
 import { KpiCell } from "@/design-system/metrics/KpiCell"
 import { KpiStrip } from "@/design-system/metrics/KpiStrip"
@@ -142,10 +143,10 @@ export function RouterSavingsPage() {
   // The read waits for a workspace that will not come: say so, not "Loading".
   if (workspaceId === null && isWorkspaceUnknown) {
     return (
-      <div className="flex flex-col gap-6">
+      <PageStack>
         {intro}
         <ErrorBanner error={WORKSPACE_UNREAD} />
-      </div>
+      </PageStack>
     )
   }
 
@@ -154,7 +155,7 @@ export function RouterSavingsPage() {
   // with nothing of their own.
   if (isMine && owner.ownerId === "") {
     return (
-      <div className="flex flex-col gap-6">
+      <PageStack>
         {intro}
         {owner.isPending ? (
           <PageLoading />
@@ -166,25 +167,25 @@ export function RouterSavingsPage() {
             description="Your account has no requests of its own here yet, so there are no subagents to count as yours."
           />
         )}
-      </div>
+      </PageStack>
     )
   }
 
   const data = savings.data
   if (savings.isPending && !data) {
     return (
-      <div className="flex flex-col gap-6">
+      <PageStack>
         {intro}
         <PageLoading />
-      </div>
+      </PageStack>
     )
   }
   if (!data) {
     return (
-      <div className="flex flex-col gap-6">
+      <PageStack>
         {intro}
         <ErrorBanner error={savings.error} />
-      </div>
+      </PageStack>
     )
   }
 
@@ -192,7 +193,7 @@ export function RouterSavingsPage() {
   const words = windowWords(window)
   if (totals.decisions === 0) {
     return (
-      <div className="flex flex-col gap-6">
+      <PageStack>
         {intro}
         <ErrorBanner error={savings.error} />
         {data.recommender_available ? (
@@ -200,7 +201,7 @@ export function RouterSavingsPage() {
         ) : (
           <NoRouterSetup />
         )}
-      </div>
+      </PageStack>
     )
   }
 
@@ -217,7 +218,7 @@ export function RouterSavingsPage() {
     : [SPENT_SERIES, SAVED_SERIES]
 
   return (
-    <div className="flex flex-col gap-6">
+    <PageStack>
       {intro}
       <ErrorBanner error={savings.error} />
       {totals.with_outcome === 0 ? (
@@ -318,6 +319,6 @@ export function RouterSavingsPage() {
           </div>
         </Disclosure>
       </section>
-    </div>
+    </PageStack>
   )
 }

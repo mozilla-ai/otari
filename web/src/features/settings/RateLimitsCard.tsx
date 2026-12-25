@@ -4,10 +4,14 @@ import { Button } from "@/design-system/actions/Button"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
+import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { Field } from "@/design-system/forms/Field"
 import { Select } from "@/design-system/forms/Select"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
-import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
+import {
+  SettingsBlock,
+  SettingsGroup,
+} from "@/design-system/layout/SettingsGroup"
 import { ModelComboBox } from "@/features/models/ModelComboBox"
 import {
   useCreateRateLimitRule,
@@ -324,7 +328,7 @@ function RuleLine({
   const isStored = rule.source === "dashboard"
 
   return (
-    <div className="flex flex-col gap-2 py-4 md:flex-row md:flex-wrap md:items-center">
+    <div className="otari-gutter flex flex-col gap-2 py-4 md:flex-row md:flex-wrap md:items-center">
       <code className={NAME_LANE}>{rule.name}</code>
       <span className={SCOPE_LANE}>{SCOPE_LABEL[rule.per]}</span>
       <span className="min-w-0 flex-1 text-caption tabular-nums">
@@ -408,13 +412,18 @@ export function RateLimitsCard() {
           </Button>
         }
       >
+        {rules.isPending ? (
+          <SettingsBlock>
+            <PageLoading label="Loading rate limit rules…" />
+          </SettingsBlock>
+        ) : null}
         {rules.error ? (
-          <div className="py-4">
+          <div className="otari-gutter py-4">
             <ErrorBanner error={rules.error} />
           </div>
         ) : null}
         {rules.data && all.length === 0 ? (
-          <p className="py-4 text-caption text-subtle">
+          <p className="otari-gutter py-4 text-caption text-subtle">
             No rules, so requests are limited only by rate_limit_rpm.
           </p>
         ) : null}

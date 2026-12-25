@@ -202,21 +202,3 @@ export function findOverlapping(
       }),
   )
 }
-
-/**
- * Whether an override applies right now.
- *
- * What the table's status column reads. A period that has not started is
- * "Scheduled" and one that has ended is "Expired"; both are kept rather than
- * hidden, because an operator setting next quarter's rate needs to see it, and
- * one debugging a bill needs to see what applied last month.
- */
-export function overrideStatus(
-  override: OrganizationPricingOverride,
-  now = Date.now(),
-): "active" | "scheduled" | "expired" {
-  const { from, to } = periodOf(override)
-  if (Number.isFinite(from) && from > now) return "scheduled"
-  if (to !== undefined && Number.isFinite(to) && to <= now) return "expired"
-  return "active"
-}

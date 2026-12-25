@@ -64,6 +64,11 @@ class Attempt:
     priced at the rate such a request settles at."""
 
     @property
+    def selector(self) -> str:
+        """``<instance>:<model>``, the key pricing and the router's health tables use."""
+        return f"{self.instance}:{self.model}"
+
+    @property
     def dispatch_model(self) -> str:
         """The selector to hand to any-llm: ``<implementation>:<model>``."""
         return f"{self.provider.value}:{self.model}"

@@ -15,6 +15,7 @@ import { Field } from "@/design-system/forms/Field"
 import { Select } from "@/design-system/forms/Select"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import {
@@ -138,10 +139,7 @@ function PendingProof({ row }: { row: OrganizationDomain }) {
   const verify = useVerifyOrganizationDomain()
   const isExpired = proofExpired(row)
   return (
-    <Section
-      className="border-y border-border py-5"
-      contentClassName="flex flex-col gap-4"
-    >
+    <Section>
       <div className="flex flex-col gap-1">
         <h2 className="text-title">
           {isExpired ? `Re-verify ${row.domain}` : `Verify ${row.domain}`}
@@ -286,7 +284,7 @@ export function OrganizationDomainsPage() {
   }
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro
         title="Email domains"
         action={
@@ -367,6 +365,6 @@ export function OrganizationDomainsPage() {
           })
         }}
       />
-    </div>
+    </PageStack>
   )
 }

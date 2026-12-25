@@ -57,7 +57,13 @@ class _RecommenderCall:
             quote = self._recommender.quote()
         except RecommenderNotConfiguredError as exc:
             raise DecisionUnavailableError(str(exc)) from exc
-        return DecisionQuote(provider=quote.provider, model=quote.model, charge=quote.charge, served_by=quote.served_by)
+        return DecisionQuote(
+            provider=quote.provider,
+            model=quote.model,
+            charge=quote.charge,
+            served_by=quote.served_by,
+            served_model=quote.served_model,
+        )
 
     async def dispatch(self) -> DecisionOutcome[ModelRecommendation]:
         try:

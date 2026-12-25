@@ -523,6 +523,7 @@ async def create_response(
             may_read_files=target.may_read_files,
             instance=target.instance,
             workspace_id=target.file_workspace_id,
+            credential_workspace_id=target.credential_workspace_id,
             upstream_user=target.upstream_user,
             country_gate=target.country_gate,
             vision_spend=target.vision_spend,

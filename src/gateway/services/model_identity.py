@@ -8,6 +8,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 
 # Bedrock's cross-region inference profiles: where AWS may run the request, not what the model is.
 _ROUTING_PREFIX = re.compile(r"^(?:us-gov|us|eu|apac|au|ca|global|in|jp)\.")
@@ -175,6 +176,10 @@ def vendor_publishing_on(provider_id: str) -> str | None:
 _OVERRIDES: dict[str, str] = {}
 
 
+_REMEMBERED_NAMES = 16_384
+
+
+@lru_cache(_REMEMBERED_NAMES)
 def normalize(text: str) -> str:
     return _NON_ALNUM.sub("", _P_FOR_POINT.sub(".", text.lower()))
 
@@ -210,6 +215,7 @@ def _family_vendor(key: str) -> str | None:
     return None
 
 
+@lru_cache(_REMEMBERED_NAMES)
 def _strip_vendor_prefix(text: str) -> tuple[str, str | None]:
     match = _LEADING_WORD.match(text)
     if match:
@@ -232,6 +238,7 @@ class CleanedId:
     """A trailing ``-fp8`` and the like, lowercased, when the id carried one."""
 
 
+@lru_cache(_REMEMBERED_NAMES)
 def clean_model_id(model_id: str) -> CleanedId:
     text = model_id
     for prefix in _PATH_PREFIXES:

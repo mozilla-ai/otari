@@ -11,6 +11,7 @@ import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { Chip } from "@/design-system/indicators/Chip"
 import { Dot } from "@/design-system/indicators/Dot"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { canManage, canManageWorkspace } from "@/features/organization/roles"
 import { McpCatalogDialog } from "@/features/tools/McpCatalogDialog"
@@ -394,10 +395,14 @@ export function WorkspaceMcpServersCard() {
   ) : null
 
   return (
-    <section className="flex flex-col gap-2">
-      {addButton ? <div className="flex justify-end">{addButton}</div> : null}
-      {manages && (workspace.data || workspace.isPending) ? (
-        <WorkspaceRequestMcpServers workspace={workspace.data} />
+    <PageStack>
+      {manages ? (
+        <div className="otari-page-intro flex flex-col gap-2 pb-3">
+          <div className="flex justify-end">{addButton}</div>
+          {workspace.data || workspace.isPending ? (
+            <WorkspaceRequestMcpServers workspace={workspace.data} />
+          ) : null}
+        </div>
       ) : null}
 
       <McpConnectionNoticeBanner />
@@ -502,6 +507,6 @@ export function WorkspaceMcpServersCard() {
           )
         }}
       />
-    </section>
+    </PageStack>
   )
 }

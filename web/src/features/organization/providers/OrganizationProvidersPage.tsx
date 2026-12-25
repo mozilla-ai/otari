@@ -29,6 +29,8 @@ import { SecretField } from "@/design-system/forms/SecretField"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import { Dot } from "@/design-system/indicators/Dot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { servingFilterOf } from "@/features/models/OfferedModelFilters"
 import { kindFilterOf } from "@/features/models/offeredKinds"
@@ -109,7 +111,7 @@ const URL_DEFAULTS = {
 // The organization's own upstream credentials: one BYO key per provider that
 // every workspace under the tenant inherits.
 //
-// Not the deployment rail's Hosted providers, the keys the process serves
+// Not the Deployment group's Hosted providers, the keys the process serves
 // every tenant on. The two pages look alike and are not the same thing.
 //
 // The per-workspace half of the same API (`/workspaces/{id}/provider-keys`:
@@ -521,7 +523,7 @@ export function OrganizationProvidersPage() {
   // exit: the dialog keeps its content while it animates out, so clearing on
   // the way out would blank the body in front of the operator. The mutation is
   // inside `KeyForm`, below the key, so a previous refusal's banner goes with
-  // it. See feedback.md, "A draft is fresh on every open and untouched through
+  // it. See dialogs.md, "A draft is fresh on every open and untouched through
   // the exit".
   const openAdd = () => {
     setEditingId(undefined)
@@ -768,7 +770,7 @@ export function OrganizationProvidersPage() {
   }
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro
         title="Inference providers"
         action={
@@ -895,10 +897,9 @@ export function OrganizationProvidersPage() {
           the row so a jump to another key remounts the panel rather than
           carrying the previous key's state over. */}
       {expandedKey ? (
-        <section
+        <Section
           key={expandedKey.id}
           aria-label={`Models on ${expandedKey.name}`}
-          className="mt-4 rounded-lg border border-border bg-surface"
         >
           <ProviderModelsPanel
             providerKey={expandedKey}
@@ -927,7 +928,7 @@ export function OrganizationProvidersPage() {
               url.patch({ models_q: next, models_page: "0" })
             }
           />
-        </section>
+        </Section>
       ) : null}
 
       <ConfirmDialog
@@ -987,6 +988,6 @@ export function OrganizationProvidersPage() {
           onSaved={() => url.patch({ override: "" })}
         />
       ) : null}
-    </div>
+    </PageStack>
   )
 }

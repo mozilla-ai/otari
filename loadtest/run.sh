@@ -56,6 +56,10 @@ for variant in base head; do
     && { [[ $has_rollup != t ]] || dc exec -T postgres psql -U otari -d "ab_$variant" -v ON_ERROR_STOP=1 -q -c "VACUUM ANALYZE usage_hourly"; }; } \
     || { echo "!!! seeding $variant failed"; exit 1; }
 done
+# The database seeded last is still in Postgres' buffer cache and the other is not, which
+# alone can move a full scan by a quarter on every turn. A restart empties it for both.
+dc up -d --no-deps --force-recreate --wait postgres >/dev/null 2>&1 \
+  || { echo "!!! restarting Postgres after seeding failed"; exit 1; }
 turn=0
 for variant in $order; do
   turn=$((turn + 1))

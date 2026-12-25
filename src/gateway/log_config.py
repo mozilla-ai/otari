@@ -1,5 +1,6 @@
 import copy
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from rich.console import Console
@@ -9,9 +10,18 @@ from gateway.secret_shapes import mask_credentials
 
 logger = logging.getLogger("gateway")
 
+_MAX_LOGGED_TOOL_NAMES = 50
+
 # Not ``[redacted]``: the handler renders Rich markup, which would read that as
 # a style tag and print nothing.
 _LOG_PLACEHOLDER = "<redacted>"
+
+
+def format_tool_names_for_log(names: Sequence[str]) -> str:
+    shown = sorted(names)[:_MAX_LOGGED_TOOL_NAMES]
+    if len(names) > _MAX_LOGGED_TOOL_NAMES:
+        shown.append("...")
+    return ", ".join(shown)
 
 
 class CredentialMaskingFilter(logging.Filter):

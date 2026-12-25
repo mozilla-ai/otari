@@ -31,6 +31,8 @@ import type {
   OrganizationInvitations,
   OrganizationMember,
   OrganizationMembers,
+  OrganizationProviderFiltersPublic,
+  OrganizationProviderFiltersRequest,
   OrganizationSso,
   OrganizationSsoEnforcementRequest,
   OrganizationSsoPreflight,
@@ -58,6 +60,7 @@ import {
   ORGANIZATION_INVITATIONS,
   ORGANIZATION_MEMBERS,
   ORGANIZATION_PROVIDER_AVAILABLE_MODELS,
+  ORGANIZATION_PROVIDER_FILTERS,
   ORGANIZATION_PROVIDER_KEYS,
   ORGANIZATION_PROVIDER_MODELS,
   ORGANIZATION_SSO,
@@ -65,6 +68,7 @@ import {
   ORGANIZATIONS,
   WORKSPACES,
 } from "@/shared/api/queryKeys"
+import { isReadOnScreen } from "@/shared/api/warmed"
 
 /** The context key as React Query addresses it, for a filter that excludes it. */
 const ORGANIZATION_CONTEXT_HASH = hashKey(ORGANIZATION_CONTEXT)
@@ -325,13 +329,25 @@ function enterOrganization(
       leftWorkspaceIds.includes(workspaceId)
     )
   }
+  const isContext = (query: Query) =>
+    query.queryHash === ORGANIZATION_CONTEXT_HASH
+  // A read-ahead or disabled observer would hand the left organization's answer
+  // to the next page that opens.
+  queryClient.removeQueries({
+    predicate: (query) => !isContext(query) && !isReadOnScreen(query),
+  })
+  // The invalidation below replaces neither a first read in flight nor the
+  // context, so either could answer late for the organization left.
+  void queryClient.cancelQueries({
+    predicate: (query) =>
+      isContext(query) ||
+      (query.state.data === undefined && !isKeyedOnLeftWorkspace(query)),
+  })
   // Written before the invalidation below, so queries gated on the role decide
   // against the new organization rather than the one just left.
   queryClient.setQueryData(ORGANIZATION_CONTEXT, context)
   void queryClient.invalidateQueries({
-    predicate: (query) =>
-      query.queryHash !== ORGANIZATION_CONTEXT_HASH &&
-      !isKeyedOnLeftWorkspace(query),
+    predicate: (query) => !isContext(query) && !isKeyedOnLeftWorkspace(query),
   })
   void queryClient.invalidateQueries({
     predicate: isKeyedOnLeftWorkspace,
@@ -745,6 +761,7 @@ function invalidateOrgProviderKeys(
       queryKey: [ORGANIZATION_PROVIDER_MODELS],
     })
   }
+  invalidateWorkspaceProviderFilters(queryClient)
   // Every key write, a default included: which key serves decides which
   // offerings a workspace requiring zero data retention may fall back to.
   void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
@@ -781,6 +798,66 @@ export function useOrgProviderKeys(enabled = true) {
       }),
     staleTime: 60_000,
     enabled,
+  })
+}
+
+// A workspace's read carries the organization's lists and which keys they keep out.
+function invalidateWorkspaceProviderFilters(
+  queryClient: ReturnType<typeof useQueryClient>,
+): void {
+  void queryClient.invalidateQueries({
+    queryKey: [WORKSPACES],
+    predicate: ({ queryKey }) => queryKey[2] === "provider-filters",
+  })
+}
+
+// The provider and model maker lists that apply across the organization.
+// Owner/admin-only, so a page a member can reach passes `enabled` false.
+export function useOrganizationProviderFilters(enabled = true) {
+  return useQuery({
+    ...NO_RETRY,
+    queryKey: [ORGANIZATION_PROVIDER_FILTERS],
+    queryFn: () =>
+      apiFetch<OrganizationProviderFiltersPublic>(
+        "/organizations/me/provider-filters",
+      ),
+    staleTime: 60_000,
+    // Another tab can save the lists; the app turns focus refetches off.
+    refetchOnWindowFocus: "always",
+    enabled,
+  })
+}
+
+/** Save the organization's provider and model maker lists. */
+export function useSetOrganizationProviderFilters() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (body: OrganizationProviderFiltersRequest) =>
+      apiFetch<OrganizationProviderFiltersPublic>(
+        "/organizations/me/provider-filters",
+        { method: "PUT", body: JSON.stringify(body) },
+      ),
+    onError: () => {
+      void queryClient.invalidateQueries({
+        queryKey: [ORGANIZATION_PROVIDER_FILTERS],
+      })
+    },
+    onSuccess: (filters, body) => {
+      queryClient.setQueryData<OrganizationProviderFiltersPublic>(
+        [ORGANIZATION_PROVIDER_FILTERS],
+        (current) =>
+          body.expected_version && current?.version !== body.expected_version
+            ? current
+            : filters,
+      )
+      void queryClient.invalidateQueries({
+        queryKey: [ORGANIZATION_PROVIDER_FILTERS],
+      })
+      invalidateWorkspaceProviderFilters(queryClient)
+      void queryClient.invalidateQueries({ queryKey: [MODELS] })
+      void queryClient.invalidateQueries({ queryKey: [CATALOG] })
+      void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
+    },
   })
 }
 

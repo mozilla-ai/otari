@@ -12,6 +12,8 @@ import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import {
   countServedUnchecked,
@@ -317,7 +319,7 @@ export function OrganizationGuardrailsPage() {
   const isLoading = context.isPending || definitions.isLoading
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro
         title="Guardrails"
         action={
@@ -358,8 +360,8 @@ export function OrganizationGuardrailsPage() {
       ) : null}
 
       {canEdit || context.isPending ? (
-        <div className="flex flex-col gap-8">
-          <section className="flex flex-col gap-3">
+        <>
+          <Section>
             <h2 className="text-title">Guardrails you have configured</h2>
             <TableScrollFrame className="otari-guardrail-definitions-table">
               <DataTable
@@ -372,8 +374,8 @@ export function OrganizationGuardrailsPage() {
                 emptyContent="None yet. Configure a guardrail to have Otari run a vendor's check itself."
               />
             </TableScrollFrame>
-          </section>
-          <section className="flex flex-col gap-3">
+          </Section>
+          <Section>
             <h2 className="text-title">Where they run</h2>
             <TableScrollFrame className="otari-guardrail-mandates-table">
               <DataTable
@@ -386,8 +388,8 @@ export function OrganizationGuardrailsPage() {
                 emptyContent="Nothing mandated, so only the guardrails a caller asks for run."
               />
             </TableScrollFrame>
-          </section>
-        </div>
+          </Section>
+        </>
       ) : null}
 
       {canEdit ? (
@@ -496,6 +498,6 @@ export function OrganizationGuardrailsPage() {
           })
         }}
       />
-    </div>
+    </PageStack>
   )
 }

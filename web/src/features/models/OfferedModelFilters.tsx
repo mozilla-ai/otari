@@ -77,7 +77,7 @@ export function OfferedModelFilters({
   return (
     // Pushed to the end of the actions' row, and onto a row of its own end
     // when the two do not fit side by side.
-    <div className="flex w-full flex-col gap-2 md:ml-auto md:w-auto md:flex-row md:items-center">
+    <div className="flex w-full flex-col gap-2 md:ml-auto md:w-auto md:flex-row md:flex-wrap md:items-center md:justify-end">
       <Segmented
         label={`Serving models on ${providerName}`}
         size="md"

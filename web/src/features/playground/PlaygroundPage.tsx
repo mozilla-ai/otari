@@ -4,7 +4,6 @@ import { IconButton } from "@/design-system/actions/IconButton"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageIntro } from "@/design-system/layout/PageIntro"
-import { Section } from "@/design-system/layout/Section"
 import { useDocumentTitle } from "@/shared/hooks/useDocumentTitle"
 
 import { ComparisonRatingBar } from "./ComparisonRatingBar"
@@ -98,75 +97,73 @@ export function PlaygroundPage() {
           <p className="text-emphasis">Drop files to attach them</p>
         </div>
       ) : null}
-      <Section className="border-b border-border">
-        <PageIntro
-          title="Playground"
-          action={
-            <PlaygroundToolbar
-              isComparing={playground.isComparing}
-              hasTranscript={hasTranscript}
-              onToggleCompare={playground.toggleCompare}
-              onNewChat={() => playground.setIsNewChatConfirmOpen(true)}
-              capture={
-                playground.canCapturePrompts ? (
-                  <PromptCaptureToggle
-                    isSelected={playground.capturePrompts}
-                    onChange={playground.setCapturePrompts}
-                  />
-                ) : null
-              }
-              files={
-                playground.canAttachFiles ? (
-                  <PlaygroundFiles
-                    isOpen={playground.isFilesOpen}
-                    onOpenChange={playground.setIsFilesOpen}
-                    files={playground.files}
-                    isLoading={playground.isFilesLoading}
-                    hasMore={playground.hasMoreFiles}
-                    isLoadingMore={playground.isLoadingMoreFiles}
-                    onLoadMore={playground.loadMoreFiles}
-                    error={playground.filesError}
-                    attachedIds={
-                      new Set(
-                        playground.attachments.flatMap((attachment) =>
-                          attachment.status === "ready"
-                            ? [attachment.fileId]
-                            : [],
-                        ),
-                      )
-                    }
-                    canAttach={playground.canChat && !playground.isBusy}
-                    onAttach={playground.attachUploaded}
-                    onDelete={playground.removeFile}
-                  />
-                ) : undefined
-              }
-              history={
-                <PlaygroundHistory
-                  conversations={playground.conversations}
-                  comparisons={playground.comparisons}
-                  isOpen={playground.isHistoryOpen}
-                  onOpenChange={playground.setIsHistoryOpen}
-                  onLoad={playground.loadConversation}
-                  onDeleteConversation={playground.removeConversation}
-                  onDeleteComparison={playground.removeComparison}
-                  onSave={
-                    !playground.isComparing && hasTranscript
-                      ? playground.requestSaveConversation
-                      : undefined
-                  }
-                  isSaveDisabled={
-                    playground.isConversationSaved || playground.isBusy
-                  }
-                  isSavePending={playground.isSavePending}
-                  isLoading={playground.isHistoryLoading}
-                  error={playground.historyError}
+      <PageIntro
+        title="Playground"
+        action={
+          <PlaygroundToolbar
+            isComparing={playground.isComparing}
+            hasTranscript={hasTranscript}
+            onToggleCompare={playground.toggleCompare}
+            onNewChat={() => playground.setIsNewChatConfirmOpen(true)}
+            capture={
+              playground.canCapturePrompts ? (
+                <PromptCaptureToggle
+                  isSelected={playground.capturePrompts}
+                  onChange={playground.setCapturePrompts}
                 />
-              }
-            />
-          }
-        />
-      </Section>
+              ) : null
+            }
+            files={
+              playground.canAttachFiles ? (
+                <PlaygroundFiles
+                  isOpen={playground.isFilesOpen}
+                  onOpenChange={playground.setIsFilesOpen}
+                  files={playground.files}
+                  isLoading={playground.isFilesLoading}
+                  hasMore={playground.hasMoreFiles}
+                  isLoadingMore={playground.isLoadingMoreFiles}
+                  onLoadMore={playground.loadMoreFiles}
+                  error={playground.filesError}
+                  attachedIds={
+                    new Set(
+                      playground.attachments.flatMap((attachment) =>
+                        attachment.status === "ready"
+                          ? [attachment.fileId]
+                          : [],
+                      ),
+                    )
+                  }
+                  canAttach={playground.canChat && !playground.isBusy}
+                  onAttach={playground.attachUploaded}
+                  onDelete={playground.removeFile}
+                />
+              ) : undefined
+            }
+            history={
+              <PlaygroundHistory
+                conversations={playground.conversations}
+                comparisons={playground.comparisons}
+                isOpen={playground.isHistoryOpen}
+                onOpenChange={playground.setIsHistoryOpen}
+                onLoad={playground.loadConversation}
+                onDeleteConversation={playground.removeConversation}
+                onDeleteComparison={playground.removeComparison}
+                onSave={
+                  !playground.isComparing && hasTranscript
+                    ? playground.requestSaveConversation
+                    : undefined
+                }
+                isSaveDisabled={
+                  playground.isConversationSaved || playground.isBusy
+                }
+                isSavePending={playground.isSavePending}
+                isLoading={playground.isHistoryLoading}
+                error={playground.historyError}
+              />
+            }
+          />
+        }
+      />
       {playground.actionError ? (
         <div className="pt-4">
           <ErrorBanner error={playground.actionError} />
@@ -194,17 +191,21 @@ export function PlaygroundPage() {
           />
           <div ref={follow.setEndMarker} aria-hidden className="h-0" />
           <div
-            className={`${playground.isComparing ? "w-full" : CHAT_COLUMN} -mb-5 sticky bottom-0 z-10 mt-auto bg-background pt-7 pb-5 md:-mb-6 md:pb-6`}
+            className={`${playground.isComparing ? "otari-bleed border-t border-border pt-3" : `${CHAT_COLUMN} pt-7`} -mb-5 sticky bottom-0 z-10 mt-auto bg-background pb-5 md:-mb-6 md:pb-6`}
           >
-            {playground.haveBothAnswered &&
-            playground.ratingState !== "dismissed" ? (
-              <ComparisonRatingBar
-                isAcknowledged={playground.ratingState === "acknowledged"}
-                isPending={playground.isRatePending}
-                onRate={playground.requestRate}
-              />
-            ) : null}
-            <PlaygroundComposer {...composerProps} />
+            <div
+              className={playground.isComparing ? "otari-gutter" : undefined}
+            >
+              {playground.haveBothAnswered &&
+              playground.ratingState !== "dismissed" ? (
+                <ComparisonRatingBar
+                  isAcknowledged={playground.ratingState === "acknowledged"}
+                  isPending={playground.isRatePending}
+                  onRate={playground.requestRate}
+                />
+              ) : null}
+              <PlaygroundComposer {...composerProps} />
+            </div>
             {follow.isJumpVisible ? (
               <div className="-top-5 pointer-events-none absolute inset-x-0 flex justify-center">
                 <IconButton

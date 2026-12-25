@@ -15,6 +15,7 @@ import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { SearchField } from "@/design-system/forms/SearchField"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { ActivityTimeline } from "@/features/activity/ActivityTimeline"
 import { rememberRange } from "@/features/observe/rememberedRange"
@@ -51,7 +52,7 @@ import { SessionContent, ShareSessionAction } from "./SessionContent"
 import { columns } from "./sessionColumns"
 import { TracePeek } from "./TracePeek"
 
-const DEFAULT_PAGE_SIZE = 50
+export const DEFAULT_PAGE_SIZE = 50
 
 // The list's filters, window and page live in the URL beside the open session
 // and its picked span, so a shared link or Back returns to the list the panel
@@ -481,6 +482,8 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
             additive={false}
             totals={windowTotals(count)}
           />
+        </div>
+        <Section>
           <div className="otari-toolbar flex flex-wrap items-center gap-2">
             <SearchField
               label="Search sessions"
@@ -531,8 +534,8 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
             hasNextFallback={traces.data?.has_more ?? false}
             label="Sessions"
           />
-          {isOwner ? <BreakGlassLog /> : null}
-        </div>
+        </Section>
+        {isOwner ? <BreakGlassLog /> : null}
       </div>
 
       {open ? (

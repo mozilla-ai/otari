@@ -229,10 +229,13 @@ test("verify email with a spent link", async ({ page }) => {
 })
 
 test("reset password", async ({ page }) => {
+  // Only a usable link keeps the form up, and the heading is already there while
+  // the link is being checked, so the capture waits for a field.
+  await page.route("**/v1/auth/password/reset/validate", (route) =>
+    route.fulfill({ json: { status: "valid" } }),
+  )
   await page.goto("/reset-password#token=not-a-real-token")
-  await expect(
-    page.getByRole("heading", { name: "Set a new password" }),
-  ).toBeVisible()
+  await expect(page.getByLabel("New password", { exact: true })).toBeVisible()
   await captureScreenshot(page, "reset-password")
 })
 

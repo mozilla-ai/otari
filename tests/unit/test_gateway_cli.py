@@ -70,7 +70,7 @@ def test_serve_reports_a_refused_config_value_without_repeating_it(monkeypatch: 
     assert "password@mirror.example" not in result.output
 
 
-@pytest.mark.parametrize("command", ["serve", "migrate", "init_db"])
+@pytest.mark.parametrize("command", ["serve", "worker", "migrate", "init_db"])
 def test_config_path_comes_from_otari_config_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
 ) -> None:
@@ -202,7 +202,8 @@ def test_serve_can_spawn_memory_bounded_extraction(tmp_path: Path, monkeypatch: 
                 from gateway.services.web_extraction import ExtractionSupervisor
 
                 async def extract():
-                    supervisor = ExtractionSupervisor()
+                    # The deadline includes the worker's startup.
+                    supervisor = ExtractionSupervisor(timeout_seconds=30)
                     try:
                         result = await supervisor.extract_html(
                             "<html><body><article><h1>CLI extraction probe</h1>"

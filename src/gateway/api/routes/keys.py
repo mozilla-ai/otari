@@ -637,7 +637,7 @@ async def rotate_key(
     key.key_hash = hash_key(new_api_key)
     key.key_prefix = key_format.fingerprint(new_api_key)
     key.key_suffix = key_suffix(new_api_key)
-    key.last_used_at = None
+    key.clear_last_used()
 
     try:
         await db.commit()

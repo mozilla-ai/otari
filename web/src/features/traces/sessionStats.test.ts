@@ -539,3 +539,25 @@ describe("sessionStats", () => {
     expect(stats.models).toEqual([{ model: "sonnet", requests: 1, cost: 0.25 }])
   })
 })
+
+it("counts a priced export beside an unpriced gateway answer", () => {
+  const spans = [
+    traceSpan({
+      span_id: "agent",
+      origin: "otlp",
+      kind: "llm",
+      outcome: "ok",
+      cost: 0.1,
+    }),
+    traceSpan({
+      span_id: "gateway",
+      origin: "gateway",
+      kind: "llm",
+      outcome: "ok",
+      cost: null,
+    }),
+  ]
+  expect(
+    sessionStats(traceSummary(), traceDetail({ spans })).recordedPrices,
+  ).toEqual({ priced: 1, unpriced: 1 })
+})

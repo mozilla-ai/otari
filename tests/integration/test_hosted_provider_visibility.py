@@ -19,6 +19,7 @@ from fastapi import status
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from gateway.api.routes.models import new_listing_cache
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace, WorkspaceMember
 from gateway.services import model_catalog_service as mcs
@@ -299,6 +300,23 @@ def test_an_organization_key_stops_listing_a_hosted_provider_the_operator_took_a
     # The member's session agrees, and the deployment's own view keeps its price list.
     assert OPEN_ID not in {m["id"] for m in _ok(_as(client, world, "beta_member", "/models"))["data"]}
     assert OPEN_ID in _models(client, MASTER)
+
+
+@pytest.mark.parametrize("first", ["alpha_owner", "beta_owner"])
+def test_one_organization_s_kept_listing_is_never_served_to_another_organization_s_key(
+    client: TestClient, world: _World, first: str
+) -> None:
+    # The shared client keeps nothing; this test needs the listings kept.
+    client.app.state.models_listing = new_listing_cache(ttl_seconds=3600.0)  # type: ignore[attr-defined]
+    alpha = _api_key(client, world, "alpha_owner")
+    beta = _api_key(client, world, "beta_owner")
+    keys = {"alpha_owner": alpha, "beta_owner": beta}
+    order = [first, "beta_owner" if first == "alpha_owner" else "alpha_owner"]
+
+    for who in (*order, *order):
+        listed = _models(client, keys[who])
+        assert (RESTRICTED_ID in listed) is (who == "alpha_owner")
+        assert OPEN_ID in listed
 
 
 def test_an_organization_key_still_lists_a_model_it_reaches_on_its_own_key(

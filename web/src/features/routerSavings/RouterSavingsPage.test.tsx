@@ -100,7 +100,9 @@ describe("RouterSavingsPage", () => {
     expect(screen.getByText("$1.38")).toBeInTheDocument()
     expect(screen.getByText("4 counted")).toBeInTheDocument()
     // The router's own cost is a figure, not a subline under another one.
-    const strip = screen.getByText("Saving rate").closest("section")!
+    const strip = screen
+      .getByText("Saving rate")
+      .closest<HTMLElement>(".otari-kpis")!
     expect(within(strip).getByText("$0.10")).toBeInTheDocument()
     expect(screen.getByText("6 recommendations")).toBeInTheDocument()
     expect(

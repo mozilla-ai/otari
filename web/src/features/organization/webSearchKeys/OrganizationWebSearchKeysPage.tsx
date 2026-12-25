@@ -19,7 +19,11 @@ import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { Checkbox } from "@/design-system/forms/Checkbox"
 import { Dot } from "@/design-system/indicators/Dot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
-import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
+import { PageStack } from "@/design-system/layout/PageStack"
+import {
+  SettingsBlock,
+  SettingsGroup,
+} from "@/design-system/layout/SettingsGroup"
 import { canManage } from "@/features/organization/roles"
 import {
   NO_PAGES,
@@ -267,14 +271,21 @@ function KeysTable({
         ) : null
       }
     >
-      <ErrorBanner
-        error={
-          archive.error ??
-          restore.error ??
-          setDefault.error ??
-          unsetDefault.error
-        }
-      />
+      {archive.error ||
+      restore.error ||
+      setDefault.error ||
+      unsetDefault.error ? (
+        <SettingsBlock>
+          <ErrorBanner
+            error={
+              archive.error ??
+              restore.error ??
+              setDefault.error ??
+              unsetDefault.error
+            }
+          />
+        </SettingsBlock>
+      ) : null}
       <DataTable
         ariaLabel={copy.title}
         columns={columns}
@@ -285,13 +296,15 @@ function KeysTable({
         mobileLayout="cards"
       />
       {live.length > 0 ? (
-        <p className="pt-3 text-caption">
-          {!marked
-            ? copy.withoutDefault
-            : marked.usable
-              ? `Every workspace that pinned no key uses ${marked.name}.`
-              : `${marked.name} can't be decrypted on this deployment, so workspaces that pinned no key use this deployment's own tool.`}
-        </p>
+        <SettingsBlock>
+          <p className="text-caption">
+            {!marked
+              ? copy.withoutDefault
+              : marked.usable
+                ? `Every workspace that pinned no key uses ${marked.name}.`
+                : `${marked.name} can't be decrypted on this deployment, so workspaces that pinned no key use this deployment's own tool.`}
+          </p>
+        </SettingsBlock>
       ) : null}
     </SettingsGroup>
   )
@@ -332,7 +345,7 @@ export function OrganizationWebSearchKeysPage() {
   ).length
 
   return (
-    <div className="flex flex-col gap-10 pb-10">
+    <PageStack>
       <PageIntro title="Web search providers" />
 
       <ErrorBanner
@@ -450,6 +463,6 @@ export function OrganizationWebSearchKeysPage() {
           })
         }}
       />
-    </div>
+    </PageStack>
   )
 }

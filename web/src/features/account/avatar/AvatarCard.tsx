@@ -21,11 +21,7 @@ export function AvatarCard() {
   const [isOpen, setIsOpen] = useState(false)
 
   return (
-    <Section
-      aria-labelledby="account-avatar-title"
-      className="border-t border-border pt-6 pb-5"
-      contentClassName="flex flex-col gap-4"
-    >
+    <Section aria-labelledby="account-avatar-title">
       <h2 id="account-avatar-title" className="text-title">
         Avatar
       </h2>

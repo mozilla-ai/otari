@@ -95,7 +95,7 @@ where a past request went is never rewritten.
 
 It is not the same as [supported countries](configuration.md#supported-countries),
 which says where requests may come *from*. A workspace can list the data
-locations it accepts (**Allowed data locations** on its Providers tab, or
+locations it accepts (**Allowed data locations** on its **Model & provider access** page, or
 `allowed_data_locations` on `/api/v1/workspaces/{workspace_id}/provider-policy`):
 
 - A region is used only when its location is on the list. `EU` admits each
@@ -449,10 +449,14 @@ preview does. With `default_pricing` off, only an
 
 ### Workspace access
 
-On a workspace's **Providers** tab (**Organization settings**, then **Workspaces**),
-an organization or workspace owner or admin can switch a hosted provider off
-for that workspace or narrow it to some of its models. Workspace members can
-read the setting.
+On a workspace's **Model & provider access** page, an organization or workspace
+owner or admin can switch a hosted provider off for that workspace or narrow it
+to some of its models. Workspace members can read the setting through the API.
+To open the page as an owner or admin, go to the main dashboard and select the
+workspace in the top-left corner, then open the account menu and choose
+**Settings**, then **Workspace** → **Model & provider access**. An organization
+owner or admin can also open another workspace from **Organization** →
+**Workspaces** and select its **Model & provider access** tab.
 
 - A workspace can only take away, never add a provider or model.
 - A refused request gets `403`, as for a model an API key may not use, and the
@@ -670,8 +674,9 @@ steps of moving a deployment, see [Upgrading](#upgrading).
 
 ## The Hosted providers page
 
-The Hosted providers page is in the deployment view, opened from the account
-menu, and is listed only for a deployment operator. It lists the providers;
+The Hosted providers page is opened from the account menu, then **Settings**,
+then **Deployment** → **Hosted providers**, and is listed only for a deployment
+operator. It lists the providers;
 each provider's settings and models are on a page of its own.
 
 ### The list

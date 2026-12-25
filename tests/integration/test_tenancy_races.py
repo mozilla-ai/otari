@@ -150,8 +150,20 @@ _RACERS = 4
 # It only has to cover the writer's insert and commit when nothing holds the lock, which is fast.
 _WRITER_WINDOW = 0.25
 
-# Bounds a writer that never reaches its checkpoint. A healthy run never waits this long.
-_CHECKPOINT_TIMEOUT = 5.0
+
+async def _reached(checkpoint: asyncio.Event, *racers: asyncio.Task[Any]) -> None:
+    """Wait for ``checkpoint``; a racer that ends without setting it fails the test with what ended it.
+
+    Untimed: a full garbage collection stops the whole process for seconds, and any deadline passes meanwhile.
+    """
+    waiting = asyncio.create_task(checkpoint.wait())
+    try:
+        await asyncio.wait({waiting, *racers}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        waiting.cancel()
+    if not checkpoint.is_set():
+        ended = [await asyncio.gather(racer, return_exceptions=True) for racer in racers if racer.done()]
+        raise AssertionError(f"a racer ended before its checkpoint: {ended!r}")
 
 
 async def _seed_owner(db: AsyncSession) -> tuple[Organization, User]:
@@ -229,8 +241,7 @@ def _register_together(monkeypatch: pytest.MonkeyPatch) -> None:
     async def register_after_all_look_up(
         self: OrganizationService, *, email: str, full_name: str | None
     ) -> SignupRegistration:
-        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-            await all_looked_up.wait()
+        await all_looked_up.wait()
         return await real(self, email=email, full_name=full_name)
 
     monkeypatch.setattr(OrganizationService, "provision_signup_tenancy", register_after_all_look_up)
@@ -308,8 +319,7 @@ async def test_concurrent_claims_of_one_address_leave_exactly_one_holder(
 
     async def preflight_then_wait(db: AsyncSession, identity: User, email: str) -> str:
         candidate = await real_preflight(db, identity, email)
-        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-            await all_preflighted.wait()
+        await all_preflighted.wait()
         return candidate
 
     monkeypatch.setattr(user_service, "_claimable_email", preflight_then_wait)
@@ -578,16 +588,14 @@ async def test_a_role_update_uses_the_membership_committed_before_its_lock(
         async def hold_before_lock(repository: OrganizationRepository, organization_id: uuid.UUID) -> None:
             if repository.db is delayed:
                 target_read.set()
-                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                    await resume.wait()
+                await resume.wait()
             await original_lock(repository, organization_id)
 
         monkeypatch.setattr(OrganizationRepository, "lock", hold_before_lock)
         pending = asyncio.create_task(update(delayed, "member")) if stale_snapshot else None
         try:
             if pending is not None:
-                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                    await target_read.wait()
+                await _reached(target_read, pending)
             async with sessions() as promoter:
                 await update(promoter, "admin")
                 user = await UserRepository(promoter).get(target_id)
@@ -678,15 +686,13 @@ async def test_a_member_update_is_refused_once_its_actor_stops_managing_before_t
         async def hold_before_lock(repository: OrganizationRepository, organization_id: uuid.UUID) -> None:
             if repository.db is delayed:
                 actor_read.set()
-                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                    await resume.wait()
+                await resume.wait()
             await original_lock(repository, organization_id)
 
         monkeypatch.setattr(OrganizationRepository, "lock", hold_before_lock)
         pending = asyncio.create_task(change_membership(delayed, actor_id, target_membership_id, change))
         try:
-            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await actor_read.wait()
+            await _reached(actor_read, pending)
             async with sessions() as revoker:
                 await change_membership(revoker, owner_id, actor_membership_id, revocation)
             resume.set()
@@ -769,15 +775,13 @@ async def test_a_workspace_delete_is_refused_once_its_actor_stops_managing_befor
         async def hold_before_lock(repository: OrganizationRepository, organization_id: uuid.UUID) -> None:
             if repository.db is delayed:
                 actor_read.set()
-                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                    await resume.wait()
+                await resume.wait()
             await original_lock(repository, organization_id)
 
         monkeypatch.setattr(OrganizationRepository, "lock", hold_before_lock)
         pending = asyncio.create_task(delete(delayed))
         try:
-            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await actor_read.wait()
+            await _reached(actor_read, pending)
             async with sessions() as demoter:
                 demoted = await OrganizationMemberRepository(demoter).get_by_id_and_organization(
                     actor_membership_id, organization.id, refresh=True
@@ -841,15 +845,13 @@ async def test_a_creator_cannot_finish_deleting_a_workspace_once_demoted_from_th
         async def hold_before_lock(repository: OrganizationRepository, organization_id: uuid.UUID) -> None:
             if repository.db is delayed:
                 actor_read.set()
-                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                    await resume.wait()
+                await resume.wait()
             await original_lock(repository, organization_id)
 
         monkeypatch.setattr(OrganizationRepository, "lock", hold_before_lock)
         pending = asyncio.create_task(delete(delayed))
         try:
-            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await actor_read.wait()
+            await _reached(actor_read, pending)
             async with sessions() as demoter:
                 demoted = await OrganizationMemberRepository(demoter).get_by_id_and_organization(
                     actor_membership_id, organization.id, refresh=True
@@ -956,15 +958,13 @@ async def test_a_workspace_member_add_is_refused_once_its_actor_stops_managing_b
         async def hold_before_lock(repository: WorkspaceRepository, workspace_id: uuid.UUID) -> None:
             if repository.db is delayed:
                 actor_read.set()
-                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                    await resume.wait()
+                await resume.wait()
             await original_lock(repository, workspace_id)
 
         monkeypatch.setattr(WorkspaceRepository, "lock", hold_before_lock)
         pending = asyncio.create_task(add(delayed))
         try:
-            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await actor_read.wait()
+            await _reached(actor_read, pending)
             async with sessions() as demoter:
                 if revocation is None:
                     # Taken away at the workspace instead: the actor manages through that role alone.
@@ -1041,15 +1041,13 @@ async def test_a_workspace_member_role_change_is_refused_once_its_actor_stops_ma
         async def hold_before_lock(repository: WorkspaceRepository, workspace_id: uuid.UUID) -> None:
             if repository.db is delayed:
                 actor_read.set()
-                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                    await resume.wait()
+                await resume.wait()
             await original_lock(repository, workspace_id)
 
         monkeypatch.setattr(WorkspaceRepository, "lock", hold_before_lock)
         pending = asyncio.create_task(change_role(delayed))
         try:
-            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await actor_read.wait()
+            await _reached(actor_read, pending)
             async with sessions() as demoter:
                 if revocation is None:
                     # Taken away at the workspace instead: the actor manages through that role alone.
@@ -1123,15 +1121,13 @@ async def test_a_workspace_member_removal_is_refused_once_its_actor_stops_managi
         async def hold_before_lock(repository: WorkspaceRepository, workspace_id: uuid.UUID) -> None:
             if repository.db is delayed:
                 actor_read.set()
-                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                    await resume.wait()
+                await resume.wait()
             await original_lock(repository, workspace_id)
 
         monkeypatch.setattr(WorkspaceRepository, "lock", hold_before_lock)
         pending = asyncio.create_task(remove(delayed))
         try:
-            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await actor_read.wait()
+            await _reached(actor_read, pending)
             async with sessions() as demoter:
                 if revocation is None:
                     # Taken away at the workspace instead: the actor manages through that role alone.
@@ -1263,7 +1259,7 @@ async def test_a_join_during_a_workspace_delete_leaves_no_orphaned_ceiling(
     async def let_the_join_run() -> None:
         swept.set()
         # The window opens only once the join is at the lock, so its setup time cannot use it up.
-        await asyncio.wait_for(at_lock.wait(), timeout=_CHECKPOINT_TIMEOUT)
+        await _reached(at_lock, joining)
         await asyncio.wait({joining}, timeout=_WRITER_WINDOW)
 
     async with sessions() as session:
@@ -1341,7 +1337,7 @@ async def _race_a_workspace_delete(
     async def let_the_producer_run() -> None:
         nonlocal finished_early
         swept.set()
-        await asyncio.wait_for(at_checkpoint.wait(), timeout=_CHECKPOINT_TIMEOUT)
+        await _reached(at_checkpoint, racing)
         done, _ = await asyncio.wait({racing}, timeout=_WRITER_WINDOW)
         finished_early = bool(done)
 
@@ -1506,7 +1502,7 @@ async def test_a_workspace_delete_sweeps_a_ceiling_that_won_the_lock(
             )
 
     creating = asyncio.create_task(create())
-    await asyncio.wait_for(holding.wait(), timeout=_CHECKPOINT_TIMEOUT)
+    await _reached(holding, creating)
 
     async def delete() -> None:
         async with sessions() as session:
@@ -1610,7 +1606,7 @@ async def test_a_claim_passes_over_an_invitation_another_writer_holds(
                     "juno@example.com", now=datetime.now(UTC)
                 )
                 holds_the_invitation.set()
-                await asyncio.wait_for(holds_the_identity.wait(), timeout=_WRITER_WINDOW * 10)
+                await _reached(holds_the_identity, claiming)
                 await UserRepository(session).lock(invitee.id)
                 await session.commit()
             except Exception as exc:  # noqa: BLE001 - the outcome is the assertion
@@ -1620,7 +1616,7 @@ async def test_a_claim_passes_over_an_invitation_another_writer_holds(
     async def identity_then_invitation() -> object:
         async with sessions() as session:
             try:
-                await asyncio.wait_for(holds_the_invitation.wait(), timeout=_WRITER_WINDOW * 10)
+                await _reached(holds_the_invitation, accepting)
                 await UserRepository(session).lock(invitee.id)
                 holds_the_identity.set()
                 answered = await OrganizationService(session, membership_listener=None).is_invited_anywhere(
@@ -1631,7 +1627,9 @@ async def test_a_claim_passes_over_an_invitation_another_writer_holds(
                 return exc
             return answered
 
-    first, second = await asyncio.gather(invitation_then_identity(), identity_then_invitation())
+    accepting = asyncio.create_task(invitation_then_identity())
+    claiming = asyncio.create_task(identity_then_invitation())
+    first, second = await asyncio.gather(accepting, claiming)
 
     assert first == "committed"
     assert second is False
@@ -1740,8 +1738,7 @@ def _claim_together(monkeypatch: pytest.MonkeyPatch) -> None:
     all_decided = asyncio.Barrier(_RACERS)
 
     async def provision_after_all_decide(self: OrganizationService, identity: User, **claim: Any) -> bool:
-        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-            await all_decided.wait()
+        await all_decided.wait()
         return await real(self, identity, **claim)
 
     monkeypatch.setattr(OrganizationService, "provision_tenancy_for_claim", provision_after_all_decide)
@@ -2451,9 +2448,7 @@ async def _wait_until_blocked(sessions: async_sessionmaker[AsyncSession], task: 
         "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
     )
     async with sessions() as observer:
-        for _ in range(200):
-            if (await observer.execute(waiting)).scalar_one() > 0 or task.done():
-                return
+        while (await observer.execute(waiting)).scalar_one() == 0 and not task.done():
             await observer.rollback()
             await asyncio.sleep(0.02)
 
@@ -2564,8 +2559,7 @@ async def test_a_dismissal_meanwhile_does_not_deadlock_with_the_guide(
         async def _hold_issuance(self, *, user: User, workspace: Workspace, manages: bool) -> None:
             await super()._hold_issuance(user=user, workspace=workspace, manages=manages)
             held.set()
-            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await release.wait()
+            await release.wait()
 
     async def act(service_class: type[WorkspaceActivationService], dismiss: bool) -> object:
         async with sessions() as session:
@@ -2581,8 +2575,7 @@ async def test_a_dismissal_meanwhile_does_not_deadlock_with_the_guide(
                 return exc
 
     guide = asyncio.create_task(act(_HeldAfterItsLocks, dismiss=False))
-    async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-        await held.wait()
+    await _reached(held, guide)
     dismissal = asyncio.create_task(act(WorkspaceActivationService, dismiss=True))
     await _wait_until_blocked(sessions, dismissal)
     release.set()
@@ -2620,9 +2613,11 @@ def _account_deletion_on(db: AsyncSession, user_access_type: type[UserAccess] = 
     )
 
 
-async def _wait_for_blocker(sessions: async_sessionmaker[AsyncSession], *, blocker: int) -> None:
-    """Wait for the competing transaction, whose PID may change after preflight, to block."""
-    async with sessions() as observer, asyncio.timeout(_CHECKPOINT_TIMEOUT):
+async def _wait_for_blocker(
+    sessions: async_sessionmaker[AsyncSession], waiter: asyncio.Task[Any], *, blocker: int
+) -> None:
+    """Wait for ``waiter``'s transaction, whose PID may change after preflight, to block behind ``blocker``."""
+    async with sessions() as observer:
         while not (
             await observer.execute(
                 text(
@@ -2632,6 +2627,7 @@ async def _wait_for_blocker(sessions: async_sessionmaker[AsyncSession], *, block
                 {"blocker": blocker},
             )
         ).scalar_one():
+            assert not waiter.done(), f"never waited on the other transaction: {waiter!r}"
             await observer.rollback()
             await asyncio.sleep(0.02)
 
@@ -2689,8 +2685,7 @@ async def test_account_deletion_does_not_deadlock_with_setup_key_issuance(
             if self.calls == 2:
                 deletion_pid = (await self._users.db.execute(text("SELECT pg_backend_pid()"))).scalar_one()
                 billing_held.set()
-                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                    await resume_deletion.wait()
+                await resume_deletion.wait()
             return locked
 
     async def delete() -> object:
@@ -2712,17 +2707,14 @@ async def test_account_deletion_does_not_deadlock_with_setup_key_issuance(
     deletion = asyncio.create_task(delete())
     guide: asyncio.Task[object] | None = None
     try:
-        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-            await billing_held.wait()
+        await _reached(billing_held, deletion)
         guide = asyncio.create_task(issue())
-        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-            await guide_started.wait()
-        await _wait_for_blocker(sessions, blocker=deletion_pid)
+        await _reached(guide_started, guide)
+        await _wait_for_blocker(sessions, guide, blocker=deletion_pid)
     finally:
         resume_deletion.set()
         tasks = [deletion] if guide is None else [deletion, guide]
-        async with asyncio.timeout(15):
-            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+        outcomes = await asyncio.gather(*tasks, return_exceptions=True)
 
     assert not isinstance(outcomes[0], BaseException), str(outcomes[0])
     if same_person:
@@ -2765,8 +2757,7 @@ async def test_account_deletion_waits_for_another_managers_setup_guide(
         async def _live_spend_identity(self, user: User) -> str:
             owner_id = await super()._live_spend_identity(user)
             guide_held.set()
-            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await resume_guide.wait()
+            await resume_guide.wait()
             return owner_id
 
     async def issue() -> object:
@@ -2791,17 +2782,14 @@ async def test_account_deletion_waits_for_another_managers_setup_guide(
     guide = asyncio.create_task(issue())
     deletion: asyncio.Task[object] | None = None
     try:
-        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-            await guide_held.wait()
+        await _reached(guide_held, guide)
         deletion = asyncio.create_task(delete())
-        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-            await deletion_started.wait()
-        await _wait_for_blocker(sessions, blocker=guide_pid)
+        await _reached(deletion_started, deletion)
+        await _wait_for_blocker(sessions, deletion, blocker=guide_pid)
     finally:
         resume_guide.set()
         tasks = [guide] if deletion is None else [guide, deletion]
-        async with asyncio.timeout(15):
-            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+        outcomes = await asyncio.gather(*tasks, return_exceptions=True)
 
     assert not isinstance(outcomes[0], BaseException), str(outcomes[0])
     assert not isinstance(outcomes[1], BaseException), str(outcomes[1])
@@ -2841,8 +2829,7 @@ async def test_account_deletion_does_not_deadlock_with_membership_admission(
             await original_lock(repository, organization_id)
             if repository.db is admission_session:
                 organization_held.set()
-                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                    await resume_admission.wait()
+                await resume_admission.wait()
 
         monkeypatch.setattr(OrganizationRepository, "lock", hold_organization)
 
@@ -2864,17 +2851,14 @@ async def test_account_deletion_does_not_deadlock_with_membership_admission(
         admission = asyncio.create_task(admit())
         deletion: asyncio.Task[object] | None = None
         try:
-            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await organization_held.wait()
+            await _reached(organization_held, admission)
             deletion = asyncio.create_task(delete())
-            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await deletion_started.wait()
-            await _wait_for_blocker(sessions, blocker=admission_pid)
+            await _reached(deletion_started, deletion)
+            await _wait_for_blocker(sessions, deletion, blocker=admission_pid)
         finally:
             resume_admission.set()
             tasks = [admission] if deletion is None else [admission, deletion]
-            async with asyncio.timeout(15):
-                outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
 
     failures = [outcome for outcome in outcomes if isinstance(outcome, BaseException)]
     assert not failures, failures
@@ -2924,8 +2908,7 @@ async def test_account_deletion_races_with_organization_creation(
         async def hold_after_discovery(repository: OrganizationRepository, target_id: uuid.UUID) -> None:
             if target_id == organization_id and not checkpoint.is_set():
                 checkpoint.set()
-                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                    await resume_deletion.wait()
+                await resume_deletion.wait()
             await original_lock(repository, target_id)
 
         async def hold_after_release(
@@ -2935,8 +2918,7 @@ async def test_account_deletion_races_with_organization_creation(
             released = await original_release(release, identity_id, locked_organization_ids=locked_organization_ids)
             deletion_pid = (await deletion_session.execute(text("SELECT pg_backend_pid()"))).scalar_one()
             checkpoint.set()
-            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await resume_deletion.wait()
+            await resume_deletion.wait()
             return released
 
         if create_first:
@@ -2953,18 +2935,17 @@ async def test_account_deletion_races_with_organization_creation(
         )
         creation: asyncio.Task[uuid.UUID] | None = None
         try:
-            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-                await checkpoint.wait()
-                creation = asyncio.create_task(create())
-                if create_first:
-                    await asyncio.shield(creation)
-                else:
-                    await _wait_for_blocker(sessions, blocker=deletion_pid)
+            await _reached(checkpoint, deletion)
+            creation = asyncio.create_task(create())
+            if create_first:
+                await _wait_until_blocked(sessions, creation)
+                assert creation.done(), "the creation must not wait for the deletion"
+            else:
+                await _wait_for_blocker(sessions, creation, blocker=deletion_pid)
         finally:
             resume_deletion.set()
             tasks = [deletion] if creation is None else [deletion, creation]
-            async with asyncio.timeout(15):
-                outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+            outcomes = await asyncio.gather(*tasks, return_exceptions=True)
 
     assert not isinstance(outcomes[0], BaseException), outcomes[0]
     async_db.expire_all()
@@ -3006,8 +2987,7 @@ async def test_a_row_written_for_the_account_does_not_wait_for_its_deletion(
     async def hold_workspaces(release: AccountRelease, organization_ids: Collection[uuid.UUID]) -> None:
         await original_lock(release, organization_ids)
         workspaces_held.set()
-        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-            await resume_deletion.wait()
+        await resume_deletion.wait()
 
     monkeypatch.setattr(AccountRelease, "lock_workspaces", hold_workspaces)
 
@@ -3043,16 +3023,17 @@ async def test_a_row_written_for_the_account_does_not_wait_for_its_deletion(
             await session.commit()
 
     deletion = asyncio.create_task(delete())
+    started: list[asyncio.Task[object]] = [deletion]
     try:
-        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-            await workspaces_held.wait()
-        # Bounded well inside the hold, so a writer that waits for the deletion fails here.
-        async with asyncio.timeout(_CHECKPOINT_TIMEOUT / 2):
-            await write()
+        await _reached(workspaces_held, deletion)
+        writing = asyncio.create_task(write())
+        started.append(writing)
+        await _wait_until_blocked(sessions, writing)
+        assert writing.done(), "the write must not wait for the deletion"
+        await writing
     finally:
         resume_deletion.set()
-        async with asyncio.timeout(15):
-            outcome = (await asyncio.gather(deletion, return_exceptions=True))[0]
+        outcome = (await asyncio.gather(*started, return_exceptions=True))[0]
 
     assert not isinstance(outcome, BaseException), str(outcome)
     async_db.expire_all()
@@ -3081,8 +3062,7 @@ async def test_racers_naming_one_new_end_user_under_a_full_cap_all_get_it(
     all_looked_up = asyncio.Barrier(_RACERS)
 
     async def lock_after_all_look_up(self: EndUserRepository, owner_user_id: str) -> None:
-        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
-            await all_looked_up.wait()
+        await all_looked_up.wait()
         await real_lock(self, owner_user_id)
 
     monkeypatch.setattr(EndUserRepository, "lock_owner", lock_after_all_look_up)

@@ -111,6 +111,7 @@ from gateway.services.vector_stores._database import (
     tenant_database,
     without_secrets,
 )
+from gateway.services.vector_stores._idle import work_queued
 from gateway.services.vector_stores._removals import (
     keep_for_removals,
     late_writes_window,
@@ -968,6 +969,7 @@ class VectorStoreService:
             raise VectorStoreFileAlreadyAttachedError from None
         except StoreGone:
             raise VectorStoreNotFoundError from None
+        self._repos.jobs.after_commit(work_queued.raise_)
         await self._repos.jobs.enqueue(
             vector_store_id=store_id,
             workspace_id=caller.workspace_id,
@@ -992,6 +994,7 @@ class VectorStoreService:
         ):
             raise VectorStoreFileAlreadyAttachedError
         now = _now()
+        self._repos.jobs.after_commit(work_queued.raise_)
         requeued = await self._repos.jobs.requeue_kept(
             job.id,
             attempts=job.attempts,

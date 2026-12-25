@@ -10,8 +10,9 @@ they open the dashboard, the deployment already has a provider and their
 workspace has served its first successful request or skipped the first-request page,
 so the question never stands in the way of setting it up; the answer is stored
 and the question does not come back. Closing the question without answering sends
-nothing and asks again a week later in that browser; **Settings → Update
-check** answers it in the meantime.
+nothing and asks again a week later in that browser; **Update check** on the
+**Gateway** page (account menu, then **Settings**, then **Deployment** →
+**Gateway**) answers it in the meantime.
 
 ## What is sent
 
@@ -45,7 +46,7 @@ that day: not the time of day, and not the address the check came from. An
 install seen on one day only is dropped after 30 days. Only installs seen on
 several days are counted, so a deployment tried once and removed is not.
 
-The Settings page shows the install id, the version and the address of each
+The Gateway page shows the install id, the version and the address of each
 check, so what is sent can be read off the deployment itself.
 
 ## What comes back
@@ -62,8 +63,9 @@ for that release, and for 30 days for any later one.
 
 ## Turning it on or off
 
-- **In the dashboard:** **Settings → Update check**, or the question asked once
-  the first request has been served or the first-request page skipped. Operators only.
+- **In the dashboard:** **Update check** on the **Gateway** page, under **Deployment** in
+  **Settings**, or the question asked once the first request has been served or
+  the first-request page skipped. Operators only.
 - **In configuration:** `update_check: true` or `false` in `config.yml`, or
   `OTARI_UPDATE_CHECK=true|false`. This answers for the operators: the
   dashboard shows the answer and cannot change it. Use it for a deployment

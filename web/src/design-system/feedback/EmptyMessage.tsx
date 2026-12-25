@@ -1,7 +1,7 @@
 import type { ReactNode } from "react"
 
 /**
- * "There is nothing here", in one treatment.
+ * "There is nothing here", in one treatment, on the gutter its records use.
  *
  * 14px muted, which is the table's, and it is the table's because that is the
  * one the user picked when two of these turned up on the same screen at
@@ -14,8 +14,7 @@ import type { ReactNode } from "react"
  * REPLACES the vertical padding rather than joining it, which is why it is its
  * own prop and not a `className`: two padding utilities in one class list are
  * both plain class selectors, so the winner is whichever Tailwind emits last
- * (`py-10`, measured in the built stylesheet) and not whichever the call site
- * writes last. The inline `style` this replaces won that fight by being inline.
+ * and not whichever the call site writes last.
  */
 export function EmptyMessage({
   children,
@@ -30,8 +29,8 @@ export function EmptyMessage({
 }) {
   return (
     <div
-      className={`flex items-center justify-center px-4 text-center text-sm text-muted ${
-        minHeightClass ?? "py-10"
+      className={`otari-gutter flex items-center text-sm text-muted ${
+        minHeightClass ?? "py-(--air)"
       }`}
     >
       {children}

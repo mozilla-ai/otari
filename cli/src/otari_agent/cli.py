@@ -10,7 +10,7 @@ import click
 
 from otari_agent import LOADED_NS, __version__
 
-SERVER_COMMANDS = frozenset({"serve", "init-db", "migrate", "gen-secret-key", "gen-provider-account-pepper"})
+SERVER_COMMANDS = frozenset({"serve", "worker", "init-db", "migrate", "gen-secret-key", "gen-provider-account-pepper"})
 SHARED_GROUPS = frozenset({"routing"})
 SERVER_SUBCOMMANDS = {"routing": frozenset({"explain"})}
 

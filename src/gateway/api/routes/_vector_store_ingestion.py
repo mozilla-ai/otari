@@ -43,7 +43,9 @@ from gateway.exceptions import TenancyError
 from gateway.inflight import get_registry, release_scope
 from gateway.log_config import logger
 from gateway.services.api_keys import key_refusal
+from gateway.services.catalog import EMBEDDING
 from gateway.services.inference import EMBEDDINGS_BILLING, upstream_exception_chain, upstream_exception_shape
+from gateway.services.model_access import resolve_request_allowlist
 from gateway.services.provider_kwargs import ResolvedProvider, resolve_provider_selector
 from gateway.services.vector_stores import (
     ActingKey,
@@ -238,8 +240,16 @@ class GatewayEmbedder:
         # As the embeddings route resolves it for this key's user and workspace, which their aliases may change.
         async with create_session() as db:
             key = await self._key(db, acting.api_key_id, acting.workspace_id, acting.user_id)
+            allowlist = await resolve_request_allowlist(db, key)
         try:
-            resolved = resolve_provider_selector(self._config, model, key.user_id, workspace_id=key.workspace_id)
+            resolved = resolve_provider_selector(
+                self._config,
+                model,
+                key.user_id,
+                workspace_id=key.workspace_id,
+                capability=EMBEDDING,
+                allowlist=allowlist,
+            )
         except (ValueError, AnyLLMError):
             return None
         return f"{resolved.instance}:{resolved.model}"
@@ -283,6 +293,7 @@ class GatewayEmbedder:
                         estimate=embedding_estimate(inputs),
                         enforce_require_pricing=True,
                         billing=EMBEDDINGS_BILLING,
+                        capability=EMBEDDING,
                     )
                 except _TargetMoved:
                     raise EmbeddingTargetMovedError from None
@@ -348,12 +359,18 @@ async def _call_reaching_exactly(
         return await call_embedding_provider(resolved, selector=model, inputs=inputs, dimensions=dimensions)
 
 
+_LONGEST_IDLE_WAIT = 30.0
+
+
 async def run_vector_store_ingestion(config: GatewayConfig, app: Starlette | None) -> None:
     if app is None:
         logger.warning("Vector store ingestion needs the app it serves; it is not running.")
         return
+    poll_interval = config.vector_store_ingestion_poll_interval_sec
     await VectorStoreIngestion.run_workers(
         lambda: build_vector_store_ingestion(app, config, GatewayEmbedder(app, config)),
         concurrency=config.vector_store_ingestion_concurrency,
-        poll_interval=config.vector_store_ingestion_poll_interval_sec,
+        poll_interval=poll_interval,
+        # Work is queued through the API, so a process that serves none never learns of it but by looking.
+        longest_wait=max(poll_interval, _LONGEST_IDLE_WAIT) if app.state.serves_api else None,
     )

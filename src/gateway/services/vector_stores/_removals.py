@@ -6,6 +6,7 @@ last write a cancelled ingestion could still send. What it cannot delete within 
 and listed.
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -37,6 +38,7 @@ from gateway.services.vector_stores._database import (
     OPERATION_SECONDS,
     ResolvedDatabase,
     VectorDatabaseOpener,
+    comparable_address,
     failure_tag,
     kept_database,
     opened,
@@ -44,6 +46,7 @@ from gateway.services.vector_stores._database import (
     tenant_database,
     without_secrets,
 )
+from gateway.services.vector_stores._idle import work_queued
 
 GIVE_UP_AFTER = timedelta(hours=24)
 # Who a record of a removal given up names as having forgotten it: no person did.
@@ -63,7 +66,7 @@ _UNCONFIGURED = "unconfigured"
 # A failure of a kind the worker does not expect, retried and given up like any other.
 _UNEXPECTED = "unexpected"
 # Failures of the database as a whole, which hold back every other record on it; any other is the record's own.
-_DATABASE_WIDE = frozenset(
+DATABASE_WIDE = frozenset(
     {
         "timeout",
         "network",
@@ -118,6 +121,7 @@ async def stage_file_removal(
             key=str,
         )
         chunk_ids = list(await repos.chunks.ids_for_generations(store.id, file_id, generations))
+        repos.leftovers.after_commit(work_queued.raise_)
         await repos.leftovers.add(
             **await _of_store(repos, store),
             file_id=file_id,
@@ -139,6 +143,7 @@ async def stage_store_removal(
     The caller locks the store.
     """
     if store.collection_created or store.embedding_target is not None or store.next_index_version is not None:
+        repos.leftovers.after_commit(work_queued.raise_)
         await repos.leftovers.add(
             **await _of_store(repos, store),
             file_id=None,
@@ -252,12 +257,29 @@ class _Claimed:
         )
 
     @property
+    def database(self) -> RemovalDatabase:
+        return RemovalDatabase(
+            connection_id=self.connection_id,
+            operator_database=self.operator_database,
+            kept_database_id=self.kept_database_id,
+            provider=self.provider,
+            api_base=self.api_base,
+        )
+
+    @property
     def what(self) -> str:
         return (
             f"vector store {self.store_id}"
             if self.file_id is None
             else f"file {self.file_id} of vector store {self.store_id}"
         )
+
+
+def _server(database: RemovalDatabase) -> tuple[str | None, str] | None:
+    return None if database.api_base is None else (database.provider, comparable_address(database.api_base))
+
+
+class _ServerBusy(Exception): ...
 
 
 class _Unusable(Exception):
@@ -277,12 +299,14 @@ class _GiveUp(Exception):
 
 
 class VectorStoreRemovals:
-    """Runs on the ingestion workers' loop. Claims are fenced on ``attempts``, so two processes never both act on
-    one record's outcome.
+    """Runs on loops of its own beside the ingestion workers'. Claims are fenced on ``attempts``, so two processes
+    never both act on one record's outcome.
 
     Claiming counts a failure in advance, so a try whose outcome is never recorded still waits longer each time;
     a delete that works clears the count. A failure pushes back every other record on the same database to the
-    same wait, so a dead database costs one try per wait, not one per record.
+    same wait, so a dead database costs one try per wait, not one per record. Loops that share one of these never
+    work at once on one provider and address, so a database that never answers holds up a single loop. One server
+    reached under two host names counts as two.
     """
 
     def __init__(
@@ -298,6 +322,9 @@ class VectorStoreRemovals:
         self._config = config
         self._clock = clock
         self._orphans_swept: datetime | None = None
+        self._busy: set[RemovalDatabase] = set()
+        # Held from reading ``_busy`` to adding to it, so two loops never pick the same database.
+        self._claiming = asyncio.Lock()
 
     @asynccontextmanager
     async def _tx(self) -> AsyncIterator[VectorStoreRepositories]:
@@ -307,21 +334,80 @@ class VectorStoreRemovals:
     async def run_one(self) -> bool:
         """Work on the record due longest, with the other due file records of its store, if any is due; whether
         there was one."""
-        now = self._clock()
-        async with self._tx() as repos:
-            # A copy can lose its last record to a race the finish cannot see; none outlives a few minutes.
-            if self._orphans_swept is None or now - self._orphans_swept >= _ORPHANS_EVERY:
-                await repos.leftovers.erase_orphaned()
-                self._orphans_swept = now
-            if not await repos.leftovers.any_due(now):
+        async with self._claiming:
+            now = self._clock()
+            claims = await self._claim(now)
+            if not claims:
                 return False
-        async with self._tx() as repos:
-            rows = await repos.leftovers.claim_due(
-                now, held_until=lambda failures: now + max(_HELD_FOR, _wait(failures)), batch=_BATCH
-            )
-            claims = [_Claimed.of(row) for row in rows]
-        if not claims:
-            return False
+            database = self._reached(claims[0])
+            self._busy.add(database)
+        try:
+            await self._work(claims, now)
+        finally:
+            self._busy.discard(database)
+        return True
+
+    async def _claim(self, now: datetime) -> list[_Claimed]:
+        for _ in range(3):
+            # A copy can lose its last record to a race the finish cannot see; none outlives a few minutes.
+            sweeping = self._orphans_swept is None or now - self._orphans_swept >= _ORPHANS_EVERY
+            async with self._tx() as repos:
+                if sweeping:
+                    await repos.leftovers.erase_orphaned()
+                busy = await self._busy_as_recorded(repos, now)
+                due = await repos.leftovers.any_due(now, busy=busy)
+            if sweeping:
+                self._orphans_swept = now
+            if not due:
+                return []
+            try:
+                async with self._tx() as repos:
+                    rows = await repos.leftovers.claim_due(
+                        now,
+                        held_until=lambda failures: now + max(_HELD_FOR, _wait(failures)),
+                        batch=_BATCH,
+                        busy=busy,
+                    )
+                    claims = [_Claimed.of(row) for row in rows]
+                    servers = {_server(database) for database in self._busy} - {None}
+                    if any(_server(self._reached(claimed)) in servers for claimed in claims):
+                        raise _ServerBusy
+                    return claims
+            except _ServerBusy:
+                # Recorded since ``busy`` was read, under a spelling not in it. Raising undid the claim.
+                continue
+        return []
+
+    def _deployment(self) -> tuple[str, str] | None:
+        try:
+            database = operator_database(self._config)
+        except NoVectorDatabaseError:
+            return None
+        return None if database.api_base is None else (database.provider, without_secrets(database.api_base))
+
+    def _reached(self, claimed: _Claimed) -> RemovalDatabase:
+        """The record's database, with the deployment's address filled in for one that is on it."""
+        deployment = self._deployment() if claimed.connection_id is None else None
+        if deployment is None:
+            return claimed.database
+        return replace(claimed.database, provider=deployment[0], api_base=deployment[1])
+
+    async def _busy_as_recorded(self, repos: VectorStoreRepositories, now: datetime) -> set[RemovalDatabase]:
+        """``_busy``, with each address in every spelling the due records give it, and the deployment's database
+        when a connection to its address is busy."""
+        busy = set(self._busy)
+        servers = {server: database for database in self._busy if (server := _server(database)) is not None}
+        if not servers:
+            return busy
+        for provider, spelling in await repos.leftovers.addresses_due(now):
+            if (database := servers.get((provider, comparable_address(spelling)))) is not None:
+                busy.add(replace(database, api_base=spelling))
+        deployment = self._deployment()
+        if deployment is not None and (deployment[0], comparable_address(deployment[1])) in servers:
+            busy.add(RemovalDatabase(None, None, None, *deployment))
+        return busy
+
+    async def _work(self, claims: Sequence[_Claimed], now: datetime) -> None:
         lead = claims[0]
         tag: str | None = None
         database: ResolvedDatabase | None = None
@@ -331,13 +417,13 @@ class VectorStoreRemovals:
                 database, kept_id = await self._database(repos, lead)
             lead = replace(lead, kept_database_id=kept_id)
         except _Superseded:
-            return True
+            return
         except _GiveUp as given_up:
             async with self._tx() as repos:
                 for claimed in sorted(claims, key=_by_id):
                     await self._give_up(repos, claimed, given_up.reason, freed=freed)
                 await repos.leftovers.erase_unused(freed)
-            return True
+            return
         except _Unusable as unusable:
             tag = unusable.tag
         except Exception:
@@ -350,13 +436,12 @@ class VectorStoreRemovals:
                 # In id order, as a connection delete takes them, so the two never wait on each other in a cycle.
                 for claimed in sorted(claims, key=_by_id):
                     await self._record(repos, claimed, tag, started=now, freed=freed)
-                if tag in _DATABASE_WIDE:
+                if tag in DATABASE_WIDE:
                     await self._hold_back_the_rest(repos, lead, claims, freed=freed)
                 await repos.leftovers.erase_unused(freed)
         except Exception:
             # The claims already wait as a failure would, so they come back later rather than at once.
             logger.exception("Could not record the outcome of deleting what %s left", lead.what)
-        return True
 
     async def _database(
         self, repos: VectorStoreRepositories, claimed: _Claimed
@@ -482,12 +567,7 @@ class VectorStoreRemovals:
         """Every other record on the failed database waits as long as this one, and those past the deadline go."""
         now = self._clock()
         held = {claimed.id for claimed in claims}
-        database = RemovalDatabase(
-            connection_id=lead.connection_id,
-            operator_database=lead.operator_database,
-            kept_database_id=lead.kept_database_id,
-            api_base=lead.api_base,
-        )
+        database = lead.database
         # Before the hold back, which moves them out of due: a record not due is one a worker has claimed.
         for row in await repos.leftovers.overdue_on(
             database, now=now, removed_before=now - GIVE_UP_AFTER, excluding=held

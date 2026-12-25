@@ -5,8 +5,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx2
 import pytest
 from any_llm import AnyLLM
+from any_llm.exceptions import RateLimitError, UnsupportedParameterError
 from openai import BadRequestError
 
+from gateway.services.inference._responses_bridge import aresponses_via_chat_completions
 from gateway.services.providers import acompletion, amessages, aresponses, provider_for
 
 
@@ -161,3 +163,256 @@ async def test_other_bad_requests_are_not_retried(created: Any, message: str, kw
     with pytest.raises(BadRequestError):
         await acompletion(model="openai:alias", messages=[], **kwargs)
     llm.acompletion.assert_awaited_once()
+
+
+class _BedrockStream(list[dict[str, Any]]):
+    def close(self) -> None: ...
+
+
+class _FakeBedrock:
+    """Stands in for boto3's bedrock-runtime client, so any-llm's own request building runs."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    def converse(self, **request: Any) -> dict[str, Any]:
+        self.sent.append(request)
+        return {
+            "output": {"message": {"role": "assistant", "content": [{"text": "hi"}]}},
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 5, "outputTokens": 1, "totalTokens": 6},
+            "metrics": {"latencyMs": 1},
+        }
+
+    def converse_stream(self, **request: Any) -> dict[str, Any]:
+        self.sent.append(request)
+        return {
+            "stream": _BedrockStream(
+                [
+                    {"messageStart": {"role": "assistant"}},
+                    {"contentBlockDelta": {"delta": {"text": "hi"}, "contentBlockIndex": 0}},
+                    {"contentBlockStop": {"contentBlockIndex": 0}},
+                    {"messageStop": {"stopReason": "end_turn"}},
+                    {"metadata": {"usage": {"inputTokens": 5, "outputTokens": 1, "totalTokens": 6}}},
+                ]
+            )
+        }
+
+
+_QWEN_ON_BEDROCK = "qwen.qwen3-coder-30b-a3b-v1:0"
+_CLAUDE_ON_BEDROCK = "anthropic.claude-sonnet-4-5-20250929-v1:0"
+_TOOL = {"name": "Read", "description": "Read a file", "input_schema": {"type": "object", "properties": {}}}
+# What Claude Code sends on every turn of its main loop.
+_CLAUDE_CODE_TURN: dict[str, Any] = {
+    "messages": [{"role": "user", "content": "hi"}],
+    "max_tokens": 32000,
+    "tools": [_TOOL],
+    "thinking": {"type": "adaptive"},
+    "output_format": {"effort": "high"},
+}
+_SCHEMA = {
+    "type": "object",
+    "properties": {"title": {"type": "string"}},
+    "required": ["title"],
+    "additionalProperties": False,
+}
+
+
+def _bedrock(fake: _FakeBedrock) -> dict[str, Any]:
+    return {"provider": "bedrock", "client_args": {"client": fake, "region_name": "us-east-1"}}
+
+
+async def _drained(result: Any, stream: bool) -> Any:
+    return [event async for event in result] if stream else result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_bedrock_model_without_reasoning_answers_a_claude_code_turn(stream: bool) -> None:
+    fake = _FakeBedrock()
+
+    result = await amessages(model=_QWEN_ON_BEDROCK, stream=stream, **_CLAUDE_CODE_TURN, **_bedrock(fake))
+
+    assert await _drained(result, stream)
+    (sent,) = fake.sent
+    assert "reasoning_config" not in sent.get("additionalModelRequestFields", {})
+    assert sent["toolConfig"]["tools"][0]["toolSpec"]["name"] == "Read"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_chat_completion_on_such_a_model_loses_only_its_reasoning_effort(stream: bool) -> None:
+    fake = _FakeBedrock()
+
+    result = await acompletion(
+        model=_QWEN_ON_BEDROCK,
+        messages=[{"role": "user", "content": "hi"}],
+        max_tokens=64,
+        temperature=0.2,
+        reasoning_effort="low",
+        stream=stream,
+        **_bedrock(fake),
+    )
+
+    assert await _drained(result, stream)
+    (sent,) = fake.sent
+    assert sent["inferenceConfig"] == {"maxTokens": 64, "temperature": 0.2}
+    assert "reasoning_config" not in sent.get("additionalModelRequestFields", {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "output_format",
+    [
+        {"format": {"type": "json_schema", "schema": _SCHEMA}},
+        {"format": {"type": "json_schema", "schema": _SCHEMA}, "effort": "high"},
+    ],
+)
+async def test_a_requested_format_is_still_refused(output_format: dict[str, Any]) -> None:
+    fake = _FakeBedrock()
+
+    with pytest.raises(UnsupportedParameterError) as refused:
+        await amessages(
+            model=_QWEN_ON_BEDROCK,
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=64,
+            thinking={"type": "adaptive"},
+            output_format=output_format,
+            **_bedrock(fake),
+        )
+
+    assert refused.value.parameter_name == "response_format"
+    assert fake.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_reasoning_level_the_model_does_not_offer_is_still_refused() -> None:
+    fake = _FakeBedrock()
+
+    with pytest.raises(UnsupportedParameterError) as refused:
+        await acompletion(
+            model="openai.gpt-oss-120b-1:0",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort="max",
+            **_bedrock(fake),
+        )
+
+    assert refused.value.parameter_name == "reasoning_effort 'max'"
+    assert fake.sent == []
+
+
+@pytest.mark.asyncio
+async def test_claude_on_bedrock_keeps_its_reasoning() -> None:
+    fake = _FakeBedrock()
+
+    await acompletion(
+        model=_CLAUDE_ON_BEDROCK,
+        messages=[{"role": "user", "content": "hi"}],
+        max_tokens=4000,
+        reasoning_effort="low",
+        **_bedrock(fake),
+    )
+
+    (sent,) = fake.sent
+    assert sent["additionalModelRequestFields"]["reasoning_config"]["type"] == "enabled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_responses_request_bridged_to_such_a_model_loses_only_its_reasoning(stream: bool) -> None:
+    fake = _FakeBedrock()
+
+    result = await aresponses_via_chat_completions(
+        model=_QWEN_ON_BEDROCK,
+        input_data="hi",
+        max_output_tokens=64,
+        reasoning={"effort": "high"},
+        stream=stream,
+        **_bedrock(fake),
+    )
+
+    assert await _drained(result, stream)
+    (sent,) = fake.sent
+    assert "reasoning_config" not in sent.get("additionalModelRequestFields", {})
+
+
+_ANSWER = MagicMock()
+
+
+def _refusal(provider: str) -> UnsupportedParameterError:
+    return UnsupportedParameterError("reasoning_effort", provider)
+
+
+@pytest.mark.asyncio
+async def test_a_level_a_reasoning_model_lacks_is_still_refused(created: Any) -> None:
+    llm = MagicMock(
+        acompletion=AsyncMock(side_effect=_refusal("gemini")), amessages=AsyncMock(side_effect=_refusal("gemini"))
+    )
+    created.side_effect = lambda *a, **k: llm
+
+    with pytest.raises(UnsupportedParameterError):
+        await acompletion(model="gemini:gemini-2.5-pro", messages=[], reasoning_effort="none")
+    with pytest.raises(UnsupportedParameterError):
+        await amessages(model="gemini:gemini-2.5-pro", messages=[], max_tokens=64, thinking={"type": "disabled"})
+
+    llm.acompletion.assert_awaited_once()
+    llm.amessages.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_cohere_model_without_reasoning_is_served_without_it(created: Any) -> None:
+    llm = MagicMock(acompletion=AsyncMock(side_effect=[_refusal("cohere"), _ANSWER]))
+    created.side_effect = lambda *a, **k: llm
+
+    assert await acompletion(model="cohere:command-r", messages=[], reasoning_effort="low") is _ANSWER
+
+    first, second = llm.acompletion.await_args_list
+    assert first.kwargs["reasoning_effort"] == "low"
+    assert "reasoning_effort" not in second.kwargs
+
+
+@pytest.mark.asyncio
+async def test_a_format_beside_a_dropped_effort_is_kept(created: Any) -> None:
+    llm = MagicMock(amessages=AsyncMock(side_effect=[_refusal("bedrock"), _ANSWER]))
+    created.side_effect = lambda *a, **k: llm
+    output_format = {"format": {"type": "json_schema", "schema": _SCHEMA}, "effort": "high"}
+
+    result = await amessages(
+        model=_QWEN_ON_BEDROCK,
+        provider="bedrock",
+        messages=[],
+        max_tokens=64,
+        thinking={"type": "adaptive"},
+        output_format=output_format,
+    )
+
+    assert result is _ANSWER
+    second = llm.amessages.await_args_list[1].kwargs
+    assert "thinking" not in second
+    assert second["output_format"] == {"format": {"type": "json_schema", "schema": _SCHEMA}}
+
+
+@pytest.mark.asyncio
+async def test_together_through_messages_is_served_without_thinking(created: Any) -> None:
+    response = httpx2.Response(400, request=httpx2.Request("POST", "https://proxy.example"))
+    rejection = BadRequestError(_TOGETHER_REJECTION, response=response, body={"message": _TOGETHER_REJECTION})
+    llm = MagicMock(amessages=AsyncMock(side_effect=[rejection, _ANSWER]))
+    created.side_effect = lambda *a, **k: llm
+
+    assert await amessages(model="openai:alias", messages=[], max_tokens=64, thinking={"type": "adaptive"}) is _ANSWER
+    assert "thinking" not in llm.amessages.await_args_list[1].kwargs
+
+
+@pytest.mark.asyncio
+async def test_a_failed_retry_reports_its_own_error(created: Any) -> None:
+    limited = RateLimitError("slow down", provider_name="bedrock")
+    llm = MagicMock(amessages=AsyncMock(side_effect=[_refusal("bedrock"), limited]))
+    created.side_effect = lambda *a, **k: llm
+
+    with pytest.raises(RateLimitError) as raised:
+        await amessages(
+            model=_QWEN_ON_BEDROCK, provider="bedrock", messages=[], max_tokens=64, thinking={"type": "adaptive"}
+        )
+
+    assert raised.value is limited
+    assert raised.value.__context__ is None

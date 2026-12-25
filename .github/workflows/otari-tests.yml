@@ -62,6 +62,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The runner's own Python 3.14.4 never runs a full garbage collection by itself, so the apps the tests discard
+  # fill the machine's memory and one collection can stop a worker for minutes. uv's builds are newer.
+  UV_PYTHON_PREFERENCE: only-managed
+
 jobs:
   test-unit:
     name: test-unit (${{ matrix.shard }})
@@ -84,6 +89,7 @@ jobs:
         resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
+        cache-suffix: tests
 
     - name: Install dependencies
       run: |
@@ -98,6 +104,8 @@ jobs:
       with:
         files: ./coverage.xml
         flags: unit
+        # The plugins rebuild the report pytest just wrote, which takes 20 seconds.
+        plugins: noop
         fail_ci_if_error: false
 
   test-integration:
@@ -122,6 +130,7 @@ jobs:
         resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
+        cache-suffix: tests
 
     - name: Install dependencies
       run: |
@@ -141,6 +150,8 @@ jobs:
       with:
         files: ./coverage.xml
         flags: integration
+        # The plugins rebuild the report pytest just wrote, which takes 20 seconds.
+        plugins: noop
         fail_ci_if_error: false
 
   # The any-search, any-fetch and any-vector libraries test apart from the gateway's suite,
@@ -160,6 +171,7 @@ jobs:
         resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
+        cache-suffix: tests
 
     - name: Install dependencies
       run: |
@@ -182,6 +194,7 @@ jobs:
         resolution-strategy: lowest
         python-version: 3.14
         activate-environment: true
+        cache-suffix: tests
 
     - name: Install dependencies
       run: uv sync --frozen

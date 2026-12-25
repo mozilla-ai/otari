@@ -116,6 +116,7 @@ function offering(overrides: Partial<CatalogOffering>): CatalogOffering {
     provider_type: "nebius",
     credential: "deployment",
     discovered: true,
+    provider_filtered: false,
     zero_data_retention: false,
     context_window: 200_000,
     max_output_tokens: 128_000,
@@ -158,6 +159,7 @@ const GLM_DETAIL: CatalogModelDetail = {
       price_reference: "fireworks:glm-5p3",
     }),
   ],
+  hidden_by_provider_filters: false,
   also_available_from: [{ provider_type: "groq", name: "Groq" }],
 }
 
@@ -165,6 +167,7 @@ const CATALOG: CatalogResponse = {
   default_pricing: true,
   defaults_as_of: null,
   metadata_available: true,
+  hidden_by_provider_filters: 0,
   count: 2,
   models: [GLM, KIMI],
   facets: {
@@ -192,6 +195,11 @@ function mockApi(
     list?: (
       params: URLSearchParams,
     ) => CatalogResponse | Response | Promise<CatalogResponse | Response>
+    /** The organization's provider and model maker filter lists. */
+    workspaceFilters?: Record<string, unknown>
+    filters?: Record<string, unknown>
+    /** What the filter preview lists, which is where the banner's names come from. */
+    preview?: Record<string, unknown>
   } = {},
 ) {
   const catalog = options.catalog ?? CATALOG
@@ -230,6 +238,25 @@ function mockApi(
         models,
       })
     }
+    if (url.includes(`${API_ROOT}/catalog/provider-filters/preview`))
+      return jsonResponse(
+        options.preview ?? {
+          kept_models: 0,
+          total_models: 0,
+          providers: [],
+          vendors: [],
+        },
+      )
+    if (/\/workspaces\/[^/]+\/provider-filters/.test(url))
+      return jsonResponse(options.workspaceFilters ?? {})
+    if (url.includes("/organizations/me/provider-filters"))
+      return jsonResponse({
+        allowed_providers: null,
+        blocked_providers: [],
+        allowed_vendors: null,
+        blocked_vendors: [],
+        ...options.filters,
+      })
     if (url.includes(`${API_ROOT}/organizations/me`))
       return jsonResponse(context)
     return jsonResponse([])
@@ -424,7 +451,7 @@ describe("ModelCatalogPage", () => {
 
     // Both groups fold until something in them is chosen, and a hidden row is
     // not in the accessibility tree.
-    await user.click(screen.getByRole("button", { name: "Vendors" }))
+    await user.click(screen.getByRole("button", { name: "Model makers" }))
     await user.click(screen.getByRole("button", { name: "Providers" }))
 
     // Both rail lists resolve at least one mark on this seed, so both reserve
@@ -1025,7 +1052,7 @@ describe("ModelCatalogPage", () => {
     renderPage(<ModelCatalogPage />)
 
     await screen.findByRole("list", { name: "Models" })
-    await userEvent.click(screen.getByRole("button", { name: "Vendors" }))
+    await userEvent.click(screen.getByRole("button", { name: "Model makers" }))
     expect(
       screen.getByRole("checkbox", { name: "Off-page vendor" }),
     ).toBeInTheDocument()
@@ -1157,5 +1184,286 @@ describe("ModelCatalogPage", () => {
 
     await screen.findByRole("list", { name: "Models" })
     expect(screen.queryByText(/holds the first/)).not.toBeInTheDocument()
+  })
+
+  describe("a workspace's provider filters", () => {
+    const workspaceId = "44444444-4444-4444-4444-444444444444"
+    const context = organizationContext({
+      workspace_memberships: [
+        { workspace_id: workspaceId, name: "Platform", role: "owner" },
+      ],
+    })
+
+    function renderFiltered(
+      filters: Record<string, unknown>,
+      hidden = 288,
+      preview?: Record<string, unknown>,
+    ) {
+      const fetchMock = mockApi({
+        context,
+        preview,
+        filters,
+        list: (params) =>
+          params.get("provider_filters") === "hidden"
+            ? {
+                ...CATALOG,
+                count: 1,
+                models: [KIMI],
+                hidden_by_provider_filters: hidden,
+              }
+            : { ...CATALOG, hidden_by_provider_filters: hidden },
+      })
+      renderPage(
+        <SelectedWorkspaceProvider>
+          <ModelCatalogPage />
+        </SelectedWorkspaceProvider>,
+      )
+      return fetchMock
+    }
+
+    it("names three allowed providers, counts the rest and links to the filters", async () => {
+      renderFiltered({
+        allowed_providers: ["mistral", "nebius", "ovhcloud", "verda"],
+      })
+
+      expect(
+        await screen.findByText(
+          /Prices come from your organization's allowed providers only: Mistral AI, Nebius, OVHcloud and 1 more\. 288 models are hidden\./,
+        ),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole("link", { name: "Change filters" }),
+      ).toHaveAttribute("href", "/organization/provider-access")
+    })
+
+    it("names blocked providers and blocked model makers the way the filter dialog does", async () => {
+      renderFiltered(
+        { blocked_providers: ["deepinfra"], blocked_vendors: ["moonshot ai"] },
+        2,
+        {
+          kept_models: 1,
+          total_models: 3,
+          providers: [
+            {
+              name: "deepinfra",
+              display_name: "Deep Infra",
+              model_count: 2,
+              sources: ["hosted"],
+            },
+          ],
+          vendors: [{ name: "Moonshot AI", model_count: 1 }],
+        },
+      )
+
+      expect(
+        await screen.findByText(
+          /Your organization blocks DeepInfra\. Your organization blocks models by Moonshot AI\. 2 models are hidden\./,
+        ),
+      ).toBeInTheDocument()
+    })
+
+    it("lists the hidden models on demand, and goes back", async () => {
+      const fetchMock = renderFiltered({ blocked_providers: ["fireworks"] }, 1)
+      const user = userEvent.setup()
+
+      expect(
+        await screen.findByText(
+          "1 model has no provider your organization allows.",
+        ),
+      ).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "Show hidden" }))
+
+      await waitFor(() => {
+        const last = fetchMock.mock.calls
+          .map(([input]) => String(input))
+          .filter((call) => call.includes(`${API_ROOT}/catalog/models?`))
+          .at(-1)
+        expect(
+          new URL(String(last), "http://localhost").searchParams.get(
+            "provider_filters",
+          ),
+        ).toBe("hidden")
+      })
+      expect(
+        await screen.findByText(
+          /Showing the 1 model no provider your organization allows serves/,
+        ),
+      ).toBeInTheDocument()
+      // A hidden model's card reads muted, as a filtered offering does.
+      expect(
+        await screen.findByRole("link", { name: "Moonshot AI: Kimi K2.6" }),
+      ).toHaveClass("text-subtle")
+
+      await user.click(screen.getByRole("button", { name: "Show allowed" }))
+      // The allowed list is still cached, so going back reads nothing new.
+      expect(
+        await screen.findByText(
+          "1 model has no provider your organization allows.",
+        ),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole("link", { name: "Z.ai: GLM-5.3" }),
+      ).not.toHaveClass("text-subtle")
+    })
+
+    it("names a filtered row's providers in the table, two then +N more", async () => {
+      localStorage.setItem("otari.dashboard.modelsView", "table")
+      mockApi({
+        context,
+        filters: { allowed_providers: ["a", "b", "c"] },
+        list: () => ({
+          ...CATALOG,
+          count: 1,
+          models: [
+            {
+              ...GLM,
+              providers: ["mistral", "nebius", "ovhcloud", "verda"],
+              provider_count: 4,
+            },
+          ],
+        }),
+      })
+      renderPage(
+        <SelectedWorkspaceProvider>
+          <ModelCatalogPage />
+        </SelectedWorkspaceProvider>,
+      )
+
+      expect(
+        await screen.findByText(/Mistral AI, Nebius \+2 more/),
+      ).toBeInTheDocument()
+    })
+
+    it("says the filters hide every model rather than that none exist", async () => {
+      mockApi({
+        context,
+        filters: { allowed_providers: ["gone"] },
+        list: () => ({
+          ...CATALOG,
+          count: 0,
+          models: [],
+          facets: undefined,
+          hidden_by_provider_filters: 2,
+        }),
+      })
+      renderPage(
+        <SelectedWorkspaceProvider>
+          <ModelCatalogPage />
+        </SelectedWorkspaceProvider>,
+      )
+
+      expect(
+        await screen.findByText(
+          "Provider access hides every model here. Choose Show hidden to see them.",
+        ),
+      ).toBeInTheDocument()
+      expect(screen.queryByText(/No models yet/)).not.toBeInTheDocument()
+    })
+
+    it("says nothing where the organization sets no filter", async () => {
+      renderFiltered({}, 0)
+
+      await screen.findByRole("list", { name: "Models" })
+      expect(
+        screen.queryByRole("link", { name: "Change filters" }),
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole("button", { name: "Show hidden" }),
+      ).not.toBeInTheDocument()
+    })
+
+    it("says which levels hide models, and sends the reader to the workspace's lists", async () => {
+      mockApi({
+        context: organizationContext({
+          role: "member",
+          workspace_memberships: [
+            { workspace_id: workspaceId, name: "Platform", role: "member" },
+          ],
+        }),
+        workspaceFilters: {
+          blocked_providers: ["nebius"],
+          organization: { blocked_providers: ["mistral"] },
+        },
+        list: () => ({ ...CATALOG, hidden_by_provider_filters: 2 }),
+      })
+      renderPage(
+        <SelectedWorkspaceProvider>
+          <ModelCatalogPage />
+        </SelectedWorkspaceProvider>,
+      )
+
+      expect(
+        await screen.findByText(
+          "Your organization's and this workspace's provider filters hide 2 models.",
+        ),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole("link", { name: "Change filters" }),
+      ).toHaveAttribute("href", `/workspaces/${workspaceId}?tab=providers`)
+    })
+
+    it("says nothing where a workspace's lists hide no model", async () => {
+      const fetchMock = mockApi({
+        context: organizationContext({
+          role: "member",
+          workspace_memberships: [
+            { workspace_id: workspaceId, name: "Platform", role: "member" },
+          ],
+        }),
+        workspaceFilters: { blocked_providers: ["nebius"] },
+        list: () => ({ ...CATALOG, hidden_by_provider_filters: 0 }),
+      })
+      renderPage(
+        <SelectedWorkspaceProvider>
+          <ModelCatalogPage />
+        </SelectedWorkspaceProvider>,
+      )
+
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(([input]) =>
+            String(input).includes(
+              `/workspaces/${workspaceId}/provider-filters`,
+            ),
+          ),
+        ).toBe(true),
+      )
+      expect(screen.queryByText(/provider filters hide/)).toBeNull()
+    })
+
+    it("keeps a member's Models page free of the admin read and still names the hidden count", async () => {
+      const memberContext = organizationContext({
+        role: "member",
+        workspace_memberships: [
+          { workspace_id: workspaceId, name: "Platform", role: "member" },
+        ],
+      })
+      const fetchMock = mockApi({
+        context: memberContext,
+        list: () => ({
+          ...CATALOG,
+          hidden_by_provider_filters: 1,
+        }),
+      })
+      renderPage(
+        <SelectedWorkspaceProvider>
+          <ModelCatalogPage />
+        </SelectedWorkspaceProvider>,
+      )
+
+      expect(
+        await screen.findByText(
+          "Your organization's provider filters hide 1 model.",
+        ),
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByRole("link", { name: "Change filters" }),
+      ).not.toBeInTheDocument()
+      expect(
+        fetchMock.mock.calls.some(([input]) =>
+          String(input).includes("/organizations/me/provider-filters"),
+        ),
+      ).toBe(false)
+    })
   })
 })

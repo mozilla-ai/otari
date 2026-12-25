@@ -447,7 +447,12 @@ describe("sessionRequests", () => {
         [first, last, subagent, title],
         (id) => id === "subagent",
       ),
-    ).toEqual({ latest: last, fullest: last, count: 2 })
+    ).toEqual({
+      latest: last,
+      fullest: last,
+      count: 2,
+      selectedModel: "claude-opus-5-5",
+    })
   })
 })
 
@@ -456,6 +461,17 @@ describe("sessionNote", () => {
     id: "late",
     promptTokens: 37_800,
     contextWindow: 200_000,
+  })
+
+  it("identifies the model when context covers only part of the session", () => {
+    expect(
+      sessionNote({
+        latest,
+        fullest: latest,
+        count: 2,
+        selectedModel: "sonnet",
+      }),
+    ).toBe("From the latest request to sonnet.")
   })
 
   it("names the fullest request when it is not the last", () => {

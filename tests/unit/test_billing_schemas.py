@@ -19,7 +19,13 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from gateway.schemas.usage_and_telemetry import TokenChargeLine, ToolChargeLine, UnitChargeLine, UsageEntry
+from gateway.schemas.usage_and_telemetry import (
+    RoutingOutcome,
+    TokenChargeLine,
+    ToolChargeLine,
+    UnitChargeLine,
+    UsageEntry,
+)
 
 # Every charge line the gateway writes today, one per producer. Sourced from
 # rerank.py, embeddings.py, images.py, metered_pricing.py and pricing_service.py
@@ -257,7 +263,7 @@ def test_an_entry_carries_its_first_token_and_its_rate(
         stream_cut_by=stream_cut_by,
     )
 
-    entry = UsageEntry.from_model(log)
+    entry = UsageEntry.from_model(log, plan=None, outcome=RoutingOutcome())
 
     assert entry.ttft_ms == 400
     assert entry.output_tokens_per_second == expected

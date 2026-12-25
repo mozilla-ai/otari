@@ -361,6 +361,8 @@ def test_list_usage_response_shape(
         "cost": 1.23,
         "status": "error",
         "error_message": "capacity",
+        "error_code": None,
+        "error_reason": None,
         "status_code": 503,
         "latency_ms": 842,
         "source": "gateway",
@@ -384,6 +386,9 @@ def test_list_usage_response_shape(
         # Null because the request was not routed through a policy, so there is no
         # plan to explain.
         "routing_plan": None,
+        # Null because nothing left a first choice to serve it.
+        "routing_move": None,
+        "first_choice_cost": None,
         # Null because the request was not relayed to a Tinfoil enclave.
         "enclave_attestation": None,
         # Null because no stream was cut.

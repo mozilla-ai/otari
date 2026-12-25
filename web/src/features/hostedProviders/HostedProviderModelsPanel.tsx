@@ -9,6 +9,9 @@ import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { Toggle } from "@/design-system/forms/Toggle"
+import { Collection } from "@/design-system/layout/Collection"
+import { Section } from "@/design-system/layout/Section"
+import { Toolbar } from "@/design-system/layout/Toolbar"
 import { OfferedKindTabs } from "@/features/models/OfferedKindTabs"
 import {
   filteredEmptyContent,
@@ -96,15 +99,9 @@ function ModelSummary({ vendors }: { vendors: HostedVendor[] }) {
     ),
   ]
   return (
-    <ul
-      aria-label="Models summary"
-      className="flex flex-wrap border border-border"
-    >
+    <ul aria-label="Models summary" className="flex flex-wrap gap-x-6 gap-y-1">
       {items.map((item) => (
-        <li
-          key={item}
-          className="border-r border-border px-3 py-1.5 text-caption tabular-nums last:border-r-0"
-        >
+        <li key={item} className="text-caption tabular-nums">
           {item}
         </li>
       ))}
@@ -308,10 +305,7 @@ export function HostedProviderModelsPanel({
   const isCut = models.data !== undefined && models.data.count > rows.length
 
   return (
-    <section
-      aria-label={`Models on ${provider.name}`}
-      className="flex flex-col gap-3"
-    >
+    <Section aria-label={`Models on ${provider.name}`}>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex min-w-0 flex-col">
           <h2 className="text-title">Models</h2>
@@ -410,11 +404,13 @@ export function HostedProviderModelsPanel({
             hasDelistedFilter
           />
           {models.data ? (
-            <OfferedKindTabs
-              counts={models.data.type_counts}
-              shown={kind}
-              onShow={setKind}
-            />
+            <Toolbar>
+              <OfferedKindTabs
+                counts={models.data.type_counts}
+                shown={kind}
+                onShow={setKind}
+              />
+            </Toolbar>
           ) : null}
           {isCut ? (
             <p className="text-caption" role="status">
@@ -426,10 +422,7 @@ export function HostedProviderModelsPanel({
               {filteredEmptyContent(term, serving) ?? "No model matches."}
             </EmptyMessage>
           ) : (
-            <ul
-              aria-label={`Vendors on ${provider.name}`}
-              className="flex flex-col divide-y divide-border-subtle border border-border"
-            >
+            <Collection as="ul" label={`Vendors on ${provider.name}`}>
               {groups.map(({ vendor, rows: shown }) => {
                 // A search or a filter opens every vendor it leaves, since
                 // the reader asked to see those models.
@@ -464,9 +457,9 @@ export function HostedProviderModelsPanel({
                       onBulk={(action) => runBulk(vendor.vendor, action)}
                     />
                     {isOpen ? (
-                      <div className="border-t border-border-subtle bg-surface-subtle">
+                      <div className="bg-surface-subtle">
                         {vendor.enabled ? null : (
-                          <p className="px-4 py-2 text-caption">
+                          <p className="otari-gutter py-2 text-caption">
                             {vendor.vendor} is switched off on this provider, so
                             none of its models are served, including ones a
                             refresh adds. Each model keeps its own setting for
@@ -484,7 +477,7 @@ export function HostedProviderModelsPanel({
                   </li>
                 )
               })}
-            </ul>
+            </Collection>
           )}
         </>
       )}
@@ -557,6 +550,6 @@ export function HostedProviderModelsPanel({
           )
         }}
       />
-    </section>
+    </Section>
   )
 }

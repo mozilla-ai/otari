@@ -65,10 +65,7 @@ export function UnpricedUsageWarning() {
   const more = models.length - named.length
 
   return (
-    <div
-      data-slot="unpriced-usage"
-      className="mx-auto w-full max-w-[112.5rem] shrink-0 px-4 md:px-6"
-    >
+    <div data-slot="unpriced-usage">
       <InfoBanner tone="warning">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span>

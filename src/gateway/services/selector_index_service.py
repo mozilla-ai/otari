@@ -5,7 +5,8 @@ which reads the database, models.dev and discovery.
 import asyncio
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Set
-from datetime import datetime
+from dataclasses import dataclass, replace
+from functools import cache
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +17,7 @@ from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work_with_sessi
 from gateway.log_config import logger
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.services.catalog import (
+    SOLE_ENDPOINT,
     Identities,
     ModelArchitecture,
     ModelReasoning,
@@ -25,6 +27,9 @@ from gateway.services.catalog import (
     build_organization_selectors,
     build_selector_index,
     metadata_entry,
+    offering_model_type,
+    provider_supports,
+    reset_selector_index,
     resolve_catalog_offerings,
     set_selector_index,
 )
@@ -45,13 +50,11 @@ from gateway.services.model_identity import (
     vendor_slug,
 )
 from gateway.services.pricing_service import (
-    OverridePeriod,
     default_model_pricing,
     default_pricing_enabled,
-    load_organization_override_index,
+    load_organization_input_rates,
     normalize_effective_at,
     pricing_key_forms,
-    resolve_organization_override,
 )
 from gateway.services.provider_kwargs import normalize_pricing_key
 from gateway.services.providers import hosted_implementation
@@ -127,6 +130,7 @@ def models_by_identity(
     alias_targets: Set[str] = frozenset(),
     slug_providers: Mapping[str, str] | None = None,
     private_inference_allowed: bool = True,
+    own_key_providers: Set[str] = frozenset(),
 ) -> list[ModelObject]:
     """Private offerings are served only through their relay, so they describe a row only if nothing
     else does and are listed in private_inference.
@@ -144,6 +148,15 @@ def models_by_identity(
     unreachable: set[str] = set()
     for selector, (_seed, _metadata, instance, model_id, provider_type) in seeded.items():
         implementation = offering_implementation(instance, provider_type)
+        capability = SOLE_ENDPOINT.get(offering_model_type(catalog, instance, provider_type, model_id) or "other")
+        # Dispatch reads a configured instance or a key's slug ahead of a hosted provider of the same name.
+        dispatched = (
+            provider_type if instance in config.providers or instance in (slug_providers or {}) else implementation
+        )
+        if capability is not None and not provider_supports(dispatched, capability):
+            # Its one endpoint always refuses this provider, so listing it offers nothing to use.
+            unreachable.add(selector)
+            continue
         route = private_route(implementation, instance)
         if route is not None and private_inference_allowed and offerings[selector].pricing is not None:
             private[selector] = PrivateInference.of(implementation, route, model_id)
@@ -173,11 +186,16 @@ def models_by_identity(
             update={
                 "id": identity.id,
                 "owned_by": vendor_slug(identity.vendor) if identity.vendor else first.owned_by,
+                "endpoints": list(described.endpoints) or None if (described := seeded[ranked[0]][1]) else None,
                 **_limits_from_others(first, others),
                 **_facts_from_others(first, reached),
                 **_capabilities_from_others(first, reached),
             }
         )
+        instance = seeded[ranked[0]][2]
+        # Dispatch reads a configured instance's credential ahead of the organization's key.
+        if ranked[0] not in private and instance in own_key_providers and instance not in config.providers:
+            row = row.model_copy(update={"own_key": True})
         if any(getattr(row, field) is None for field in _DESCRIBED_FIELDS):
             row = _described_as_identity(catalog, row, identity)
         if private_members:
@@ -372,96 +390,208 @@ def _names(grouped: Iterable[ModelIdentity]) -> dict[str, str]:
 
 
 def _organization_rate(
-    overrides: dict[str, list[OverridePeriod]],
+    overrides: Mapping[str, float],
     selector: str,
     deployment_rate: float | None,
+    default_rate: Callable[[str, str], float | None],
     *,
     provider: str,
     model_id: str,
-    as_of: datetime,
 ) -> float | None:
-    override = resolve_organization_override(overrides, pricing_key_forms(selector), as_of)
+    override = next((overrides[key] for key in pricing_key_forms(selector) if key in overrides), None)
     if override is not None:
-        return float(override.input_price_per_million)
+        return override
     if deployment_rate is not None:
         return deployment_rate
-    if not default_pricing_enabled():
-        return None
-    default = default_model_pricing(provider, model_id, as_of)
-    return float(default.input_price_per_million) if default is not None else None
+    return default_rate(provider, model_id) if default_pricing_enabled() else None
+
+
+def _shared_name(catalog_id: str) -> str:
+    """Two catalog ids that can claim one bare, dashed or plus-less spelling have the same shared name."""
+    vendor, slash, name = catalog_id.partition("/")
+    return (name if slash else vendor).lower().replace(".", "-").replace("+", "")
+
+
+class _DeploymentCatalog:
+    """The deployment's offerings grouped once, so an organization regroups only the models its keys touch."""
+
+    def __init__(self, rows: list[OfferingRow], seeds: list[OfferingSeed], identities: Mapping[str, ModelIdentity]):
+        self.rows = {row.selector: row for row in rows}
+        self.seeds = {seed.selector: seed for seed in seeds}
+        self.identities = identities
+        self.key_of = {selector: key for key, identity in identities.items() for selector in identity.selectors}
+        self._position = {key: position for position, key in enumerate(identities)}
+        self._by_instance: dict[str, set[str]] = {}
+        self._by_name: dict[str, set[str]] = {}
+        for selector, key in self.key_of.items():
+            self._by_instance.setdefault(self.rows[selector].instance.lower(), set()).add(key)
+        for key, identity in identities.items():
+            self._by_name.setdefault(_shared_name(identity.id), set()).add(key)
+
+    def regrouped(self, shared: Iterable[str], own: Iterable[OfferingSeed]) -> dict[str, ModelIdentity]:
+        """The models an organization's keys serve, with the deployment's offerings of them."""
+        added: dict[str, list[OfferingSeed]] = {}
+        for seed in own:
+            added.setdefault(identity_key(seed.provider_type, seed.model_id, seed.name), []).append(seed)
+        members: list[OfferingSeed] = []
+        for key in self._in_order({self.key_of[selector] for selector in shared} | added.keys(), added):
+            if (identity := self.identities.get(key)) is not None:
+                members.extend(self.seeds[selector] for selector in identity.selectors)
+            members.extend(added.get(key, ()))
+        return group_offerings(members)
+
+    def around(self, regrouped: Mapping[str, ModelIdentity], instances: Iterable[str]) -> dict[str, ModelIdentity]:
+        """``regrouped`` with the deployment's models that share an instance or a name with one of them, which
+        are all an organization's view reads.
+        """
+        near = set(regrouped)
+        for instance in instances:
+            near |= self._by_instance.get(instance.lower(), set())
+        for identity in regrouped.values():
+            near |= self._by_name.get(_shared_name(identity.id), set())
+        return {key: regrouped.get(key) or self.identities[key] for key in self._in_order(near, regrouped)}
+
+    def _in_order(self, keys: Set[str], added: Iterable[str]) -> list[str]:
+        new = {key: len(self._position) + position for position, key in enumerate(added)}
+        return sorted(keys, key=lambda key: self._position[key] if key in self._position else new[key])
+
+
+@dataclass(frozen=True)
+class _BuiltView:
+    """An organization's view with everything it was built from, so equal inputs carry it over to the next build."""
+
+    named: tuple[frozenset[str], Mapping[str, str] | None]
+    """The keys' selectors and the provider behind each slug, which alone decide ``own`` and ``shared``."""
+    own: list[tuple[OfferingSeed, str]]
+    shared: list[str]
+    priced: tuple[bool, Mapping[str, float], list[OfferingRow]]
+    """Whether default prices were on, the organization's prices, and the rows of its own offerings, which say if a
+    provider is private."""
+    view: OrganizationSelectors
+
+
+class _LastBuild:
+    """What the last build read and made, for the next one to carry over."""
+
+    def __init__(self) -> None:
+        self.catalog: ModelsDevCatalog | None = None
+        self.deployment: tuple[list[OfferingRow], list[OfferingSeed], list[list[str]]] = ([], [], [])
+        """Its rows, their seeds, and the keys an organization's price for each is found under, which follow the
+        hosted regions this process knows."""
+        self.views: dict[uuid.UUID, _BuiltView] = {}
+
+
+_last_build = _LastBuild()
+
+
+def forget_selector_index() -> None:
+    global _last_build
+    _last_build = _LastBuild()
+    reset_selector_index()
 
 
 async def _organization_views(
     db: AsyncSession,
     config: GatewayConfig,
     catalog: ModelsDevCatalog | None,
-    rows: list[OfferingRow],
-    seeds: list[OfferingSeed],
+    deployment: _DeploymentCatalog,
 ) -> dict[uuid.UUID, OrganizationSelectors]:
     """Organization selectors join the deployment's before grouping so one identity folds both, re-
     rated at the organization's price.
     """
     offered = await resolve_all_organizations_offered_keys(db)
     if not offered:
+        _last_build.views = {}
         return {}
     slug_providers = await resolve_all_organizations_slug_providers(db)
     as_of = normalize_effective_at(None)
-    deployment_rates = {row.selector: row.input_rate for row in rows}
-    deployment_full = frozenset(deployment_rates)
-    deployment_instance = {row.selector: row.instance for row in rows}
-    by_selector = {seed.selector: seed for seed in seeds}
-    views: dict[uuid.UUID, OrganizationSelectors] = {}
+    rates = await load_organization_input_rates(db, offered.keys(), as_of)
+    offerings_now = (
+        list(deployment.rows.values()),
+        list(deployment.seeds.values()),
+        [pricing_key_forms(selector) for selector in deployment.rows],
+    )
+    unchanged = _last_build.catalog is catalog and _last_build.deployment == offerings_now
+    previous = _last_build.views if unchanged else {}
+    built: dict[uuid.UUID, _BuiltView] = {}
+
+    @cache
+    def default_rate(provider: str, model_id: str) -> float | None:
+        default = default_model_pricing(provider, model_id, as_of)
+        return float(default.input_price_per_million) if default is not None else None
+
     for organization_id, keys in offered.items():
-        own_seeds: list[tuple[OfferingSeed, str]] = []
-        for selector in sorted(keys - deployment_full):
-            instance, _separator, model_id = selector.partition(":")
-            seed, _metadata, _provider_type = seed_for(
-                config, catalog, selector, instance, model_id, slug_providers.get(organization_id)
+        last = previous.get(organization_id)
+        named = (keys, slug_providers.get(organization_id))
+        if last is not None and last.named == named:
+            own, shared = last.own, last.shared
+        else:
+            last, own = None, []
+            for selector in sorted(keys - deployment.rows.keys()):
+                instance, _separator, model_id = selector.partition(":")
+                seed, _metadata, _provider_type = seed_for(config, catalog, selector, instance, model_id, named[1])
+                own.append((seed, instance))
+            # A key whose selector the deployment already prices is still this organization's offering.
+            shared = sorted(keys & deployment.rows.keys())
+        overrides = rates.get(organization_id, {})
+        # Read every time: a default rate can change by date alone, and a hosted provider can take a key's name.
+        own_rows = [
+            _row(
+                seed,
+                instance,
+                _organization_rate(
+                    overrides, seed.selector, None, default_rate, provider=instance, model_id=seed.model_id
+                ),
             )
-            own_seeds.append((seed, instance))
-        # A key whose selector the deployment already prices is still this organization's offering.
-        shared = [
-            (by_selector[selector], deployment_instance[selector])
-            for selector in sorted(keys & deployment_full)
-            if selector in by_selector
+            for seed, instance in own
         ]
-        union = group_offerings([*seeds, *(seed for seed, _instance in own_seeds)])
-        touched = {identity for identity in union.values() if any(selector in keys for selector in identity.selectors)}
-        touched_selectors = {selector for identity in touched for selector in identity.selectors}
-        overrides = await load_organization_override_index(
-            db, organization_id, (key for selector in touched_selectors for key in pricing_key_forms(selector))
-        )
+        priced = (default_pricing_enabled(), overrides, own_rows)
+        if last is not None and last.priced == priced:
+            built[organization_id] = last
+            await asyncio.sleep(0)
+            continue
+        regrouped = deployment.regrouped(shared, (seed for seed, _instance in own))
+        shared_offerings = [(deployment.seeds[selector], deployment.rows[selector].instance) for selector in shared]
+        union = deployment.around(regrouped, {instance for _seed, instance in (*own, *shared_offerings)})
+        touched = {selector for identity in regrouped.values() for selector in identity.selectors}
 
-        def rate(selector: str, instance: str, model_id: str) -> float | None:
-            if selector not in touched_selectors:
-                return deployment_rates.get(selector)
+        def rate(
+            selector: str,
+            instance: str,
+            model_id: str,
+            touched: Set[str] = touched,
+            overrides: Mapping[str, float] = overrides,
+        ) -> float | None:
+            row = deployment.rows.get(selector)
+            deployment_rate = None if row is None else row.input_rate
+            if selector not in touched:
+                return deployment_rate
             return _organization_rate(
-                overrides,
-                selector,
-                deployment_rates.get(selector),
-                provider=instance,
-                model_id=model_id,
-                as_of=as_of,
+                overrides, selector, deployment_rate, default_rate, provider=instance, model_id=model_id
             )
 
-        deployment_rows = [
-            OfferingRow(
-                selector=row.selector,
-                instance=row.instance,
-                provider_type=row.provider_type,
-                input_rate=rate(row.selector, row.instance, row.selector.partition(":")[2]),
-                private=row.private,
-            )
-            for row in rows
-        ]
-        organization_rows = [
-            _row(seed, instance, rate(seed.selector, instance, seed.model_id))
-            for seed, instance in (*own_seeds, *shared)
-        ]
-        views[organization_id] = build_organization_selectors(
-            deployment_rows, organization_rows, _identities(union.values()), _names(union.values())
+        view = build_organization_selectors(
+            [
+                replace(row, input_rate=rate(selector, row.instance, selector.partition(":")[2]))
+                for identity in union.values()
+                for selector in identity.selectors
+                if (row := deployment.rows.get(selector)) is not None
+            ],
+            [
+                *own_rows,
+                *(
+                    _row(seed, instance, rate(seed.selector, instance, seed.model_id))
+                    for seed, instance in shared_offerings
+                ),
+            ],
+            _identities(union.values()),
+            _names(union.values()),
         )
-    return views
+        built[organization_id] = _BuiltView(named, own, shared, priced, view)
+        # An organization's view is computed without a wait, so hand the loop back between them.
+        await asyncio.sleep(0)
+    _last_build.catalog, _last_build.deployment, _last_build.views = catalog, offerings_now, built
+    return {organization_id: entry.view for organization_id, entry in built.items()}
 
 
 # Builds overlap, so each publishes only if no later-started build has, and an older snapshot never
@@ -497,10 +627,11 @@ async def rebuild_selector_index(
         seed, _metadata, instance, _model_id, _provider_type = offering_seed(config, catalog, obj)
         seeds.append(seed)
         rows.append(_row(seed, instance, obj.pricing.input_price_per_million if obj.pricing is not None else None))
-    grouped = group_offerings(seeds).values()
+    by_key = group_offerings(seeds)
+    grouped = by_key.values()
     identities = _identities(grouped)
-    organizations = await _organization_views(db, config, catalog, rows, seeds)
-    workspace_organization = await workspace_organizations(db) if organizations else {}
+    organizations = await _organization_views(db, config, catalog, _DeploymentCatalog(rows, seeds, by_key))
+    workspace_organization = await workspace_organizations(db, organizations)
     if build < _build_published:
         return
     _build_published = build

@@ -7,14 +7,20 @@ import uuid
 from collections.abc import Collection, Container, Mapping, Sequence
 from dataclasses import dataclass, field
 from http import HTTPStatus
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from any_llm import LLMProvider
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import API_ROOT, GatewayConfig
-from gateway.core.error_codes import INVALID_MODEL, MODEL_NOT_ALLOWED, MODEL_NOT_FOUND, MODEL_NOT_SERVING
+from gateway.core.error_codes import (
+    INVALID_MODEL,
+    MODEL_NOT_ALLOWED,
+    MODEL_NOT_FOUND,
+    MODEL_NOT_SERVING,
+    PROVIDER_FILTERED,
+)
 from gateway.core.settings.tools import (
     ALL_SEARCH_TOOLS,
     ToolKind,
@@ -39,6 +45,10 @@ from gateway.services.tenancy.org_provider_key_service import (
     cached_org_provider_kwargs,
     cached_org_slug_provider,
 )
+from gateway.types.filter_level import FilterLevel
+
+if TYPE_CHECKING:
+    from gateway.services.providers import ProviderFilterRefusal
 
 
 def effective_allowlist(api_key: APIKey | None, user: User | None = None) -> list[str] | None:
@@ -569,6 +579,7 @@ class ModelRefusal:
     code: str
     status_code: int
     detail: str
+    provider_filter: "ProviderFilterRefusal | None" = None
 
 
 def misspelled_model_refusal(
@@ -641,11 +652,25 @@ def organization_key_refusal(
     if workspace_id is None:
         return None
     # Imported here because the providers package imports this module through model discovery.
-    from gateway.services.providers import workspace_requires_zero_data_retention
+    from gateway.services.providers import (
+        filter_names_of,
+        hosted_implementation,
+        provider_filter_refusal,
+        workspace_requires_zero_data_retention,
+    )
 
     # A slug names its own key's cache entries, and dispatch serves it on that key even where a
     # hosted provider shares the name.
-    named_by_slug = cached_org_slug_provider(workspace_id, instance) is not None
+    slug_provider = cached_org_slug_provider(workspace_id, instance)
+    named_by_slug = slug_provider is not None
+    filtered = provider_filter_refusal(
+        workspace_id,
+        names=filter_names_of(instance, slug_provider),
+        implementation=slug_provider or hosted_implementation(instance) or provider,
+        model=model,
+    )
+    if filtered is not None:
+        return provider_filtered_refusal(selector, filtered, through_alias=through_alias)
     if named_by_slug:
         provider = instance
     on_organization_key = named_by_slug or reaches_organization_key(config, instance)
@@ -667,15 +692,80 @@ def organization_key_refusal(
     return org_model_refusal(workspace_id, provider, model, selector=selector, through_alias=through_alias)
 
 
-def owned_endpoint_refusal(workspace_id: uuid.UUID | None, *, selector: str) -> ModelRefusal | None:
+_FILTER_REVIEW: dict[FilterLevel, str] = {
+    "organization": "Review your organization's Model & provider access in Settings.",
+    "workspace": "Review this workspace's Model & provider access in Settings.",
+}
+
+
+def provider_filtered_detail(
+    selector: str,
+    refusal: "ProviderFilterRefusal | None",
+    *,
+    through_alias: bool,
+    levels: Collection[FilterLevel] = (),
+    is_label: bool = False,
+) -> str:
+    """Names the rule that refused and whose it is, but never a provider behind an alias or policy:
+    that is named as the caller sent it and nothing behind it, as everywhere else. A maker is a rule
+    about the model, so it is named either way, except behind a label (``is_label``), whose model is
+    hidden too. ``levels`` stands in where no single rule is named.
+    """
+    refused_by: list[FilterLevel] = [refusal.level] if refusal is not None else sorted(levels) or ["organization"]
+    subject = " and ".join(f"this {level}" for level in refused_by)
+    opening = subject[0].upper() + subject[1:]
+    review = " ".join(_FILTER_REVIEW[level] for level in refused_by)
+    if refusal is not None and refusal.kind == "vendor":
+        if is_label:
+            return f"{opening}'s model maker rules don't allow '{selector}'. {review}"
+        if refusal.side == "blocked":
+            return f"{opening} blocks models made by {refusal.name}, so it can't call '{selector}'. {review}"
+        return (
+            f"{opening} only calls models by its allowed makers, and '{selector}' is made by {refusal.name}. {review}"
+        )
+    if refusal is None or through_alias:
+        verb = "allows" if len(refused_by) == 1 else "allow"
+        return f"No provider {subject} {verb} serves '{selector}'. {review}"
+    if refusal.side == "blocked":
+        return f"{opening} blocks the provider '{refusal.name}', so it can't serve '{selector}'. {review}"
+    return f"'{refusal.name}' is not on {subject}'s allowed providers, so it can't serve '{selector}'. {review}"
+
+
+def provider_filtered_refusal(selector: str, refusal: "ProviderFilterRefusal", *, through_alias: bool) -> ModelRefusal:
+    return ModelRefusal(
+        code=PROVIDER_FILTERED,
+        status_code=HTTPStatus.FORBIDDEN,
+        detail=provider_filtered_detail(selector, refusal, through_alias=through_alias),
+        provider_filter=refusal,
+    )
+
+
+def owned_endpoint_refusal(
+    workspace_id: uuid.UUID | None,
+    *,
+    selector: str,
+    instance: str,
+    implementation: str,
+    model: str,
+    through_alias: bool,
+) -> ModelRefusal | None:
     """An owned endpoint reaches an account its owner holds, so nothing can declare it zero data
     retention.
     """
     if workspace_id is None:
         return None
     # Imported here because the providers package imports this module through model discovery.
-    from gateway.services.providers import workspace_requires_zero_data_retention
+    from gateway.services.providers import (
+        filter_names_of,
+        provider_filter_refusal,
+        workspace_requires_zero_data_retention,
+    )
 
+    filtered = provider_filter_refusal(
+        workspace_id, names=filter_names_of(instance, implementation), implementation=implementation, model=model
+    )
+    if filtered is not None:
+        return provider_filtered_refusal(selector, filtered, through_alias=through_alias)
     if not workspace_requires_zero_data_retention(workspace_id):
         return None
     return ModelRefusal(
@@ -692,7 +782,15 @@ def workspace_serves_target(config: GatewayConfig, workspace_id: uuid.UUID, targ
         return True
     instance, model = split
     if (
-        organization_key_refusal(config, workspace_id, instance, instance, model, selector=target, through_alias=True)
+        organization_key_refusal(
+            config,
+            workspace_id,
+            instance,
+            config.provider_instance_type(instance),
+            model,
+            selector=target,
+            through_alias=True,
+        )
         is not None
     ):
         return False

@@ -10,6 +10,8 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Protocol
 
+from gateway.core.error_codes import INSUFFICIENT_FUNDS, error_headers
+
 FUNDS_CHECK_UNAVAILABLE_DETAIL = "This organization's funds could not be checked. Retry later."
 
 
@@ -90,11 +92,25 @@ class Sponsorship:
 class InsufficientFundsError(Exception):
     """``available`` is in USD and zero when the organization has no funding record."""
 
-    def __init__(self, available: Decimal, message: str | None = None, *, action_url: str | None = None) -> None:
+    def __init__(
+        self,
+        available: Decimal,
+        message: str | None = None,
+        *,
+        action_url: str | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """``reason`` is the adapter's own word for the cause, recorded with the refusal and sent as
+        ``Otari-Error-Reason``; ``None`` when the adapter names none.
+        """
         message = message or f"Insufficient funds (${available:.2f}) to serve this request."
         self.public_message = message if action_url is None else f"{message} Add funds at {action_url}."
         super().__init__(self.public_message)
         self.action_url = action_url
+        self.reason = reason
+
+    def refusal_headers(self) -> dict[str, str]:
+        return error_headers(INSUFFICIENT_FUNDS, billing_url=self.action_url, reason=self.reason)
 
     def with_note(self, note: str) -> "InsufficientFundsError":
         # Rebuilt without ``__init__``: a copy would call it with the message in place of ``available``.

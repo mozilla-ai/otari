@@ -69,7 +69,7 @@ export function LoginPageShell({
         <LoginBackground panelRef={panelRef} config={savedBackground} />
         <div
           ref={panelRef}
-          className="relative z-10 flex w-full max-w-md shrink-0 flex-col gap-4 border border-border-strong bg-surface p-6 md:px-8"
+          className="otari-gutter relative z-10 flex w-full max-w-md shrink-0 flex-col gap-4 border border-border-strong bg-surface py-6 [--gutter:1.5rem] md:[--gutter:2rem]"
         >
           <span
             aria-hidden

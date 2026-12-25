@@ -8,7 +8,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 # Raise it whenever a change can cut the same text differently, so a resumed file never mixes two
-# cuts.
+# cuts. It also covers how ``_ingestion`` halves a chunk too long for the model: ``_Piece.halves``,
+# ``_MIN_SPLIT_CHARS`` and ``_MAX_SPLIT_DEPTH``.
 CHUNKER_VERSION = 4
 _PIECE = re.compile(r"[^\W\d_]+|\d+|\s+|[^\w\s]+|_+")
 _CAMEL_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")

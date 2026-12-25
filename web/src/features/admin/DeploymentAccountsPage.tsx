@@ -23,7 +23,10 @@ import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { SearchField } from "@/design-system/forms/SearchField"
 import { Dot } from "@/design-system/indicators/Dot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
+import { Toolbar } from "@/design-system/layout/Toolbar"
 import {
   useDeploymentAdminAccess,
   useDeploymentUsers,
@@ -301,10 +304,10 @@ export function DeploymentAccountsPage() {
   // the registry already answers.
   if (access.isError) {
     return (
-      <div className="flex flex-col">
+      <PageStack>
         <PageIntro title="Accounts" />
         <ErrorBanner error={access.error} />
-      </div>
+      </PageStack>
     )
   }
 
@@ -314,18 +317,18 @@ export function DeploymentAccountsPage() {
   // URL or whose access was taken away while the page was open.
   if (!isGranted) {
     return (
-      <div className="flex flex-col">
+      <PageStack>
         <PageIntro title="Accounts" />
         <EmptyState
           title="Accounts is not available to you"
           description="Managing the deployment's accounts is for its operators. Ask one of them if you need access here."
         />
-      </div>
+      </PageStack>
     )
   }
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro title="Accounts" />
 
       <ErrorBanner error={accounts.error ?? update.error} />
@@ -337,39 +340,43 @@ export function DeploymentAccountsPage() {
         bootstrap operator can hand that role to another operator.
       </InfoBanner>
 
-      <SearchField
-        label="Search accounts"
-        placeholder="Search by name or email"
-        value={url.get("q")}
-        onChange={(value) => url.patch({ q: value, page: 0 })}
-        className="mb-3 md:w-80"
-      />
+      <Section>
+        <Toolbar>
+          <SearchField
+            label="Search accounts"
+            placeholder="Search by name or email"
+            value={url.get("q")}
+            onChange={(value) => url.patch({ q: value, page: 0 })}
+            className="md:w-80"
+          />
+        </Toolbar>
 
-      <TableScrollFrame className="otari-accounts-table">
-        <DataTable
-          mobileLayout="cards"
-          ariaLabel="Deployment accounts"
-          columns={columns}
-          rows={rows}
-          getRowKey={(account) => account.id}
-          isLoading={accounts.isLoading}
-          // The caller's own account is always listed, until a search.
-          loadingRows={search ? undefined : 1}
-          emptyContent={
-            search ? "No accounts match this search." : "No accounts yet."
-          }
+        <TableScrollFrame className="otari-accounts-table">
+          <DataTable
+            mobileLayout="cards"
+            ariaLabel="Deployment accounts"
+            columns={columns}
+            rows={rows}
+            getRowKey={(account) => account.id}
+            isLoading={accounts.isLoading}
+            // The caller's own account is always listed, until a search.
+            loadingRows={search ? undefined : 1}
+            emptyContent={
+              search ? "No accounts match this search." : "No accounts yet."
+            }
+          />
+        </TableScrollFrame>
+        <TablePagination
+          page={page}
+          pageSize={pageSize}
+          total={accounts.data?.count ?? null}
+          rowsOnPage={rows.length}
+          onPageChange={(next) => url.patch({ page: next })}
+          onPageSizeChange={(size) => url.patch({ size, page: 0 })}
+          isFetching={accounts.isFetching}
+          label="accounts"
         />
-      </TableScrollFrame>
-      <TablePagination
-        page={page}
-        pageSize={pageSize}
-        total={accounts.data?.count ?? null}
-        rowsOnPage={rows.length}
-        onPageChange={(next) => url.patch({ page: next })}
-        onPageSizeChange={(size) => url.patch({ size, page: 0 })}
-        isFetching={accounts.isFetching}
-        label="accounts"
-      />
+      </Section>
 
       <BlockedEmailsSection />
 
@@ -426,6 +433,6 @@ export function DeploymentAccountsPage() {
         account={linkFor}
         onClose={() => setLinkFor(undefined)}
       />
-    </div>
+    </PageStack>
   )
 }

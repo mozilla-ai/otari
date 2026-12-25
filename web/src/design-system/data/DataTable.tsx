@@ -395,12 +395,12 @@ function DataCardList<Row extends object>({
   const placeholders = placeholderRows(isLoading, rows, loadingRows)
   if (placeholders.length > 0) {
     return (
-      <section aria-label={ariaLabel}>
+      <section aria-label={ariaLabel} className="otari-collection otari-bleed">
         {LOADING_STATUS}
         {showSelection ? (
           <div
             aria-hidden
-            className="flex min-h-11 items-center border-b border-border-subtle"
+            className="otari-gutter flex min-h-11 items-center border-b border-border-subtle"
           >
             {PLACEHOLDER_CHECKBOX}
           </div>
@@ -409,7 +409,7 @@ function DataCardList<Row extends object>({
           {placeholders.map(({ placeholderKey }) => (
             <li
               key={placeholderKey}
-              className="flex flex-col gap-2 border-b border-border-subtle py-3"
+              className="otari-gutter flex flex-col gap-2 border-b border-border-subtle py-3 last:border-b-0"
             >
               <div className="flex items-start gap-2">
                 {showSelection ? (
@@ -459,7 +459,7 @@ function DataCardList<Row extends object>({
 
   if (rows.length === 0) {
     return (
-      <section aria-label={ariaLabel}>
+      <section aria-label={ariaLabel} className="otari-collection otari-bleed">
         <EmptyMessage>
           {isLoading ? (
             <LoadingMessage emptyContent={emptyContent} />
@@ -472,9 +472,9 @@ function DataCardList<Row extends object>({
   }
 
   return (
-    <section aria-label={ariaLabel}>
+    <section aria-label={ariaLabel} className="otari-collection otari-bleed">
       {showSelection ? (
-        <div className="flex min-h-11 items-center border-b border-border-subtle">
+        <div className="otari-gutter flex min-h-11 items-center border-b border-border-subtle">
           <Checkbox
             hasTouchTarget
             ariaLabel="Select all rows"
@@ -523,7 +523,7 @@ function DataCardList<Row extends object>({
                   : undefined
               }
               className={[
-                "flex flex-col gap-2 border-b border-border-subtle py-3",
+                "otari-gutter flex flex-col gap-2 border-b border-border-subtle py-3 last:border-b-0",
                 onRowAction ? "cursor-pointer" : null,
                 picked ? "bg-primary-subtle" : null,
                 rowClassName?.(row),
@@ -928,7 +928,10 @@ function DataTableGrid<Row extends object>({
   )
 
   return (
-    <Table.Root ref={rootRef} className="otari-table">
+    <Table.Root
+      ref={rootRef}
+      className="otari-table otari-collection otari-bleed"
+    >
       {placeholders.length > 0 ? LOADING_STATUS : null}
       <Container
         className="overflow-x-auto overscroll-x-contain"

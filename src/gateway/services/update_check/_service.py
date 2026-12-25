@@ -180,7 +180,7 @@ class UpdateCheckService:
     def _log_news(self, reply: UpdateCheckReply) -> None:
         if reply.advisories:
             logger.warning(
-                "otari %s is affected by %s security advisor%s: %s. See the dashboard's Settings page.",
+                "otari %s is affected by %s security advisor%s: %s. See the dashboard's Gateway settings page.",
                 self._version,
                 len(reply.advisories),
                 "y" if len(reply.advisories) == 1 else "ies",

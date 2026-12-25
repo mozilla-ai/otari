@@ -6,9 +6,7 @@ import { describe, expect, it } from "vitest"
 import { TELEMETRY_EVENTS } from "./events"
 import { useTelemetry } from "./overlayTelemetry"
 
-// Resolved from the Vitest root (web/) rather than from import.meta.url, which
-// the jsdom environment reports as an http URL. Same reason as
-// `src/architecture.test.ts`.
+// The Vitest root (web/).
 const WEB = process.cwd()
 
 /**
@@ -122,8 +120,7 @@ describe("the event catalog", () => {
   it("carries the names a superset build reports under", () => {
     // Pinned as strings, not just as keys: a superset build reports into the
     // analytics workspace otari-ai already reports into, so renaming one here
-    // splits its funnel in two rather than failing anything. The first fourteen
-    // are the platform's own; the two after them are new names.
+    // splits its funnel in two rather than failing anything.
     expect(TELEMETRY_EVENTS).toEqual({
       SIGNUP_STARTED: "Signup Started",
       SIGNUP_SUCCESS: "Signup Success",
@@ -141,6 +138,7 @@ describe("the event catalog", () => {
       USE_MODEL_CLICKED: "Use This Model Clicked",
       SESSION_OPENED: "Session Opened",
       CREATE_API_KEY_OPENED: "Create API Key Opened",
+      PROVIDER_FILTERS_SAVED: "Provider Filters Saved",
       CHECKOUT_CANCELLED: "Checkout Cancelled",
     })
   })

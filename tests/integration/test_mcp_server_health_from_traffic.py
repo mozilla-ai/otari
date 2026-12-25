@@ -53,7 +53,19 @@ class _Session:
 
 
 def _answers(monkeypatch: pytest.MonkeyPatch, outcomes: list[str]) -> None:
-    """Open a session that, in turn, answers (``ok``), errors (``error``) or never answers (``hang``)."""
+    """Open a session that, in turn, answers (``ok``), errors (``error``) or outlasts the deadline (``hang``)."""
+    hangs = "hang" in outcomes
+    deadlines: list[asyncio.Timeout] = []
+    start_timeout = asyncio.timeout
+
+    def timeout(delay: float | None) -> asyncio.Timeout:
+        if not hangs or delay != mcp_stateless.DISCOVERY_TOTAL_TIMEOUT_S:
+            return start_timeout(delay)
+        # Without an end of its own, so a slow machine cannot reach it before the server is contacted.
+        deadlines.append(start_timeout(None))
+        return deadlines[-1]
+
+    monkeypatch.setattr(asyncio, "timeout", timeout)
 
     @asynccontextmanager
     async def open_session(*args: Any, **kwargs: Any) -> AsyncIterator[_Session]:
@@ -61,7 +73,10 @@ def _answers(monkeypatch: pytest.MonkeyPatch, outcomes: list[str]) -> None:
         if outcome == "error":
             raise MCPError(-32603, "Internal error: upstream said sk-live-secret")
         if outcome == "hang":
-            await asyncio.sleep(30)
+            # Expired only here: before the server is contacted, a deadline is the gateway's and records nothing.
+            (deadline,) = deadlines
+            deadline.reschedule(asyncio.get_running_loop().time())
+            await asyncio.Event().wait()
         yield _Session()
 
     monkeypatch.setattr(mcp_stateless, "open_session", open_session)
@@ -186,9 +201,6 @@ def test_a_listing_the_route_deadline_cuts_short_is_recorded_as_a_timeout(
 ) -> None:
     row = _store_server(test_db, api_key_obj["id"])
     _answers(monkeypatch, ["hang"])
-    # The deadline also covers authentication and the server lookup against the database. A deadline that
-    # expires before discovery holds a slot is the gateway's and records nothing, so leave room for both.
-    monkeypatch.setattr(mcp_stateless, "DISCOVERY_TOTAL_TIMEOUT_S", 3.0)
 
     assert _discover(client, api_key_header, row.id) == 502
 

@@ -29,6 +29,8 @@ interface Request {
 }
 
 const SEARCH_TOOLS: SearchToolsResponse = {
+  stored_total: 1,
+  has_more: false,
   stored: [
     {
       name: "exa",
@@ -76,6 +78,8 @@ const withExaPrice = (
 })
 
 const FETCH_TOOLS: SearchToolsResponse = {
+  stored_total: 1,
+  has_more: false,
   stored: [
     {
       name: "tabstack",
@@ -100,6 +104,19 @@ const FETCH_TOOLS: SearchToolsResponse = {
       price_source: "none",
     },
   ],
+}
+
+function withFullFirstPage(tools: SearchToolsResponse): SearchToolsResponse {
+  const [last] = tools.stored
+  const stored = Array.from({ length: 25 }, (_, index) => ({
+    ...last,
+    name: `alpha-${last.kind}-${String(index + 1).padStart(2, "0")}`,
+  }))
+  return {
+    ...tools,
+    stored: [...stored, last],
+    stored_total: stored.length + 1,
+  }
 }
 
 const SEARCH_CATALOG: SearchProviderInfo[] = [
@@ -190,6 +207,12 @@ function mockApi(
     requirePricing?: boolean
     /** The search tools as the listing gives them, prices included. */
     searchTools?: SearchToolsResponse
+    fetchTools?: SearchToolsResponse
+    toolPages?: Partial<
+      Record<"search" | "fetch", Record<number, SearchToolsResponse>>
+    >
+    onToolCreated?: () => void
+    beforeInventoryRead?: () => Promise<void>
     /** The rates in force, keyed `kind:model_key`; anything else answers 404. */
     rates?: Record<string, PricingResponse>
     settings?: Record<string, ToolSettingField["value"]>
@@ -241,6 +264,7 @@ function mockApi(
     }
     if (path.pathname === `${API_ROOT}/search-tools`) {
       if (method === "POST") {
+        opts.onToolCreated?.()
         return jsonResponse(
           {
             ...body,
@@ -253,11 +277,31 @@ function mockApi(
           201,
         )
       }
-      return jsonResponse(
-        path.searchParams.get("kind") === "fetch"
-          ? FETCH_TOOLS
-          : (opts.searchTools ?? SEARCH_TOOLS),
-      )
+      const kind =
+        path.searchParams.get("kind") === "fetch" ? "fetch" : "search"
+      const skip = Number(path.searchParams.get("skip") ?? 0)
+      const limit = path.searchParams.get("limit")
+      const tools =
+        kind === "fetch"
+          ? (opts.fetchTools ?? FETCH_TOOLS)
+          : (opts.searchTools ?? SEARCH_TOOLS)
+      if (limit !== null) {
+        const stored = tools.stored.slice(skip, skip + Number(limit))
+        return jsonResponse({
+          ...tools,
+          stored,
+          has_more: skip + stored.length < tools.stored_total,
+        })
+      }
+      await opts.beforeInventoryRead?.()
+      const pages = opts.toolPages?.[kind]
+      if (pages) {
+        const page = pages[skip]
+        return page
+          ? jsonResponse(page)
+          : jsonResponse({ detail: "Could not load the next tool page." }, 500)
+      }
+      return jsonResponse(tools)
     }
     if (path.pathname.startsWith(`${API_ROOT}/search-tools/`)) {
       return method === "DELETE"
@@ -359,6 +403,241 @@ afterEach(() => {
 })
 
 describe("WebSearchPage", () => {
+  it("pages stored search and fetch rows independently and resets when the row count changes", async () => {
+    const user = userEvent.setup()
+    const requests = mockApi({
+      searchTools: withFullFirstPage(SEARCH_TOOLS),
+      fetchTools: withFullFirstPage(FETCH_TOOLS),
+    })
+    await renderPage()
+
+    expect(await findRow("Search tools", "alpha-search-01")).toBeInTheDocument()
+    const searchNext = screen.getByRole("button", {
+      name: "Next page, stored search tools",
+    })
+    const fetchNext = screen.getByRole("button", {
+      name: "Next page, stored fetch tools",
+    })
+    expect(
+      listingReads(requests)
+        .map(({ url }) => url)
+        .sort(),
+    ).toEqual([
+      `${API_ROOT}/search-tools?kind=fetch&limit=25`,
+      `${API_ROOT}/search-tools?limit=25`,
+    ])
+    await user.click(searchNext)
+
+    expect(await findRow("Search tools", "exa")).toBeInTheDocument()
+    expect(await findRow("Search tools", "local")).toBeInTheDocument()
+    expect(
+      screen.getByRole("textbox", { name: "Page number, stored search tools" }),
+    ).toHaveValue("2")
+    expect(searchNext).toBeDisabled()
+    expect(fetchNext).toBeEnabled()
+    expect(listingReads(requests).at(-1)?.url).toBe(
+      `${API_ROOT}/search-tools?skip=25&limit=25`,
+    )
+
+    await pickOption(user, "Rows per page, stored search tools", "50")
+    expect(await findRow("Search tools", "alpha-search-01")).toBeInTheDocument()
+    expect(
+      screen.getByRole("textbox", { name: "Page number, stored search tools" }),
+    ).toHaveValue("1")
+    expect(listingReads(requests).at(-1)?.url).toBe(
+      `${API_ROOT}/search-tools?limit=50`,
+    )
+  })
+
+  it("loads the full inventory when the dialog opens for taken names and fetch warnings", async () => {
+    const user = userEvent.setup()
+    const searchConfig = [
+      ...SEARCH_TOOLS.config,
+      { ...SEARCH_TOOLS.config[0], name: "exa", shadowed: true },
+    ]
+    const searchTools = withFullFirstPage({
+      ...SEARCH_TOOLS,
+      config: searchConfig,
+    })
+    const fetchTools = withFullFirstPage(FETCH_TOOLS)
+    const requests = mockApi({
+      settings: { web_fetch_default_tool: "tabstack" },
+      searchTools,
+      fetchTools,
+      toolPages: {
+        search: {
+          0: {
+            ...searchTools,
+            stored: searchTools.stored.slice(0, 25),
+            has_more: true,
+          },
+          25: { ...searchTools, stored: searchTools.stored.slice(25) },
+        },
+        fetch: {
+          0: {
+            ...fetchTools,
+            stored: fetchTools.stored.slice(0, 25),
+            has_more: true,
+          },
+          25: { ...fetchTools, stored: fetchTools.stored.slice(25) },
+        },
+      },
+    })
+    await renderPage()
+
+    const local = await findRow("Search tools", "local")
+    expect(within(local).getByText("config.yml")).toBeInTheDocument()
+    expect(listingReads(requests)).toHaveLength(2)
+    await user.click(screen.getByRole("button", { name: "Add search tool" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add search tool",
+    })
+    expect(listingReads(requests)).toHaveLength(6)
+    await pickOption(user, "Provider", "exa", dialog)
+    expect(
+      within(dialog).getByText(/leave blank to name it exa-2/),
+    ).toBeInTheDocument()
+    await user.click(
+      within(dialog).getByRole("button", { name: "More settings for exa" }),
+    )
+    expect(
+      within(dialog).getByText(/tabstack does not report where a redirect led/),
+    ).toBeInTheDocument()
+  })
+
+  it("shows a config fetch tool when its stored override is deleted between pages", async () => {
+    const user = userEvent.setup()
+    const fallback = {
+      ...FETCH_TOOLS.config[0],
+      name: "tabstack",
+      provider: "tabstack",
+    }
+    const fetchTools = withFullFirstPage({
+      ...FETCH_TOOLS,
+      config: [...FETCH_TOOLS.config, { ...fallback, shadowed: true }],
+    })
+    mockApi({
+      settings: { web_fetch_default_tool: fallback.name },
+      fetchTools,
+      toolPages: {
+        fetch: {
+          0: {
+            ...fetchTools,
+            stored: fetchTools.stored.slice(0, 25),
+            has_more: true,
+          },
+          25: {
+            ...fetchTools,
+            stored: [],
+            stored_total: 25,
+            config: [...FETCH_TOOLS.config, fallback],
+          },
+        },
+      },
+    })
+    await renderPage()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add search tool" }),
+    )
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add search tool",
+    })
+    await pickOption(user, "Provider", "exa", dialog)
+    await user.click(
+      within(dialog).getByRole("button", { name: "More settings for exa" }),
+    )
+    expect(
+      within(dialog).getByText(/tabstack does not report where a redirect led/),
+    ).toBeInTheDocument()
+    await pickOption(user, "Enrich with", "tabstack", dialog)
+  })
+
+  it("keeps the tool form closed until the dialog inventory can be loaded", async () => {
+    const user = userEvent.setup()
+    mockApi({
+      searchTools: withFullFirstPage(SEARCH_TOOLS),
+      toolPages: { search: { 0: { ...SEARCH_TOOLS, has_more: true } } },
+    })
+    await renderPage()
+    await user.click(
+      await screen.findByRole("button", { name: "Add search tool" }),
+    )
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load the next tool page.",
+    )
+    expect(
+      screen.queryByRole("dialog", { name: "Add search tool" }),
+    ).not.toBeInTheDocument()
+  })
+
+  it("keeps the add result visible when tool 26 triggers an inventory reload", async () => {
+    const user = userEvent.setup()
+    const grown = withFullFirstPage(SEARCH_TOOLS)
+    const searchTools = {
+      ...grown,
+      stored: grown.stored.slice(0, 25),
+      stored_total: 25,
+    }
+    let releaseInventory = () => {}
+    const pendingInventory = new Promise<void>((resolve) => {
+      releaseInventory = resolve
+    })
+    const requests = mockApi({
+      searchTools,
+      onToolCreated: () => Object.assign(searchTools, grown),
+      beforeInventoryRead: () => pendingInventory,
+      priceRefusal: "Pricing is read-only here.",
+    })
+    await renderPage()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add search tool" }),
+    )
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add search tool",
+    })
+    await pickOption(user, "Provider", "exa", dialog)
+    await user.type(within(dialog).getByLabelText(/API key/), "test-key")
+    await user.type(
+      within(dialog).getByLabelText("Price per call, USD"),
+      "0.01",
+    )
+
+    try {
+      await user.click(
+        within(dialog).getByRole("button", { name: "Add search tool" }),
+      )
+      await waitFor(() =>
+        expect(listingReads(requests).map(({ url }) => url)).toContain(
+          `${API_ROOT}/search-tools`,
+        ),
+      )
+      const result = await screen.findByRole("dialog", {
+        name: "Search tool added",
+      })
+      expect(
+        within(result).getByText(
+          /Its price was not saved: Pricing is read-only here/,
+        ),
+      ).toBeInTheDocument()
+      releaseInventory()
+      await user.click(
+        within(result).getByRole("button", { name: "Add another" }),
+      )
+      const next = await screen.findByRole("dialog", {
+        name: "Add search tool",
+      })
+      await pickOption(user, "Provider", "exa", next)
+      expect(
+        within(next).getByText(/leave blank to name it exa-2/),
+      ).toBeInTheDocument()
+    } finally {
+      releaseInventory()
+    }
+  })
+
   it("refuses a caller who does not operate the deployment without asking for its tools", async () => {
     const requests = mockApi({ operator: false })
     await renderPage()
@@ -676,12 +955,73 @@ describe("WebSearchPage", () => {
     expect(writes(requests, "POST", "/pricing")).toHaveLength(0)
   })
 
+  it("rotates a fetch tool key without requesting either full inventory", async () => {
+    const user = userEvent.setup()
+    const updatedAt = "2026-10-20T10:00:00"
+    const requests = mockApi({
+      searchTools: withFullFirstPage(SEARCH_TOOLS),
+      fetchTools: withFullFirstPage({
+        ...FETCH_TOOLS,
+        stored: [{ ...FETCH_TOOLS.stored[0], updated_at: updatedAt }],
+      }),
+      toolPages: { search: {}, fetch: {} },
+    })
+    await renderPage()
+
+    const row = await findRow("Fetch tools", "alpha-fetch-01")
+    await pressRowAction(user, "Edit alpha-fetch-01", row)
+    const dialog = await screen.findByRole("dialog", {
+      name: "Configure alpha-fetch-01",
+    })
+    expect(listingReads(requests)).toHaveLength(2)
+    await user.type(within(dialog).getByLabelText(/API key/), "test-rotated")
+    await user.click(within(dialog).getByRole("button", { name: "Save" }))
+
+    await waitFor(() =>
+      expect(
+        writes(requests, "PATCH", "/search-tools/alpha-fetch-01")[0]?.body,
+      ).toEqual({
+        expected_updated_at: updatedAt,
+        api_key: "test-rotated",
+      }),
+    )
+  })
+
+  it("loads only the fetch inventory when editing a search tool", async () => {
+    const user = userEvent.setup()
+    const requests = mockApi({
+      searchTools: withFullFirstPage(SEARCH_TOOLS),
+      fetchTools: withFullFirstPage(FETCH_TOOLS),
+      toolPages: { search: {} },
+    })
+    await renderPage()
+
+    const row = await findRow("Search tools", "alpha-search-01")
+    await pressRowAction(user, "Edit alpha-search-01", row)
+    const dialog = await screen.findByRole("dialog", {
+      name: "Configure alpha-search-01",
+    })
+    expect(listingReads(requests).map(({ url }) => url)).toEqual([
+      expect.stringMatching(/\/search-tools\?/),
+      expect.stringMatching(/\/search-tools\?/),
+      `${API_ROOT}/search-tools?kind=fetch`,
+    ])
+    await user.click(
+      within(dialog).getByRole("button", { name: "More settings for exa" }),
+    )
+    await pickOption(user, "Enrich with", "tabstack", dialog)
+    expect(
+      within(dialog).getByText(/tabstack does not report where a redirect led/),
+    ).toBeInTheDocument()
+  })
+
   it("lets a search tool read no pages through Enrich with", async () => {
     const user = userEvent.setup()
     const requests = mockApi()
     await renderPage()
 
-    await pressRowAction(user, "Edit exa")
+    const row = await findRow("Search tools", "exa")
+    await pressRowAction(user, "Edit exa", row)
     const dialog = await screen.findByRole("dialog", { name: "Configure exa" })
     await user.click(
       within(dialog).getByRole("button", { name: "More settings for exa" }),

@@ -10,6 +10,7 @@ import {
   entry,
   jsonResponse,
   listCalls,
+  listRequested,
   mockApi,
   operatorContext,
   renderPage,
@@ -23,16 +24,17 @@ describe("ActivityPage", () => {
   })
 
   it("renders a request row with humanized latency, tokens, and status", async () => {
-    mockApi({
+    const { calls } = mockApi({
       rows: [entry({ total_tokens: 1500, latency_ms: 842, cost: 0.0123 })],
     })
     renderPage(<ActivityPage />)
+    await listRequested(calls)
 
     const row = (await screen.findByText("gpt-4o")).closest("tr")!
     expect(within(row).getByText("1,200")).toBeInTheDocument()
     expect(within(row).getByText("300")).toBeInTheDocument()
     expect(within(row).getByText("842 ms")).toBeInTheDocument()
-    expect(within(row).getByText("$0.0123")).toBeInTheDocument()
+    expect(within(row).getByText("$0.012")).toBeInTheDocument()
     // Status is a dot plus an uppercase word now, not a pill.
     expect(within(row).getByText("Success")).toBeInTheDocument()
   })
@@ -771,9 +773,6 @@ describe("ActivityPage", () => {
 
     await screen.findByText("gpt-4o")
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole("toolbar", { name: "Bulk actions" }),
-    ).not.toBeInTheDocument()
   })
 
   it("prices the model from a request that carried no cost", async () => {
@@ -1203,7 +1202,7 @@ describe("ActivityPage", () => {
     renderPage(<ActivityPage />)
 
     expect(
-      await screen.findByText("attempt 1 of 2 failed, served by openai:gpt-4o"),
+      await screen.findByTitle(/^fast: Fell back from .+ to gpt-4o$/),
     ).toBeInTheDocument()
     expect(
       screen.getByText("served on attempt 2 of 2 (a fallback candidate)"),
@@ -1245,7 +1244,7 @@ describe("ActivityPage", () => {
     renderPage(<ActivityPage />, "/activity?status=absorbed")
 
     expect(
-      await screen.findByText("attempt 1 of 2 failed, served by openai:gpt-4o"),
+      await screen.findByTitle(/^fast: Fell back from .+ to gpt-4o$/),
     ).toBeInTheDocument()
     expect(
       listCalls(calls).some((url) => url.includes("request_group_id=grp-1")),
@@ -1549,7 +1548,7 @@ describe("ActivityPage gateway-run tools", () => {
         web_fetch: { billed: 0, errors: 1 },
         web_search: { billed: 1, errors: 0, unit_rate: 0.01 },
       },
-      expectedCost: "$0.01",
+      expectedCost: "$0.010",
     },
   ])(
     "shows the billed tool cost for $name",
