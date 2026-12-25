@@ -91,7 +91,7 @@ LISTING_CACHE_TTL_SECONDS = 5.0
 LISTING_CACHE_MAX_ENTRIES = 64
 # Builds are CPU-bound: run together, each finishes later and keeps less of its 5 seconds.
 LISTING_MAX_CONCURRENT_BUILDS = 1
-# Waiting and building together, the time a request would wait for a pooled connection anyway.
+# Waiting and building together. Not `db_pool_timeout`: a deployment may set that below a build's own time.
 LISTING_TIMEOUT_SECONDS = 30.0
 
 type ListingKey = tuple[str, str | None, uuid.UUID, tuple[str, ...] | None, str | None]
@@ -314,7 +314,7 @@ async def list_models(
     # Authentication has run. Waiting on a shared build must not hold the request's connection.
     await release_session(db)
     try:
-        body = await _listing_cache(request, config).get(key, build, prepare=read_discovery)
+        body = await _listing_cache(request).get(key, build, prepare=read_discovery)
     except DATABASE_ERRORS as exc:
         raise authentication_unavailable("db_error") from exc
     return Response(content=body, media_type="application/json")
@@ -332,10 +332,10 @@ def new_listing_cache(
     )
 
 
-def _listing_cache(request: Request, config: GatewayConfig) -> SingleFlightCache[ListingKey, bytes]:
+def _listing_cache(request: Request) -> SingleFlightCache[ListingKey, bytes]:
     cache: SingleFlightCache[ListingKey, bytes] | None = getattr(request.app.state, "models_listing", None)
     if cache is None:
-        cache = new_listing_cache(timeout_seconds=config.db_pool_timeout)
+        cache = new_listing_cache()
         request.app.state.models_listing = cache
     return cache
 
