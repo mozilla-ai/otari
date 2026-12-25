@@ -287,6 +287,15 @@ export interface CatalogListState {
   showHidden: boolean
 }
 
+export const EMPTY_CATALOG_LIST: CatalogListState = {
+  filters: EMPTY_FILTERS,
+  sort: "newest",
+  tableSort: { column: "name", direction: "asc" },
+  page: 0,
+  pageSize: PAGE_SIZE_OPTIONS[0],
+  showHidden: false,
+}
+
 /**
  * The list's URL params and their defaults, for `useUrlState`. The Providers
  * page links here with `provider`.

@@ -84,12 +84,3 @@ For an endpoint that pages. `page` counts from zero. `rowsOnPage` is how many ro
 `total` is null when the endpoint does not count: pass `hasNextFallback` then. Page sizes are
 `PAGE_SIZE_OPTIONS`, 25, 50 and 100. Nothing else exists. Filtering and sorting run on the server, or they
 only see one page.
-
-## BulkActionBar
-
-Appears while rows are selected, fixed near the bottom of the window, so no row moves under the pointer.
-Add selection only when one act on many rows is a real job.
-
-- A destructive button names its count: `Revoke 3`.
-- `allMatching` and `canSelectAllMatching` are required. Pass `false` for both when the page cannot act on
-  rows it has not loaded.

@@ -12,6 +12,7 @@ import {
   catalogUrlChanges,
   credentialLabel,
   dataLocationOptions,
+  EMPTY_CATALOG_LIST,
   EMPTY_FILTERS,
   hostedInLabel,
   listedPrices,
@@ -174,8 +175,6 @@ function writeQuery(list: CatalogListState): URLSearchParams {
   return params
 }
 
-const DEFAULT_LIST = catalogListFromUrl(readQuery(new URLSearchParams()))
-
 describe("the list's URL", () => {
   it("round-trips every filter, both sorts and the page", () => {
     const list: CatalogListState = {
@@ -220,7 +219,7 @@ describe("the list's URL", () => {
 
   it("removes a hand-typed data location from the URL when it is cleared", () => {
     const seen = {
-      ...DEFAULT_LIST,
+      ...EMPTY_CATALOG_LIST,
       filters: { ...EMPTY_FILTERS, dataLocations: ["DE", "SG"] },
     }
     const cleared = {
@@ -243,7 +242,7 @@ describe("the list's URL", () => {
 
   it("names only the params that changed", () => {
     const from = {
-      ...DEFAULT_LIST,
+      ...EMPTY_CATALOG_LIST,
       filters: { ...EMPTY_FILTERS, query: "gl" },
     }
     const to = {
@@ -266,7 +265,7 @@ describe("the list's URL", () => {
   it("adds and removes only this change's values in a repeated param", () => {
     // The URL already holds a change the rendered list has not caught up with.
     const seen = {
-      ...DEFAULT_LIST,
+      ...EMPTY_CATALOG_LIST,
       filters: { ...EMPTY_FILTERS, inputModalities: ["pdf"] },
     }
     const latest = { input: ["pdf", "text"] }

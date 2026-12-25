@@ -97,7 +97,7 @@ Is reading the record most of the work?
  └── No, it is 2 or 3 more facts              -> DataTable's renderDetail
 ```
 
-`SidePanel` and `ListDetail` are in the design system and no page uses them. Use `PeekPanel`.
+`SidePanel` is in the design system and no page uses it. Use `PeekPanel`.
 
 ## Spacing
 

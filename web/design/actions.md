@@ -110,10 +110,10 @@ to tell two keys apart. Copy copies the real value either way.
 A ghost's edge is too loud in a row of ghosts, so some containers drop it. The class goes on the
 container and never on the button:
 
-`.otari-toolbar` · `.otari-table` · `.otari-pagination` · `.otari-bulk-bar` · `.otari-breakdown` ·
+`.otari-toolbar` · `.otari-table` · `.otari-pagination` · `.otari-breakdown` ·
 `.otari-rail` · `.otari-setup-actions` · `.otari-auth-actions` · `.otari-actions`
 
-- `Toolbar`, `DataTable`, `TablePagination` and `BulkActionBar` put theirs on for you.
+- `Toolbar`, `DataTable` and `TablePagination` put theirs on for you.
 - `.otari-actions` is the one you write by hand: a row of inline or suggested actions.
 - `.otari-setup-actions` and `.otari-auth-actions` belong to the first-run sheet and the sign-in pages.
 - `.otari-toolbar` and `.otari-pagination` also set field height ([forms.md](forms.md)).
