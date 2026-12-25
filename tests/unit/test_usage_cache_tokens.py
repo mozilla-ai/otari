@@ -429,6 +429,7 @@ def test_summed_stream_usage_keeps_a_cache_read_reported_by_one_round() -> None:
         GatewayUsage.from_completion_usage(omitted),
         GatewayUsage.from_completion_usage(reported),
     )
+    assert isinstance(combined, GatewayUsage)
     assert combined.cache_read_tokens == 8
     assert reported_cache_read_tokens_of(combined) == 8
 
