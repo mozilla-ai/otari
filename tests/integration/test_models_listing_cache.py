@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import time
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -361,3 +362,57 @@ def test_a_failed_release_leaves_the_listing_able_to_build(
     monkeypatch.setattr("gateway.api.routes.models.release_session", failing_release)
 
     assert len(_listed(client, headers)) == 3
+
+
+def test_a_provider_that_is_slow_to_answer_discovery_holds_up_no_other_listing(
+    client: TestClient, priced: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a build reads from providers is read before it takes its turn, so one slow dial queues nobody."""
+    monkeypatch.setattr(client.app.state.config, "model_discovery", True)  # type: ignore[attr-defined]
+    slow_seconds = 3.0
+
+    async def dial(config: Any, provider_filter: str | None = None, **_: Any) -> list[Any]:
+        if provider_filter == "slow":
+            await asyncio.sleep(slow_seconds)
+        return []
+
+    monkeypatch.setattr("gateway.services.merged_catalog_service.discover_all_models", dial)
+    slow_key = _bearer(_key(client))
+    other_key = _bearer(_key(client))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        slow = pool.submit(client.get, f"{API_ROOT}/models?provider=slow", headers=slow_key)
+        time.sleep(0.3)
+        started = time.monotonic()
+        other = client.get(f"{API_ROOT}/models", headers=other_key)
+        waited = time.monotonic() - started
+        assert slow.result().status_code == 200
+
+    assert other.status_code == 200
+    assert waited < slow_seconds / 2
+
+
+def test_one_key_s_burst_of_provider_values_does_not_queue_every_other_key_behind_it(
+    client: TestClient, priced: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noisy = _bearer(_key(client))
+    quiet_key = _key(client)
+    started: list[str] = []
+    real = models_route._listing
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        started.append(args[2][0].id)
+        await asyncio.sleep(0.02)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(models_route, "_listing", counted)
+
+    with ThreadPoolExecutor(max_workers=48) as pool:
+        burst = [pool.submit(client.get, f"{API_ROOT}/models?provider=p{n}", headers=noisy) for n in range(40)]
+        time.sleep(0.3)
+        quiet = pool.submit(client.get, f"{API_ROOT}/models", headers=_bearer(quiet_key))
+        assert quiet.result().status_code == 200
+        assert {future.result().status_code for future in burst} == {200}
+
+    # Behind at most the build running when it arrived, and one more of the noisy key's.
+    assert started.index(quiet_key["id"]) < 12
