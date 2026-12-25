@@ -29,7 +29,7 @@ from fastapi import status
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from gateway.core.config import API_ROOT, GatewayConfig
+from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.pricing import ModelPricing
 from gateway.models.provider_keys import (
     OrgProviderKey,
@@ -261,6 +261,26 @@ def _listing_as(client: TestClient, world: _World, who: str) -> dict[str, dict[s
 
 def _catalog_as(client: TestClient, world: _World, who: str) -> set[str]:
     return set(_listing_as(client, world, who))
+
+
+def _api_key_header(client: TestClient, world: _World, who: str = "alpha_owner") -> dict[str, str]:
+    """A key minted by ``who`` into Alpha's first workspace, so its organization is Alpha."""
+    client.cookies.set(SESSION_COOKIE_NAME, world.sessions[who])
+    try:
+        minted = client.post(
+            f"{API_ROOT}/organizations/me/keys",
+            json={"key_name": "catalog", "workspace_id": str(world.workspaces["alpha_one"])},
+        )
+    finally:
+        client.cookies.clear()
+    assert minted.status_code == status.HTTP_200_OK, minted.text
+    return {API_KEY_HEADER: f"Bearer {minted.json()['key']}"}
+
+
+def _listing_with_key(client: TestClient, headers: dict[str, str]) -> dict[str, dict[str, Any]]:
+    response = client.get(f"{API_ROOT}/models", headers=headers)
+    assert response.status_code == status.HTTP_200_OK, response.text
+    return {model["id"]: model for model in response.json()["data"]}
 
 
 def test_the_master_key_still_sees_every_priced_model(
@@ -764,6 +784,86 @@ def test_the_deployment_managed_flag_agrees_with_the_rate_override_gate(
         client.cookies.clear()
     expected = status.HTTP_403_FORBIDDEN if deployment_managed else status.HTTP_201_CREATED
     assert written.status_code == expected, written.text
+
+
+@pytest.mark.parametrize(
+    ("model", "disabled_in_alpha_two", "deployment_managed"),
+    [
+        pytest.param(_MISTRAL_MODEL, False, True, id="no-byo-key"),
+        pytest.param(_OPENAI_MODEL, False, False, id="byo-key-in-every-workspace"),
+        pytest.param(_OPENAI_MODEL, True, True, id="one-workspace-disables-the-byo-key"),
+    ],
+)
+def test_an_api_keys_deployment_managed_flag_agrees_with_the_session_and_the_rate_override_gate(
+    client: TestClient,
+    world: _World,
+    db_session_factory: Callable[[], Session],
+    model: str,
+    disabled_in_alpha_two: bool,
+    deployment_managed: bool,
+) -> None:
+    """The flag has one meaning on every path: the organization may not price this model.
+
+    The key sits in Alpha's first workspace, where Alpha's own openai key is active
+    either way, so only the organization-wide rule can flag the third case.
+    """
+    bind_model_provider(client, HostedModelProvider("openai", "mistral"))
+    if disabled_in_alpha_two:
+        session = db_session_factory()
+        try:
+            session.add(
+                WorkspaceProviderKeyOverride(
+                    workspace_id=world.workspaces["alpha_two"],
+                    organization_id=world.alpha,
+                    org_provider_key_id=world.keys["alpha_openai"],
+                    is_default=False,
+                    disabled=True,
+                )
+            )
+            session.commit()
+        finally:
+            session.close()
+
+    headers = _api_key_header(client, world)
+    listed = _listing_with_key(client, headers)
+    assert listed[_LISTED_AS[model]]["deployment_managed"] is deployment_managed
+    session_listed = _listing_as(client, world, "alpha_owner")
+    assert session_listed[_LISTED_AS[model]]["deployment_managed"] is deployment_managed
+
+    single = client.get(f"{API_ROOT}/models/{_LISTED_AS[model]}", headers=headers)
+    assert single.status_code == status.HTTP_200_OK, single.text
+    assert single.json()["deployment_managed"] is deployment_managed
+
+    grouped = client.get(f"{API_ROOT}/catalog/models", headers=headers)
+    assert grouped.status_code == status.HTTP_200_OK, grouped.text
+    credentials: dict[str, str] = {}
+    for entry in grouped.json()["models"]:
+        detail = client.get(f"{API_ROOT}/catalog/models/{entry['id']}", headers=headers)
+        assert detail.status_code == status.HTTP_200_OK, detail.text
+        for offering in detail.json()["offerings"]:
+            credentials[offering["selector"]] = offering["credential"]
+    assert credentials[model] == ("hosted" if deployment_managed else "organization")
+
+    client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_owner"])
+    try:
+        written = client.post(
+            f"{API_ROOT}/organizations/me/pricing",
+            json={"model_key": model, "input_price_per_million": 2.5, "output_price_per_million": 5.0},
+        )
+    finally:
+        client.cookies.clear()
+    expected = status.HTTP_403_FORBIDDEN if deployment_managed else status.HTTP_201_CREATED
+    assert written.status_code == expected, written.text
+
+
+def test_a_master_keys_listing_flags_no_hosted_model(
+    client: TestClient, master_key_header: dict[str, str], world: _World
+) -> None:
+    """An operator may price any model, so no hosted model is flagged for the master key."""
+    bind_model_provider(client, HostedModelProvider("openai", "mistral"))
+    listed = _listing_with_key(client, master_key_header)
+    assert set(listed) == _ids(*_ALL_MODELS)
+    assert all(model["deployment_managed"] is False for model in listed.values())
 
 
 @pytest.mark.parametrize(
