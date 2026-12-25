@@ -39,6 +39,7 @@ from gateway.services.merged_catalog_service import (
     catalog_aliases,
     catalog_scope,
     created_timestamp,
+    discovered_models,
     get_pricing_map,
     mark_deployment_managed,
     model_from_pricing,
@@ -68,7 +69,7 @@ from gateway.services.selector_index_service import answered_by_listing, models_
 from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
 
 if TYPE_CHECKING:
-    pass
+    from any_llm.types.model import Model
 
 # Catalog reads sit on a separate router so adding a route defaults to operator-only; Depends
 # caching runs verify_catalog_reader once.
@@ -268,8 +269,8 @@ async def list_models(
                 workspace_id=workspace_id,
             )
         )
-    # What an API key's listing depends on, none of it taken from the query: the workspace it asks
-    # about is ignored for a key, which lists for its own.
+    # What an API key's listing depends on. Only `provider` comes from the query: the workspace it
+    # names is ignored for a key, which lists for its own.
     allowlist = await resolve_request_allowlist(db, api_key)
     key: ListingKey = (
         api_key.id,
@@ -281,6 +282,13 @@ async def list_models(
     # The build lists with the allow-list in its key, from values copied before the request's session is
     # released: a failed release rolls back and expires `api_key`.
     caller = detached_key(api_key, allowlist)
+
+    discovered: list[tuple[str, Model]] | None = None
+
+    async def read_discovery() -> None:
+        # Before the build's turn, so a provider that is slow to answer holds up no other listing.
+        nonlocal discovered
+        discovered = await discovered_models(config, provider=provider)
 
     async def build() -> bytes:
         # Its own session: the request's closes when the caller that began the build is done.
@@ -295,13 +303,14 @@ async def list_models(
                 services.org_provider_keys,
                 organizations=services.organizations,
                 provider=provider,
+                discovered=discovered,
             )
         # Kept as the body it is sent as, so a later call does not encode it again.
         return ModelListResponse(data=listed).model_dump_json(by_alias=True, exclude_none=True).encode()
 
     # Authentication has run. Waiting on a shared build must not hold the request's connection.
     await release_session(db)
-    body = await _listing_cache(request).get(key, build)
+    body = await _listing_cache(request).get(key, build, prepare=read_discovery)
     return Response(content=body, media_type="application/json")
 
 
@@ -310,6 +319,7 @@ def new_listing_cache(ttl_seconds: float = LISTING_CACHE_TTL_SECONDS) -> SingleF
         ttl_seconds=ttl_seconds,
         max_entries=LISTING_CACHE_MAX_ENTRIES,
         max_concurrent_builds=LISTING_MAX_CONCURRENT_BUILDS,
+        group_of=lambda key: key[0],
     )
 
 
@@ -332,6 +342,7 @@ async def _listing(
     organizations: OrganizationService,
     provider: str | None = None,
     workspace_id: uuid.UUID | None = None,
+    discovered: list[tuple[str, "Model"]] | None = None,
 ) -> list[ModelObject]:
     catalog = await build_merged_catalog(
         db,
@@ -342,6 +353,7 @@ async def _listing(
         model_provider=model_provider,
         withhold_alias_targets=False,
         workspace_id=workspace_id,
+        discovered=discovered,
     )
     models = list(catalog.models.values())
     organization_id = await viewer_organization(db, auth, session_identity)

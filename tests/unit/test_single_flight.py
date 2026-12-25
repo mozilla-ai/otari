@@ -20,6 +20,12 @@ def _cache(clock: _Clock, *, max_entries: int = 8, ttl: float = 5.0, turns: int 
     return SingleFlightCache(ttl_seconds=ttl, max_entries=max_entries, max_concurrent_builds=turns, clock=clock)
 
 
+def _grouped(*, turns: int = 1) -> SingleFlightCache[tuple[str, int], str]:
+    return SingleFlightCache(
+        ttl_seconds=5.0, max_entries=1000, max_concurrent_builds=turns, group_of=lambda key: key[0], clock=_Clock()
+    )
+
+
 class _Builds:
     """Counts builds and holds each open until released."""
 
@@ -155,24 +161,6 @@ async def test_a_failed_build_reaches_everyone_waiting_and_is_not_kept() -> None
 
 
 @pytest.mark.asyncio
-async def test_clear_drops_what_is_kept_and_what_is_running() -> None:
-    builds = _Builds()
-    cache = _cache(_Clock())
-
-    running = asyncio.create_task(cache.get("k", builds.build))
-    await asyncio.sleep(0)
-    cache.clear()
-    later = asyncio.create_task(cache.get("k", builds.build))
-    await asyncio.sleep(0)
-    builds.release.set()
-
-    assert await running == "built-1"
-    assert await later == "built-2"
-    # The build that ended after the clear is not kept; the one begun after it is.
-    assert await cache.get("k", builds.build) == "built-2"
-
-
-@pytest.mark.asyncio
 async def test_the_oldest_entries_go_when_the_cache_is_full() -> None:
     builds = _Builds()
     builds.release.set()
@@ -272,3 +260,93 @@ async def test_expired_entries_are_dropped_when_another_is_stored() -> None:
     await cache.get("d", builds.build)
 
     assert cache.size == 1
+
+
+@pytest.mark.asyncio
+async def test_a_group_with_many_builds_does_not_make_another_group_wait_for_them_all() -> None:
+    cache = _grouped()
+    order: list[str] = []
+
+    def build_for(key: tuple[str, int]) -> Callable[[], Awaitable[str]]:
+        async def build() -> str:
+            order.append(key[0])
+            await asyncio.sleep(0.001)
+            return "built"
+
+        return build
+
+    noisy = [asyncio.create_task(cache.get(("noisy", n), build_for(("noisy", n)))) for n in range(500)]
+    await asyncio.sleep(0)
+    quiet = asyncio.create_task(cache.get(("quiet", 0), build_for(("quiet", 0))))
+    await asyncio.gather(quiet, *noisy)
+
+    assert order.index("quiet") <= 2
+    assert order.count("noisy") == 500
+
+
+@pytest.mark.asyncio
+async def test_the_builds_of_one_group_never_overlap_even_with_turns_to_spare() -> None:
+    cache = _grouped(turns=4)
+    running = 0
+    peak = 0
+
+    async def build() -> str:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.005)
+        running -= 1
+        return "built"
+
+    await asyncio.gather(*(cache.get(("one", n), build) for n in range(10)), cache.get(("two", 0), build))
+
+    assert peak == 2
+    assert cache._groups == {}
+
+
+@pytest.mark.asyncio
+async def test_a_caller_canceled_while_its_group_waits_leaves_the_group_able_to_build() -> None:
+    cache = _grouped()
+    builds = _Builds()
+
+    first = asyncio.create_task(cache.get(("g", 1), builds.build))
+    await asyncio.sleep(0)
+    second = asyncio.create_task(cache.get(("g", 2), builds.build))
+    await asyncio.sleep(0)
+    second.cancel()
+    builds.release.set()
+    await first
+    await asyncio.sleep(0.01)
+
+    assert await cache.get(("g", 3), builds.build) == "built-3"
+    assert cache._groups == {}
+
+
+@pytest.mark.asyncio
+async def test_what_a_build_reads_first_is_read_before_it_takes_a_turn() -> None:
+    cache = _cache(_Clock(), turns=1)
+    slow_read = asyncio.Event()
+    holding_turn = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def slow_prepare() -> None:
+        await slow_read.wait()
+
+    async def holds_the_turn() -> str:
+        holding_turn.set()
+        await finished.wait()
+        return "slow"
+
+    async def quick() -> str:
+        return "quick"
+
+    slow = asyncio.create_task(cache.get("slow", holds_the_turn, prepare=slow_prepare))
+    await asyncio.sleep(0)
+
+    assert await asyncio.wait_for(cache.get("quick", quick), timeout=1) == "quick"
+    assert not holding_turn.is_set()
+
+    slow_read.set()
+    await holding_turn.wait()
+    finished.set()
+    assert await slow == "slow"

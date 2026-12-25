@@ -713,6 +713,28 @@ class MergedCatalog:
     """Canonical keys of the caller's alias targets, whether or not the listing withheld them."""
 
 
+async def discovered_models(
+    config: GatewayConfig, *, provider: str | None = None, cached_only: bool = False
+) -> list[tuple[str, "Model"]]:
+    """The one network read of a catalog build: it dials a provider never dialed on this worker, and on
+    every call when ``model_cache_ttl_seconds`` is 0.
+    """
+    if not config.model_discovery:
+        return []
+    try:
+        # Cache-only: forcing a fanout across every provider is an operator action, so the
+        # listing has no refresh.
+        return await discover_all_models(
+            config,
+            provider_filter=provider,
+            serve_stale=background_discovery_enabled(config),
+            cached_only=cached_only,
+        )
+    except Exception:
+        logger.exception("Model discovery failed unexpectedly")
+        return []
+
+
 async def build_merged_catalog(
     db: AsyncSession,
     config: GatewayConfig,
@@ -726,9 +748,11 @@ async def build_merged_catalog(
     include_offered: bool = True,
     withhold_alias_targets: bool = True,
     workspace_id: uuid.UUID | None = None,
+    discovered: list[tuple[str, "Model"]] | None = None,
 ) -> MergedCatalog:
     """withhold_alias_targets=False keeps an alias's target listed, or a real-models-only reader
-    would list the model nowhere once aliased.
+    would list the model nowhere once aliased. ``discovered`` is what ``discovered_models`` returned
+    for this ``provider``, read beforehand so this call dials nothing.
     """
     # Aliases are scoped to the caller's workspace and user layer; a master key sees the configured
     # layer plus the default workspace's.
@@ -776,33 +800,21 @@ async def build_merged_catalog(
     merged: dict[str, ModelObject] = {}
     discovered_keys: set[str] = set()
 
-    if config.model_discovery:
-        try:
-            # Cache-only: forcing a fanout across every provider is an operator action, so the
-            # listing has no refresh.
-            discovered = await discover_all_models(
-                config,
-                provider_filter=provider,
-                serve_stale=background_discovery_enabled(config),
-                cached_only=cached_only,
-            )
-        except Exception:
-            logger.exception("Model discovery failed unexpectedly")
-            discovered = []
-
-        for provider_name, model in discovered:
-            model_key = f"{provider_name}:{model.id}"
-            if normalize_pricing_key(config, model_key) in alias_targets:
-                continue
-            discovered_keys.add(model_key)
-            pricing = pricing_map.pop(model_key, None) or pricing_map.pop(f"{provider_name}/{model.id}", None)
-            merged[model_key] = ModelObject(
-                id=model_key,
-                created=created_timestamp(model),
-                owned_by=provider_name,
-                pricing=pricing_info(pricing) if pricing else None,
-                pricing_source="configured" if pricing else "none",
-            )
+    if discovered is None:
+        discovered = await discovered_models(config, provider=provider, cached_only=cached_only)
+    for provider_name, model in discovered:
+        model_key = f"{provider_name}:{model.id}"
+        if normalize_pricing_key(config, model_key) in alias_targets:
+            continue
+        discovered_keys.add(model_key)
+        pricing = pricing_map.pop(model_key, None) or pricing_map.pop(f"{provider_name}/{model.id}", None)
+        merged[model_key] = ModelObject(
+            id=model_key,
+            created=created_timestamp(model),
+            owned_by=provider_name,
+            pricing=pricing_info(pricing) if pricing else None,
+            pricing_source="configured" if pricing else "none",
+        )
 
     # An alias target is skipped: billing forces it a pricing entry, and listing that entry would
     # expose the hidden name.
