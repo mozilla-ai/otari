@@ -674,6 +674,225 @@
         "title": "ActiveOrganizationUpdateRequest",
         "type": "object"
       },
+      "ActivityModelPublic": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          }
+        },
+        "required": [
+          "id",
+          "provider"
+        ],
+        "title": "ActivityModelPublic",
+        "type": "object"
+      },
+      "ActivitySessionsPublic": {
+        "description": "One entry per session that called a model, by start.",
+        "properties": {
+          "harness": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Harness",
+            "type": "array"
+          },
+          "id": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Id",
+            "type": "array"
+          },
+          "name": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Name",
+            "type": "array"
+          },
+          "workspace_id": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Workspace Id",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "name",
+          "harness"
+        ],
+        "title": "ActivitySessionsPublic",
+        "type": "object"
+      },
+      "ActivityTaskPublic": {
+        "description": "A branch of a repository, as sessions with receipts on report it.",
+        "properties": {
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "branch"
+        ],
+        "title": "ActivityTaskPublic",
+        "type": "object"
+      },
+      "ActivityWorkPublic": {
+        "description": "One entry per session, model and branch in each quarter of an hour, by time. A call is in the quarter it\nbegan in. Times are epoch milliseconds.",
+        "properties": {
+          "at": {
+            "description": "When the first call began.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "At",
+            "type": "array"
+          },
+          "cache_read": {
+            "description": "Tokens of `tokens_in` read from the provider's cache, 0 when unknown.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Cache Read",
+            "type": "array"
+          },
+          "cost": {
+            "description": "USD. What a session cost beside its calls is with its last one, so they add up to its cost.",
+            "items": {
+              "type": "number"
+            },
+            "title": "Cost",
+            "type": "array"
+          },
+          "failed": {
+            "description": "How many calls failed. With those of `took`, they are all the calls.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Failed",
+            "type": "array"
+          },
+          "model": {
+            "description": "Index into `models`, or -1.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Model",
+            "type": "array"
+          },
+          "ms": {
+            "description": "How long all of the calls took, added up.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Ms",
+            "type": "array"
+          },
+          "session": {
+            "description": "Index into `sessions`.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Session",
+            "type": "array"
+          },
+          "task": {
+            "description": "Index into `tasks` of the branch its receipt is under, or -1.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Task",
+            "type": "array"
+          },
+          "tokens_in": {
+            "description": "Input tokens, cache reads and writes included.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Tokens In",
+            "type": "array"
+          },
+          "tokens_out": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Tokens Out",
+            "type": "array"
+          },
+          "took": {
+            "description": "How long each call that did not fail took, in tenths of a second.",
+            "items": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "title": "Took",
+            "type": "array"
+          },
+          "until": {
+            "description": "When the last call ended, which can be after the quarter has.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Until",
+            "type": "array"
+          }
+        },
+        "required": [
+          "session",
+          "at",
+          "until",
+          "model",
+          "task",
+          "took",
+          "failed",
+          "ms",
+          "tokens_in",
+          "tokens_out",
+          "cache_read",
+          "cost"
+        ],
+        "title": "ActivityWorkPublic",
+        "type": "object"
+      },
       "AgentModelRecommendation": {
         "description": "The model recommended for the subagent.",
         "example": {
@@ -31577,6 +31796,50 @@
         "title": "ToolsResponse",
         "type": "object"
       },
+      "TraceActivityPublic": {
+        "description": "What the sessions of a window came to, by column.",
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityModelPublic"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/ActivitySessionsPublic"
+          },
+          "start": {
+            "description": "The window served, in epoch milliseconds.",
+            "title": "Start",
+            "type": "integer"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityTaskPublic"
+            },
+            "title": "Tasks",
+            "type": "array"
+          },
+          "work": {
+            "$ref": "#/components/schemas/ActivityWorkPublic"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "models",
+          "tasks",
+          "sessions",
+          "work"
+        ],
+        "title": "TraceActivityPublic",
+        "type": "object"
+      },
       "TraceBucketPublic": {
         "properties": {
           "bucket": {
@@ -60161,6 +60424,258 @@
         ]
       }
     },
+    "/api/v1/organizations/me/traces/activity": {
+      "get": {
+        "description": "What the sessions of a window spent and used, by session, model and branch for each quarter of an hour.\n\n``end`` defaults to now and never passes it, ``start`` defaults to a day before ``end``, and the\nwindow is at most the deployment's trace retention long. One that holds too much starts later, at\nthe ``start`` of the answer. The filters pick sessions as the list does, and each session comes\nwhole, with what ran before ``start`` or after ``end``. One that called no model is left out.",
+        "operationId": "organization-traces-trace_activity",
+        "parameters": [
+          {
+            "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Sessions active at or after this instant (ISO 8601).",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions active at or after this instant (ISO 8601).",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Sessions started before this instant (ISO 8601).",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions started before this instant (ISO 8601).",
+              "title": "End"
+            }
+          },
+          {
+            "description": "Owning users.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Owning users.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "API keys.",
+            "in": "query",
+            "name": "api_key_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "API keys.",
+              "title": "Api Key Id"
+            }
+          },
+          {
+            "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+              "title": "Model"
+            }
+          },
+          {
+            "description": "Agent harnesses.",
+            "in": "query",
+            "name": "harness",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Agent harnesses.",
+              "title": "Harness"
+            }
+          },
+          {
+            "description": "What grouped the session.",
+            "in": "query",
+            "name": "session_source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "client",
+                      "harness",
+                      "otlp",
+                      "none"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What grouped the session.",
+              "title": "Session Source"
+            }
+          },
+          {
+            "description": "Only sessions with, or without, an unrecovered error.",
+            "in": "query",
+            "name": "has_error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions with, or without, an unrecovered error.",
+              "title": "Has Error"
+            }
+          },
+          {
+            "description": "Part of a trace id, session name, harness or user id, in any case.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Part of a trace id, session name, harness or user id, in any case.",
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceActivityPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Trace Activity",
+        "tags": [
+          "organization-traces"
+        ]
+      }
+    },
     "/api/v1/organizations/me/traces/audit/break-glass": {
       "get": {
         "description": "The organization's owners' break-glass openings, newest first. Owners only.",
@@ -69029,6 +69544,258 @@
           }
         ],
         "summary": "List Traces",
+        "tags": [
+          "traces"
+        ]
+      }
+    },
+    "/api/v1/traces/activity": {
+      "get": {
+        "description": "What the sessions of a window spent and used, by session, model and branch for each quarter of an hour.\n\n``end`` defaults to now and never passes it, ``start`` defaults to a day before ``end``, and the\nwindow is at most the deployment's trace retention long. One that holds too much starts later, at\nthe ``start`` of the answer. The filters pick sessions as the list does, and each session comes\nwhole, with what ran before ``start`` or after ``end``. One that called no model is left out.",
+        "operationId": "traces-trace_activity",
+        "parameters": [
+          {
+            "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Sessions active at or after this instant (ISO 8601).",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions active at or after this instant (ISO 8601).",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Sessions started before this instant (ISO 8601).",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions started before this instant (ISO 8601).",
+              "title": "End"
+            }
+          },
+          {
+            "description": "Owning users.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Owning users.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "API keys.",
+            "in": "query",
+            "name": "api_key_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "API keys.",
+              "title": "Api Key Id"
+            }
+          },
+          {
+            "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+              "title": "Model"
+            }
+          },
+          {
+            "description": "Agent harnesses.",
+            "in": "query",
+            "name": "harness",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Agent harnesses.",
+              "title": "Harness"
+            }
+          },
+          {
+            "description": "What grouped the session.",
+            "in": "query",
+            "name": "session_source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "client",
+                      "harness",
+                      "otlp",
+                      "none"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What grouped the session.",
+              "title": "Session Source"
+            }
+          },
+          {
+            "description": "Only sessions with, or without, an unrecovered error.",
+            "in": "query",
+            "name": "has_error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions with, or without, an unrecovered error.",
+              "title": "Has Error"
+            }
+          },
+          {
+            "description": "Part of a trace id, session name, harness or user id, in any case.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Part of a trace id, session name, harness or user id, in any case.",
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceActivityPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Trace Activity",
         "tags": [
           "traces"
         ]

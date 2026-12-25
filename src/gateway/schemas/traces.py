@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from gateway.models.money import as_float
+from gateway.types.trace_activity import TraceActivity
 from gateway.types.trace_views import SearchCharge, TraceView, TurnView
 from gateway.types.traces import (
     BREAK_GLASS_REASON_MAX_LENGTH,
@@ -161,6 +162,63 @@ class TraceBucketPublic(BaseModel):
 class TraceSeriesPublic(BaseModel):
     bucket: TraceBucketGrain
     points: list[TraceBucketPublic]
+
+
+class _FromActivity(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ActivityModelPublic(_FromActivity):
+    id: str
+    provider: str | None
+
+
+class ActivityTaskPublic(_FromActivity):
+    """A branch of a repository, as sessions with receipts on report it."""
+
+    repo: str
+    branch: str
+
+
+class ActivitySessionsPublic(_FromActivity):
+    """One entry per session that called a model, by start."""
+
+    id: list[str]
+    workspace_id: list[uuid.UUID]
+    name: list[str | None]
+    harness: list[str | None]
+
+
+class ActivityWorkPublic(_FromActivity):
+    """One entry per session, model and branch in each quarter of an hour, by time. A call is in the quarter it
+    began in. Times are epoch milliseconds.
+    """
+
+    session: list[int] = Field(description="Index into `sessions`.")
+    at: list[int] = Field(description="When the first call began.")
+    until: list[int] = Field(description="When the last call ended, which can be after the quarter has.")
+    model: list[int] = Field(description="Index into `models`, or -1.")
+    task: list[int] = Field(description="Index into `tasks` of the branch its receipt is under, or -1.")
+    took: list[list[int]] = Field(description="How long each call that did not fail took, in tenths of a second.")
+    failed: list[int] = Field(description="How many calls failed. With those of `took`, they are all the calls.")
+    ms: list[int] = Field(description="How long all of the calls took, added up.")
+    tokens_in: list[int] = Field(description="Input tokens, cache reads and writes included.")
+    tokens_out: list[int]
+    cache_read: list[int] = Field(description="Tokens of `tokens_in` read from the provider's cache, 0 when unknown.")
+    cost: list[float] = Field(
+        description="USD. What a session cost beside its calls is with its last one, so they add up to its cost."
+    )
+
+
+class TraceActivityPublic(_FromActivity):
+    """What the sessions of a window came to, by column."""
+
+    start: int = Field(description="The window served, in epoch milliseconds.")
+    end: int
+    models: list[ActivityModelPublic]
+    tasks: list[ActivityTaskPublic]
+    sessions: ActivitySessionsPublic
+    work: ActivityWorkPublic
 
 
 class SearchChargePublic(BaseModel):
@@ -534,6 +592,10 @@ def list_public(page: TracePage) -> TraceListPublic:
         ],
         has_more=page.has_more,
     )
+
+
+def activity_public(activity: TraceActivity) -> TraceActivityPublic:
+    return TraceActivityPublic.model_validate(activity)
 
 
 def series_public(bucket: TraceBucketGrain, points: tuple[TraceBucket, ...]) -> TraceSeriesPublic:

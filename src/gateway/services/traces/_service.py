@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import math
 import uuid
@@ -9,11 +10,13 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from gateway.core.sql import utc_bound
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.traces_exceptions import (
     GuardrailDigestMismatchError,
     GuardrailVersionLimitError,
     RequestTraceNotFoundError,
+    TraceActivityWindowError,
     TraceAmbiguousError,
     TraceContentShareForbiddenError,
     TraceContentShareNotFoundError,
@@ -29,10 +32,12 @@ from gateway.models.traces import (
     TraceSpan,
 )
 from gateway.repositories.traces import TraceGrowth, TraceKey, TracesRepositories
+from gateway.services.traces._activity import ActivityFold
 from gateway.services.traces._collector import CALL_ID_DIGEST, call_id_digest
 from gateway.services.traces._content import SealItem, SpanContent
 from gateway.services.traces._native_tools import is_native_tool
 from gateway.services.traces._reading import MAX_SPANS_PER_READ, counted_errors, counted_once, trace_view
+from gateway.types.trace_activity import ActivitySession, SessionTask, SessionTasksOf, TraceActivity
 from gateway.types.trace_views import TraceView
 from gateway.types.traces import (
     MAX_SESSION_ERROR_GROUPS,
@@ -86,6 +91,12 @@ SHARE_LATEST_READS = 10
 # and its "All" keeps two years.
 MAX_SERIES_BUCKETS = 720
 MAX_GUARDRAIL_VERSIONS_PER_WORKSPACE = 1_000
+ACTIVITY_DEFAULT_WINDOW = timedelta(hours=24)
+# A quarter of a year of heavy use is about half of either.
+MAX_ACTIVITY_SPANS = 500_000
+MAX_ACTIVITY_SESSIONS = 5_000
+# Keeps the arithmetic on a caller's bound inside what a datetime can hold.
+_EARLIEST_ACTIVITY_END = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 OrganizationContextWindowOf = Callable[[str | None, str, uuid.UUID | None], int | None]
@@ -107,9 +118,11 @@ class TraceService:
         context_window_of: OrganizationContextWindowOf,
         name_models: ModelNamer,
         charges: SettledCharges | None = None,
+        session_tasks: SessionTasksOf | None = None,
     ) -> None:
         self._uow = uow
         self._charges = charges
+        self._session_tasks = session_tasks
         self._content = content
         self._owners = owners
         self._context_window_of = context_window_of
@@ -282,6 +295,35 @@ class TraceService:
             )
             for key, groups in folded.items()
         }
+
+    async def activity(self, scope: TraceScope, filters: TraceFilter, *, retention_days: int) -> TraceActivity:
+        """What the model calls of every session the list would give for the window came to.
+
+        ``end`` defaults to now and never passes it, ``start`` defaults to a day before ``end``, and the
+        window is at most ``retention_days`` long. One that holds too much starts later, with what is newest.
+        """
+        now = datetime.now(UTC)
+        end = max(min(utc_bound(filters.end) or now, now), _EARLIEST_ACTIVITY_END)
+        start = utc_bound(filters.start) or end - ACTIVITY_DEFAULT_WINDOW
+        if start > end:
+            raise TraceActivityWindowError
+        start = max(start, end - timedelta(days=retention_days))
+        window = dataclasses.replace(filters, start=start, end=end)
+        async with self._uow:
+            newest = await self._traces.active(scope.reach, window, limit=MAX_ACTIVITY_SESSIONS + 1)
+            sessions, start = _with_room(newest, start)
+            tasks: Sequence[SessionTask] = ()
+            if sessions and self._session_tasks is not None:
+                tasks = await self._session_tasks(
+                    {session.workspace_id for session in sessions}, {session.trace_id for session in sessions}
+                )
+            fold = ActivityFold(sessions, tasks)
+            if sessions:
+                matching = self._traces.matching(scope.reach, dataclasses.replace(window, start=start))
+                async for key, calls in self._spans.model_calls(matching):
+                    fold.add(key, calls)
+        # Off the loop: the process serving this also serves inference.
+        return await asyncio.to_thread(fold.result, start, end)
 
     async def count(self, scope: TraceScope, filters: TraceFilter) -> int:
         async with self._uow:
@@ -613,6 +655,17 @@ class TraceService:
         """The second bound ends a session a client keeps alive: its id then starts a new trace."""
         async with self._uow:
             return await self._traces.delete_expired(idle_before=idle_before, started_before=started_before)
+
+
+def _with_room(newest: list[ActivitySession], start: datetime) -> tuple[list[ActivitySession], datetime]:
+    """The sessions one answer has room for, and when it starts so that none active after that is left out."""
+    room = MAX_ACTIVITY_SPANS
+    for number, session in enumerate(newest):
+        room -= session.span_count
+        if number and (room < 0 or number == MAX_ACTIVITY_SESSIONS):
+            start = session.last_activity_at + timedelta(microseconds=1)
+            return [one for one in newest[:number] if one.last_activity_at >= start], start
+    return newest, start
 
 
 def _bucket_starts(lower: datetime, upper: datetime, grain: timedelta, limit: int) -> list[datetime]:
