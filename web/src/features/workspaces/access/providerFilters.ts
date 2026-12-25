@@ -146,16 +146,6 @@ export function mixedFilters(filters: StoredFilters): boolean {
   )
 }
 
-/** The stored lists with the side `mode` does not use cleared. */
-export function modeFilters(
-  mode: RestrictionMode,
-  filters: StoredFilters,
-): StoredFilters {
-  return mode === "only_allow"
-    ? { ...filters, blocked_providers: [], blocked_vendors: [] }
-    : { ...filters, allowed_providers: null, allowed_vendors: null }
-}
-
 /**
  * The four lists to send for `mode`: the active side's names, and the opposite
  * side explicitly cleared so a name can never sit on both.
