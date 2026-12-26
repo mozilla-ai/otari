@@ -866,6 +866,113 @@ def test_a_master_keys_listing_flags_no_hosted_model(
     assert all(model["deployment_managed"] is False for model in listed.values())
 
 
+def _offerings_with_key(client: TestClient, headers: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """Each offering in the grouped catalog, by selector, for an API key caller."""
+    grouped = client.get(f"{API_ROOT}/catalog/models", headers=headers)
+    assert grouped.status_code == status.HTTP_200_OK, grouped.text
+    offerings: dict[str, dict[str, Any]] = {}
+    for entry in grouped.json()["models"]:
+        detail = client.get(f"{API_ROOT}/catalog/models/{entry['id']}", headers=headers)
+        assert detail.status_code == status.HTTP_200_OK, detail.text
+        for offering in detail.json()["offerings"]:
+            offerings[offering["selector"]] = offering
+    return offerings
+
+
+def _disable_alpha_openai_in_alpha_two(world: _World, db_session_factory: Callable[[], Session]) -> None:
+    session = db_session_factory()
+    try:
+        session.add(
+            WorkspaceProviderKeyOverride(
+                workspace_id=world.workspaces["alpha_two"],
+                organization_id=world.alpha,
+                org_provider_key_id=world.keys["alpha_openai"],
+                is_default=False,
+                disabled=True,
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
+def test_the_grouped_catalogs_retention_declaration_follows_the_serving_key(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """The credential label follows the pricing line; the declaration follows the serving key.
+
+    Alpha's openai key is disabled in Alpha's second workspace, so the deployment
+    pays for openai there and the offering is labeled ``hosted``. The key and the
+    member below both act in Alpha's first workspace, where Alpha's own key serves
+    openai, so its zero-data-retention declaration is the organization's, not the
+    hosted account's.
+    """
+    bind_model_provider(client, HostedModelProvider("openai", "mistral"))
+    _disable_alpha_openai_in_alpha_two(world, db_session_factory)
+    session = db_session_factory()
+    try:
+        key = session.get(OrgProviderKey, world.keys["alpha_openai"])
+        assert key is not None
+        key.zero_data_retention = True
+        session.commit()
+    finally:
+        session.close()
+
+    offering = _offerings_with_key(client, _api_key_header(client, world))[_OPENAI_MODEL]
+    assert offering["credential"] == "hosted"
+    assert offering["zero_data_retention"] is True
+    assert offering["data_locations"] == []
+
+    client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_member"])
+    try:
+        grouped = client.get(f"{API_ROOT}/catalog/models")
+        assert grouped.status_code == status.HTTP_200_OK, grouped.text
+        member_offerings: dict[str, dict[str, Any]] = {}
+        for entry in grouped.json()["models"]:
+            detail = client.get(f"{API_ROOT}/catalog/models/{entry['id']}")
+            assert detail.status_code == status.HTTP_200_OK, detail.text
+            for member_offering in detail.json()["offerings"]:
+                member_offerings[member_offering["selector"]] = member_offering
+    finally:
+        client.cookies.clear()
+    assert member_offerings[_OPENAI_MODEL]["credential"] == "hosted"
+    assert member_offerings[_OPENAI_MODEL]["zero_data_retention"] is True
+    assert member_offerings[_MISTRAL_MODEL]["credential"] == "hosted"
+    assert member_offerings[_MISTRAL_MODEL]["zero_data_retention"] is False
+
+
+def test_the_deployment_managed_flag_is_decided_per_model_not_per_provider(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """A model the deployment does not advertise stays the organization's to price.
+
+    The deployment advertises only gpt-4o-mini of openai and Alpha's key is
+    disabled in its second workspace, so the deployment pays for gpt-4o-mini
+    there. gpt-4o is reached on Alpha's key or not at all, and the flag, the
+    session listing, and the rate-override gate all say so.
+    """
+    bind_model_provider(client, HostedModelProvider("openai", models={"openai": {"gpt-4o-mini"}}))
+    _disable_alpha_openai_in_alpha_two(world, db_session_factory)
+
+    listed = _listing_with_key(client, _api_key_header(client, world))
+    assert listed[_LISTED_AS[_OPENAI_MODEL]]["deployment_managed"] is True
+    assert listed[_LISTED_AS[_OPENAI_OTHER]]["deployment_managed"] is False
+    session_listed = _listing_as(client, world, "alpha_owner")
+    assert session_listed[_LISTED_AS[_OPENAI_MODEL]]["deployment_managed"] is True
+    assert session_listed[_LISTED_AS[_OPENAI_OTHER]]["deployment_managed"] is False
+
+    client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_owner"])
+    try:
+        for model, expected in ((_OPENAI_MODEL, status.HTTP_403_FORBIDDEN), (_OPENAI_OTHER, status.HTTP_201_CREATED)):
+            written = client.post(
+                f"{API_ROOT}/organizations/me/pricing",
+                json={"model_key": model, "input_price_per_million": 2.5, "output_price_per_million": 5.0},
+            )
+            assert written.status_code == expected, written.text
+    finally:
+        client.cookies.clear()
+
+
 @pytest.mark.parametrize(
     ("who", "restricted_in_alpha_one", "disabled_in_alpha_one", "hosted", "expected"),
     [
