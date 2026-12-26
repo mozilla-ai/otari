@@ -74,12 +74,11 @@ export function barOf(
   return `M${Math.round(middle - width / 2)} ${top}h${width}V${base}h-${width}z`
 }
 
-export const barWidth = (width: number, bins: number) =>
-  Math.max(1, Math.min(6, Math.floor((width / bins) * 0.55)))
-
-/** Bars wide enough to be cut into blocks and pressed. */
-export const pileWidth = (width: number, bins: number) =>
-  Math.max(2, Math.min(64, Math.floor((width / bins) * 0.72)))
+/** Bars that fill their days but for a gap to the next, wide enough to be cut and pressed. */
+export function barWidth(width: number, bins: number) {
+  const room = width / bins
+  return Math.max(2, Math.floor(Math.min(room - 1, room * 0.86)))
+}
 
 /** Round gridlines under `top`: two or three of them. */
 export function gridOf(top: number): number[] {
@@ -90,6 +89,15 @@ export function gridOf(top: number): number[] {
   const lines: number[] = []
   for (let at = step * size; at < top; at += step * size) lines.push(at)
   return lines
+}
+
+/** A round number over `value`, for a line that no bar reaches, nor its word. */
+export function roundOver(value: number): number {
+  const size = 10 ** Math.floor(Math.log10(value))
+  const over = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8].find(
+    (one) => one * size >= value,
+  )
+  return (over ?? 10) * size
 }
 
 export const half = (value: number) => Math.round(value) + 0.5

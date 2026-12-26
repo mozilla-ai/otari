@@ -3,7 +3,7 @@ import { ArrivalContext } from "./arrival"
 import { Bands } from "./Bands"
 import { Breakdown } from "./Breakdown"
 import { fillOf } from "./lanes"
-import type { Rows } from "./lastVisit"
+import { MOST, type Rows } from "./lastVisit"
 import type { Bin, Share } from "./ledger"
 import { FailedChart, TimeChart, TokensChart } from "./SmallCharts"
 import { SpendChart } from "./SpendChart"
@@ -68,6 +68,7 @@ export function Charts({
             title="Models"
             lanes={ledger.models}
             shares={shares}
+            most={MOST.models}
             room={room}
             picked={model}
             onPick={onModel}
