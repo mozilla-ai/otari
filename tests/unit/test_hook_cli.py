@@ -4240,8 +4240,77 @@ def test_a_target_under_an_unsearchable_directory_does_not_crash(
     assert result.exception is None or isinstance(result.exception, SystemExit)
 
 
+def test_codex_patch_checks_each_repository_once(tmp_path: Path) -> None:
+    session = tmp_path / "session"
+    other = tmp_path / "other"
+    for root, gate in ((session, "local"), (other, "remote")):
+        (root / ".git").mkdir(parents=True)
+        _write_guardrail(root, ".otari/guardrails.yml", gate)
+    patch = "*** Begin Patch\n*** Update File: local.txt\n*** Move to: ../other/remote.txt\n*** End Patch"
+    result = _invoke(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(session),
+            "tool_name": "apply_patch",
+            "tool_input": {"command": patch},
+        },
+        harness="codex",
+    )
+    assert result.exit_code == 2, result.output
+    assert result.stderr.count("local is forbidden") == 1
+    assert result.stderr.count("remote is forbidden") == 1
+
+
+def test_link_and_destination_are_both_checked(tmp_path: Path) -> None:
+    holder = tmp_path / "holder"
+    (holder / ".git").mkdir(parents=True)
+    other = _repo_forbidding_env(tmp_path / "other")
+    _write_guardrail(holder, ".otari/guardrails.yml", "link")
+    (holder / "link.txt").symlink_to(other / ".env")
+    result = _invoke(_write_payload(holder, holder / "link.txt"))
+    assert result.exit_code == 2, result.output
+    assert "link is forbidden" in result.stderr
+    assert "no-env" in result.stderr
+
+
+def test_link_to_a_folder_of_repositories_keeps_the_holders_gates(tmp_path: Path) -> None:
+    holder = _repo_forbidding_env(tmp_path / "holder", "link/project/config")
+    project = _repo_forbidding_env(tmp_path / "projects/project")
+    (holder / "link").symlink_to(project.parent)
+    result = _invoke(_write_payload(tmp_path, holder / "link/project/config"))
+    assert result.exit_code == 2, result.output
+
+
+def test_nested_repository_has_its_own_gates(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    nested = _repo_forbidding_env(tmp_path / "nested")
+    result = _invoke(_write_payload(tmp_path, nested / ".env"))
+    assert result.exit_code == 2, result.output
+
+
+def test_user_gate_without_any_repository(tmp_path: Path, isolated_home: Path) -> None:
+    _write_guardrail(isolated_home, ".otari/guardrails.yml", "personal")
+    result = _invoke(_write_payload(tmp_path, tmp_path / "personal.txt"))
+    assert result.exit_code == 2, result.output
+    assert "personal is forbidden" in result.stderr
+
+
+@pytest.mark.parametrize("in_repo", [True, False])
+def test_repo_only_is_local_to_the_session(tmp_path: Path, isolated_home: Path, in_repo: bool) -> None:
+    session = tmp_path / "session"
+    (session / ".git").mkdir(parents=True)
+    if in_repo:
+        (tmp_path / ".git").mkdir()
+    _write_guardrail(isolated_home, ".otari/guardrails.yml", "personal")
+    payload = _write_payload(session, tmp_path / "personal.txt")
+    result = CliRunner().invoke(hook_cli.hook, ["--repo-only"], input=json.dumps(payload))
+    assert result.exit_code == 2, result.output
+    assert "personal is forbidden" in result.stderr
+
+
+@pytest.mark.parametrize("personal", [True, False])
 def test_a_target_repo_with_an_unreadable_guardrail_directory_says_so(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_home: Path, personal: bool
 ) -> None:
     target_repo = _repo_forbidding_env(tmp_path / "repo")
     is_file = Path.is_file
@@ -4252,6 +4321,16 @@ def test_a_target_repo_with_an_unreadable_guardrail_directory_says_so(
         return is_file(self)
 
     monkeypatch.setattr(Path, "is_file", deny)
-    result = _invoke(_write_payload(tmp_path, target_repo / "README.md"))
-    assert result.exit_code == 0, result.output
-    assert "no gate is being enforced" in result.output
+    holder = tmp_path / "holder"
+    (holder / ".git").mkdir(parents=True)
+    (holder / "link").symlink_to(target_repo / "personal.txt")
+    if personal:
+        _write_guardrail(isolated_home, ".otari/guardrails.yml", "personal")
+    result = _invoke(_write_payload(holder, holder / "link"))
+    if personal:
+        assert result.exit_code == 2, result.output
+        assert "personal is forbidden" in result.stderr
+        assert "no gate is being enforced" not in result.output
+    else:
+        assert result.exit_code == 0, result.output
+        assert "no gate is being enforced" in _system_message(result)

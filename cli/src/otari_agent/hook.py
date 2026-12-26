@@ -114,22 +114,6 @@ _CODEX_PATCH_TOOL_NAME = "apply_patch"
 _PATCH_HEADER_RE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$", re.MULTILINE)
 
 
-def _hook_evidence_paths(target: str, repo: Path, root: Path) -> list[str]:
-    """Lexical and resolved spellings are both submitted: resolving only let a `.env` symlinked
-    outside the repo escape its glob (CWE-59).
-    """
-    requested = Path(target)
-    # normpath, not resolve, keeps a link's own name; anchored to the call's `repo` so a relative
-    # target does not resolve against this process's cwd.
-    lexical = Path(os.path.normpath(requested if requested.is_absolute() else repo / requested))
-    candidates = [
-        relative
-        for candidate, base in ((lexical, root), (lexical.resolve(), root.resolve()))
-        if (relative := _guardrails_relative_to(candidate, base)) is not None
-    ]
-    return list(dict.fromkeys(candidates))
-
-
 def _hook_extract_patch_paths(patch_text: str) -> list[str]:
     """A rename's "*** Move to:" line is matched with the preceding "Update File:" so gates scoped
     to either the old or new path see it.
@@ -236,42 +220,48 @@ def _hook_find_repo_root(start: Path) -> Path | None:
     return next((path for path in (current, *current.parents) if _hook_is_repo_root(path)), None)
 
 
-def _hook_has_guardrail(root: Path) -> bool:
-    try:
-        return bool(_hook_discover_guardrail_files(root))
-    except OSError:
-        return False
-
-
-def _hook_target_repo_root(payload: dict[str, Any], harness: str, repo: Path, root: Path | None) -> Path | None:
-    """The repository whose gates cover an edit or read call's target: `root` whenever it can name the
-    target by either spelling (CWE-59), else the first repository holding the target that has a guardrail.
-    """
-    if payload.get("hook_event_name") != "PreToolUse":
-        return root
-    tool_name = payload.get("tool_name", "")
+def _hook_targets(payload: dict[str, Any], harness: str) -> tuple[RunsAt | None, list[str]]:
     tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        return root
-    edit_fields = _PI_EDIT_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_EDIT_TOOL_PATH_FIELDS
-    read_fields = _PI_READ_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_READ_TOOL_PATH_FIELDS
-    field = edit_fields.get(tool_name) or read_fields.get(tool_name)
+    if payload.get("hook_event_name") != "PreToolUse" or not isinstance(tool_input, dict):
+        return None, []
+    tool = payload.get("tool_name", "")
+    if harness == "codex" and tool == _CODEX_PATCH_TOOL_NAME:
+        patch = tool_input.get("command")
+        return "pre_tool_use.edit_target", _hook_extract_patch_paths(patch) if isinstance(patch, str) else []
+    edits = _PI_EDIT_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_EDIT_TOOL_PATH_FIELDS
+    reads = _PI_READ_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_READ_TOOL_PATH_FIELDS
+    field = edits.get(tool) or reads.get(tool)
     if field is None:
-        return root
+        return None, []
     target = _hook_pi_normalize_path(tool_input.get(field), harness)
-    if not isinstance(target, str) or not target:
-        return root
-    if root is not None and _hook_evidence_paths(target, repo, root):
-        return root
-    requested = Path(target)
-    lexical = Path(os.path.normpath(requested if requested.is_absolute() else repo / requested))
-    named = [path for path in lexical.parents if _hook_is_repo_root(path)]
-    # A directory link to a repository belongs to the repository holding the link, so that one goes first.
-    holding = next((path for path in named if not path.is_symlink()), None)
-    resolved = _hook_find_repo_root(lexical.resolve().parent)
-    candidates = [path for path in (holding, *named[:1], resolved) if path is not None]
-    guarded = (path for path in candidates if _hook_has_guardrail(path))
-    return next(guarded, candidates[0] if candidates else root)
+    return (
+        "pre_tool_use.edit_target" if tool in edits else "pre_tool_use.read_target",
+        [target] if isinstance(target, str) and target else [],
+    )
+
+
+def _hook_target_paths(targets: list[str], cwd: Path) -> dict[Path | None, list[str]]:
+    """Group both spellings by physical repository, preserving each link's own name."""
+    groups: dict[Path | None, dict[str, None]] = {}
+    roots: dict[Path, Path | None] = {}
+    for target in targets:
+        requested = cwd / target
+        lexical = Path(os.path.normpath(requested))
+        for path in dict.fromkeys((lexical, requested.resolve())):
+            held = False
+            for parent in path.parents:
+                if parent not in roots:
+                    roots[parent] = parent.resolve() if _hook_is_repo_root(parent) else None
+                root = roots[parent]
+                if root is not None:
+                    held = True
+                    groups.setdefault(root, {})[path.relative_to(parent).as_posix()] = None
+            if not held:
+                user_paths = groups.setdefault(None, {})
+                user_paths[path.name] = None
+                if path.is_relative_to(cwd):
+                    user_paths[path.relative_to(cwd).as_posix()] = None
+    return {root: list(paths) for root, paths in groups.items()}
 
 
 # `guardrails.yml` and `guardrails/` can coexist and the file composes first; `verifiers/` is a
@@ -353,14 +343,14 @@ def _hook_discover_guardrail_files(root: Path) -> list[Path]:
     return files
 
 
-def _hook_guardrail_files(root: Path, *, repo_only: bool = False) -> list[GuardrailFile]:
+def _hook_guardrail_files(root: Path | None, *, repo_only: bool = False) -> list[GuardrailFile]:
     """A repo file that links to one of the user's files is read once, as the user's, so the repo
     cannot turn it off.
     """
-    repo_paths = _hook_discover_guardrail_files(root)
+    repo_paths = _hook_discover_guardrail_files(root) if root is not None else []
     try:
         home = Path.home()
-        home_is_repo = home.resolve() == root.resolve()
+        home_is_repo = root is not None and home.resolve() == root.resolve()
     except (OSError, RuntimeError):
         # A home directory that cannot be found or resolved holds no user-level guardrail.
         home_is_repo = True
@@ -1848,22 +1838,119 @@ def hook(
         if answer is not None:
             click.echo(json.dumps(answer))
         return
-    root = _hook_target_repo_root(payload, harness, repo, session_root)
-    if root is None:
-        return
+    source, targets = _hook_targets(payload, harness)
+    groups: dict[Path | None, list[str]] = {}
+    if source is not None:
+        groups = _hook_target_paths(targets, repo)
+    elif session_root is not None:
+        groups[session_root] = []
 
-    try:
-        guardrail_files = _hook_guardrail_files(root, repo_only=repo_only)
-    except OSError as exc:
-        _hook_not_enforcing(f"could not read the guardrails of {root} ({exc}); no gate is being enforced.")
+    notices: list[str] = []
+    summaries: list[str] = []
+    judge_failures: list[dict[str, Any]] = []
+    blocked = False
+    max_gates, cap_notice = _hook_judge_gate_cap(max_judges)
+    settings = _JudgeSettings(
+        max_gates=max_gates, model=judge_model, dry_run=judge_dry_run, harness=harness, cli_override=judge_cli
+    )
+    for root, paths in groups.items():
+        result = _hook_check_root(
+            payload,
+            settings,
+            root,
+            paths,
+            source,
+            notices,
+            started_ns,
+            repo_only=repo_only and root is not None and root == session_root,
+            cap_notice=cap_notice,
+        )
+        if result is not None:
+            blocked |= result.blocked
+            summaries.append(result.summary)
+            judge_failures.extend(result.judge_failures)
+
+    if not summaries:
+        if notices:
+            _hook_not_enforcing("\n".join(notices))
         return
-    if not guardrail_files:
-        moved = _guardrail_moved_notice(root)
-        if moved is not None:
-            _hook_not_enforcing(moved)
-        return
+    summary = "\n".join(summaries)
+    if blocked:
+        if notices:
+            _hook_not_enforcing("\n".join(notices))
+        # Claude Code overrides a Stop hook that blocks eight times running, so keep blocking and
+        # say plainly that the block is finite.
+        if payload.get("stop_hook_active"):
+            repeat_note = (
+                "\n  (already blocked once this turn; Claude Code overrides a Stop hook after 8 "
+                "consecutive blocks, so fix this now or say why you cannot.)"
+                if harness == "claude-code"
+                else "\n  (already blocked once this turn; fix this now or say why you cannot.)"
+            )
+        else:
+            repeat_note = ""
+        click.echo(f"otari hook: blocked ({harness}, {event}):\n{summary}{repeat_note}", err=True)
+        raise SystemExit(2)
+    # Exit 0 with stderr is invisible: Claude Code shows non-blocking stderr only in debug logs, so
+    # `systemMessage` on stdout carries the warning.
+    message = f"otari hook: advisory warning(s) ({harness}, {event}):\n{summary}"
+    if notices:
+        notice_text = "\n".join(f"otari hook: {notice}" for notice in notices)
+        click.echo(notice_text, err=True)
+        message = f"{notice_text}\n{message}"
+    output: dict[str, Any] = {"systemMessage": message}
+    # A judge gate cannot use exit 2, so only its `fail` goes to Stop's `additionalContext` for the
+    # model; error, not_run and unknown claim no finding.
+    if judge_failures and event == "Stop":
+        output["hookSpecificOutput"] = {
+            "hookEventName": "Stop",
+            "additionalContext": (
+                "otari hook: a judge guardrail reviewed this turn and did not pass. It is advisory, "
+                "so nothing was blocked; fix what it found, or say why it does not apply.\n"
+                f"{_failing_summary(judge_failures)}"
+            ),
+        }
+    click.echo(json.dumps(output))
+
+
+class _HookFailure(NamedTuple):
+    blocked: bool
+    summary: str
+    judge_failures: list[dict[str, Any]]
+
+
+def _hook_check_root(
+    payload: dict[str, Any],
+    settings: _JudgeSettings,
+    repository: Path | None,
+    paths: list[str],
+    path_source: RunsAt | None,
+    notices: list[str],
+    started_ns: int,
+    *,
+    repo_only: bool,
+    cap_notice: str | None,
+) -> _HookFailure | None:
+    harness = settings.harness
+    event = payload.get("hook_event_name")
+    root = repository or Path(payload.get("cwd") or Path.cwd())
     load_notice: str | None = None
-    command_notices: list[str] = []
+    try:
+        guardrail_files = _hook_guardrail_files(repository, repo_only=repo_only)
+    except OSError as exc:
+        load_notice = f"could not read the guardrails of {root} ({exc})"
+        try:
+            guardrail_files = [] if repo_only else _hook_guardrail_files(None)
+        except OSError:
+            guardrail_files = []
+        if not guardrail_files:
+            notices.append(f"{load_notice}; no gate is being enforced.")
+            return None
+        load_notice += f"; only the gates in {GuardrailOrigin.USER.directory} are being enforced."
+    if not guardrail_files:
+        if repository is not None and (moved := _guardrail_moved_notice(root)) is not None:
+            notices.append(moved)
+        return None
     try:
         guardrail = _hook_load_guardrail(guardrail_files, root)
     except (GuardrailReadError, PolicyError) as exc:
@@ -1872,8 +1959,8 @@ def hook(
         failed_name = _composed_guardrail_id(guardrail_files, root)
         fallback = _hook_load_one_origin(guardrail_files, root)
         if fallback is None:
-            _hook_not_enforcing(f"could not load {failed_name} ({exc}); no gate is being enforced.")
-            return
+            notices.append(f"could not load {failed_name} ({exc}); no gate is being enforced.")
+            return None
         loaded_origin, guardrail = fallback
         load_notice = (
             f"could not load {failed_name} ({exc}); only the gates in {loaded_origin.directory} are being enforced."
@@ -1881,12 +1968,10 @@ def hook(
     guardrail_name = guardrail.name
     spec = guardrail.spec
 
-    paths: list[str] = []
     # `[]` for the edit-tool branch means no command evidence for this call (not_applicable); only
     # Stop sets None, when it collected nothing.
     commands: list[str] | None = []
     command_scope: EvidenceScope = "call"
-    path_source: RunsAt | None = None
     # None, not [], resolves judge gates not_applicable on PreToolUse, where no diff or transcript
     # exists; only Stop assigns a real list.
     judge_results: list[JudgeVerdict] | None = None
@@ -1899,60 +1984,22 @@ def hook(
         tool_name = payload.get("tool_name", "")
         tool_input = payload.get("tool_input") or {}
         command_fields = _HOOK_COMMAND_TOOL_FIELDS_BY_HARNESS.get(harness, _HOOK_COMMAND_TOOL_FIELDS)
-        is_apply_patch = harness == "codex" and tool_name == _CODEX_PATCH_TOOL_NAME
-        edit_fields = _PI_EDIT_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_EDIT_TOOL_PATH_FIELDS
-        read_fields = _PI_READ_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_READ_TOOL_PATH_FIELDS
-        path_field = None if is_apply_patch else edit_fields.get(tool_name)
-        read_field = read_fields.get(tool_name)
         command_field = command_fields.get(tool_name)
-        if is_apply_patch:
-            patch_text = tool_input.get("command")
-            if not patch_text:
-                return
-            # An apply_patch header names its target relative to the call's working directory,
-            # unlike Edit/Write's absolute file_path.
-            resolved_paths = [
-                candidate
-                for patch_path in _hook_extract_patch_paths(patch_text)
-                for candidate in _hook_evidence_paths(patch_path, repo, root)
-            ]
-            if not resolved_paths:
-                return
-            paths = list(dict.fromkeys(resolved_paths))
-            path_source = "pre_tool_use.edit_target"
-        elif path_field:
-            target = _hook_pi_normalize_path(tool_input.get(path_field), harness)
-            if not target:
-                return
-            paths = _hook_evidence_paths(target, repo, root)
-            if not paths:
-                return
-            path_source = "pre_tool_use.edit_target"
-        elif read_field:
-            target = _hook_pi_normalize_path(tool_input.get(read_field), harness)
-            if not target:
-                return
-            # A read gate's file is often a symlink out of the repo, the layout
-            # `_hook_evidence_paths` exists to handle.
-            paths = _hook_evidence_paths(target, repo, root)
-            if not paths:
-                return
-            path_source = "pre_tool_use.read_target"
-        elif command_field:
+        if path_source is None and command_field:
             command = tool_input.get(command_field)
             if not isinstance(command, str) or not command:
-                return
+                return None
             # Pieces, not a truncated head: an oversize command fails the check open, and cutting
             # the tail lets a forbidden command after a long heredoc through.
-            commands = _prepare_hook_commands([command], spec, report_notice=command_notices.append)
+            commands = _prepare_hook_commands([command], spec, report_notice=notices.append)
             path_source = "pre_tool_use.command"
-        else:
-            return
+        elif path_source is None:
+            return None
     elif event == "Stop":
         collected = _hook_collect_changed_paths(root)
         if collected is None:
-            _hook_not_enforcing("could not read Git state; no gate is being enforced.")
-            return
+            notices.append("could not read Git state; no gate is being enforced.")
+            return None
         paths = collected
         path_source = "stop.working_tree"
 
@@ -1976,27 +2023,20 @@ def hook(
             commands = collect_transcript_commands(Path(transcript_path)) if transcript_path else None
         command_scope = "session"
         if commands:
-            commands = _prepare_hook_commands(commands, spec, report_notice=command_notices.append)
+            commands = _prepare_hook_commands(commands, spec, report_notice=notices.append)
 
-        max_gates, cap_notice = _hook_judge_gate_cap(max_judges)
         if cap_notice is not None:
             load_notice = cap_notice if load_notice is None else f"{load_notice}; {cap_notice}"
         evidence_ns = time.time_ns()
         judge_results = _hook_collect_judge_verdicts(
             spec,
             _JudgedChange(repo_root=root, changed_paths=paths, transcript_path=transcript_path),
-            _JudgeSettings(
-                model=judge_model,
-                dry_run=judge_dry_run,
-                harness=harness,
-                cli_override=judge_cli,
-                max_gates=max_gates,
-            ),
+            settings,
             runs,
         )
         check_results = _hook_collect_check_verdicts(spec, root, paths, _verifier_scopes(guardrail.origins, root), runs)
     else:
-        return
+        return None
 
     evaluating_ns = time.time_ns()
     try:
@@ -2011,10 +2051,8 @@ def hook(
             max_command_length=None,
         )
     except PolicyCheckError as exc:
-        _hook_not_enforcing(
-            "\n".join([*command_notices, f"could not evaluate {guardrail_name} ({exc}); no gate is being enforced."])
-        )
-        return
+        notices.append(f"could not evaluate {guardrail_name} ({exc}); no gate is being enforced.")
+        return None
     evidence = None
     if event == "PreToolUse":
         evidence = "\n".join(commands or []) or ", ".join(dict.fromkeys(paths)) or None
@@ -2041,57 +2079,16 @@ def hook(
         for gate_result in check_result.results
         if gate_result.outcome.value not in ("pass", "not_applicable")
     ]
-    blocked = check_result.blocked
-
-    # `failing` mirrors Outcome's non-blocking set, not just pass, so a not_applicable is not
-    # reported as needing attention.
     if not failing:
-        notices = [*command_notices, *([load_notice] if load_notice is not None else [])]
-        if notices:
-            _hook_not_enforcing("\n".join(notices))
-        return
-
+        if load_notice is not None:
+            notices.append(load_notice)
+        return None
     summary = _failing_summary(failing)
     if load_notice is not None:
         summary += f"\n  ({load_notice})"
-    if blocked:
-        if command_notices:
-            _hook_not_enforcing("\n".join(command_notices))
-        # Claude Code overrides a Stop hook that blocks eight times running, so keep blocking and
-        # say plainly that the block is finite.
-        if payload.get("stop_hook_active"):
-            repeat_note = (
-                "\n  (already blocked once this turn; Claude Code overrides a Stop hook after 8 "
-                "consecutive blocks, so fix this now or say why you cannot.)"
-                if harness == "claude-code"
-                else "\n  (already blocked once this turn; fix this now or say why you cannot.)"
-            )
-        else:
-            repeat_note = ""
-        click.echo(f"otari hook: blocked ({harness}, {event}):\n{summary}{repeat_note}", err=True)
-        raise SystemExit(2)
-    # Exit 0 with stderr is invisible: Claude Code shows non-blocking stderr only in debug logs, so
-    # `systemMessage` on stdout carries the warning.
-    message = f"otari hook: advisory warning(s) ({harness}, {event}):\n{summary}"
-    if command_notices:
-        notice_text = "\n".join(f"otari hook: {notice}" for notice in command_notices)
-        click.echo(notice_text, err=True)
-        message = f"{notice_text}\n{message}"
-    output: dict[str, Any] = {"systemMessage": message}
-    # A judge gate cannot use exit 2, so only its `fail` goes to Stop's `additionalContext` for the
-    # model; error, not_run and unknown claim no finding.
     judge_ids = {gate.id for gate in spec.gates if isinstance(gate, JudgeGate)}
     judge_failures = [gate for gate in failing if gate.get("gate_id") in judge_ids and gate.get("outcome") == "fail"]
-    if judge_failures and event == "Stop":
-        output["hookSpecificOutput"] = {
-            "hookEventName": "Stop",
-            "additionalContext": (
-                "otari hook: a judge guardrail reviewed this turn and did not pass. It is advisory, "
-                "so nothing was blocked; fix what it found, or say why it does not apply.\n"
-                f"{_failing_summary(judge_failures)}"
-            ),
-        }
-    click.echo(json.dumps(output))
+    return _HookFailure(check_result.blocked, summary, judge_failures)
 
 
 def _guardrails_relative_to(path: Path, base: Path) -> str | None:
