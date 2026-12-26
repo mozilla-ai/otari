@@ -2031,10 +2031,26 @@ def _declared_all(tree: ast.Module) -> list[str] | None:
     return None
 
 
+def _runtime_module_statements(body: Iterable[ast.stmt]) -> Iterator[ast.stmt]:
+    """Yield module-scope statements through control flow, excluding new scopes and TYPE_CHECKING."""
+    for node in body:
+        if isinstance(node, ast.If) and _guards_type_checking(node.test):
+            yield from _runtime_module_statements(node.orelse)
+            continue
+        yield node
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ExceptHandler | ast.match_case):
+                yield from _runtime_module_statements(child.body)
+            elif isinstance(child, ast.stmt):
+                yield from _runtime_module_statements([child])
+
+
 def _bound_names(tree: ast.Module) -> set[str]:
     """Return the public names a module binds at its top level, by import or by definition."""
     names: set[str] = set()
-    for node in tree.body:
+    for node in _runtime_module_statements(tree.body):
         if isinstance(node, ast.ImportFrom):
             names.update(alias.asname or alias.name for alias in node.names if alias.name != "*")
         elif isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
@@ -2059,7 +2075,7 @@ def _offered_names(tree: ast.Module, file_path: Path, src_root: Path) -> set[str
 def _import_sources(tree: ast.Module, file_path: Path, src_root: Path) -> dict[str, tuple[str, str]]:
     """Return each name a module binds by import, mapped to the module and the name it is defined under there."""
     sources: dict[str, tuple[str, str]] = {}
-    for node in tree.body:
+    for node in _runtime_module_statements(tree.body):
         if not isinstance(node, ast.ImportFrom):
             continue
         module = node.module if node.level == 0 else _resolve_relative(node, file_path, src_root)
@@ -2074,7 +2090,7 @@ def _import_sources(tree: ast.Module, file_path: Path, src_root: Path) -> dict[s
 def _star_modules(tree: ast.Module, file_path: Path, src_root: Path) -> list[str]:
     """Return the modules a module star-imports from."""
     modules: list[str] = []
-    for node in tree.body:
+    for node in _runtime_module_statements(tree.body):
         if not isinstance(node, ast.ImportFrom) or not any(alias.name == "*" for alias in node.names):
             continue
         module = node.module if node.level == 0 else _resolve_relative(node, file_path, src_root)
@@ -2130,7 +2146,7 @@ def _definition_kind(
     if file_path is None:
         return None
     tree = ast.parse(file_path.read_text())
-    for node in tree.body:
+    for node in _runtime_module_statements(tree.body):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == name:
             return "function"
         if _assigns_constant(node, name):
@@ -3208,9 +3224,12 @@ def check_column_writers(src_root: Path) -> list[str]:
                         f"{COLUMN_WRITERS[column].reason}"
                     )
     for column, owners in COLUMN_WRITERS.items():
-        # A listed module that is gone wrote nothing because it does not exist, which is a
-        # different thing from one that stopped, and is plain in the diff that removed it.
         still_there = {writer for writer in owners.modules if (src_root / writer).is_file()}
+        missing = sorted(set(owners.modules) - still_there)
+        violations.extend(
+            f"{writer} no longer exists for {column}; remove it from COLUMN_WRITERS"
+            for writer in missing
+        )
         violations.extend(
             f"{stale} no longer assigns {column}; remove it from COLUMN_WRITERS"
             for stale in sorted(still_there - seen[column])

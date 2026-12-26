@@ -55,6 +55,7 @@ def _point_main_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for name in [name for name in vars(check) if name.endswith("_BASELINE")]:
         monkeypatch.setattr(check, name, type(getattr(check, name))())
     monkeypatch.setattr(check, "MODEL_ACCESS", {})
+    monkeypatch.setattr(check, "COLUMN_WRITERS", {})
 
 
 def test_service_importing_models_is_clean(tmp_path: Path) -> None:
@@ -1869,6 +1870,22 @@ def test_a_service_root_exporting_an_async_free_function_is_flagged(
     assert len(check.check_service_root_exports(tmp_path)) == 1
 
 
+def test_a_service_root_exporting_a_function_inside_module_control_flow_is_flagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_empty_service_root_export_baseline(monkeypatch)
+    _write(tmp_path, "gateway/services/__init__.py", "")
+    _write(
+        tmp_path,
+        "gateway/services/things/__init__.py",
+        "if True:\n    def names_a_thing() -> bool:\n        return True\n\n__all__ = [\"names_a_thing\"]\n",
+    )
+    assert check.check_service_root_exports(tmp_path) == [
+        "gateway/services/things/__init__.py exports names_a_thing, which is neither the service nor a type its "
+        "public methods use; make it a method on what owns it, move it below the domain, or stop exporting it"
+    ]
+
+
 def test_a_service_root_exporting_a_constant_is_flagged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _use_empty_service_root_export_baseline(monkeypatch)
     _service_root(tmp_path, "MAX_THINGS", "MAX_THINGS = 10\n")
@@ -2832,4 +2849,22 @@ def test_a_listed_module_that_stopped_writing_must_leave_the_list(
     _write(tmp_path, "gateway/stale.py", "pass\n")
     assert check.check_column_writers(tmp_path) == [
         "gateway/stale.py no longer assigns email_proven_at; remove it from COLUMN_WRITERS"
+    ]
+
+
+def test_a_deleted_listed_column_writer_must_leave_the_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        check,
+        "COLUMN_WRITERS",
+        {
+            "email_proven_at": check.ColumnOwners(
+                ("gateway/own.py", "gateway/deleted.py"), "so that this is decided in one place"
+            )
+        },
+    )
+    _write(tmp_path, "gateway/own.py", "x.email_proven_at = 1\n")
+    assert check.check_column_writers(tmp_path) == [
+        "gateway/deleted.py no longer exists for email_proven_at; remove it from COLUMN_WRITERS"
     ]
