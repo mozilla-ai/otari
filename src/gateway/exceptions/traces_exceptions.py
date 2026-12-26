@@ -34,6 +34,13 @@ class GuardrailDigestMismatchError(TenancyValidationError):
         super().__init__("The digest does not match these gates.")
 
 
+class TraceActivityWindowError(TenancyValidationError):
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    def __init__(self) -> None:
+        super().__init__("start is after end.")
+
+
 class GuardrailVersionLimitError(TenancyConflictError):
     def __init__(self, limit: int) -> None:
         super().__init__(f"This workspace already keeps {limit} guardrail versions; no more are stored.")

@@ -429,6 +429,13 @@
   --color-chart-ramp-2: #3c6678;
   --color-chart-ramp-3: #4e8295;
   --color-chart-ramp-4: #8fb2bf;
+  /* The four models that cost most on Activity. Checked as a set on every pair
+     for color blindness, and kept clear of the teal its charts are drawn in and
+     of the hues that mean a limit and a failure. */
+  --color-model-1: #5a2bd0;
+  --color-model-2: #3f8af2;
+  --color-model-3: #cf3384;
+  --color-model-4: #5f8a1c;
 
   /* ── HeroUI variable mapping ───────────────────────────────
    * Internal plumbing, and the reason a HeroUI component picks
@@ -695,6 +702,10 @@
   --color-chart-ramp-2: #a8ccd8;
   --color-chart-ramp-3: #7cb2c5;
   --color-chart-ramp-4: #54808f;
+  --color-model-1: #ac7ffb;
+  --color-model-2: #2c63e8;
+  --color-model-3: #cc3f88;
+  --color-model-4: #82a82a;
 
   /* HeroUI mapping mirrors the light block. */
   --background: var(--color-background);
@@ -874,6 +885,10 @@
   --color-chart-ramp-2: var(--color-chart-ramp-2);
   --color-chart-ramp-3: var(--color-chart-ramp-3);
   --color-chart-ramp-4: var(--color-chart-ramp-4);
+  --color-model-1: var(--color-model-1);
+  --color-model-2: var(--color-model-2);
+  --color-model-3: var(--color-model-3);
+  --color-model-4: var(--color-model-4);
   /* The trace timeline's bar fills, one per span type, and the ink drawn on them. */
   --color-trace-bar-tool: var(--color-trace-bar-tool);
   --color-trace-bar-agent: var(--color-trace-bar-agent);
@@ -3760,5 +3775,81 @@ body {
   /* The tint holds still and full while the page listens. */
   .first-run .first-run-listen {
     transform: none;
+  }
+}
+
+/* =============================================================
+ * Activity: the page while it is read, and as it arrives
+ * ============================================================= */
+/* While the page waits, a light goes along the marks of the days: a window in a
+   veil of the page's own ground, moved and never redrawn, so it keeps going while
+   the record is read. */
+.activity-counting {
+  width: 300%;
+  opacity: 0.65;
+  background: linear-gradient(
+    90deg,
+    var(--color-background) 33%,
+    transparent 48%,
+    var(--color-background) 52%
+  );
+  translate: -66.667% 0;
+  animation: activity-counting 2.4s linear infinite;
+}
+@keyframes activity-counting {
+  to {
+    translate: 0 0;
+  }
+}
+/* A quick answer never shows what stood in for it. */
+[data-waits] .bg-surface-subtle {
+  animation: activity-arrive 250ms ease-out 200ms backwards;
+}
+/* What says that something is loading, once that is news. */
+.otari-late {
+  animation: activity-arrive 300ms ease-out 600ms backwards;
+}
+/* Then they go as the figures come up under them, and nothing else of theirs shows. */
+[data-leaves] {
+  visibility: hidden;
+  opacity: 0;
+  animation: activity-leave 220ms ease-out;
+}
+[data-leaves] :is(.bg-surface-subtle, [data-stands]) {
+  visibility: visible;
+}
+@keyframes activity-leave {
+  from {
+    opacity: 1;
+  }
+}
+/* The figures come up where their room was held, and the lines of the lists fill
+   from the left as the charts do. */
+[data-arriving] [data-arrives] {
+  animation: activity-arrive 260ms ease-out backwards;
+}
+[data-leaves] [data-arrives][data-arrives] {
+  animation: none;
+}
+[data-arriving] [data-fills] {
+  transform-origin: left;
+  animation: activity-fill 700ms cubic-bezier(0.19, 1, 0.22, 1) backwards;
+}
+@keyframes activity-arrive {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes activity-fill {
+  from {
+    transform: scaleX(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity-counting,
+  .otari-late,
+  [data-waits] .bg-surface-subtle,
+  [data-arriving] [data-fills] {
+    animation: none;
   }
 }

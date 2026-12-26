@@ -1,6 +1,7 @@
 import {
   Navigate,
   Outlet,
+  useChildMatches,
   useLocation,
   useSearch,
 } from "@tanstack/react-router"
@@ -40,7 +41,12 @@ import { useDeployment, useSurfaces } from "@/shared/hooks/useDeployment"
  * scoped to anything for them.
  */
 export function OverviewIndex() {
-  const pathname = useLocation({ select: (location) => location.pathname })
+  const going = useLocation({ select: (location) => location.pathname })
+  // What the outlet holds, which is not yet the address while a navigation is
+  // pending: following the address would rebuild the page being left inside the
+  // other one's frame.
+  const shown = useChildMatches({ select: ([child]) => child?.pathname })
+  const pathname = shown ?? going
   const { answer, isSettled } = useDeploymentOperator()
   const hasNoOrganization = answer === "no-organization"
 
@@ -53,13 +59,10 @@ export function OverviewIndex() {
   return (
     <>
       <FirstRequestGuide isOperator={answer !== "not-operator"} />
-      {/* While a navigation away is pending this layout still renders, with
-          the destination's path. Redirecting it to a tab would cancel the
-          navigation. */}
       {pathname === "/" ? (
         <Outlet />
       ) : isSessionsPath(pathname) ? (
-        <SessionsLayout />
+        <SessionsLayout shown={pathname} />
       ) : null}
     </>
   )
@@ -163,10 +166,13 @@ const isSessionsPath = (pathname: string) =>
   TABS.some((tab) => isUnder(pathname, tab.path))
 
 /** Sessions' title and tab row over its views, each its own route. */
-function SessionsLayout() {
+function SessionsLayout({ shown }: { shown: string }) {
   const hasSurface = useSurfaces()
   const isMobile = useIsMobile()
-  const pathname = useLocation({ select: (loc) => loc.pathname })
+  const going = useLocation({ select: (loc) => loc.pathname })
+  // Leaving Sessions, the address is no longer a tab. Redirecting it to one
+  // would cancel the navigation.
+  const pathname = isSessionsPath(going) ? going : shown
   const search = useSearch({ strict: false }) as DashboardSearch
   const workspaceFilter = useViewWorkspaceFilter()
   const tabs = TABS.filter((tab) => hasSurface(tab.surface))

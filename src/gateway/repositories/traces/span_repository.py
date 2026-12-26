@@ -1,10 +1,10 @@
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, Select, case, exists, func, select, tuple_, update
+from sqlalchemy import ColumnElement, Select, and_, case, exists, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import InstrumentedAttribute, aliased
@@ -13,7 +13,11 @@ from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.traces import TraceSpan
 from gateway.repositories.base_repository import BaseRepository
+from gateway.types.trace_activity import StoredCall
 from gateway.types.traces import TraceKey
+
+# Few enough that requests this process is serving run between them.
+_CALLS_PER_PART = 1_000
 
 
 def has_span_on_models(
@@ -84,6 +88,49 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
             .limit(limit)
         )
         return result.scalars().all()
+
+    async def model_calls(self, sessions: Select[uuid.UUID, str]) -> AsyncIterator[tuple[TraceKey, list[StoredCall]]]:
+        """The model calls of those sessions, one session at a time, without what they said."""
+        matched = sessions.subquery()
+        result = await self.db.stream(
+            select(
+                TraceSpan.workspace_id,
+                TraceSpan.trace_id,
+                TraceSpan.span_id,
+                TraceSpan.kind,
+                TraceSpan.origin,
+                case((TraceSpan.cancelled.is_(True), "cancelled"), else_=TraceSpan.outcome),
+                TraceSpan.operation,
+                TraceSpan.start_time,
+                TraceSpan.end_time,
+                TraceSpan.model,
+                TraceSpan.provider,
+                TraceSpan.input_tokens,
+                TraceSpan.output_tokens,
+                TraceSpan.cache_read_tokens,
+                TraceSpan.cache_write_tokens,
+                TraceSpan.cost_snapshot,
+                TraceSpan.request_id,
+                TraceSpan.otel_span_id,
+            )
+            .join(
+                matched,
+                and_(TraceSpan.workspace_id == matched.c.workspace_id, TraceSpan.trace_id == matched.c.trace_id),
+            )
+            .where(TraceSpan.kind == "llm")
+            .order_by(TraceSpan.workspace_id, TraceSpan.trace_id)
+        )
+        held: TraceKey | None = None
+        calls: list[StoredCall] = []
+        async for rows in result.partitions(_CALLS_PER_PART):
+            for workspace_id, trace_id, *call in rows:
+                if held != (workspace_id, trace_id):
+                    if held is not None:
+                        yield held, calls
+                    held, calls = (workspace_id, trace_id), []
+                calls.append(StoredCall(*call))
+        if held is not None:
+            yield held, calls
 
     async def session_flags(self, keys: Collection[TraceKey]) -> dict[TraceKey, tuple[bool, int]]:
         if not keys:

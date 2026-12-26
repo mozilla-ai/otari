@@ -3,6 +3,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from itertools import batched
 from typing import Any, Never
 
 from sqlalchemy import ColumnElement, and_, delete, func, select
@@ -15,6 +16,10 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.usage import UsageTaskContext
 from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.usage_and_telemetry.usage_log_repository import UsageFilters, UsageScope, session_usage
+from gateway.types.trace_activity import ActivityTask, SessionTask
+
+# Well under the 32,766 values one statement can bind.
+_TRACES_PER_READ = 10_000
 
 
 @dataclass(frozen=True)
@@ -73,6 +78,25 @@ class TaskContextRepository(BaseRepository[UsageTaskContext, Never, Never]):
             .limit(1)
         )
         return result.scalar_one_or_none()
+
+    async def for_sessions(self, workspace_ids: Collection[uuid.UUID], trace_ids: Collection[str]) -> list[SessionTask]:
+        """Every context of those sessions, oldest first."""
+        found: list[SessionTask] = []
+        for some in batched(trace_ids, _TRACES_PER_READ):
+            result = await self.db.execute(
+                select(
+                    UsageTaskContext.workspace_id,
+                    UsageTaskContext.trace_id,
+                    UsageTaskContext.observed_at,
+                    UsageTaskContext.repo,
+                    UsageTaskContext.branch,
+                ).where(UsageTaskContext.workspace_id.in_(workspace_ids), UsageTaskContext.trace_id.in_(some))
+            )
+            found += [
+                SessionTask(workspace_id, trace_id, observed_at, ActivityTask(repo, branch))
+                for workspace_id, trace_id, observed_at, repo, branch in result.all()
+            ]
+        return sorted(found, key=lambda context: context.observed_at)
 
     async def count_for_trace(self, workspace_id: uuid.UUID, trace_id: str) -> int:
         result = await self.db.execute(
