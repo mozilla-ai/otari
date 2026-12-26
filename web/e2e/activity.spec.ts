@@ -77,3 +77,20 @@ test("the small ones together show their day, and nothing moves", async ({
   await page.keyboard.press("Escape")
   await expect(page.getByText("22 of 23 sessions")).toHaveCount(0)
 })
+
+test("the day pointed at takes the room of Today beside it", async ({
+  page,
+}) => {
+  const tokens = page
+    .getByRole("region", { name: "Tokens" })
+    .getByRole("slider")
+  await expect(tokens).toContainText("Today")
+  await tokens.focus()
+  await page.keyboard.press("End")
+  await expect(tokens).toContainText("Today")
+  await page.keyboard.press("ArrowLeft")
+  await expect(tokens).not.toContainText("Today")
+  await expect(tokens).toContainText(/\w{3}, \w{3} \d/)
+  await page.keyboard.press("Home")
+  await expect(tokens).toContainText("Today")
+})
