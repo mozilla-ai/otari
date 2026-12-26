@@ -483,12 +483,15 @@ two at once, apart from the files it ingests, so neither holds up the other.
 With it off in every process, removals wait in the gateway's database until one
 is turned on. With none due, a process looks again every
 `vector_store_ingestion_poll_interval_sec` (2 seconds by default), so a first
-removal can wait that long. Within a process, the two never work at once on
-databases with the same provider and address, whichever connection they are
-reached through and however the address is written. So one that does not answer
-keeps one of the two waiting, at most 25 seconds a try, while the other goes on
-with other databases' removals. One server reached under two host names counts
-as two databases, and each process has its own two.
+removal can wait that long. While no removal is left to do, a process that
+serves the API and has an interval under 30 seconds looks less and less often,
+down to every 30 seconds, and goes back to the interval once a file or store is
+removed through it. Within a process, the two never work at once on databases
+with the same provider and address, whichever connection they are reached
+through and however the address is written. So one that does not answer keeps
+one of the two waiting, at most 25 seconds a try, while the other goes on with
+other databases' removals. One server reached under two host names counts as
+two databases, and each process has its own two.
 
 The `otari_vector_store_removals_total` counter counts removals finished
 (`outcome="deleted"`), failed tries (`retried`) and removals given up
