@@ -316,6 +316,7 @@ override-dependencies = [
     "packaging>=26.3,<27",
     "filelock>=4.3.2,<4.3.3",
     "orjson; python_version < '0'",
+    "wcmatch>=13.0.1,<14",
 ]
 
 [tool.uv.workspace]
