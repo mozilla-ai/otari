@@ -323,6 +323,7 @@ class _ChatAdapter:
             total_tokens=chunk.usage.total_tokens or 0,
             prompt_tokens_details=details,
             cache_read_tokens=(details.cached_tokens or 0) if details is not None else 0,
+            cache_read_tokens_reported=details is not None and details.cached_tokens is not None,
             cache_write_tokens=(details.cache_write_tokens or 0) if details is not None else 0,
             cache_write_1h_tokens=cache_write_1h_tokens_of(chunk.usage),
             reasoning_tokens=reasoning_tokens_of(chunk.usage),

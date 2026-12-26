@@ -2164,6 +2164,28 @@ async def test_cost_override_settlement_names_no_rate(monkeypatch: pytest.Monkey
     assert row.calculated_at == row.timestamp
 
 
+@pytest.mark.asyncio
+async def test_unreported_cache_reads_are_stored_null_for_traces(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Billing treats an omitted cache count as zero, but the trace must not claim the provider reported zero."""
+    _stub_pricing(monkeypatch, _deployment_rate())
+    writer = _FakeLogWriter()
+
+    await log_usage(
+        db=cast(Any, object()),
+        log_writer=cast(Any, writer),
+        api_key_id=None,
+        model="gemini-2.5-flash",
+        provider="gemini",
+        endpoint="/v1/chat/completions",
+        usage_override=CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        cost_override=Decimal("0.5"),
+    )
+
+    row = writer.put_rows[0]
+    assert row.cache_read_tokens is None
+    assert row.cost == Decimal("0.5")
+
+
 # OpenRouter's usage on the first row of mozilla-ai/otari#3029: 78 in (48 cached), 25 out.
 _OPENROUTER_USAGE = {
     "prompt_tokens": 78,

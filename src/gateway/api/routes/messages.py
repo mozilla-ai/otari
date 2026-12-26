@@ -575,11 +575,13 @@ def _billable_messages_usage(usage: Any, *, container: Any = None) -> GatewayUsa
     billable_parts = list(getattr(usage, "iterations", None) or []) or [usage]
     input_tokens = sum((getattr(part, "input_tokens", None) or 0) for part in billable_parts)
     output_tokens = sum((getattr(part, "output_tokens", None) or 0) for part in billable_parts)
+    cache_read_values = [getattr(part, "cache_read_input_tokens", None) for part in billable_parts]
     return GatewayUsage(
         prompt_tokens=input_tokens,
         completion_tokens=output_tokens,
         total_tokens=input_tokens + output_tokens,
-        cache_read_tokens=sum((getattr(part, "cache_read_input_tokens", None) or 0) for part in billable_parts),
+        cache_read_tokens=sum(value or 0 for value in cache_read_values),
+        cache_read_tokens_reported=any(value is not None for value in cache_read_values),
         cache_write_tokens=sum((getattr(part, "cache_creation_input_tokens", None) or 0) for part in billable_parts),
         cache_write_1h_tokens=sum(_cache_write_1h_tokens(part) for part in billable_parts),
         cache_tokens_in_prompt=False,
@@ -607,6 +609,7 @@ def _messages_stream_usage(event: MessageStreamEvent) -> CompletionUsage | None:
                 completion_tokens=0,
                 total_tokens=input_tokens,
                 cache_read_tokens=cache_read,
+                cache_read_tokens_reported=usage.cache_read_input_tokens is not None,
                 cache_write_tokens=cache_write,
                 cache_write_1h_tokens=_cache_write_1h_tokens(usage),
                 cache_tokens_in_prompt=False,
