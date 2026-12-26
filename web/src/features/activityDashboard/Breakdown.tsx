@@ -15,7 +15,9 @@ export const COLUMNS = "grid grid-cols-[minmax(0,1fr)_4rem_3.25rem_5rem]"
 export const COMPARE =
   "mt-auto w-fit text-caption underline decoration-border-strong underline-offset-4"
 
-const ROW = "block w-full pt-1.5 pb-2.5 text-left"
+const ROW = "pt-1.5 pb-2.5"
+/** Out to the walls, which is where the fill of a row ends. */
+const WALLED = "-mx-(--pad) block w-[calc(100%+2*var(--pad))] px-(--pad)"
 const LINE =
   "items-center text-mono-caption leading-6 text-muted tabular-nums [&>*]:text-right"
 const REST = "flex justify-between pt-1 text-caption text-subtle"
@@ -137,15 +139,12 @@ export function Breakdown({
                 onPointerEnter={() => onLight?.(share.lane)}
                 onFocus={() => onLight?.(share.lane)}
                 onBlur={() => onLight?.(-1)}
-                className={`group ${ROW} focus-visible:otari-focus-ring ${picked >= 0 && !isPicked ? "opacity-45 transition-opacity hover:opacity-100" : ""}`}
+                className={`${ROW} ${WALLED} text-left hover:bg-surface-alt focus-visible:bg-surface-alt focus-visible:otari-focus-ring-inset ${picked >= 0 && !isPicked ? "opacity-45 transition-opacity hover:opacity-100" : ""}`}
               >
                 <span data-arrives className={`${COLUMNS} ${LINE}`}>
                   <span className="flex min-w-0 items-center gap-2.5 text-left! text-foreground">
                     {icon}
-                    <span
-                      title={name}
-                      className="truncate underline-offset-4 group-hover:underline"
-                    >
+                    <span title={name} className="truncate">
                       {name}
                     </span>
                   </span>
