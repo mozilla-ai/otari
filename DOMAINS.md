@@ -227,6 +227,15 @@ one. The actor's email is read through the identity domain's users when listed, 
 
 Built in the target shape from the start.
 
+### remote
+
+Otari Remote: one coding-agent session driven from several clients. This domain
+owns the contract clients and runners speak (`schemas/remote.py`), and the
+session lifecycle, which is a fold over each session's ordered events, so a
+client that replays them reaches the gateway's own answer. A runner, the
+`otari_agent` process that supervises the agent, is never part of the gateway:
+the gateway records sessions and passes commands, and starts no process.
+
 ### Shared
 
 Cross-cutting modules imported by several domains that stay in place:
