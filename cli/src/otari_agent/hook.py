@@ -236,42 +236,44 @@ def _hook_find_repo_root(start: Path) -> Path | None:
     return next((path for path in (current, *current.parents) if _hook_is_repo_root(path)), None)
 
 
-def _hook_has_guardrail(root: Path) -> bool:
-    try:
-        return bool(_hook_discover_guardrail_files(root))
-    except OSError:
-        return False
-
-
-def _hook_target_repo_root(payload: dict[str, Any], harness: str, repo: Path, root: Path | None) -> Path | None:
-    """The repository whose gates cover an edit or read call's target: `root` whenever it can name the
-    target by either spelling (CWE-59), else the first repository holding the target that has a guardrail.
-    """
-    if payload.get("hook_event_name") != "PreToolUse":
-        return root
-    tool_name = payload.get("tool_name", "")
-    tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        return root
-    edit_fields = _PI_EDIT_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_EDIT_TOOL_PATH_FIELDS
-    read_fields = _PI_READ_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_READ_TOOL_PATH_FIELDS
-    field = edit_fields.get(tool_name) or read_fields.get(tool_name)
-    if field is None:
-        return root
-    target = _hook_pi_normalize_path(tool_input.get(field), harness)
-    if not isinstance(target, str) or not target:
-        return root
-    if root is not None and _hook_evidence_paths(target, repo, root):
-        return root
+def _hook_target_repo_roots(target: str, repo: Path) -> list[Path]:
+    """Every repository holding `target` by either its lexical or resolved spelling."""
     requested = Path(target)
     lexical = Path(os.path.normpath(requested if requested.is_absolute() else repo / requested))
-    named = [path for path in lexical.parents if _hook_is_repo_root(path)]
-    # A directory link to a repository belongs to the repository holding the link, so that one goes first.
-    holding = next((path for path in named if not path.is_symlink()), None)
-    resolved = _hook_find_repo_root(lexical.resolve().parent)
-    candidates = [path for path in (holding, *named[:1], resolved) if path is not None]
-    guarded = (path for path in candidates if _hook_has_guardrail(path))
-    return next(guarded, candidates[0] if candidates else root)
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+    try:
+        resolved_parents: tuple[Path, ...] = tuple(lexical.resolve().parents)
+    except OSError:
+        resolved_parents = ()
+    for parent in (*lexical.parents, *resolved_parents):
+        if not _hook_is_repo_root(parent):
+            continue
+        try:
+            key = parent.resolve()
+        except OSError:
+            key = parent
+        if key not in seen:
+            seen.add(key)
+            candidates.append(key)
+    return candidates
+
+
+def _hook_unrooted_evidence_paths(target: str, repo: Path) -> list[str]:
+    """Evidence paths for a target outside any repository, so user-level `~/.otari/` gates still match."""
+    relative = _hook_evidence_paths(target, repo, repo)
+    if relative:
+        return relative
+    requested = Path(target)
+    lexical = Path(os.path.normpath(requested if requested.is_absolute() else repo / requested))
+    candidates = [lexical.as_posix().lstrip("/")]
+    try:
+        resolved = lexical.resolve().as_posix().lstrip("/")
+    except OSError:
+        resolved = ""
+    if resolved and resolved not in candidates:
+        candidates.append(resolved)
+    return [c for c in candidates if c]
 
 
 # `guardrails.yml` and `guardrails/` can coexist and the file composes first; `verifiers/` is a
@@ -351,6 +353,51 @@ def _hook_discover_guardrail_files(root: Path) -> list[Path]:
             )
         )
     return files
+
+
+def _hook_user_guardrail_files(root: Path | None) -> list[GuardrailFile]:
+    try:
+        home = Path.home()
+        home_is_repo = root is not None and home.resolve() == root.resolve()
+    except (OSError, RuntimeError):
+        return []
+    if home_is_repo:
+        return []
+    return [GuardrailFile(path, GuardrailOrigin.USER) for path in _hook_discover_guardrail_files(home)]
+
+
+def _hook_guardrail_files_with_notice(
+    root: Path | None, *, repo_only: bool = False
+) -> tuple[list[GuardrailFile], str | None]:
+    """Like `_hook_guardrail_files`, but falls back to `~/.otari/` when `root`'s `.otari` cannot be
+    read, and supports `root is None` for user-level gates outside any repository.
+    """
+    if root is None:
+        if repo_only:
+            return [], None
+        try:
+            return _hook_user_guardrail_files(None), None
+        except OSError as exc:
+            return (
+                [],
+                f"could not read the guardrails of {GuardrailOrigin.USER.directory} ({exc}); "
+                "no gate is being enforced.",
+            )
+    try:
+        return _hook_guardrail_files(root, repo_only=repo_only), None
+    except OSError as exc:
+        if not repo_only:
+            try:
+                user_files = _hook_user_guardrail_files(root)
+            except OSError:
+                user_files = []
+            if user_files:
+                return (
+                    user_files,
+                    f"could not read the guardrails of {root} ({exc}); "
+                    f"only the gates in {GuardrailOrigin.USER.directory} are being enforced.",
+                )
+        return [], f"could not read the guardrails of {root} ({exc}); no gate is being enforced."
 
 
 def _hook_guardrail_files(root: Path, *, repo_only: bool = False) -> list[GuardrailFile]:
@@ -1848,21 +1895,159 @@ def hook(
         if answer is not None:
             click.echo(json.dumps(answer))
         return
-    root = _hook_target_repo_root(payload, harness, repo, session_root)
+    if event == "PreToolUse":
+        tool_name = payload.get("tool_name", "")
+        tool_input = payload.get("tool_input") or {}
+        if not isinstance(tool_input, dict):
+            return
+        command_fields = _HOOK_COMMAND_TOOL_FIELDS_BY_HARNESS.get(harness, _HOOK_COMMAND_TOOL_FIELDS)
+        is_apply_patch = harness == "codex" and tool_name == _CODEX_PATCH_TOOL_NAME
+        edit_fields = _PI_EDIT_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_EDIT_TOOL_PATH_FIELDS
+        read_fields = _PI_READ_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_READ_TOOL_PATH_FIELDS
+        path_field = None if is_apply_patch else edit_fields.get(tool_name)
+        read_field = read_fields.get(tool_name)
+        command_field = command_fields.get(tool_name)
+        if is_apply_patch or path_field or read_field:
+            if is_apply_patch:
+                patch_text = tool_input.get("command")
+                if not patch_text:
+                    return
+                raw_targets = _hook_extract_patch_paths(patch_text)
+                path_source: RunsAt = "pre_tool_use.edit_target"
+            elif path_field:
+                target = _hook_pi_normalize_path(tool_input.get(path_field), harness)
+                if not target:
+                    return
+                raw_targets = [target]
+                path_source = "pre_tool_use.edit_target"
+            else:
+                assert read_field is not None
+                target = _hook_pi_normalize_path(tool_input.get(read_field), harness)
+                if not target:
+                    return
+                raw_targets = [target]
+                path_source = "pre_tool_use.read_target"
+
+            targets_by_root: dict[Path | None, list[str]] = {}
+            for raw_target in raw_targets:
+                holding_roots = _hook_target_repo_roots(raw_target, repo)
+                if holding_roots:
+                    for holding_root in holding_roots:
+                        ev = _hook_evidence_paths(raw_target, repo, holding_root)
+                        if ev:
+                            targets_by_root.setdefault(holding_root, []).extend(ev)
+                else:
+                    ev = _hook_unrooted_evidence_paths(raw_target, repo)
+                    if ev:
+                        targets_by_root.setdefault(None, []).extend(ev)
+            if not targets_by_root:
+                return
+
+            all_failing: list[dict[str, Any]] = []
+            all_notices: list[str] = []
+            any_blocked = False
+            for target_root, raw_paths in targets_by_root.items():
+                paths = list(dict.fromkeys(raw_paths))
+                effective_repo_only = repo_only and (
+                    target_root is not None and session_root is not None and target_root == session_root
+                )
+                guardrail_files, discover_notice = _hook_guardrail_files_with_notice(
+                    target_root, repo_only=effective_repo_only
+                )
+                if discover_notice is not None:
+                    all_notices.append(discover_notice)
+                if not guardrail_files:
+                    if discover_notice is None and target_root is not None:
+                        moved = _guardrail_moved_notice(target_root)
+                        if moved is not None:
+                            all_notices.append(moved)
+                    continue
+                label_root = target_root if target_root is not None else Path.home()
+                try:
+                    guardrail = _hook_load_guardrail(guardrail_files, label_root)
+                except (GuardrailReadError, PolicyError) as exc:
+                    failed_name = _composed_guardrail_id(guardrail_files, label_root)
+                    fallback = _hook_load_one_origin(guardrail_files, label_root)
+                    if fallback is None:
+                        all_notices.append(f"could not load {failed_name} ({exc}); no gate is being enforced.")
+                        continue
+                    loaded_origin, guardrail = fallback
+                    all_notices.append(
+                        f"could not load {failed_name} ({exc}); "
+                        f"only the gates in {loaded_origin.directory} are being enforced."
+                    )
+                evaluating_ns = time.time_ns()
+                try:
+                    check_result = check_policy(
+                        guardrail.spec,
+                        paths=paths,
+                        commands=[],
+                        path_source=path_source,
+                        command_scope="call",
+                        judge_results=None,
+                        check_results=None,
+                        max_command_length=None,
+                    )
+                except PolicyCheckError as exc:
+                    all_notices.append(f"could not evaluate {guardrail.name} ({exc}); no gate is being enforced.")
+                    continue
+                _hook_report(
+                    payload,
+                    harness=harness,
+                    moment=path_source,
+                    guardrail=guardrail,
+                    results=tuple(check_result.results),
+                    started_ns=started_ns,
+                    runs={},
+                    evaluated_ns=time.time_ns(),
+                    evidence=", ".join(paths) or None,
+                )
+                all_failing.extend(
+                    {
+                        "gate_id": gate_result.gate_id,
+                        "enforcement": gate_result.enforcement,
+                        "outcome": gate_result.outcome.value,
+                        "message": gate_result.message,
+                        "detail": gate_result.detail,
+                        "source": gate_result.source,
+                    }
+                    for gate_result in check_result.results
+                    if gate_result.outcome.value not in ("pass", "not_applicable")
+                )
+                if check_result.blocked:
+                    any_blocked = True
+
+            unique_notices = list(dict.fromkeys(all_notices))
+            if not all_failing:
+                if unique_notices:
+                    _hook_not_enforcing("\n".join(unique_notices))
+                return
+            summary = _failing_summary(all_failing)
+            if unique_notices:
+                summary += f"\n  ({'; '.join(unique_notices)})"
+            if any_blocked:
+                click.echo(f"otari hook: blocked ({harness}, {event}):\n{summary}", err=True)
+                raise SystemExit(2)
+            message = f"otari hook: advisory warning(s) ({harness}, {event}):\n{summary}"
+            click.echo(json.dumps({"systemMessage": message}))
+            return
+        if not command_field:
+            return
+
+    root = session_root
     if root is None:
         return
 
-    try:
-        guardrail_files = _hook_guardrail_files(root, repo_only=repo_only)
-    except OSError as exc:
-        _hook_not_enforcing(f"could not read the guardrails of {root} ({exc}); no gate is being enforced.")
-        return
+    guardrail_files, discover_notice = _hook_guardrail_files_with_notice(root, repo_only=repo_only)
     if not guardrail_files:
+        if discover_notice is not None:
+            _hook_not_enforcing(discover_notice)
+            return
         moved = _guardrail_moved_notice(root)
         if moved is not None:
             _hook_not_enforcing(moved)
         return
-    load_notice: str | None = None
+    load_notice: str | None = discover_notice
     command_notices: list[str] = []
     try:
         guardrail = _hook_load_guardrail(guardrail_files, root)
@@ -1881,12 +2066,12 @@ def hook(
     guardrail_name = guardrail.name
     spec = guardrail.spec
 
-    paths: list[str] = []
+    paths = []
     # `[]` for the edit-tool branch means no command evidence for this call (not_applicable); only
     # Stop sets None, when it collected nothing.
     commands: list[str] | None = []
     command_scope: EvidenceScope = "call"
-    path_source: RunsAt | None = None
+    path_source_cmd: RunsAt | None = None
     # None, not [], resolves judge gates not_applicable on PreToolUse, where no diff or transcript
     # exists; only Stop assigns a real list.
     judge_results: list[JudgeVerdict] | None = None
@@ -1899,53 +2084,15 @@ def hook(
         tool_name = payload.get("tool_name", "")
         tool_input = payload.get("tool_input") or {}
         command_fields = _HOOK_COMMAND_TOOL_FIELDS_BY_HARNESS.get(harness, _HOOK_COMMAND_TOOL_FIELDS)
-        is_apply_patch = harness == "codex" and tool_name == _CODEX_PATCH_TOOL_NAME
-        edit_fields = _PI_EDIT_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_EDIT_TOOL_PATH_FIELDS
-        read_fields = _PI_READ_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_READ_TOOL_PATH_FIELDS
-        path_field = None if is_apply_patch else edit_fields.get(tool_name)
-        read_field = read_fields.get(tool_name)
         command_field = command_fields.get(tool_name)
-        if is_apply_patch:
-            patch_text = tool_input.get("command")
-            if not patch_text:
-                return
-            # An apply_patch header names its target relative to the call's working directory,
-            # unlike Edit/Write's absolute file_path.
-            resolved_paths = [
-                candidate
-                for patch_path in _hook_extract_patch_paths(patch_text)
-                for candidate in _hook_evidence_paths(patch_path, repo, root)
-            ]
-            if not resolved_paths:
-                return
-            paths = list(dict.fromkeys(resolved_paths))
-            path_source = "pre_tool_use.edit_target"
-        elif path_field:
-            target = _hook_pi_normalize_path(tool_input.get(path_field), harness)
-            if not target:
-                return
-            paths = _hook_evidence_paths(target, repo, root)
-            if not paths:
-                return
-            path_source = "pre_tool_use.edit_target"
-        elif read_field:
-            target = _hook_pi_normalize_path(tool_input.get(read_field), harness)
-            if not target:
-                return
-            # A read gate's file is often a symlink out of the repo, the layout
-            # `_hook_evidence_paths` exists to handle.
-            paths = _hook_evidence_paths(target, repo, root)
-            if not paths:
-                return
-            path_source = "pre_tool_use.read_target"
-        elif command_field:
+        if command_field:
             command = tool_input.get(command_field)
             if not isinstance(command, str) or not command:
                 return
             # Pieces, not a truncated head: an oversize command fails the check open, and cutting
             # the tail lets a forbidden command after a long heredoc through.
             commands = _prepare_hook_commands([command], spec, report_notice=command_notices.append)
-            path_source = "pre_tool_use.command"
+            path_source_cmd = "pre_tool_use.command"
         else:
             return
     elif event == "Stop":
@@ -1954,7 +2101,7 @@ def hook(
             _hook_not_enforcing("could not read Git state; no gate is being enforced.")
             return
         paths = collected
-        path_source = "stop.working_tree"
+        path_source_cmd = "stop.working_tree"
 
         # Absent or unreadable transcript submits None, not `[]`, so a required command gate
         # resolves unknown rather than reading a failed collection as a pass.
@@ -2004,7 +2151,7 @@ def hook(
             spec,
             paths=paths,
             commands=commands,
-            path_source=path_source,
+            path_source=path_source_cmd,
             command_scope=command_scope,
             judge_results=judge_results,
             check_results=check_results,
@@ -2021,7 +2168,7 @@ def hook(
     _hook_report(
         payload,
         harness=harness,
-        moment="stop" if event == "Stop" else path_source or str(event),
+        moment="stop" if event == "Stop" else path_source_cmd or str(event),
         guardrail=guardrail,
         results=tuple(check_result.results),
         started_ns=started_ns,
