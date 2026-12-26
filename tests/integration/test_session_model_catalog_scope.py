@@ -905,7 +905,8 @@ def test_the_grouped_catalogs_retention_declaration_follows_the_serving_key(
     pays for openai there and the offering is labeled ``hosted``. The key and the
     member below both act in Alpha's first workspace, where Alpha's own key serves
     openai, so its zero-data-retention declaration is the organization's, not the
-    hosted account's.
+    hosted account's. Its metadata override is the organization's for the same
+    reason: the override follows the serving key, not the pricing label.
     """
     bind_model_provider(client, HostedModelProvider("openai", "mistral"))
     _disable_alpha_openai_in_alpha_two(world, db_session_factory)
@@ -918,10 +919,21 @@ def test_the_grouped_catalogs_retention_declaration_follows_the_serving_key(
     finally:
         session.close()
 
+    client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_owner"])
+    try:
+        written = client.put(
+            f"{API_ROOT}/organizations/me/model-overrides/{_OPENAI_MODEL}",
+            json={"context_window": 123456},
+        )
+        assert written.status_code == status.HTTP_200_OK, written.text
+    finally:
+        client.cookies.clear()
+
     offering = _offerings_with_key(client, _api_key_header(client, world))[_OPENAI_MODEL]
     assert offering["credential"] == "hosted"
     assert offering["zero_data_retention"] is True
     assert offering["data_locations"] == []
+    assert offering["metadata_override"]["context_window"] == 123456
 
     client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_member"])
     try:
@@ -937,6 +949,7 @@ def test_the_grouped_catalogs_retention_declaration_follows_the_serving_key(
         client.cookies.clear()
     assert member_offerings[_OPENAI_MODEL]["credential"] == "hosted"
     assert member_offerings[_OPENAI_MODEL]["zero_data_retention"] is True
+    assert member_offerings[_OPENAI_MODEL]["metadata_override"]["context_window"] == 123456
     assert member_offerings[_MISTRAL_MODEL]["credential"] == "hosted"
     assert member_offerings[_MISTRAL_MODEL]["zero_data_retention"] is False
 
