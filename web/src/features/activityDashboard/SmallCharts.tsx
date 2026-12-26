@@ -25,6 +25,8 @@ import { useSize } from "./useSize"
 import { clocked, lasted } from "./words"
 
 const HEIGHT = 88
+/** How near the day pointed at comes to another word before that one makes way. */
+const NEAR = 110
 
 export interface SmallProps {
   period: Period
@@ -57,10 +59,14 @@ function useSmall({
   const bar = barWidth(width, ends)
   const name = pointing.bin >= 0 ? binName(period, pointing.bin) : ""
   const shown = { ...period, edges: period.edges.slice(0, ends + 1) }
-  const ticks = [
-    ...axisOf(shown, width).slice(0, 1),
-    ...(name ? [{ place: pointing.bin + 0.5, label: name }] : []),
-  ].filter((_, i, all) => i > 0 || !all[1] || x(all[1].place) > 110)
+  const place =
+    count === ends ? Math.min(ends, placeOf(period.edges, now)) : ends - 0.5
+  // The last one goes by "Today", which is there already.
+  const isNamed = name !== "" && pointing.bin < ends - 1
+  const named = x(pointing.bin)
+  const ticks = axisOf(shown, width).slice(0, isNamed && named < NEAR ? 0 : 1)
+  if (isNamed) ticks.push({ place: pointing.bin + 0.5, label: name })
+  const isNowHidden = isNamed && (place / ends) * width - named < NEAR
   return {
     ref,
     x,
@@ -81,11 +87,8 @@ function useSmall({
       height: HEIGHT,
       bins: ends,
       drawn: bins.length,
-      now:
-        count === ends
-          ? Math.min(ends, placeOf(period.edges, now))
-          : ends - 0.5,
-      nowName: period.id === "today" ? "Now" : "Today",
+      now: place,
+      nowName: isNowHidden ? "" : period.id === "today" ? "Now" : "Today",
       ticks,
       pointing,
     },

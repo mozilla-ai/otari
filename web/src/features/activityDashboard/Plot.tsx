@@ -47,7 +47,7 @@ export function Plot({
   /** How many bins fill the width, and how many of them have begun. */
   bins: number
   drawn: number
-  /** Where now is, in bins, and what it is called there. */
+  /** Where now is, in bins, and what it is called there, if there is room. */
   now: number
   nowName: string
   ticks: AxisTick[]
@@ -181,12 +181,10 @@ const Diamond = ({ x, y }: { x: number; y: number }) => (
   />
 )
 
-/** Where a word sits so that it stays inside the chart. */
-function held(x: number, width: number) {
-  if (x < 24) return { left: 0 }
-  if (x > width - 24) return { right: 0 }
-  return { left: x, transform: "translateX(-50%)" }
-}
+/** Under its place, or as near as it gets while staying inside the chart. */
+const held = (share: number) => ({
+  transform: `translateX(clamp(0px, ${share * 100}cqw - 50%, 100cqw - 100%))`,
+})
 
 function Axis({
   ticks,
@@ -204,24 +202,26 @@ function Axis({
   nowName: string
 }) {
   const at = (place: number) => (place / bins) * width
-  const word = "absolute text-mono-micro leading-[14px] whitespace-nowrap"
+  const word =
+    "absolute top-0 left-0 text-mono-micro leading-[14px] whitespace-nowrap"
   return (
-    <span aria-hidden>
+    <span
+      aria-hidden
+      className="@container absolute inset-x-0 h-3.5"
+      style={{ top: height + 14 }}
+    >
       {ticks
-        .filter(({ place }) => Math.abs(at(place) - at(now)) > 52)
+        .filter(({ place }) => !nowName || Math.abs(at(place) - at(now)) > 52)
         .map(({ place, label, isLate }) => (
           <span
             key={place}
             className={`${word} text-subtle ${isLate ? "transition-opacity duration-300 ease-out motion-reduce:transition-none starting:opacity-0" : ""}`}
-            style={{ top: height + 14, ...held(at(place), width) }}
+            style={held(place / bins)}
           >
             {label}
           </span>
         ))}
-      <span
-        className={`${word} text-foreground`}
-        style={{ top: height + 14, ...held(at(now), width) }}
-      >
+      <span className={`${word} text-foreground`} style={held(now / bins)}>
         {nowName}
       </span>
     </span>
