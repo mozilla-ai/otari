@@ -73,6 +73,15 @@ class Rates:
     image_output_price_per_million: Decimal | None = None
     """``None`` when image output tokens bill at ``output_price_per_million`` like the rest."""
 
+    def token_rates(self) -> dict[str, Decimal]:
+        cache_read, cache_write = self.cache_read_price_per_million, self.cache_write_price_per_million
+        return {
+            "input": self.input_price_per_million,
+            "output": self.output_price_per_million,
+            "cache_read": self.input_price_per_million if cache_read is None else cache_read,
+            "cache_write": self.input_price_per_million if cache_write is None else cache_write,
+        }
+
 
 def to_decimal(value: typing.Any) -> Decimal | None:
     """Goes through ``str`` to avoid float binary error; NaN, infinities and negatives are rejected,
@@ -457,13 +466,12 @@ def estimate_unit_cost(
 
 
 def _price_meters(
-    pricing: typing.Any,
+    rates: Rates,
     usage: BillableUsage,
 ) -> tuple[Decimal, dict[str, int], list[ChargeLine]]:
     """A meter with no configured rate leaves its tokens in fresh input, so an unpriced cache meter
     costs the input rate, not nothing.
     """
-    rates = effective_rates(pricing, usage.total_input_tokens)
     one_hour_write_tokens = usage.cache_write_1h_tokens if rates.cache_write_1h_price_per_million is not None else 0
 
     fresh_input_tokens = usage.total_input_tokens
@@ -513,7 +521,11 @@ def price_billable_usage(
     """Charge lines carry unrounded per-meter amounts, so a breakdown can differ from the row total
     by under half a micro-dollar.
     """
-    cost, meters, lines = _price_meters(pricing, usage)
+    return price_at_rates(effective_rates(pricing, usage.total_input_tokens), usage)
+
+
+def price_at_rates(rates: Rates, usage: BillableUsage) -> tuple[Decimal, dict[str, int], list[ChargeLine]]:
+    cost, meters, lines = _price_meters(rates, usage)
     return quantize_cost(cost), meters, lines
 
 
@@ -538,17 +550,15 @@ def calculate_token_cost(
     """``quantize=False`` returns the exact amount; a caller summing sub-amounts into one row must
     round once or a batch shows a shortfall.
     """
-    cost, _, _ = _price_meters(
-        pricing,
-        billable_usage(
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cache_read_tokens=cache_read_tokens,
-            cache_write_tokens=cache_write_tokens,
-            cache_write_1h_tokens=cache_write_1h_tokens,
-            cache_tokens_included=cache_tokens_included,
-        ),
+    usage = billable_usage(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
+        cache_write_1h_tokens=cache_write_1h_tokens,
+        cache_tokens_included=cache_tokens_included,
     )
+    cost, _, _ = _price_meters(effective_rates(pricing, usage.total_input_tokens), usage)
     return quantize_cost(cost) if quantize else cost
 
 

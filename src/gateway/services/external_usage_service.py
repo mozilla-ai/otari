@@ -334,13 +334,7 @@ def _rates(pricing: ModelPricing, usage: BillableUsage, at: datetime) -> dict[st
         rates = effective_rates(_priced_at(pricing, usage, at).rate, usage.total_input_tokens)
     except ValueError:
         return {}
-    cache_read, cache_write = rates.cache_read_price_per_million, rates.cache_write_price_per_million
-    return {
-        "input": rates.input_price_per_million,
-        "output": rates.output_price_per_million,
-        "cache_read": rates.input_price_per_million if cache_read is None else cache_read,
-        "cache_write": rates.input_price_per_million if cache_write is None else cache_write,
-    }
+    return rates.token_rates()
 
 
 class ExternalIngestError(BaseModel):
