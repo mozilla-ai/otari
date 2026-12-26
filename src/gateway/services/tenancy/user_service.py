@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.address_proof import address_values, mark_address_usable, record_address
+from gateway.core.addresses import stored_address
 from gateway.core.config import GatewayConfig
 from gateway.core.tokens import generate_token, hash_token, is_shared_token
 from gateway.core.unit_of_work import UnitOfWork
@@ -76,7 +77,11 @@ async def authenticate(db: AsyncSession, *, email: str, password: str) -> User:
     """Every failure up to a wrong password raises the same ``InvalidCredentialsError`` and pays for
     a verification, hiding which accounts exist.
     """
-    identity = await UserRepository(db).get_by_email(email)
+    users = UserRepository(db)
+    identity = await users.get_by_email(email)
+    # The text as typed goes first, so a row stored before domains were punycoded still signs in.
+    if identity is None and (address := stored_address(email)) not in (None, email.strip().lower()):
+        identity = await users.get_by_email(address)
     if identity is None or not identity.is_active or identity.hashed_password is None:
         await verify_absent_password_async(password)
         raise InvalidCredentialsError
