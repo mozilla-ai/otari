@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type {
   CatalogModelDetail,
+  CatalogOffering,
   CatalogProviderDetail,
   CatalogProvidersResponse,
   CatalogQueryParams,
@@ -278,7 +279,7 @@ export function useDiscoverableModels(enabled = true) {
 // key that serves it: the operator for the deployment's own providers, an
 // organization's owners and admins for its own keys. Saving every field empty
 // clears the override. Both the catalog and `/v1/models` read it.
-export type ModelOverrideOwner = "deployment" | "organization"
+export type ModelOverrideOwner = CatalogOffering["metadata_override_owner"]
 
 const overridePath = (owner: ModelOverrideOwner, selector: string) =>
   `${owner === "organization" ? "/organizations/me" : ""}/model-overrides/${encodeURIComponent(selector)}`

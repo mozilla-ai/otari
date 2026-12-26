@@ -525,7 +525,7 @@ function offeringColumns({
             </span>
             {set ? (
               <span className="whitespace-nowrap text-caption text-subtle">
-                {row.credential === "organization"
+                {row.metadata_override_owner === "organization"
                   ? "Set by your organization"
                   : "Set by the operator"}
               </span>
@@ -553,17 +553,20 @@ function offeringColumns({
       header: "Actions",
       align: "end",
       cell: ({ offering: row }) => {
-        const own = row.credential === "organization"
-        const editDetails = own ? canOverride : isOperator
+        const organizationPriced = row.credential === "organization"
+        const editDetails =
+          row.metadata_override_owner === "organization"
+            ? canOverride
+            : isOperator
         const name = `${providerDisplayName(row.provider)} ${providerModelId(row.selector)}`
         return (
           <RowActionRow>
-            {!own && canOverride ? (
+            {!organizationPriced && canOverride ? (
               <span className="text-caption text-subtle whitespace-nowrap">
                 Deployment priced
               </span>
             ) : null}
-            {own && canOverride ? (
+            {organizationPriced && canOverride ? (
               <RowAction
                 icon={FiTag}
                 label="Set your rate…"
@@ -1004,17 +1007,14 @@ export function ModelDetailView({
           current={editing.metadata_override ?? undefined}
           limits={editing}
           scope={
-            editing.credential === "organization"
+            editing.metadata_override_owner === "organization"
               ? `Applies to everyone in ${organization.data?.organization.name ?? "your organization"} who uses ${editing.selector}.`
               : `Applies to everyone who uses ${editing.selector}.`
           }
           onSubmit={(body) =>
             setOverride
               .mutateAsync({
-                owner:
-                  editing.credential === "organization"
-                    ? "organization"
-                    : "deployment",
+                owner: editing.metadata_override_owner,
                 selector: editing.selector,
                 body,
               })

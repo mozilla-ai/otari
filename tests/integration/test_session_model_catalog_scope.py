@@ -919,20 +919,29 @@ def test_the_grouped_catalogs_retention_declaration_follows_the_serving_key(
     finally:
         session.close()
 
-    client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_owner"])
-    try:
-        written = client.put(
-            f"{API_ROOT}/organizations/me/model-overrides/{_OPENAI_MODEL}",
-            json={"context_window": 123456},
-        )
-        assert written.status_code == status.HTTP_200_OK, written.text
-    finally:
-        client.cookies.clear()
+    headers = _api_key_header(client, world)
+    unset = _offerings_with_key(client, headers)[_OPENAI_MODEL]
+    assert unset["credential"] == "hosted"
+    assert unset["metadata_override_owner"] == "organization"
+    assert unset["metadata_override"] is None
 
-    offering = _offerings_with_key(client, _api_key_header(client, world))[_OPENAI_MODEL]
+    def set_context_window(value: int | None) -> None:
+        client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_owner"])
+        try:
+            written = client.put(
+                f"{API_ROOT}/organizations/me/model-overrides/{_OPENAI_MODEL}",
+                json={"context_window": value},
+            )
+            assert written.status_code == status.HTTP_200_OK, written.text
+        finally:
+            client.cookies.clear()
+
+    set_context_window(123456)
+    offering = _offerings_with_key(client, headers)[_OPENAI_MODEL]
     assert offering["credential"] == "hosted"
     assert offering["zero_data_retention"] is True
     assert offering["data_locations"] == []
+    assert offering["metadata_override_owner"] == "organization"
     assert offering["metadata_override"]["context_window"] == 123456
 
     client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_member"])
@@ -949,9 +958,18 @@ def test_the_grouped_catalogs_retention_declaration_follows_the_serving_key(
         client.cookies.clear()
     assert member_offerings[_OPENAI_MODEL]["credential"] == "hosted"
     assert member_offerings[_OPENAI_MODEL]["zero_data_retention"] is True
+    assert member_offerings[_OPENAI_MODEL]["metadata_override_owner"] == "organization"
     assert member_offerings[_OPENAI_MODEL]["metadata_override"]["context_window"] == 123456
     assert member_offerings[_MISTRAL_MODEL]["credential"] == "hosted"
+    assert member_offerings[_MISTRAL_MODEL]["metadata_override_owner"] == "deployment"
+    assert member_offerings[_MISTRAL_MODEL]["metadata_override"] is None
     assert member_offerings[_MISTRAL_MODEL]["zero_data_retention"] is False
+
+    set_context_window(None)
+    cleared = _offerings_with_key(client, headers)[_OPENAI_MODEL]
+    assert cleared["credential"] == "hosted"
+    assert cleared["metadata_override_owner"] == "organization"
+    assert cleared["metadata_override"] is None
 
 
 def test_the_deployment_managed_flag_is_decided_per_model_not_per_provider(

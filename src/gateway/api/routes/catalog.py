@@ -7,7 +7,7 @@ from collections.abc import Container, Iterable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from functools import partial
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -163,11 +163,8 @@ class OfferingSpeedInfo(BaseModel):
         )
 
 
-def _metadata_override(
-    selector: str, credential: CatalogCredential, organization_id: uuid.UUID | None
-) -> ModelMetadataOverrideRequest | None:
-    owner = organization_id if credential is CatalogCredential.ORGANIZATION else None
-    override = ModelMetadataOverrideService.current(selector, owner)
+def _metadata_override(selector: str, organization_id: uuid.UUID | None) -> ModelMetadataOverrideRequest | None:
+    override = ModelMetadataOverrideService.current(selector, organization_id)
     return ModelMetadataOverrideRequest.model_validate(asdict(override)) if override is not None else None
 
 
@@ -187,8 +184,8 @@ class CatalogOffering(BaseModel):
     provider_type: str = Field(description="The any-llm implementation behind the instance.")
     credential: CatalogCredential = Field(
         description=(
-            "Whose key serves it: `deployment` for a `providers:` instance the operator configured, "
-            "`hosted` for a provider the deployment pays for in any workspace of the viewer's organization, "
+            "The credential used for pricing: `deployment` for a `providers:` instance the operator configured, "
+            "`hosted` for a model the deployment pays for in any workspace of the viewer's organization, "
             "`organization` for one on the organization's own key, which it may set its own rate for. "
             "A workspace can still call a `hosted` provider with the organization's own key."
         ),
@@ -221,11 +218,17 @@ class CatalogOffering(BaseModel):
     )
     context_window: int | None = None
     max_output_tokens: int | None = None
+    metadata_override_owner: Literal["deployment", "organization"] = Field(
+        description=(
+            "Who may set the metadata override, even when none is set. This follows the serving key, so "
+            "an offering priced as `hosted` can have an `organization` owner."
+        ),
+    )
     metadata_override: ModelMetadataOverrideRequest | None = Field(
         default=None,
         description=(
-            "What whoever holds the serving key set in place of the server's and models.dev's word: the "
-            "organization for an `organization` offering, the operator otherwise. Null when nothing is set."
+            "What `metadata_override_owner` set in place of the server's and models.dev's values. "
+            "Null when nothing is set."
         ),
     )
     quantization: str | None = Field(default=None, description="From the provider's id, when it names one.")
@@ -413,10 +416,8 @@ async def _group(
             instance,
             hosted=obj.deployment_managed or served_on_deployment_key(merged.deployment_key_models, obj.id),
         )
-        # The label follows the pricing line, which is organization-wide; a privacy
-        # declaration and metadata override describe the key this caller can
-        # actually call on, so a
-        # hosted account only another workspace reaches lends it nothing.
+        # Pricing is organization-wide. Privacy declarations and metadata overrides
+        # follow the key that serves this caller.
         declarations = credential
         if (
             credential is CatalogCredential.HOSTED
@@ -425,6 +426,7 @@ async def _group(
         ):
             declarations = CatalogCredential.ORGANIZATION
         declared = zero_retention.declared(instance, declarations.value)
+        override_organization_id = organization_id if declarations is CatalogCredential.ORGANIZATION else None
         seeds.append(seed)
 
         pricing, source, reference = viewer_price(obj, overrides, instance=instance, model_id=model_id, as_of=now)
@@ -442,7 +444,8 @@ async def _group(
                 private_inference=None if route is None else PrivateInference.of(implementation, route, model_id),
                 context_window=obj.context_window,
                 max_output_tokens=obj.max_output_tokens,
-                metadata_override=_metadata_override(obj.id, declarations, organization_id),
+                metadata_override_owner="organization" if override_organization_id is not None else "deployment",
+                metadata_override=_metadata_override(obj.id, override_organization_id),
                 quantization=clean_model_id(model_id).quantization,
                 pricing=pricing,
                 price_source=source,

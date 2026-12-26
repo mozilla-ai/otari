@@ -256,6 +256,8 @@ def test_the_detail_lists_every_offering_cheapest_first(priced: TestClient, mast
     assert nebius["provider"] == "nebius"
     assert nebius["provider_type"] == "nebius"
     assert nebius["credential"] == "deployment"
+    assert nebius["metadata_override_owner"] == "deployment"
+    assert nebius["metadata_override"] is None
     assert nebius["discovered"] is False
     assert nebius["price_source"] == "deployment"
     assert nebius["price_reference"] == _NEBIUS_GLM
