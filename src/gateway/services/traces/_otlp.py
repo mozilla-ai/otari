@@ -20,7 +20,6 @@ from gateway.types.traces import (
     GATE_USAGE_SEPARATOR,
     ID_PATTERN,
     LIST_SEPARATOR,
-    RATE_METERS,
     SPAN_CONTENT_MAX_LENGTH,
     USAGE_OPERATION,
     SpanRecord,
@@ -28,6 +27,7 @@ from gateway.types.traces import (
     is_gate_id,
     is_identifier,
     is_identifier_list,
+    rate_attributes,
 )
 
 _LLM_OPERATIONS = frozenset({"chat", "text_completion", "generate_content", "embeddings"})
@@ -732,11 +732,7 @@ def _usage_span(request: PricedRequest, window: _Window) -> SpanRecord:
         end_time=at,
         request_id=request.request_id,
         cost_snapshot=request.cost,
-        attributes={
-            f"otari.llm.rate.{meter}": format(request.rates[meter].normalize(), "f")
-            for meter in RATE_METERS
-            if meter in request.rates
-        },
+        attributes=rate_attributes(request.rates),
     )
 
 
