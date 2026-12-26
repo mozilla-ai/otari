@@ -4,6 +4,55 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.85.0](https://github.com/mozilla-ai/otari/releases/tag/v0.85.0) - 2026-12-26
+
+
+
+### Bug Fixes
+
+- **cli:** Start coding tools on DeepSeek V4 Flash instead of qwen3-coder in [#4287](https://github.com/mozilla-ai/otari/pull/4287) by [@jigjigjig](https://github.com/jigjigjig) ([`3567416`](https://github.com/mozilla-ai/otari/commit/3567416b534f1f746c133e2e7c9d54eaba71baf6))
+- **hook:** Check an edit outside the session's cwd repository against its own repository in [#3761](https://github.com/mozilla-ai/otari/pull/3761) by [@pcbeingused33](https://github.com/pcbeingused33) ([`09b7551`](https://github.com/mozilla-ai/otari/commit/09b75513b00febe7931e2d5502efb1d7d641a03e))
+- **files:** Forward images to Mistral 5 Flash and Nano in [#4290](https://github.com/mozilla-ai/otari/pull/4290) by [@Honorllq](https://github.com/Honorllq) ([`7925b9b`](https://github.com/mozilla-ai/otari/commit/7925b9b96cc3c9a861f227a10b1a0ee3375622b9))
+- **cli:** Keep a budget saved while an older read was on its way by [@jigjigjig](https://github.com/jigjigjig) ([`e1680d7`](https://github.com/mozilla-ai/otari/commit/e1680d7c1c87fa8902ff9e9eec68a1bcc0600c52))
+- **cli:** Save a budget whose old state was pruned during the read in [#4306](https://github.com/mozilla-ai/otari/pull/4306) by [@jigjigjig](https://github.com/jigjigjig) ([`0ef2a62`](https://github.com/mozilla-ai/otari/commit/0ef2a62a313ae6467c2d2230285ecd70b95c6a1b))
+- **activity:** Record a request refused for a tool its key has no scope for by [@jigjigjig](https://github.com/jigjigjig) ([`0aaa1b7`](https://github.com/mozilla-ai/otari/commit/0aaa1b75c87e0f650a8ed8eea398f48e282f2632))
+- **activity:** Bound the scope refusal rows without spending the owner's quota by [@jigjigjig](https://github.com/jigjigjig) ([`90a6582`](https://github.com/mozilla-ai/otari/commit/90a658223762684419d1616f78635202534e2f60))
+- **activity:** Record every tool-scope refusal and name it in the dashboard by [@jigjigjig](https://github.com/jigjigjig) ([`d50a52c`](https://github.com/mozilla-ai/otari/commit/d50a52cde7f15f81ecb898e029023b8e36f273b3))
+- **dashboard:** Tell a person how to fix a key missing a scope in [#4322](https://github.com/mozilla-ai/otari/pull/4322) by [@jigjigjig](https://github.com/jigjigjig) ([`43968c5`](https://github.com/mozilla-ai/otari/commit/43968c50efa33dd2842d72f7127ef3491b86960a))
+- **inference:** Send an endpoint's requests only to providers that have it by [@jigjigjig](https://github.com/jigjigjig) ([`2df937a`](https://github.com/mozilla-ai/otari/commit/2df937a5fe0e61942f1c462b99486fc6c22202ca))
+- **inference:** Hide the provider behind an alias, name the refusal, and respect the key's models by [@jigjigjig](https://github.com/jigjigjig) ([`a94b68f`](https://github.com/mozilla-ai/otari/commit/a94b68f0f95d3e056b94068ea0f9cb1e8b78d0ce))
+- **inference:** Judge the serving provider and the key's current models by [@jigjigjig](https://github.com/jigjigjig) ([`8a4c0e3`](https://github.com/mozilla-ai/otari/commit/8a4c0e3444fb32e2fe94993dc19748f27ecc28a1))
+- **inference:** Refund the reservation when the hosted lookup is canceled by [@jigjigjig](https://github.com/jigjigjig) ([`3f17d38`](https://github.com/mozilla-ai/otari/commit/3f17d38c0526bc37f667560e127361f91fd0b827))
+- **inference:** Leave a failed hosted lookup's refusal to the dispatch and keep the key readable in [#4321](https://github.com/mozilla-ai/otari/pull/4321) by [@jigjigjig](https://github.com/jigjigjig) ([`01f1dee`](https://github.com/mozilla-ai/otari/commit/01f1deefa95fe8aecf3fe874f819972f310b3184))
+- **auth:** Write last_used_at off the request path so a cold-key burst cannot exhaust the pool by [@jigjigjig](https://github.com/jigjigjig) ([`083d581`](https://github.com/mozilla-ai/otari/commit/083d58103dd708d201abf8c1fd398af37dcd9295))
+- **auth:** Clear a use recorded during a key rotation, and track last_used_at writes by secret by [@jigjigjig](https://github.com/jigjigjig) ([`dd06e5a`](https://github.com/mozilla-ai/otari/commit/dd06e5a85277eb33b457e89d69c18f42ea3d2bcb))
+- **models:** Share one listing between an API key's parallel callers by [@jigjigjig](https://github.com/jigjigjig) ([`e5cb903`](https://github.com/mozilla-ai/otari/commit/e5cb903d4909f1970018f2e06a6eb46ceb2244e3))
+- **models:** Keep a slow provider and one key's provider values from holding up other listings by [@jigjigjig](https://github.com/jigjigjig) ([`36d249f`](https://github.com/mozilla-ai/otari/commit/36d249f05e677836c9d0b8a13b055ab40ffbb192))
+- **models:** Bound a listing build's wait and keep a slow provider read off its key's lock by [@jigjigjig](https://github.com/jigjigjig) ([`2cc5f09`](https://github.com/mozilla-ai/otari/commit/2cc5f093335ab618bd0099be31c97d3dfcfa9450))
+- **models:** Keep the listing's time limit apart from the pool timeout in [#4323](https://github.com/mozilla-ai/otari/pull/4323) by [@jigjigjig](https://github.com/jigjigjig) ([`43ebe4c`](https://github.com/mozilla-ai/otari/commit/43ebe4c3ac6df5b224fca94f4098ab8915e54135))
+
+
+### Features
+
+- **tools:** Add the search trace schema and its builder in [#4254](https://github.com/mozilla-ai/otari/pull/4254) by [@aittalam](https://github.com/aittalam) ([`d4b3beb`](https://github.com/mozilla-ai/otari/commit/d4b3beb672a41e71d81a01518566b79f90cd7b18))
+
+
+### Performance
+
+- **catalog:** Read only the workspaces a background refresh needs in [#4293](https://github.com/mozilla-ai/otari/pull/4293) by [@jigjigjig](https://github.com/jigjigjig) ([`e60f3e5`](https://github.com/mozilla-ai/otari/commit/e60f3e5178d1e79e11f8eb6c88b336917bb0bf15))
+- **api:** Encode openapi.json once in [#4297](https://github.com/mozilla-ai/otari/pull/4297) by [@jigjigjig](https://github.com/jigjigjig) ([`bb11fce`](https://github.com/mozilla-ai/otari/commit/bb11fceefb56e24685fe12da60d5bf2f6205f628))
+- **core:** Keep startup data out of full garbage collections in [#4295](https://github.com/mozilla-ai/otari/pull/4295) by [@jigjigjig](https://github.com/jigjigjig) ([`d721ac4`](https://github.com/mozilla-ai/otari/commit/d721ac4a3fdc8f68c52548503ccabc71e63bdefc))
+- **catalog:** Rebuild only the organization views that changed in [#4294](https://github.com/mozilla-ai/otari/pull/4294) by [@jigjigjig](https://github.com/jigjigjig) ([`624ac9e`](https://github.com/mozilla-ai/otari/commit/624ac9e0ef82934de522024796cec0bc731db765))
+- **vector-stores:** Look for work less often while idle in [#4296](https://github.com/mozilla-ai/otari/pull/4296) by [@jigjigjig](https://github.com/jigjigjig) ([`2901495`](https://github.com/mozilla-ai/otari/commit/29014950716b9fe2eae6da197823f6b5b183ae65))
+- **web:** Open sidebar pages without waiting on code or data in [#4313](https://github.com/mozilla-ai/otari/pull/4313) by [@jigjigjig](https://github.com/jigjigjig) ([`ef8962a`](https://github.com/mozilla-ai/otari/commit/ef8962aec570f4979626eb64668f7968cdcc73a2))
+
+
+
+### New Contributors
+
+- [@Honorllq](https://github.com/Honorllq) made their first contribution in [#4290](https://github.com/mozilla-ai/otari/pull/4290)
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.84.0...v0.85.0
 ## [0.84.0](https://github.com/mozilla-ai/otari/releases/tag/v0.84.0) - 2026-12-23
 
 
