@@ -17,6 +17,7 @@ import {
   poolShares,
 } from "./policyDraft"
 import {
+  CHEAPEST_BACKEND,
   MAX_CANDIDATES,
   PRIORITY_BACKEND,
   WEIGHTED_BACKEND,
@@ -30,6 +31,13 @@ const COPY = {
       "Each request goes to one of these, drawn in proportion to its share. Shares are relative, so 70 and 30 mean the same as 7 and 3. No pricing needed.",
     mark: "Serves on opt-out",
     tooFew: "Splitting traffic one way",
+  },
+  [CHEAPEST_BACKEND]: {
+    label: "Send each request to the cheapest model",
+    description:
+      "Compare estimated input and output costs at current prices. Ties keep this order. Models without prices come last.",
+    mark: "Serves on opt-out",
+    tooFew: "Comparing one",
   },
   [PRIORITY_BACKEND]: {
     label: "Send each request to the first with room",
@@ -60,7 +68,7 @@ export function RoutedPoolSection({
   const workspaceId = useNarrowingWorkspace()
   const { backend, models, weights, safeIndex } = pool
   const isWeighted = backend === WEIGHTED_BACKEND
-  const isPriority = backend === PRIORITY_BACKEND
+  const canReorder = !isWeighted
   const copy = COPY[backend]
   const values = parseWeights(weights)
   const shares = poolShares(pool)
@@ -174,7 +182,7 @@ export function RoutedPoolSection({
           </FieldAction>
           <FieldAction>
             <div className="flex gap-1">
-              {isPriority ? (
+              {canReorder ? (
                 <>
                   <IconButton
                     id={`pool-move-up-${index}`}
@@ -265,6 +273,12 @@ export function RoutedPoolSection({
             moves the request to another in this pool, by the same shares,
             before any backup. Each request is drawn independently, so the
             shares hold over traffic rather than over any ten requests.
+          </>
+        ) : backend === CHEAPEST_BACKEND ? (
+          <>
+            If a model fails before responding, Otari tries the remaining models
+            in order of increasing estimated cost before any backup. The marked
+            model serves a caller who sends <code>Otari-Router: off</code>.
           </>
         ) : (
           <>

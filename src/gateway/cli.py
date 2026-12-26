@@ -474,6 +474,7 @@ def routing_explain(
     from gateway.services.routing import (
         BudgetState,
         NoEligibleCandidatesError,
+        backend_is_cheapest,
         backend_is_priority,
         backend_is_weighted,
         compile_policy,
@@ -554,6 +555,8 @@ def routing_explain(
             "whatever the failure chain leaves. Every candidate in the split is listed as dropped, with "
             "the reason it went."
         )
+    elif backend_is_cheapest(spec.router_backend):
+        click.echo("  cheapest: shown in policy order. Each request tries the lowest estimated cost first.")
     elif backend_is_priority(spec.router_backend):
         click.echo(
             "  priority: each request goes to the first candidate above that has room under its per: model "

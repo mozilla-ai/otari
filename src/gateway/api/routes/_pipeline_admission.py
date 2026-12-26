@@ -11,7 +11,6 @@ from collections.abc import (
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from functools import partial
 from typing import Any, Literal
 
 from any_llm import LLMProvider
@@ -81,7 +80,7 @@ from gateway.core.config import (
     END_USER_BUDGET_HEADER,
     GatewayConfig,
 )
-from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
+from gateway.core.database import DATABASE_ERRORS, create_session, describe_database_error, release_session
 from gateway.core.error_codes import (
     BUDGET_EXCEEDED,
     INSUFFICIENT_FUNDS,
@@ -218,6 +217,7 @@ from gateway.services.routing import (
     AutomaticRouter,
     BudgetState,
     CompiledPlan,
+    EstimateCandidates,
     NoEligibleCandidatesError,
     PlanRanking,
     RoutingSignal,
@@ -1633,6 +1633,7 @@ async def _compile_request_plan(
     endpoint: str,
     started_at: float,
     routing_signal: Callable[[], RoutingSignal] | None = None,
+    estimate_candidates: EstimateCandidates | None = None,
     workspace_id: uuid.UUID,
     request_id: str | None = None,
     tags: dict[str, str] | None = None,
@@ -1702,6 +1703,7 @@ async def _compile_request_plan(
             policy_name=model,
             user_id=user_id,
             allowlist=allowlist,
+            estimate_candidates=estimate_candidates,
             signal=routing_signal() if routing_signal is not None else None,
             workspace_id=workspace_id,
         )
@@ -2041,6 +2043,22 @@ async def resolve_request_context(
         model = sponsorship.model
         estimate_max_output_tokens = output_tokens_held(sponsorship, estimate_max_output_tokens)
     prices = _facade_attr("get_request_prices", get_request_prices, _orig_get_request_prices)(db, organization_id)
+
+    request_inputs = EstimateInputs(
+        prompt_chars=estimate_prompt_chars,
+        max_output_tokens=estimate_max_output_tokens,
+        default_output_tokens=config.budget_estimate_default_output_tokens,
+        cache_write_ttl=estimate_cache_write_ttl,
+        facts=price_facts,
+        choices=estimate_choices,
+    )
+
+    async def estimate_candidates(candidates: list[tuple[str, str]]) -> dict[str, Decimal | None]:
+        # The router deadline can cancel a query while admission still needs its transaction.
+        async with create_session() as pricing_db:
+            policy_prices = get_request_prices(pricing_db, organization_id)
+            return await policy_prices.estimate_candidates(candidates, request_inputs.estimate)
+
     plan = await _facade_attr("_compile_request_plan", _compile_request_plan, _orig__compile_request_plan)(
         adapter=adapter,
         db=db,
@@ -2053,6 +2071,7 @@ async def resolve_request_context(
         endpoint=adapter.endpoint,
         started_at=started_at,
         routing_signal=routing_signal,
+        estimate_candidates=estimate_candidates,
         workspace_id=workspace_id,
         request_id=request_id,
         tags=tags,
@@ -2064,15 +2083,7 @@ async def resolve_request_context(
     ):
         automatic_router = get_automatic_router(raw_request)
         costs = await prices.estimate_candidates(
-            [(candidate.instance, candidate.model) for candidate in plan.attempts],
-            partial(
-                estimate_cost,
-                prompt_chars=estimate_prompt_chars,
-                max_output_tokens=estimate_max_output_tokens,
-                default_output_tokens=config.budget_estimate_default_output_tokens,
-                cache_write_ttl=estimate_cache_write_ttl,
-                facts=price_facts,
-            ),
+            [(candidate.instance, candidate.model) for candidate in plan.attempts], request_inputs.estimate
         )
         signal = routing_signal() if routing_signal is not None else RoutingSignal()
         plan = automatic_router.rank(
@@ -2277,16 +2288,10 @@ async def resolve_request_context(
 
     gate_resolved = await prices.resolve(db, gate_instance, gate_model)
     gate_pricing = gate_resolved.pricing if gate_resolved is not None else None
+    if estimate_stored_context:
+        request_inputs = replace(request_inputs, stored_context_tokens=config.budget_estimate_stored_context_tokens)
     estimate_inputs = _with_candidate_limits(
-        EstimateInputs(
-            prompt_chars=estimate_prompt_chars,
-            max_output_tokens=estimate_max_output_tokens,
-            default_output_tokens=config.budget_estimate_default_output_tokens,
-            cache_write_ttl=estimate_cache_write_ttl,
-            facts=price_facts,
-            choices=estimate_choices,
-            stored_context_tokens=config.budget_estimate_stored_context_tokens if estimate_stored_context else None,
-        ),
+        request_inputs,
         config,
         gate_instance,
         gate_model,

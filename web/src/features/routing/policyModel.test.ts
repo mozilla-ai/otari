@@ -44,7 +44,7 @@ describe("defaultTargetOf", () => {
 })
 
 describe("isEditableInForm", () => {
-  it.each(["cheapest", " CHEAPEST "])(
+  it.each(["external", " EXTERNAL "])(
     "keeps %s policies read-only",
     (router) => {
       expect(
