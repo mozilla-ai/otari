@@ -198,15 +198,17 @@ class CatalogOffering(BaseModel):
         default=False,
         description=(
             "Whether whoever holds the serving key declared that the provider keeps no prompt or completion data: "
-            "the operator for a `hosted` offering, the organization for one on its own keys, where every usable "
-            "key of the provider must declare it. A declaration, not something the gateway can verify."
+            "the operator where the deployment's key serves the caller, the organization where its own key "
+            "does, in which case every usable key of the provider must declare it. A declaration, not "
+            "something the gateway can verify."
         ),
     )
     data_locations: list[str] = Field(
         default_factory=list,
         description=(
-            "Where a `hosted` offering's provider keeps request data, one entry per place it may serve from, "
-            "distinct and sorted; empty where it declares none and for every other offering."
+            "Where the provider keeps request data when the deployment's key serves the caller, one entry per "
+            "place it may serve from, distinct and sorted; empty where it declares none and for every "
+            "offering served on another key."
         ),
     )
     private_inference: PrivateInference | None = Field(
@@ -411,7 +413,17 @@ async def _group(
             instance,
             hosted=obj.deployment_managed or served_on_deployment_key(merged.deployment_key_models, obj.id),
         )
-        declared = zero_retention.declared(instance, credential.value)
+        # The label follows the pricing line, which is organization-wide; a privacy
+        # declaration describes the key this caller can actually call on, so a
+        # hosted account only another workspace reaches lends it nothing.
+        declarations = credential
+        if (
+            credential is CatalogCredential.HOSTED
+            and instance != HOSTED_OFFERING_INSTANCE
+            and not served_on_deployment_key(merged.deployment_key_models, obj.id)
+        ):
+            declarations = CatalogCredential.ORGANIZATION
+        declared = zero_retention.declared(instance, declarations.value)
         seeds.append(seed)
 
         pricing, source, reference = viewer_price(obj, overrides, instance=instance, model_id=model_id, as_of=now)
@@ -425,7 +437,7 @@ async def _group(
                 credential=credential,
                 discovered=obj.id in merged.discovered_keys,
                 zero_data_retention=declared,
-                data_locations=hosted_locations.of(instance, credential.value),
+                data_locations=hosted_locations.of(instance, declarations.value),
                 private_inference=None if route is None else PrivateInference.of(implementation, route, model_id),
                 context_window=obj.context_window,
                 max_output_tokens=obj.max_output_tokens,
