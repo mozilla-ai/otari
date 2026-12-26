@@ -15,6 +15,20 @@ from gateway.core.error_codes import INSUFFICIENT_FUNDS, error_headers
 FUNDS_CHECK_UNAVAILABLE_DETAIL = "This organization's funds could not be checked. Retry later."
 
 
+def actor_user_id_for(user_id: str | None) -> uuid.UUID | None:
+    """The billed user as the dashboard identity it names, where it names one.
+
+    A key a member minted for themselves carries their identity's uuid as its
+    user id; any other user id is free-form and attributes to no one.
+    """
+    if user_id is None:
+        return None
+    try:
+        return uuid.UUID(user_id)
+    except ValueError:
+        return None
+
+
 @dataclass(frozen=True)
 class BilledModel:
     """``open_weights`` is ``False`` only for a closed model (Claude, GPT, Gemini, Grok and their
@@ -37,6 +51,18 @@ class ToolUse:
 
 NO_TOOLS: Mapping[str, ToolUse] = MappingProxyType({})
 """The ``tools`` of a charge that pays for no gateway-run tool call."""
+
+
+@dataclass(frozen=True)
+class FileAllowance:
+    """What one member may keep in Files, counted over their own files in their organization's workspaces."""
+
+    max_bytes: int
+    """Bytes of the member's files, all together."""
+    max_file_bytes: int
+    """Bytes of any one file."""
+    max_files: int | None = None
+    """How many files, or ``None`` for no count."""
 
 
 @dataclass(frozen=True)
@@ -164,6 +190,15 @@ class BillingPort(Protocol):
         under one limit per organization and waits briefly for a slot before refusal.
         """
         ...
+
+    async def file_allowance(self, *, organization_id: uuid.UUID, actor_user_id: uuid.UUID) -> FileAllowance | None:
+        """What ``actor_user_id`` may keep in Files, or ``None`` to leave them on the deployment's workspace limits.
+
+        For funds that buy storage for one member, such as a plan: the member's
+        uploads are then held to this allowance instead of their workspace's. An
+        adapter that does not override it leaves every member on those limits.
+        """
+        return None
 
     async def hold_for_call(
         self,

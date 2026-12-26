@@ -325,7 +325,7 @@ from gateway.repositories.users_repository import get_active_user
 from gateway.services.catalog import ModelMetadataOverrideService
 from gateway.services.code_execution import SandboxContainerRegistry
 from gateway.services.feedback import FeedbackService
-from gateway.services.files import FileBackends, FileService, SandboxFileBridge, StagedFile
+from gateway.services.files import FileBackends, FileService, OwnerAllowances, SandboxFileBridge, StagedFile
 from gateway.services.health_checks import HealthCheckService, UnavailableModelListener
 from gateway.services.identity import AccountDeletionService
 from gateway.services.inference import (
@@ -957,6 +957,7 @@ def get_file_service(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    billing: BillingPortDep,
 ) -> FileService:
     backends = _file_backends(request)
     if backends is None:
@@ -968,6 +969,9 @@ def get_file_service(
         config,
         lambda: default_workspace_id(db),
         file_removal_listener(uow, config),
+        OwnerAllowances(
+            billing, partial(organization_for_workspace_id, db), WorkspaceRepository(db).get_ids_by_organization
+        ),
     )
 
 
@@ -979,6 +983,7 @@ async def get_optional_file_service(
     config: Annotated[GatewayConfig, Depends(get_config)],
     db: Annotated[AsyncSession, Depends(get_db)],
     uow: UnitOfWorkDep,
+    billing: BillingPortDep,
 ) -> FileService | None:
     backends = _file_backends(request)
     if backends is None:
@@ -990,6 +995,9 @@ async def get_optional_file_service(
         config,
         lambda: default_workspace_id(db),
         file_removal_listener(uow, config),
+        OwnerAllowances(
+            billing, partial(organization_for_workspace_id, db), WorkspaceRepository(db).get_ids_by_organization
+        ),
     )
 
 
