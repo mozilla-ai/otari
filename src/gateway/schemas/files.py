@@ -8,7 +8,7 @@ every answer has a pair of shapes here and the caller's headers pick one.
 from datetime import UTC, datetime
 from typing import Literal, Self
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from gateway.models.files import FileObject
 
@@ -115,3 +115,78 @@ class AnthropicFileDeleted(BaseModel):
 
     id: str
     type: Literal["file_deleted"] = "file_deleted"
+
+
+class FileTreeEntry(BaseModel):
+    """One file addressed by its path in its owner's tree."""
+
+    path: str
+    id: str
+    bytes: int
+    mime_type: str
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def of(cls, record: FileObject) -> Self:
+        return cls(
+            path=record.path or record.filename,
+            id=record.id,
+            bytes=record.bytes,
+            mime_type=record.mime_type,
+            created_at=_rfc3339(record.path_created_at or record.created_at),
+            updated_at=_rfc3339(record.created_at),
+        )
+
+
+class FileTreeList(BaseModel):
+    """The files under one prefix of a caller's tree, in path order."""
+
+    data: list[FileTreeEntry]
+    # Whether the caller may change this tree, so a client offers only what will work.
+    writable: bool = True
+    has_more: bool = Field(
+        default=False, description="Whether more files follow this page; pass next_cursor back as cursor for them."
+    )
+    next_cursor: str | None = Field(
+        default=None, description="The last path on this page, which the next page starts after; null on the last page."
+    )
+
+
+class FileTreeDeleted(BaseModel):
+    """What answers the removal of the file at a path."""
+
+    path: str
+    deleted: Literal[True] = True
+
+
+class FileTreeText(BaseModel):
+    """A path-addressed file read as text, for an editor.
+
+    ``text`` is None for a file that is not UTF-8 text or is too large to edit here.
+    """
+
+    path: str
+    bytes: int
+    mime_type: str
+    text: str | None
+
+
+class FileTreeFolderDeleted(BaseModel):
+    """What answers the removal of a folder and everything in it."""
+
+    path: str
+    files: int
+
+
+class FileTreeMove(BaseModel):
+    """Where a path-addressed file moves to."""
+
+    path: str
+    to: str
+
+
+class FileTreeWrite(BaseModel):
+    """The new text of a path-addressed file."""
+
+    content: str

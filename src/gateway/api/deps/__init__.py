@@ -82,6 +82,14 @@ from gateway.api.deps.catalog import (
     get_selector_reindex,
     listing_services_on,
 )
+from gateway.api.deps.files import (
+    SessionFileScopeDep,
+    SessionFilesWritableDep,
+    SessionFileWriterScopeDep,
+    get_session_file_scope,
+    get_session_file_writer_scope,
+    get_session_files_writable,
+)
 from gateway.api.deps.identity import (
     CurrentIdentity,
     DeploymentAdministrationAccessDep,
@@ -1090,6 +1098,12 @@ __all__ = [
     "CodeExecutionPortDep",
     "ContainerDep",
     "CurrentIdentity",
+    "SessionFileScopeDep",
+    "SessionFilesWritableDep",
+    "SessionFileWriterScopeDep",
+    "get_session_file_scope",
+    "get_session_file_writer_scope",
+    "get_session_files_writable",
     "DatabaseSessionOwners",
     "DeploymentAdministrationAccessDep",
     "DeploymentUserServiceDep",
