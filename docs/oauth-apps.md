@@ -59,9 +59,10 @@ request cost. `usage:write` lets `otari limit` lower the key's own spending limi
 without a browser approval, and `agents:write` lets `otari routing on` turn on
 routing. Codex needs `web:search`: by default it lists web search as a tool in every
 request, and the gateway refuses a request that lists a tool its key has no scope for.
-To leave the scope out, have people set `web_search = "disabled"` in
-[Codex](codex.md). Add other tool scopes, such as `mcp:execute`, only if the coding
-tools on your gateway should use them.
+To leave the scope out, have people start Codex with
+`otari codex -c 'web_search="disabled"'`; the same setting in the Otari profile is
+lost, because `otari codex` rewrites that file at launch. Add other tool scopes, such
+as `mcp:execute`, only if the coding tools on your gateway should use them.
 
 A new scope reaches new keys only. To give it to a key made before the change, edit
 the key on the API keys page and turn on **Search the web**.
