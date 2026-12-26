@@ -4240,6 +4240,116 @@ def test_a_target_under_an_unsearchable_directory_does_not_crash(
     assert result.exception is None or isinstance(result.exception, SystemExit)
 
 
+def test_codex_apply_patch_checks_paths_in_another_repo(tmp_path: Path) -> None:
+    session_repo = tmp_path / "session"
+    (session_repo / ".git").mkdir(parents=True)
+    target_repo = _repo_forbidding_env(tmp_path / "other")
+    patch = f"*** Begin Patch\n*** Update File: {target_repo / '.env'}\n@@\n+SECRET=1\n*** End Patch\n"
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(session_repo),
+        "tool_name": "apply_patch",
+        "tool_input": {"command": patch},
+    }
+    result = CliRunner().invoke(hook_cli.hook, ["--harness", "codex"], input=json.dumps(payload))
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_link_between_two_guarded_repos_checks_both_guardrails(tmp_path: Path) -> None:
+    repo_a = _repo_forbidding_env(tmp_path / "repo_a", "secret.txt")
+    repo_b = _repo_forbidding_env(tmp_path / "repo_b", ".env")
+    (repo_b / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (repo_a / "link").symlink_to(repo_b / ".env")
+    result = _invoke(_write_payload(repo_a, repo_a / "link"))
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_link_to_a_folder_containing_repos_checks_the_holding_repo(tmp_path: Path) -> None:
+    holder = _repo_forbidding_env(tmp_path / "holder", "link/inner/.env")
+    folder = tmp_path / "folder"
+    inner = folder / "inner"
+    (inner / ".git").mkdir(parents=True)
+    (holder / "link").symlink_to(folder)
+    result = _invoke(_write_payload(tmp_path, holder / "link" / "inner" / ".env"))
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_nested_repo_guardrail_runs_when_the_session_repo_has_none(tmp_path: Path) -> None:
+    session_repo = tmp_path / "outer"
+    (session_repo / ".git").mkdir(parents=True)
+    nested_repo = _repo_forbidding_env(session_repo / "nested")
+    result = _invoke(_write_payload(session_repo, nested_repo / ".env"))
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_user_guardrail_runs_when_target_is_in_no_repo(tmp_path: Path, isolated_home: Path) -> None:
+    _guardrail_path(isolated_home).write_text(_REQUIRED_ENV_GATE_YAML, encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    result = _invoke(_write_payload(outside, outside / ".env"))
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_user_guardrail_runs_for_another_repo_even_with_repo_only(tmp_path: Path, isolated_home: Path) -> None:
+    _guardrail_path(isolated_home).write_text(_REQUIRED_ENV_GATE_YAML, encoding="utf-8")
+    session_repo = tmp_path / "session"
+    (session_repo / ".git").mkdir(parents=True)
+    other_repo = tmp_path / "other"
+    (other_repo / ".git").mkdir(parents=True)
+    result = CliRunner().invoke(
+        hook_cli.hook,
+        ["--repo-only"],
+        input=json.dumps(_write_payload(session_repo, other_repo / ".env")),
+    )
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_user_guardrail_still_runs_when_target_repo_otari_is_unreadable(
+    tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _guardrail_path(isolated_home).write_text(_REQUIRED_ENV_GATE_YAML, encoding="utf-8")
+    target_repo = tmp_path / "target"
+    (target_repo / ".git").mkdir(parents=True)
+    discover = hook_cli._hook_discover_guardrail_files
+
+    def deny_target(root: Path) -> list[Path]:
+        if root.resolve() == target_repo.resolve():
+            raise PermissionError(13, "Permission denied", str(root / ".otari"))
+        return discover(root)
+
+    monkeypatch.setattr(hook_cli, "_hook_discover_guardrail_files", deny_target)
+    result = _invoke(_write_payload(target_repo, target_repo / ".env"))
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_link_from_unguarded_repo_into_unreadable_repo_emits_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unguarded = tmp_path / "unguarded"
+    (unguarded / ".git").mkdir(parents=True)
+    unreadable = tmp_path / "unreadable"
+    (unreadable / ".git").mkdir(parents=True)
+    (unguarded / "link").symlink_to(unreadable / ".env")
+    discover = hook_cli._hook_discover_guardrail_files
+
+    def deny_unreadable(root: Path) -> list[Path]:
+        if root.resolve() == unreadable.resolve():
+            raise PermissionError(13, "Permission denied", str(root / ".otari"))
+        return discover(root)
+
+    monkeypatch.setattr(hook_cli, "_hook_discover_guardrail_files", deny_unreadable)
+    result = _invoke(_write_payload(unguarded, unguarded / "link"))
+    assert result.exit_code == 0, result.output
+    assert "could not read the guardrails" in result.output
+
+
 def test_a_target_repo_with_an_unreadable_guardrail_directory_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
