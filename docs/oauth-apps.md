@@ -57,15 +57,17 @@ oauth_apps:
 `usage:read` lets the command report the key's remaining limit and what its test
 request cost. `usage:write` lets `otari limit` lower the key's own spending limit
 without a browser approval, and `agents:write` lets `otari routing on` turn on
-routing. Codex needs `web:search`: it lists web search as a tool in every request,
-and the gateway refuses a request that lists a tool its key has no scope for. Add
-other tool scopes, such as `mcp:execute`, only if the coding tools on your gateway
-should use them.
+routing. Codex needs `web:search`: by default it lists web search as a tool in every
+request, and the gateway refuses a request that lists a tool its key has no scope for.
+To leave the scope out, have people set `web_search = "disabled"` in
+[Codex](codex.md). Add other tool scopes, such as `mcp:execute`, only if the coding
+tools on your gateway should use them.
 
-A new scope reaches new keys only. For a key made before the change, run
-`otari setup --new-key`; a plain `otari setup` keeps the stored key. Where the app is
-registered, the setup guide's agent prompt hands the agent `otari setup` in place of a
-single request.
+A new scope reaches new keys only. To give it to a key made before the change, edit
+the key on the API keys page and turn on **Search the web**.
+
+Where the app is registered, the setup guide's agent prompt hands the agent
+`otari setup` in place of a single request.
 
 ## Let unregistered apps connect
 
