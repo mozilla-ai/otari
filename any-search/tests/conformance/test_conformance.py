@@ -125,6 +125,11 @@ SCENARIOS: dict[str, dict[Case, Scenario]] = {
         "empty": Scenario(handler=_replay("tavily", "empty")),
         "error": Scenario(handler=_replay("tavily", "error")),
     },
+    "tinyfish": {
+        "normal": Scenario(handler=_replay("tinyfish", "normal")),
+        "empty": Scenario(handler=_replay("tinyfish", "empty")),
+        "error": Scenario(handler=_replay("tinyfish", "error")),
+    },
     # Synthetic's "normal" is the example its documentation gives, and "empty" that shape with no
     # results; neither is a recording, since a search needs a subscription. Record both once one is
     # available.

@@ -23,6 +23,7 @@ def _providers() -> dict[str, type["AnySearch"]]:
     from any_search.providers.specstream import SpecStreamProvider
     from any_search.providers.synthetic import SyntheticProvider
     from any_search.providers.tavily import TavilyProvider
+    from any_search.providers.tinyfish import TinyFishProvider
     from any_search.providers.youdotcom import YouDotComProvider
 
     return {
@@ -42,6 +43,7 @@ def _providers() -> dict[str, type["AnySearch"]]:
             SpecStreamProvider,
             SyntheticProvider,
             TavilyProvider,
+            TinyFishProvider,
             YouDotComProvider,
         )
     }
