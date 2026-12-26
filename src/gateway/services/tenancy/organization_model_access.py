@@ -3,7 +3,7 @@ and inference alike.
 """
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,8 +53,12 @@ class SessionCatalogScope:
     which on a single-tenant deployment is everyone in it.
     """
 
-    deployment_supplied_providers: frozenset[str]
-    """Hosted providers the deployment pays for in at least one of the organization's workspaces."""
+    deployment_supplied_models: HostedModels
+    """Hosted models the deployment pays for in at least one of the organization's workspaces.
+
+    The pricing question, decided organization-wide and per model; see
+    ``deployment_key_models`` for what this caller reaches on the deployment's key.
+    """
 
     offered_keys: frozenset[str]
     """Canonical ``provider:model`` selectors the organization offers and serves.
@@ -69,6 +73,13 @@ class SessionCatalogScope:
 
     hosted_keys: frozenset[str] = frozenset()
     """Selectors the deployment's hosted providers switched on for this caller, listed like ``offered_keys``."""
+    deployment_key_models: HostedModels = field(default_factory=dict)
+    """What the caller reaches on a deployment-owned key, by provider, for the credential label.
+
+    Narrowed to the workspaces this caller acts in, less every provider the
+    organization's own key serves there, so a hosted account another workspace
+    uses does not describe an offering this caller can only call on its own key.
+    """
 
 
 async def resolve_hosted_models(
@@ -255,12 +266,13 @@ async def resolve_session_catalog_scope(
             return SessionCatalogScope(
                 allowlist=sorted(allowlist),
                 reads_default_workspace=False,
-                deployment_supplied_providers=frozenset(),
+                deployment_supplied_models={},
                 offered_keys=frozenset(),
             )
 
     provider_keys = OrgProviderKeyService(db)
     hosted_models = await resolve_hosted_models(model_provider, scope.organization.id)
+    organization_hosted_models = hosted_models
     hosted = frozenset(hosted_models)
     if scope.sees_every_workspace:
         live_keys = [
@@ -296,12 +308,20 @@ async def resolve_session_catalog_scope(
     byo_providers = (
         await provider_keys.get_byo_providers(organization_id=scope.organization.id) if hosted else frozenset()
     )
+    deployment_supplied_models = {
+        provider: roster for provider, roster in organization_hosted_models.items() if provider not in byo_providers
+    }
+    # A caller who sees every workspace reaches the deployment's key wherever the
+    # organization has no key of its own; a member's reachable roster already
+    # excludes the providers their workspaces call on the organization's key.
+    deployment_key_models = deployment_supplied_models if scope.sees_every_workspace else hosted_models
     allowlist |= byo_allowlist
     allowlist |= hosted_allowlist_entries(hosted_models, reachable_hosted)
     return SessionCatalogScope(
         allowlist=sorted(allowlist),
         reads_default_workspace=await _sees_default_workspace(db, scope),
-        deployment_supplied_providers=hosted - byo_providers,
+        deployment_supplied_models=deployment_supplied_models,
+        deployment_key_models=deployment_key_models,
         offered_keys=frozenset(entry for entry in byo_allowlist if not entry.endswith(":*")),
         hosted_keys=frozenset(
             entry for entry in hosted_allowlist_entries(hosted_models, reachable_hosted) if not entry.endswith(":*")

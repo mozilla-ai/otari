@@ -578,7 +578,7 @@ async def _find_model(
                 config, await load_catalog_metadata(config), fallback, organization_id=scope.organization_id
             )
             return mark_deployment_managed(
-                config, fallback, deployment_supplied_providers=scope.deployment_supplied_providers
+                config, fallback, deployment_supplied_models=scope.deployment_supplied_models
             )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -597,9 +597,9 @@ async def _find_model(
         )
         apply_default_pricing(obj)
         apply_model_metadata(config, await load_catalog_metadata(config), obj, organization_id=scope.organization_id)
-        return mark_deployment_managed(config, obj, deployment_supplied_providers=scope.deployment_supplied_providers)
+        return mark_deployment_managed(config, obj, deployment_supplied_models=scope.deployment_supplied_models)
 
     assert pricing is not None
     obj = model_from_pricing(pricing).model_copy(update={"id": model_id, "owned_by": owner_from_key(model_id)})
     apply_model_metadata(config, await load_catalog_metadata(config), obj, organization_id=scope.organization_id)
-    return mark_deployment_managed(config, obj, deployment_supplied_providers=scope.deployment_supplied_providers)
+    return mark_deployment_managed(config, obj, deployment_supplied_models=scope.deployment_supplied_models)

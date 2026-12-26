@@ -12895,7 +12895,7 @@ export interface components {
         CatalogCapability: "tool_call" | "reasoning" | "structured_output" | "attachment" | "open_weights";
         /**
          * CatalogCredential
-         * @description Whose key serves a catalog offering, which also says who may price it.
+         * @description The credential that determines who may price a catalog offering.
          * @enum {string}
          */
         CatalogCredential: "deployment" | "organization" | "hosted";
@@ -13195,11 +13195,11 @@ export interface components {
         CatalogOffering: {
             /** Context Window */
             context_window?: number | null;
-            /** @description Whose key serves it: `deployment` for a `providers:` instance the operator configured, `hosted` for a provider the deployment pays for in any workspace of the viewer's organization, `organization` for one on the organization's own key, which it may set its own rate for. A workspace can still call a `hosted` provider with the organization's own key. */
+            /** @description The credential used for pricing: `deployment` for a `providers:` instance the operator configured, `hosted` for a model the deployment pays for in any workspace of the viewer's organization, `organization` for one on the organization's own key, which it may set its own rate for. A workspace can still call a `hosted` provider with the organization's own key. */
             credential: components["schemas"]["CatalogCredential"];
             /**
              * Data Locations
-             * @description Where a `hosted` offering's provider keeps request data, one entry per place it may serve from, distinct and sorted; empty where it declares none and for every other offering.
+             * @description Where the provider keeps request data when the deployment's key serves the caller, one entry per place it may serve from, distinct and sorted; empty where it declares none and for every offering served on another key.
              */
             data_locations?: string[];
             /**
@@ -13226,8 +13226,14 @@ export interface components {
             metadata_input_price_per_million?: number | null;
             /** Metadata Output Price Per Million */
             metadata_output_price_per_million?: number | null;
-            /** @description What whoever holds the serving key set in place of the server's and models.dev's word: the organization for an `organization` offering, the operator otherwise. Null when nothing is set. */
+            /** @description What `metadata_override_owner` set in place of the server's and models.dev's values. Null when nothing is set. */
             metadata_override?: components["schemas"]["ModelMetadataOverrideRequest"] | null;
+            /**
+             * Metadata Override Owner
+             * @description Who may set the metadata override, even when none is set. This follows the serving key, so an offering priced as `hosted` can have an `organization` owner.
+             * @enum {string}
+             */
+            metadata_override_owner: "deployment" | "organization";
             /**
              * Price Reference
              * @description For a default, the `models.dev:<provider>/<model>` entry that matched; the selector otherwise.
@@ -13275,7 +13281,7 @@ export interface components {
             speed_7d?: components["schemas"]["OfferingSpeedInfo"] | null;
             /**
              * Zero Data Retention
-             * @description Whether whoever holds the serving key declared that the provider keeps no prompt or completion data: the operator for a `hosted` offering, the organization for one on its own keys, where every usable key of the provider must declare it. A declaration, not something the gateway can verify.
+             * @description Whether whoever holds the serving key declared that the provider keeps no prompt or completion data: the operator where the deployment's key serves the caller, the organization where its own key does, in which case every usable key of the provider must declare it. A declaration, not something the gateway can verify.
              * @default false
              */
             zero_data_retention: boolean;
@@ -19584,6 +19590,7 @@ export interface components {
             created: number;
             /**
              * Deployment Managed
+             * @description Whether the deployment pays for this model in at least one of the caller's organization's workspaces, so the organization may not set its own rate for it. True for a configured provider instance regardless of caller. False for an alias or policy, which is a name rather than a model.
              * @default false
              */
             deployment_managed: boolean;

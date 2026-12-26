@@ -13,7 +13,7 @@ def _scope(byo_providers: frozenset[str]) -> CatalogScope:
     return CatalogScope(
         allowlist=None,
         reads_workspace_layer=True,
-        deployment_supplied_providers=frozenset(),
+        deployment_supplied_models={},
         offered_keys=frozenset(),
         hosted_models=_ADVERTISED,
         byo_providers=byo_providers,
@@ -53,7 +53,7 @@ def test_a_provider_withheld_from_the_callers_organization_lists_none_of_its_pri
     scope = CatalogScope(
         allowlist=None,
         reads_workspace_layer=True,
-        deployment_supplied_providers=frozenset(),
+        deployment_supplied_models={},
         offered_keys=frozenset(),
         hosted_models=_ADVERTISED,
         byo_providers=byo_providers,
@@ -86,7 +86,7 @@ def test_a_key_that_withholds_the_unserved_lists_only_what_some_credential_serve
     scope = CatalogScope(
         allowlist=None,
         reads_workspace_layer=True,
-        deployment_supplied_providers=frozenset(),
+        deployment_supplied_models={},
         offered_keys=frozenset(),
         hosted_models={"mistral": None},
         byo_providers=frozenset({"openai"}),
