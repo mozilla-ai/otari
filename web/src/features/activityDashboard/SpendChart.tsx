@@ -4,6 +4,7 @@ import { formatMoney, formatUsdCompact } from "@/shared/helpers/format"
 import { grown, risen, useDrawn } from "./arrival"
 import { fillOf, inkOf, type Lane } from "./lanes"
 import type { Bin, Ledger } from "./ledger"
+import { nameSpot } from "./nameSpot"
 import {
   Dot,
   GridLines,
@@ -13,25 +14,41 @@ import {
   Stubs,
   Uncovered,
 } from "./Plot"
-import { gridOf, half, heightAt, type Point, pileWidth, smooth } from "./paths"
+import { barWidth, gridOf, half, heightAt, type Point, smooth } from "./paths"
 import { axisOf, binName, type Period, placeOf, shortDay } from "./period"
-import { type Block, blockAt, blockPath, pileOf } from "./piles"
+import { type Block, blockAt, blockPath, costOfLane, pileOf } from "./piles"
 import { nameOf, type SessionRow, traceOf } from "./sessions"
 import { clock, dayMonth } from "./time"
 import { useSize } from "./useSize"
 import { capital, clocked } from "./words"
 
 export const LEAST = 288
+/** One height whatever is in the lists beside it, which are kept short enough to fit. */
+export const GRAPH = "relative h-[316px] shrink-0 @min-[60rem]:h-[400px]"
 /** Under the plot, for the words of its axis. */
 export const UNDER = 28
 /** Over the curve, for the words on the line where the money stops. */
 const HEAD = 24
-/** Under the curve, before the tallest bar begins. */
-const BETWEEN = 34
 
-/** How tall the bars may be: room to cut them into sessions, and most of it left for the curve. */
+/** How tall the bars may be: under the curve on the same foot, but for the first days. */
 const barsRoom = (height: number) =>
-  Math.round(Math.max(76, Math.min(150, height * 0.28)))
+  Math.round(Math.max(56, Math.min(96, height * 0.184)))
+
+/** Bars closer than this are a day each and no more. */
+const CUT_FROM = 10
+
+/** The fill under the curve, easing out. */
+const FILL = [
+  [0, 0.42],
+  [0.2, 0.3],
+  [0.4, 0.19],
+  [0.6, 0.1],
+  [0.8, 0.03],
+  [1, 0],
+]
+
+/** What steps back while something else is pointed at. */
+const QUIET = "fill-chart-cat-other opacity-35"
 
 export interface Stop {
   at: number
@@ -91,8 +108,6 @@ export function SpendChart({
   const [block, setBlock] = useState(-1)
   const { models } = ledger
   const tall = barsRoom(height)
-  /** Where the curve stands. */
-  const ground = height - tall - BETWEEN
   const count = period.edges.length - 1
   const place = placeOf(period.edges, now)
   const spent = curve[curve.length - 1][1]
@@ -103,7 +118,7 @@ export function SpendChart({
   )
   const top = Math.max(most, cap && cap < most * 1.5 ? cap : 0) * 1.06 || 1
   const x = (at: number) => (at / count) * width
-  const y = (value: number) => ground - (value / top) * (ground - HEAD)
+  const y = (value: number) => height - (value / top) * (height - HEAD)
   const pointsOf = (of: Curve) =>
     of.map(([at, value]): Point => [x(at), y(value)])
   const points = pointsOf(curve)
@@ -111,40 +126,30 @@ export function SpendChart({
   const drawn = useDrawn()
   const front = place * drawn.front
   const tallest = Math.max(1e-9, ...bins.map((one) => one.cost))
-  const bar = pileWidth(width, count)
+  const bar = barWidth(width, count)
   const middle = (i: number) => x(i + 0.5)
   const leftOf = (i: number) => Math.round(middle(i) - bar / 2)
   const piles = bins.map((one, i) =>
-    pileOf(sessionsOf[i], (one.cost / tallest) * tall),
+    pileOf(
+      sessionsOf[i],
+      (one.cost / tallest) * tall,
+      width / count >= CUT_FROM,
+    ),
   )
-  /** A bar as far as it has risen, or only what one model cost of each block. */
-  const pathOf = (i: number, only = -1, isSmall?: boolean) => {
-    const pile = piles[i]
-    const full = pile[pile.length - 1]?.to ?? 0
-    const share = full ? grown(full, risen(drawn, i, piles.length)) / full : 0
-    return pile
-      .map((one, n) => {
-        const isTop = n === pile.length - 1
-        if (isSmall !== undefined && isSmall !== one.rows.length > 1) return ""
-        if (only < 0)
-          return blockPath(one, isTop, leftOf(i), bar, height, share)
-        const cost = one.rows.reduce(
-          (sum, row) => sum + (row.byModel.get(only) ?? 0),
-          0,
-        )
-        const to = one.from + (cost / one.cost) * (one.to - one.from)
-        return blockPath(
-          { from: one.from, to },
-          isTop || cost < one.cost,
-          leftOf(i),
-          bar,
-          height,
-          share,
-        )
-      })
-      .join("")
+  const shareOf = (i: number) => {
+    const full = piles[i][piles[i].length - 1]?.to ?? 0
+    return full ? grown(full, risen(drawn, i, piles.length)) / full : 0
   }
-  const grid = gridOf(top)
+  /** A stretch of a bar as far as it has risen. */
+  const pathOf = (i: number, one: Pick<Block, "from" | "to" | "gap">) =>
+    blockPath(one, leftOf(i), bar, height, shareOf(i))
+  const bars = piles
+    .map((pile, i) => {
+      const to = pile[pile.length - 1]?.to ?? 0
+      return pathOf(i, { from: 0, to, gap: 0 })
+    })
+    .join("")
+  const grid = most || cap ? gridOf(top) : []
   // The money stops as the line that says so gets there.
   const isStopped =
     drawn.isWhole ||
@@ -158,10 +163,62 @@ export function SpendChart({
   const spot = isPointed ? Math.min(bin + 1, place) : 0
   const pointed = isPointed ? piles[bin][block] : undefined
   const own = pointed?.rows.length === 1 ? pointed.rows[0] : undefined
-  const peak = bins.findIndex((one) => one.cost === tallest)
+  /** The block pointed at, or another model's part of the same session. */
+  const isShown = (one: Block) =>
+    one === pointed || (own && one.rows.length === 1 && one.rows[0] === own)
+  const inkFor = (i: number, one: Block) => {
+    if (lit >= 0) return QUIET
+    if (pointed && i === bin && !isShown(one)) return QUIET
+    return inkOf(one.lane)
+  }
+  const inks = new Map<string, string>()
+  for (const [i, pile] of piles.entries()) {
+    for (const one of pile) {
+      const ink = inkFor(i, one)
+      inks.set(ink, (inks.get(ink) ?? "") + pathOf(i, one))
+    }
+  }
+  /** What one model cost of each block. */
+  const partOf = (lane: number) =>
+    piles
+      .flatMap((pile, i) =>
+        pile.map((one) => {
+          const room = one.to - one.from - one.gap
+          const to = one.from + (costOfLane(one, lane) / one.cost) * room
+          return pathOf(i, { from: one.from, to, gap: 0 })
+        }),
+      )
+      .join("")
   const isDaily = period.id !== "today"
+  const peak = bins.findIndex((one) => one.cost === tallest)
+  const peakName =
+    peak >= 0 && isDaily
+      ? `${period.id === "all" ? dayMonth(period.edges[peak]) : shortDay(period.edges[peak])} ${tallest < 1 ? formatMoney(tallest) : formatUsdCompact(tallest >= 10 ? Math.round(tallest) : tallest)}`
+      : ""
+  const spotOfName =
+    peakName && width
+      ? nameSpot(
+          peakName,
+          { left: leftOf(peak), width: bar, top: height - tall },
+          before ? [points, pointsOf(before)] : [points],
+          { from: 0, to: width, now: x(place) },
+          bins.flatMap((one, i) =>
+            i === peak || !one.cost
+              ? []
+              : [
+                  {
+                    left: leftOf(i),
+                    width: bar,
+                    top: height - (one.cost / tallest) * tall,
+                  },
+                ],
+          ),
+        )
+      : undefined
   const ticks = axisOf(period, width)
-  if (stop && isStopped) {
+  // Money that lasts beyond the stretch stops nowhere on it.
+  const isInside = stop && stop.at < period.edges[count]
+  if (stop && isInside && isStopped) {
     const at = placeOf(period.edges, stop.at)
     const label = isDaily ? shortDay(stop.at) : ""
     if (label) {
@@ -174,7 +231,7 @@ export function SpendChart({
   }
 
   return (
-    <div ref={ref} className="relative min-h-[316px] flex-1">
+    <div ref={ref} className={GRAPH}>
       <div className="absolute inset-0">
         <Plot
           label={`Spent, ${period.name.toLowerCase()}`}
@@ -198,13 +255,14 @@ export function SpendChart({
             count: (at) => piles[at]?.length ?? 0,
             under: (at, down) => blockAt(piles[at], height - down),
             onPoint: setBlock,
-            onOpen: () => {
-              if (own) {
+            onOpen: (at, which) => {
+              const { rows } = piles[at][which]
+              if (rows.length === 1) {
                 void navigate({
                   to: "/traces",
-                  search: traceOf(own, ledger),
+                  search: traceOf(rows[0], ledger),
                 })
-              } else pointing.onPick?.(bin)
+              } else pointing.onPick?.(at)
             },
           }}
           over={
@@ -234,22 +292,17 @@ export function SpendChart({
               x1={0}
               x2={0}
               y1={y(spent)}
-              y2={ground}
+              y2={Math.max(y(spent) + 1, height - tall - 4)}
             >
-              <stop
-                className="[stop-color:var(--color-chart-cat-1)]"
-                stopOpacity={0.42}
-              />
-              <stop
-                offset={0.45}
-                className="[stop-color:var(--color-chart-cat-1)]"
-                stopOpacity={0.15}
-              />
-              <stop
-                offset={1}
-                className="[stop-color:var(--color-chart-cat-1)]"
-                stopOpacity={0}
-              />
+              {/* Gone where the bars begin, so that they stand on the page. */}
+              {FILL.map(([offset, opacity]) => (
+                <stop
+                  key={offset}
+                  offset={offset}
+                  className="[stop-color:var(--color-chart-cat-1)]"
+                  stopOpacity={opacity}
+                />
+              ))}
             </linearGradient>
             <linearGradient id={`${id}fade`}>
               <stop stopColor="white" stopOpacity={0.6} />
@@ -325,7 +378,7 @@ export function SpendChart({
           {line ? (
             <Uncovered id={`${id}area`} drawn={drawn.front} to={x(place)}>
               <path
-                d={`${line}V${ground}H0z`}
+                d={`${line}V${height}H0z`}
                 fill={`url(#${id}fill)`}
                 className={lit >= 0 ? "opacity-40" : ""}
               />
@@ -339,40 +392,14 @@ export function SpendChart({
             drawn={drawn}
           />
           <path
-            d={`M0 ${ground + 0.5}H${width}`}
-            className="stroke-border-subtle"
-          />
-          <path
-            d={piles.map((_, i) => pathOf(i, -1, false)).join("")}
-            className={`fill-chart-cat-1 ${lit >= 0 ? "opacity-30" : pointed ? "opacity-50" : "opacity-80"}`}
-          />
-          <path
-            d={piles.map((_, i) => pathOf(i, -1, true)).join("")}
-            className="fill-chart-cat-1 opacity-30"
-          />
-          {pointed ? (
-            <path
-              d={blockPath(
-                pointed,
-                block === piles[bin].length - 1,
-                leftOf(bin),
-                bar,
-                height,
-                1,
-              )}
-              className="fill-foreground"
-            />
-          ) : null}
-          {lit >= 0 ? (
-            <path
-              d={piles.map((_, i) => pathOf(i, lit)).join("")}
-              className={inkOf(lit)}
-            />
-          ) : null}
-          <path
             d={`M${half(x(front))} ${heightAt(points, x(front))}V${height}`}
             className="stroke-border-strong"
           />
+          <path d={bars} className="fill-background" />
+          {[...inks].map(([ink, d]) => (
+            <path key={ink} d={d} className={ink} />
+          ))}
+          {lit >= 0 ? <path d={partOf(lit)} className={inkOf(lit)} /> : null}
           {ahead ? (
             <Uncovered
               id={`${id}ahead`}
@@ -390,6 +417,17 @@ export function SpendChart({
             </Uncovered>
           ) : null}
           <Uncovered id={`${id}line`} drawn={drawn.front} to={x(place)}>
+            {/* The ground shows around the line where it runs over a bar. */}
+            <clipPath id={`${id}bars`}>
+              <path d={bars} />
+            </clipPath>
+            <path
+              d={line}
+              fill="none"
+              strokeWidth={4}
+              clipPath={`url(#${id}bars)`}
+              className="stroke-background"
+            />
             <path
               d={line}
               fill="none"
@@ -407,17 +445,13 @@ export function SpendChart({
           <g data-arrives>
             <GridWords lines={grid} y={y} say={formatUsdCompact} />
           </g>
-          {peak >= 0 && !isPointed && isDaily && spent > 0 ? (
+          {spotOfName && !isPointed && spent > 0 ? (
             <text
-              x={Math.min(x(peak + 0.5), width - 28)}
-              y={height - tall - 7}
-              textAnchor="middle"
+              x={spotOfName.left}
+              y={spotOfName.foot}
               className={`text-mono-micro fill-(--color-text-muted) transition-opacity duration-300 ease-out motion-reduce:transition-none ${drawn.front > 0.99 ? "" : "opacity-0"}`}
             >
-              {period.id === "all"
-                ? dayMonth(period.edges[peak])
-                : shortDay(period.edges[peak])}{" "}
-              {formatUsdCompact(tallest >= 10 ? Math.round(tallest) : tallest)}
+              {peakName}
             </text>
           ) : null}
           {isPointed ? (
@@ -428,7 +462,13 @@ export function SpendChart({
           ) : null}
           {before ? (
             <Dot
-              x={x(isPointed ? spot : front)}
+              // A shorter month has ended by the last days of this one.
+              x={x(
+                Math.min(
+                  isPointed ? spot : front,
+                  before[before.length - 1][0],
+                ),
+              )}
               y={
                 isPointed
                   ? y(totalAt(before, spot))
@@ -539,7 +579,7 @@ function Reading({
 
 /** One session of a bar, or the small ones together, and where pressing it leads. */
 function SessionReading({
-  block: { rows, cost },
+  block: { rows, cost, lane, counts },
   ledger,
   isDaily,
   x,
@@ -552,6 +592,7 @@ function SessionReading({
   width: number
 }) {
   const [row] = rows
+  const only = counts.size > 1 ? lane : [...counts][0]
   if (rows.length > 1) {
     return (
       <Card x={x} width={width}>
@@ -559,6 +600,15 @@ function SessionReading({
           name={`${rows.length} smaller sessions`}
           value={formatMoney(cost)}
           isStrong
+        />
+        <Line
+          name={
+            counts.size > 1
+              ? "Other models"
+              : (ledger.models[only]?.name ?? "Other")
+          }
+          swatch={fillOf(only)}
+          value=""
         />
         <Leads>
           {isDaily ? "Click to see the day" : "Click to see the hour"}
@@ -569,7 +619,7 @@ function SessionReading({
   const [title, more] = nameOf(row, ledger)
   return (
     <Card x={x} width={width}>
-      <Line name={title} value={formatMoney(cost)} isStrong />
+      <Line name={title} value={formatMoney(row.cost)} isStrong />
       {more ? <span className="mb-1 block truncate">{more}</span> : null}
       {row.models.slice(0, 3).map((lane) => (
         <Line

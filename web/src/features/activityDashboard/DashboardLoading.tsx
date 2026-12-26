@@ -5,17 +5,17 @@ import {
 } from "@/features/home/overlayHomeAccount"
 import { HarnessMark } from "@/shared/components/marks/BrandMark"
 import { ArrivalContext } from "./arrival"
-import { Bands } from "./Bands"
+import { Bands, PADS } from "./Bands"
 import { BreakdownLoading, COMPARE } from "./Breakdown"
 import { chipsOf, Header } from "./Header"
 import { lastHeld, lastRows, type Rows } from "./lastVisit"
 import { MoneyLoading, previousName } from "./Money"
 import { Stage, Stubs, Waiting } from "./Plot"
-import { pileWidth } from "./paths"
+import { barWidth } from "./paths"
 import { axisOf, type Period, periodOf, placeOf } from "./period"
 import { SessionListLoading } from "./SessionList"
 import { SmallChartsLoading } from "./SmallCharts"
-import { LEAST, UNDER } from "./SpendChart"
+import { GRAPH, LEAST, UNDER } from "./SpendChart"
 import { DAY } from "./time"
 import { useSize } from "./useSize"
 import { useView } from "./useView"
@@ -31,7 +31,7 @@ export function DashboardLoading() {
   const now = Date.now()
   const period = periodOf(view.period, now, now - held * DAY)
   return (
-    <div className="otari-bleed @container -mt-(--air) [--pad:var(--gutter)]">
+    <div className={`otari-bleed @container -mt-(--air) ${PADS}`}>
       <h1 className="text-title sr-only">Activity</h1>
       <Header
         {...{ view, go, period, held, now }}
@@ -128,7 +128,7 @@ function SpendLoading({
   const height = Math.max(LEAST, room - UNDER)
   const count = period.edges.length - 1
   return (
-    <div ref={ref} className="relative min-h-[316px] flex-1">
+    <div ref={ref} className={GRAPH}>
       <div className="absolute inset-0">
         <Stage
           {...{ width, height }}
@@ -140,7 +140,7 @@ function SpendLoading({
           <Stubs
             bars={bars}
             x={(i) => ((i + 0.5) / count) * width}
-            bar={pileWidth(width, count)}
+            bar={barWidth(width, count)}
             foot={height}
           />
         </Stage>

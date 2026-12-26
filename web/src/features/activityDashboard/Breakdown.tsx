@@ -6,7 +6,7 @@ import {
 } from "@/shared/helpers/format"
 import { Blank } from "./Figure"
 import type { Lane } from "./lanes"
-import { MOST, type Rows } from "./lastVisit"
+import type { Rows } from "./lastVisit"
 import type { Share } from "./ledger"
 
 export const COLUMNS = "grid grid-cols-[minmax(0,1fr)_4rem_3.25rem_5rem]"
@@ -17,7 +17,8 @@ export const COMPARE =
 
 const ROW = "pt-1.5 pb-2.5"
 /** Out to the walls, which is where the fill of a row ends. */
-const WALLED = "-mx-(--pad) block w-[calc(100%+2*var(--pad))] px-(--pad)"
+const WALLED =
+  "-mx-(--pad) block w-[calc(100%+2*var(--pad))] px-(--pad) @min-[60rem]:-ml-(--in) @min-[60rem]:w-[calc(100%+var(--in)+var(--pad))] @min-[60rem]:pl-(--in)"
 const LINE =
   "items-center text-mono-caption leading-6 text-muted tabular-nums [&>*]:text-right"
 const REST = "flex justify-between pt-1 text-caption text-subtle"
@@ -97,6 +98,7 @@ export function Breakdown({
   title,
   lanes,
   shares,
+  most,
   room,
   picked,
   onPick,
@@ -106,6 +108,8 @@ export function Breakdown({
   title: string
   lanes: Lane[]
   shares: Share[]
+  /** Rows before the rest are counted. */
+  most: number
   /** The rows there are where nothing is filtered. */
   room: Rows
   /** The lane everything is filtered to, or -1. */
@@ -114,8 +118,10 @@ export function Breakdown({
   onLight?: (lane: number) => void
   mark: (share: Share) => { icon: ReactNode; bar: string }
 }) {
-  // One that was picked is shown wherever it ranks.
-  const shown = shares.filter((one, i) => i < MOST || one.lane === picked)
+  // One that was picked is shown wherever it ranks, in place of the last.
+  const isLower = shares.findIndex((one) => one.lane === picked) >= most
+  const kept = isLower ? most - 1 : most
+  const shown = shares.filter((one, i) => i < kept || one.lane === picked)
   const rest = shares.filter((one) => !shown.includes(one))
   const whole = Math.max(
     1e-9,

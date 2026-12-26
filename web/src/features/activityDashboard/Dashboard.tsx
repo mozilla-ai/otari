@@ -5,11 +5,13 @@ import { useHomeAccount } from "@/features/home/overlayHomeAccount"
 import { HarnessMark } from "@/shared/components/marks/BrandMark"
 import { formatCount } from "@/shared/helpers/format"
 import { type Arrival, ArrivalContext } from "./arrival"
+import { PADS } from "./Bands"
 import { Breakdown, COMPARE } from "./Breakdown"
 import { Charts } from "./Charts"
+import { colored } from "./colors"
 import { StandInsLeaving } from "./DashboardLoading"
 import { chipsOf, Header } from "./Header"
-import { type Rows, rowsOf, useRemember } from "./lastVisit"
+import { MOST, type Rows, rowsOf, useRemember } from "./lastVisit"
 import {
   aheadOf,
   binOf,
@@ -28,7 +30,7 @@ import { daysHeld, periodOf, placeOf, timeAt } from "./period"
 import { SessionList } from "./SessionList"
 import type { Curve, Stop } from "./SpendChart"
 import { type SessionDay, sessionBins, sessionDays } from "./sessions"
-import { DAY, HOUR } from "./time"
+import { DAY, HOUR, startOfDay } from "./time"
 import { useArriving } from "./useArriving"
 import type { OwnLimit } from "./useOwnLimit"
 import { useView, type View } from "./useView"
@@ -63,7 +65,7 @@ export function Dashboard({
     show(next)
   }
 
-  const ledger = ledgerOf(activity)
+  const ledger = colored(ledgerOf(activity), view.period, startOfDay(now))
   const { models, agents } = ledger
   const picks: Picks = {
     model: models.findIndex(({ name }) => name === view.model),
@@ -147,11 +149,11 @@ export function Dashboard({
   )
   const modelShares = sharesOf(ledger, ledger.modelOf, besideModel, from, until)
   const agentShares = sharesOf(ledger, ledger.agentOf, besideAgent, from, until)
-  const allOf = (laneOf: Int16Array) =>
-    rowsOf(sharesOf(ledger, laneOf, everything, start, now + 1))
+  const allOf = (laneOf: Int16Array, most: number) =>
+    rowsOf(sharesOf(ledger, laneOf, everything, start, now + 1), most)
   const room: [models: Rows, agents: Rows] = [
-    allOf(ledger.modelOf),
-    allOf(ledger.agentOf),
+    allOf(ledger.modelOf, MOST.models),
+    allOf(ledger.agentOf, MOST.agents),
   ]
   useRemember(view.period, held, room)
 
@@ -167,10 +169,7 @@ export function Dashboard({
 
   return (
     <ArrivalContext value={arrival}>
-      <div
-        ref={page}
-        className="otari-bleed @container -mt-(--air) [--pad:var(--gutter)]"
-      >
+      <div ref={page} className={`otari-bleed @container -mt-(--air) ${PADS}`}>
         <h1 className="text-title sr-only">Activity</h1>
         {notice}
         <Header {...{ view, go, period, held, now, chips }}>
@@ -238,6 +237,7 @@ export function Dashboard({
                   title="Agents"
                   lanes={agents}
                   shares={agentShares}
+                  most={MOST.agents}
                   room={room[1]}
                   picked={picks.agent}
                   onPick={(lane) => go({ agent: agents[lane]?.name ?? "" })}

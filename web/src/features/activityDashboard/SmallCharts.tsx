@@ -19,7 +19,15 @@ import {
   Uncovered,
   Waiting,
 } from "./Plot"
-import { barOf, barWidth, gridOf, heightAt, type Point, smooth } from "./paths"
+import {
+  barOf,
+  barWidth,
+  gridOf,
+  heightAt,
+  type Point,
+  roundOver,
+  smooth,
+} from "./paths"
 import { axisOf, binName, type Period, placeOf } from "./period"
 import { useSize } from "./useSize"
 import { clocked, lasted } from "./words"
@@ -41,7 +49,10 @@ export interface SmallProps {
 const readingOf = ({ bins, whole, pointing }: SmallProps) =>
   bins[pointing.bin] ?? whole
 
-const SECTION = "min-w-0 px-(--pad) pt-5 pb-4"
+const SECTION =
+  "min-w-0 px-(--pad) pt-5 pb-4 @min-[60rem]:not-first:pl-(--in) @min-[60rem]:not-last:pr-(--in)"
+/** A bar of a week. The first days of a month are no wider. */
+const WIDEST = 48
 const FIGURES = "mb-6 grid grid-cols-3 gap-4"
 
 /** What the three of them share: the room, the axis and the bin pointed at. */
@@ -56,7 +67,7 @@ function useSmall({
   // They stop at now, which is what they are measured up to.
   const ends = Math.max(1, bins.length)
   const x = (bin: number) => ((bin + 0.5) / ends) * width
-  const bar = barWidth(width, ends)
+  const bar = Math.min(WIDEST, barWidth(width, ends))
   const name = pointing.bin >= 0 ? binName(period, pointing.bin) : ""
   const shown = { ...period, edges: period.edges.slice(0, ends + 1) }
   const place =
@@ -169,9 +180,11 @@ export function TokensChart(props: SmallProps) {
   const { bins } = props
   const { ref, x, bar, name, width, column, plot } = useSmall(props)
   const read = readingOf(props)
-  const most = Math.max(1, ...bins.map(allTokens)) * 1.12
+  const over = roundOver(Math.max(1, ...bins.map(allTokens)))
+  const most = over * 1.12
   const y = (value: number) => HEIGHT - (value / most) * HEIGHT
-  const grid = gridOf(most).slice(-1)
+  // An axis for nothing would only be made up.
+  const grid = props.whole.calls ? [over] : []
   const drawn = useDrawn()
   const tall = (value: number) => HEIGHT - y(value)
   // New stands on what came from the cache, so both rise as one bar.
@@ -235,9 +248,11 @@ export function TimeChart(props: SmallProps) {
   const read = readingOf(props)
   const most = Math.max(1000, ...bins.map((one) => one.slowest ?? 0)) * 1.12
   const y = (value: number) => HEIGHT - (value / most) * HEIGHT
-  const grid = gridOf(most / 1000)
-    .slice(-1)
-    .map((seconds) => seconds * 1000)
+  const grid = props.whole.calls
+    ? gridOf(most / 1000)
+        .slice(-1)
+        .map((seconds) => seconds * 1000)
+    : []
   // Broken where nothing ran, since no call is not a fast one.
   const runs = bins.reduce<Point[][]>(
     (all, one, i) => {
@@ -363,9 +378,10 @@ export function FailedChart({
   const id = useId()
   const { ref, x, bar, name, width, column, plot } = useSmall(props)
   const read = readingOf(props)
-  const most = Math.max(4, whole.failed) * 1.2
+  const over = roundOver(Math.max(4, whole.failed))
+  const most = over * 1.12
   const y = (value: number) => HEIGHT - (value / most) * HEIGHT
-  const grid = gridOf(most).filter(Number.isInteger).slice(0, 1)
+  const grid = whole.failed ? [over] : []
   let sum = 0
   const curve: Point[] = [
     [0, HEIGHT],
@@ -418,15 +434,17 @@ export function FailedChart({
             <GridLines lines={grid} y={y} width={width} />
           </g>
           <Stubs bars={bins.length} {...{ x, bar, drawn }} foot={HEIGHT} />
-          <Uncovered id={`${id}line`} drawn={drawn.front} to={width}>
-            <path d={`${smooth(curve)}V${HEIGHT}H0z`} fill={`url(#${id})`} />
-            <path
-              d={smooth(curve)}
-              fill="none"
-              strokeWidth={1.5}
-              className="stroke-danger"
-            />
-          </Uncovered>
+          {whole.failed ? (
+            <Uncovered id={`${id}line`} drawn={drawn.front} to={width}>
+              <path d={`${smooth(curve)}V${HEIGHT}H0z`} fill={`url(#${id})`} />
+              <path
+                d={smooth(curve)}
+                fill="none"
+                strokeWidth={1.5}
+                className="stroke-danger"
+              />
+            </Uncovered>
+          ) : null}
           <path
             d={barsOf(
               bins.map((one) => HEIGHT - y(one.failed)),
@@ -437,12 +455,14 @@ export function FailedChart({
             )}
             className="fill-danger opacity-80"
           />
-          <Dot
-            x={tip}
-            y={heightAt(curve, tip)}
-            radius={2.5}
-            className="fill-danger"
-          />
+          {whole.failed ? (
+            <Dot
+              x={tip}
+              y={heightAt(curve, tip)}
+              radius={2.5}
+              className="fill-danger"
+            />
+          ) : null}
           <g data-arrives>
             <GridWords lines={grid} y={y} say={formatCount} />
           </g>

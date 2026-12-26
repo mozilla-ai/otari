@@ -64,11 +64,7 @@ test("the small ones together show their day, and nothing moves", async ({
 }) => {
   const tokens = page.getByRole("region", { name: "Tokens" })
   const before = await tokens.boundingBox()
-  const bar = await page.evaluate(() => {
-    const slider = document.querySelector("[role=slider]")
-    return Math.round((slider?.clientHeight ?? 0) * 0.28)
-  })
-  await page.mouse.click(...(await onToday(page, bar - 12)))
+  await page.mouse.click(...(await onToday(page, 65)))
   await expect(page.getByText("22 of 23 sessions")).toBeVisible()
   await expect(
     page.getByRole("region", { name: "Sessions" }).getByRole("list"),

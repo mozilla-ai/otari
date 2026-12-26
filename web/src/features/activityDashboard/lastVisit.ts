@@ -15,12 +15,12 @@ export interface Rows {
 const keyOf = (period: PeriodId) => `otari.activity.rows.${period}`
 const FIRST_VISIT = "4 2"
 
-/** Rows a list shows before it counts the rest. */
-export const MOST = 5
+/** Rows each list shows before it counts the rest: as many as stand beside the graph. */
+export const MOST = { models: 4, agents: 3 }
 
-export const rowsOf = (shares: Share[]): Rows => ({
-  rows: Math.min(MOST, shares.length),
-  hasMore: shares.length > MOST,
+export const rowsOf = (shares: Share[], most: number): Rows => ({
+  rows: Math.min(most, shares.length),
+  hasMore: shares.length > most,
 })
 const worded = ({ rows, hasMore }: Rows) => `${rows}${hasMore ? "+" : ""}`
 
@@ -43,7 +43,7 @@ export function lastHeld(): number {
 }
 
 export function lastRows(period: PeriodId): [models: Rows, agents: Rows] {
-  const isRows = (value: string) => /^[0-5]\+? [0-5]\+?$/.test(value)
+  const isRows = (value: string) => /^[0-4]\+? [0-3]\+?$/.test(value)
   const said = readRememberedChoice(keyOf(period), isRows) ?? FIRST_VISIT
   const [models, agents] = said.split(" ").map((one) => ({
     rows: Number(one[0]),

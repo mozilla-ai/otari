@@ -111,7 +111,7 @@ describe("DashboardPage", () => {
     await userEvent.click(screen.getByText("7 days"))
     const next = await chart()
     expect(next.closest("[data-arriving]")).toBeNull()
-    expect(next.querySelector("clipPath")).toBeNull()
+    expect(next.querySelector("[data-uncovers]")).toBeNull()
   })
 
   it("shows another period, and only the model that was picked", async () => {

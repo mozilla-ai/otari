@@ -8,7 +8,9 @@ export interface Lane {
 const FILLS = ["bg-model-1", "bg-model-2", "bg-model-3", "bg-model-4"]
 const INKS = ["fill-model-1", "fill-model-2", "fill-model-3", "fill-model-4"]
 
-/** Four models have a color of their own, and the rest share one. */
+/** The first lane without a color of its own. Those from here on share one. */
+export const REST = FILLS.length
+
 export const fillOf = (lane: number) => FILLS[lane] ?? "bg-chart-cat-other"
 export const inkOf = (lane: number) => INKS[lane] ?? "fill-chart-cat-other"
 

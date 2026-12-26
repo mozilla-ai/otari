@@ -20,7 +20,7 @@ export interface Blocks {
   /** The one at a height from the top of the chart, or -1. */
   under: (bin: number, y: number) => number
   onPoint: (block: number) => void
-  onOpen: () => void
+  onOpen: (bin: number, block: number) => void
 }
 
 /** A chart's room: what is pointed at along its width, and the words under it. */
@@ -83,7 +83,7 @@ export function Plot({
       const to = blocks.at + (isUp ? 1 : -1)
       blocks.onPoint(Math.max(-1, Math.min(blocks.count(bin) - 1, to)))
     } else if (event.key === "Enter" && bin >= 0) {
-      if (blocks && blocks.at >= 0) blocks.onOpen()
+      if (blocks && blocks.at >= 0) blocks.onOpen(bin, blocks.at)
       else onPick?.(bin)
     } else return
     event.preventDefault()
@@ -116,7 +116,16 @@ export function Plot({
       onKeyDown={onKeyDown}
       onClick={(event) => {
         const under = binUnder(event)
-        if (under >= 0) onPick?.(under)
+        if (under < 0) return
+        // A quick press lands before the link over the block is there to take it.
+        const { pointerType } = event.nativeEvent as PointerEvent
+        const { top } = event.currentTarget.getBoundingClientRect()
+        const block =
+          blocks && pointerType === "mouse"
+            ? blocks.under(under, event.clientY - top)
+            : -1
+        if (blocks && block >= 0) blocks.onOpen(under, block)
+        else onPick?.(under)
       }}
     >
       <Stage {...{ width, height, bins, now, nowName, ticks }}>
@@ -305,7 +314,7 @@ export function Uncovered({
   const start = from || -4
   return (
     <>
-      <clipPath id={id}>
+      <clipPath id={id} data-uncovers>
         <rect
           x={start}
           y={-20}
