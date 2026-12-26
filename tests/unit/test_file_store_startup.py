@@ -7,6 +7,7 @@ broken backend before the first upload fails.
 
 import logging
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -14,7 +15,7 @@ from fastapi import FastAPI
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.container import build_container
 from gateway.core.config import GatewayConfig
-from gateway.main import _create_lifespan, _resolve_file_store
+from gateway.main import _create_lifespan, _resolve_file_store, _warn_if_files_are_single_node
 
 
 def test_files_off_starts_without_a_store_it_cannot_build(caplog: pytest.LogCaptureFixture) -> None:
@@ -66,3 +67,55 @@ async def test_lifespan_starts_with_files_off_and_no_bucket(tmp_path: Path) -> N
 
     async with _create_lifespan()(app):
         assert app.state.file_store is None
+
+
+@pytest.mark.asyncio
+async def test_lifespan_warns_once_that_local_files_are_for_a_single_node(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = GatewayConfig(
+        database_url=f"sqlite:///{tmp_path / 'files-local.db'}",
+        master_key="sk-test-master",
+        files_local_dir=str(tmp_path / "files"),
+    )
+    app = FastAPI()
+    app.state.config = config
+    app.state.enabled_features = ()
+    app.state.container = build_container(config=config)
+    gateway_logger = logging.getLogger("gateway")
+    gateway_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.WARNING, logger="gateway"):
+            async with _create_lifespan()(app):
+                pass
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    warnings = [record for record in caplog.records if "files_backend" in record.getMessage()]
+    assert [record.levelno for record in warnings] == [logging.WARNING]
+    assert "single node" in warnings[0].getMessage()
+
+
+@pytest.mark.parametrize(
+    ("settings", "warns"),
+    [
+        ({}, True),
+        ({"files_backend": " Local "}, True),
+        ({"files_api_enabled": False}, False),
+        ({"files_backend": "s3"}, False),
+        ({"files_backend": "fsspec"}, False),
+    ],
+    ids=["default", "unnormalized name", "files off", "s3", "fsspec"],
+)
+def test_only_a_served_local_backend_warns(
+    settings: dict[str, Any], warns: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    gateway_logger = logging.getLogger("gateway")
+    gateway_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.WARNING, logger="gateway"):
+            _warn_if_files_are_single_node(GatewayConfig(**settings))
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    assert bool(caplog.records) is warns
