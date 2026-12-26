@@ -414,7 +414,8 @@ async def _group(
             hosted=obj.deployment_managed or served_on_deployment_key(merged.deployment_key_models, obj.id),
         )
         # The label follows the pricing line, which is organization-wide; a privacy
-        # declaration describes the key this caller can actually call on, so a
+        # declaration and metadata override describe the key this caller can
+        # actually call on, so a
         # hosted account only another workspace reaches lends it nothing.
         declarations = credential
         if (
@@ -441,7 +442,7 @@ async def _group(
                 private_inference=None if route is None else PrivateInference.of(implementation, route, model_id),
                 context_window=obj.context_window,
                 max_output_tokens=obj.max_output_tokens,
-                metadata_override=_metadata_override(obj.id, credential, organization_id),
+                metadata_override=_metadata_override(obj.id, declarations, organization_id),
                 quantization=clean_model_id(model_id).quantization,
                 pricing=pricing,
                 price_source=source,
