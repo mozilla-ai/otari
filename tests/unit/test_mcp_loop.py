@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
 import pytest
@@ -62,6 +63,7 @@ from gateway.services.mcp_loop import (
 )
 from gateway.services.sandbox_backend import CODE_EXECUTION_TOOL_NAME, CodeExecution
 from gateway.services.tools import (
+    OTARI_SEARCH_TRACE_FIELD,
     OTARI_TOOL_CALLS_FIELD,
     WEB_FETCH_TOOL_NAME,
     WEB_SEARCH_TOOL_NAME,
@@ -70,6 +72,7 @@ from gateway.services.tools import (
 )
 from gateway.services.tools._chat_tool_calls import REPORTED_TEXT_MAX_BYTES
 from gateway.services.tools._code_execution_chat import RENDERING as CHAT_CODE_EXECUTION
+from gateway.services.tools._web_fetch._backend import PageRead
 from gateway.types.code_execution import CodeExecutionResult, ResultBlock
 
 
@@ -2806,6 +2809,378 @@ async def test_stream_loop_echoes_tool_call_extra_content_back_to_the_provider(
         pass
 
     assert captured_messages[1][-2]["tool_calls"][0]["extra_content"] == _GOOGLE_SIGNATURE
+
+
+# ---------- otari_search_trace: the searches, the pages read and the citations of an answer ----------
+
+_NOTES = "https://example.com/notes"
+_SEARCH_AND_FETCH = [_search_call("c1", "first"), ("c2", "web_fetch", json.dumps({"url": _NOTES}))]
+
+
+class _FakeWebPool(_FakeSearchPool):
+    """The gateway's own search and fetch, with what a rendering has the fetch backend keep of a read page."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        super().__init__(fail=fail)
+        self._tool_names.add("web_fetch")
+        self._results["web_fetch"] = "Source: https://example.com/notes\n---\nthe notes"
+        self.reads: dict[str, PageRead] = {}
+
+    def keep_last_read(self, key: str) -> None:
+        self.reads[key] = PageRead(
+            title="Notes",
+            retrieved_at=datetime(2026, 12, 21, tzinfo=UTC),
+            truncated=False,
+            text_chars=9,
+            addresses=(_NOTES,),
+        )
+
+
+def _trace(value: ChatCompletion | ChatCompletionChunk) -> dict[str, Any] | None:
+    trace: dict[str, Any] | None = (value.model_extra or {}).get(OTARI_SEARCH_TRACE_FIELD)
+    return trace
+
+
+async def _answered(monkeypatch: pytest.MonkeyPatch, *rounds: ChatCompletion, **loop: Any) -> ChatCompletion:
+    responses = iter(rounds)
+
+    async def fake_acompletion(**_kwargs: Any) -> ChatCompletion:
+        return next(responses)
+
+    monkeypatch.setattr(mcp_loop_module, "acompletion", fake_acompletion)
+    kwargs = {"model": "fake", "messages": [{"role": "user", "content": "hi"}], **loop.pop("request", {})}
+    options = {"pool": cast(Any, _FakeWebPool()), "native_tools": _REPORTED, **loop}
+    return await mcp_tool_loop(completion_kwargs=kwargs, max_iterations=5, **options)
+
+
+async def _streamed_chunks(
+    monkeypatch: pytest.MonkeyPatch, *rounds: list[ChatCompletionChunk], **loop: Any
+) -> list[ChatCompletionChunk]:
+    monkeypatch.setattr(mcp_loop_module, "acompletion", _streamed(*rounds))
+    options = {"pool": cast(Any, _FakeWebPool()), "native_tools": _REPORTED, **loop}
+    kwargs = {"model": "fake", "messages": [{"role": "user", "content": "hi"}]}
+    stream = mcp_tool_loop_stream(completion_kwargs=kwargs, max_iterations=5, **options)
+    return [chunk async for chunk in stream]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_carries_the_trace_of_its_searches_its_pages_and_its_citations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answer = f"It is out ([A](https://a)). The notes agree: {_NOTES}."
+    result = await _answered(
+        monkeypatch,
+        _completion(finish="tool_calls", tool_calls=_SEARCH_AND_FETCH),
+        _completion(finish="stop", content=answer),
+    )
+
+    trace = _trace(result)
+    assert trace is not None
+    search_entry, fetch_entry = _reported(result)
+    [search] = trace["searches"]
+    assert (search["id"], search["status"], search["queries"]) == (search_entry["id"], "completed", ["first"])
+    assert search["results"] == [
+        {
+            "position": 1,
+            "url": "https://a",
+            "title": "A",
+            "published_date": None,
+            "published_date_text": None,
+            "cited": True,
+        }
+    ]
+    [page] = trace["pages"]
+    assert (page["id"], page["url"], page["status"]) == (fetch_entry["id"], _NOTES, "completed")
+    assert (page["title"], page["truncated"], page["text_chars"]) == ("Notes", False, 9)
+    to_result, to_page = trace["citations"]
+    assert (to_result["url"], to_result["result"], to_result["page_index"]) == (
+        "https://a",
+        {"search_index": 0, "position": 1},
+        None,
+    )
+    assert (to_page["url"], to_page["result"], to_page["page_index"]) == (_NOTES, None, 0)
+    for citation, written in ((to_result, "[A](https://a)"), (to_page, _NOTES)):
+        span = citation["marker_span"]
+        assert answer[span["start_index"] : span["end_index"]] == written
+    assert OTARI_SEARCH_TRACE_FIELD not in (result.choices[0].message.model_extra or {})
+    assert result.choices[0].message.content == answer
+
+
+@pytest.mark.asyncio
+async def test_a_declared_search_that_never_ran_gives_a_trace_of_empty_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = await _answered(monkeypatch, _completion(finish="stop", content="No search needed: https://a"))
+
+    assert _trace(result) == {"searches": [], "pages": [], "citations": []}
+    assert OTARI_TOOL_CALLS_FIELD not in (result.model_extra or {})
+
+
+@pytest.mark.asyncio
+async def test_an_answer_has_no_trace_unless_the_request_has_a_search_or_fetch_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = await _answered(
+        monkeypatch,
+        _completion(finish="tool_calls", tool_calls=[_search_call("c1", "first")]),
+        _completion(finish="stop", content="done"),
+        native_tools=frozenset({CODE_EXECUTION_TOOL_NAME}),
+    )
+
+    assert OTARI_SEARCH_TRACE_FIELD not in (result.model_extra or {})
+
+
+@pytest.mark.parametrize(
+    "request_fields",
+    [
+        {"tools": [{"type": "web_search_20250305", "name": "provider_search"}]},
+        {"tools": [{"type": "code_execution_20250825", "name": "code_execution"}]},
+        {"tools": [{"google_search": {}}]},
+        {"web_search_options": {}},
+        {"extra_body": {"web_search_options": {}}},
+        {"extra_body": {"tools": [{"type": "web_search"}]}},
+        {"extra_body": {"tools": 1}},
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_answer_has_no_trace_when_the_provider_runs_a_tool_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, request_fields: dict[str, Any]
+) -> None:
+    result = await _answered(
+        monkeypatch,
+        _completion(finish="tool_calls", tool_calls=[_search_call("c1", "first")]),
+        _completion(finish="stop", content="done"),
+        request=request_fields,
+    )
+
+    assert OTARI_SEARCH_TRACE_FIELD not in (result.model_extra or {})
+    assert [entry["status"] for entry in _reported(result)] == ["completed"]
+
+
+@pytest.mark.parametrize(
+    "own_tool",
+    [
+        {"type": "function", "function": {"name": "user_tool", "parameters": {}}},
+        {"type": "custom", "custom": {"name": "user_tool"}},
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_callers_own_tools_leave_the_trace_in(
+    monkeypatch: pytest.MonkeyPatch, own_tool: dict[str, Any]
+) -> None:
+    result = await _answered(
+        monkeypatch,
+        _completion(finish="tool_calls", tool_calls=[_search_call("c1", "first"), ("c2", "user_tool", "{}")]),
+        request={"tools": [own_tool]},
+    )
+
+    trace = _trace(result)
+    assert trace is not None
+    assert [search["queries"] for search in trace["searches"]] == [["first"]]
+    assert trace["citations"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_function_tool_forwarded_to_the_provider_leaves_the_trace_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    forwarded = {"type": "function", "function": {"name": "endpoint_tool", "parameters": {}}}
+
+    result = await _answered(
+        monkeypatch,
+        _completion(finish="tool_calls", tool_calls=[_search_call("c1", "first")]),
+        _completion(finish="stop", content="done"),
+        request={"extra_body": {"tools": [forwarded], "web_search_options": None}},
+    )
+
+    trace = _trace(result)
+    assert trace is not None
+    assert [search["queries"] for search in trace["searches"]] == [["first"]]
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_was_refused_and_one_that_raised_are_in_the_trace_as_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = await _answered(
+        monkeypatch,
+        _completion(finish="tool_calls", tool_calls=[("c1", "web_search", "not json"), _search_call("c2", "second")]),
+        _completion(finish="stop", content="Nothing: https://a"),
+        pool=cast(Any, _FakeWebPool(fail=True)),
+    )
+
+    trace = _trace(result)
+    assert trace is not None
+    failed = [(search["error_code"], search["queries"], search["results"]) for search in trace["searches"]]
+    assert failed == [("invalid_input", [], []), ("internal_error", ["second"], [])]
+    assert {search["status"] for search in trace["searches"]} == {"failed"}
+    assert trace["citations"] == []
+
+
+@pytest.mark.asyncio
+async def test_an_answer_goes_out_whole_when_its_trace_cannot_be_built(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(*_args: Any) -> dict[str, Any]:
+        raise ValueError("https://secret.example/?q=the+query")
+
+    monkeypatch.setattr(mcp_loop_module, "search_trace", broken)
+    logger.addHandler(caplog.handler)
+    try:
+        result = await _answered(
+            monkeypatch,
+            _completion(finish="tool_calls", tool_calls=[_search_call("c1", "first")]),
+            _completion(finish="stop", content="done"),
+        )
+    finally:
+        logger.removeHandler(caplog.handler)
+
+    assert OTARI_SEARCH_TRACE_FIELD not in (result.model_extra or {})
+    assert result.choices[0].message.content == "done"
+    assert [entry["status"] for entry in _reported(result)] == ["completed"]
+    assert "ValueError" in caplog.text
+    assert "secret.example" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_stream_sends_the_trace_once_right_before_its_final_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
+    chunks = await _streamed_chunks(
+        monkeypatch,
+        [_chunk(tool_calls=[(0, "c1", "web_search", '{"query": "first"}')]), _chunk(finish="tool_calls")],
+        [_chunk(content="It is out: "), _chunk(content="https://a."), _chunk(finish="stop")],
+    )
+
+    traced = [index for index, chunk in enumerate(chunks) if _trace(chunk) is not None]
+    assert len(traced) == 1
+    carrier, final = chunks[traced[0]], chunks[traced[0] + 1]
+    assert final.choices[0].finish_reason == "stop"
+    assert (carrier.id, carrier.model, carrier.created) == ("cmpl-1", "fake", 0)
+    [choice] = carrier.choices
+    assert (choice.finish_reason, choice.delta.content, choice.delta.tool_calls) == (None, None, None)
+    trace = _trace(carrier)
+    assert trace is not None
+    ended = next(entry for chunk in chunks for entry in _reported(chunk) if entry["status"] == "completed")
+    assert [search["id"] for search in trace["searches"]] == [ended["id"]]
+    text = "".join(chunk.choices[0].delta.content or "" for chunk in chunks if chunk.choices)
+    assert text == "It is out: https://a."
+    [citation] = trace["citations"]
+    span = citation["marker_span"]
+    assert text[span["start_index"] : span["end_index"]] == "https://a"
+    assert citation["result"] == {"search_index": 0, "position": 1}
+
+
+def _of_the_second_choice(chunk: ChatCompletionChunk) -> ChatCompletionChunk:
+    chunk.choices[0].index = 1
+    return chunk
+
+
+@pytest.mark.asyncio
+async def test_a_stream_whose_final_chunk_is_another_choices_sends_the_trace_of_the_first_choice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunks = await _streamed_chunks(
+        monkeypatch,
+        [_chunk(tool_calls=[(0, "c1", "web_search", '{"query": "first"}')]), _chunk(finish="tool_calls")],
+        [
+            _chunk(content="See https://a"),
+            _of_the_second_choice(_chunk(content="Or https://a and https://a")),
+            _chunk(finish="stop"),
+            _of_the_second_choice(_chunk(finish="stop")),
+        ],
+    )
+
+    traced = [index for index, chunk in enumerate(chunks) if _trace(chunk) is not None]
+    assert traced == [len(chunks) - 2]
+    [final_choice] = chunks[-1].choices
+    assert (final_choice.index, final_choice.finish_reason) == (1, "stop")
+    trace = _trace(chunks[traced[0]])
+    assert trace is not None
+    [citation] = trace["citations"]
+    assert citation["marker_span"] == {"start_index": 4, "end_index": 13}
+
+
+@pytest.mark.asyncio
+async def test_a_stream_waits_for_the_first_choices_text_when_another_choice_finishes_in_the_same_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    both = _chunk(content="See ")
+    both.choices.append(ChunkChoice(delta=ChoiceDelta(), finish_reason="stop", index=1))
+
+    chunks = await _streamed_chunks(
+        monkeypatch,
+        [_chunk(tool_calls=[(0, "c1", "web_search", '{"query": "first"}')]), _chunk(finish="tool_calls")],
+        [both, _chunk(content="https://a"), _chunk(finish="stop")],
+    )
+
+    traced = [index for index, chunk in enumerate(chunks) if _trace(chunk) is not None]
+    assert traced == [len(chunks) - 2]
+    assert [choice.finish_reason for choice in chunks[-1].choices] == ["stop"]
+    trace = _trace(chunks[traced[0]])
+    assert trace is not None
+    [citation] = trace["citations"]
+    assert citation["marker_span"] == {"start_index": 4, "end_index": 13}
+    assert [result["cited"] for result in trace["searches"][0]["results"]] == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_streams_positions_count_in_all_the_text_the_client_received(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Text the model wrote before it searched reaches the client too, ahead of the answer's last round."""
+    chunks = await _streamed_chunks(
+        monkeypatch,
+        [
+            _chunk(content="Let me check. "),
+            _chunk(tool_calls=[(0, "c1", "web_search", '{"query": "first"}')]),
+            _chunk(finish="tool_calls"),
+        ],
+        [_chunk(content="See https://a", finish="stop")],
+    )
+
+    text = "".join(chunk.choices[0].delta.content or "" for chunk in chunks if chunk.choices)
+    assert text == "Let me check. See https://a"
+    [trace] = [found for chunk in chunks if (found := _trace(chunk)) is not None]
+    span = trace["citations"][0]["marker_span"]
+    assert (span["start_index"], text[span["start_index"] : span["end_index"]]) == (18, "https://a")
+
+
+@pytest.mark.asyncio
+async def test_a_stream_reports_its_fetched_page_with_what_the_backend_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    chunks = await _streamed_chunks(
+        monkeypatch,
+        [_chunk(tool_calls=[(0, "c1", "web_fetch", json.dumps({"url": _NOTES}))]), _chunk(finish="tool_calls")],
+        [_chunk(content=f"Per {_NOTES}"), _chunk(finish="stop")],
+    )
+
+    [trace] = [found for chunk in chunks if (found := _trace(chunk)) is not None]
+    [page] = trace["pages"]
+    assert (page["url"], page["title"], page["truncated"], page["text_chars"]) == (_NOTES, "Notes", False, 9)
+    assert [citation["page_index"] for citation in trace["citations"]] == [0]
+
+
+@pytest.mark.asyncio
+async def test_a_stream_has_no_trace_unless_the_request_has_a_search_or_fetch_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunks = await _streamed_chunks(
+        monkeypatch,
+        [_chunk(tool_calls=[(0, "c1", "web_search", '{"query": "first"}')]), _chunk(finish="tool_calls")],
+        [_chunk(content="done"), _chunk(finish="stop")],
+        native_tools=frozenset(),
+    )
+
+    assert not any(_trace(chunk) for chunk in chunks)
+
+
+@pytest.mark.asyncio
+async def test_a_stream_goes_out_whole_when_its_trace_cannot_be_built(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: Any) -> dict[str, Any]:
+        raise ValueError("no trace")
+
+    monkeypatch.setattr(mcp_loop_module, "search_trace", broken)
+    chunks = await _streamed_chunks(
+        monkeypatch,
+        [_chunk(tool_calls=[(0, "c1", "web_search", '{"query": "first"}')]), _chunk(finish="tool_calls")],
+        [_chunk(content="done"), _chunk(finish="stop")],
+    )
+
+    assert not any(_trace(chunk) for chunk in chunks)
+    assert "".join(chunk.choices[0].delta.content or "" for chunk in chunks if chunk.choices) == "done"
+    assert chunks[-1].choices[0].finish_reason == "stop"
 
 
 # ---------- otari_tool_calls: code execution and MCP calls ----------

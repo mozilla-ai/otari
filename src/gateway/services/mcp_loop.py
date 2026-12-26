@@ -48,7 +48,10 @@ from gateway.services.tool_usage import is_tool_error
 from gateway.services.tools import (
     MAX_TOOL_ITERATIONS_CAP,
     MAX_USES_EXCEEDED_ERROR,
+    OTARI_SEARCH_TRACE_FIELD,
     OTARI_TOOL_CALLS_FIELD,
+    WEB_FETCH_TOOL_NAME,
+    WEB_SEARCH_TOOL_NAME,
     Dialect,
     NativeCall,
     Refusal,
@@ -57,6 +60,8 @@ from gateway.services.tools import (
     mcp_entry,
     native_rendering,
     owning_backend,
+    page_reads,
+    search_trace,
 )
 
 if TYPE_CHECKING:
@@ -691,6 +696,84 @@ class _ChatToolLoopStrategy:
 
 _CHAT_STRATEGY = _ChatToolLoopStrategy()
 
+_WEB_TOOLS = frozenset({WEB_SEARCH_TOOL_NAME, WEB_FETCH_TOOL_NAME})
+_CALLER_TOOL_TYPES = ("function", "custom")
+_WEB_SEARCH_OPTIONS = "web_search_options"
+
+
+def _sent_to_provider(completion_kwargs: dict[str, Any], field: str) -> list[Any]:
+    """A field reaches the provider as an argument of the call or forwarded in ``extra_body``, which
+    carries an instance's ``request_fields`` and an endpoint's default parameters.
+    """
+    extra_body = completion_kwargs.get("extra_body")
+    forwarded = extra_body if isinstance(extra_body, dict) else {}
+    return [fields[field] for fields in (completion_kwargs, forwarded) if fields.get(field) is not None]
+
+
+def _reports_search_trace(completion_kwargs: dict[str, Any], native_tools: frozenset[str]) -> bool:
+    """Whether the request has a search or fetch tool and the gateway runs every one it has.
+
+    A tool the provider runs may search or read pages that no entry here reports, so a request
+    that leaves the provider one, or ``web_search_options``, gets no trace.
+    """
+    if not native_tools & _WEB_TOOLS or _sent_to_provider(completion_kwargs, _WEB_SEARCH_OPTIONS):
+        return False
+    return all(
+        isinstance(tools, list)
+        and all(isinstance(tool, dict) and tool.get("type") in _CALLER_TOOL_TYPES for tool in tools)
+        for tools in _sent_to_provider(completion_kwargs, "tools")
+    )
+
+
+def _search_trace_of(entries: list[Any], pool: ToolBackend, answer: str) -> dict[str, Any] | None:
+    """``None`` when the trace cannot be built: the answer goes out without it."""
+    try:
+        return search_trace([entry for entry in entries if isinstance(entry, dict)], page_reads(pool), answer)
+    except Exception as exc:  # noqa: BLE001 - the answer never fails for its trace
+        # The class alone: the exception's text can carry a query, a URL or the answer.
+        logger.warning("Search trace left out of a chat completion: %s", type(exc).__name__)
+        return None
+
+
+def _report_search_trace(result: ChatCompletion, pool: ToolBackend) -> None:
+    content = result.choices[0].message.content if result.choices else None
+    entries = getattr(result, OTARI_TOOL_CALLS_FIELD, None) or []
+    trace = _search_trace_of(list(entries), pool, content if isinstance(content, str) else "")
+    if trace is not None:
+        setattr(result, OTARI_SEARCH_TRACE_FIELD, trace)
+
+
+class _TracedStream:
+    """The first choice's text and the ended tool call entries of a stream, read as its chunks go to
+    the client, so positions in the trace count in the text the client received.
+    """
+
+    def __init__(self, pool: ToolBackend) -> None:
+        self._pool = pool
+        self._text: list[str] = []
+        self._entries: list[Any] = []
+        self._reported = False
+
+    def report_before(self, chunk: ChatCompletionChunk) -> ChatCompletionChunk | None:
+        """The chunk carrying the trace, once, when ``chunk`` is the one that finishes the answer.
+
+        The stream strategy holds back the chunk whose first listed choice carries a
+        ``finish_reason`` and sends it after every other chunk with choices, so that chunk finishes
+        the answer whichever choice it is for, and the first choice's text is whole by then.
+        """
+        self._entries.extend(getattr(chunk, OTARI_TOOL_CALLS_FIELD, None) or [])
+        choices = chunk.choices or []
+        for choice in choices:
+            content = getattr(choice.delta, "content", None)
+            if choice.index == 0 and isinstance(content, str):
+                self._text.append(content)
+        finishes = bool(choices and choices[0].finish_reason)
+        if not finishes or self._reported:
+            return None
+        self._reported = True
+        trace = _search_trace_of(self._entries, self._pool, "".join(self._text))
+        return _gateway_chunk(chunk, OTARI_SEARCH_TRACE_FIELD, trace) if trace is not None else None
+
 
 def _strategy_for(
     budget: ToolUseBudget | None, native_tools: frozenset[str] = frozenset(), *, emit_activity: bool = False
@@ -716,6 +799,7 @@ async def mcp_tool_loop_stream(
     """An intermediate terminal chunk is dropped when the loop iterates again: forwarding it would
     tell SDKs it is the final answer and truncate the rest.
     """
+    traced = _TracedStream(pool) if _reports_search_trace(completion_kwargs, native_tools) else None
     # ``aclosing`` propagates downstream closes (client disconnect) to the upstream provider stream
     # instead of waiting for generator finalization.
     async with aclosing(
@@ -732,6 +816,8 @@ async def mcp_tool_loop_stream(
         )
     ) as inner:
         async for chunk in inner:
+            if traced is not None and (report := traced.report_before(chunk)) is not None:
+                yield report
             yield chunk
 
 
@@ -749,7 +835,7 @@ async def mcp_tool_loop(
     """A first response with no choices is a provider failure; a later one is returned as the answer
     so the rounds before it are billed.
     """
-    return await run_tool_loop(
+    result = await run_tool_loop(
         strategy=_strategy_for(use_budget, native_tools),
         completion_kwargs=completion_kwargs,
         pool=pool,
@@ -760,3 +846,6 @@ async def mcp_tool_loop(
         round_gate=round_gate,
         use_budget=use_budget,
     )
+    if _reports_search_trace(completion_kwargs, native_tools):
+        _report_search_trace(result, pool)
+    return result

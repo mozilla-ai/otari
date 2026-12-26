@@ -106,7 +106,7 @@ from gateway.services.tools import (
     ToolUseBudget,
     provider_attempt_kwargs,
     with_typed_code_execution_tool,
-    without_otari_tool_calls,
+    without_otari_reports,
 )
 from gateway.services.traces import NativeToolCapture, read_context, read_turn
 from gateway.streaming import OPENAI_STREAM_FORMAT, StreamFormat, openai_error_event
@@ -545,9 +545,9 @@ async def run_chat_completion(
             detail="Invalid request: model is required",
         )
 
-    # A provider rejects the stored web tool call report, so it is stripped before admission sizes
+    # A provider rejects the stored tool call reports, so they are stripped before admission sizes
     # the prompt.
-    request.messages = without_otari_tool_calls(request.messages)
+    request.messages = without_otari_reports(request.messages)
     if (typed_tools := with_typed_code_execution_tool(request.tools)) is not request.tools:
         request.tools = typed_tools
 

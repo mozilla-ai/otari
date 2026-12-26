@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from gateway.schemas.tools import OtariToolCall, OtariToolCallError
 from gateway.services.tools._native import Refusal
+from gateway.services.tools._search_trace import OTARI_SEARCH_TRACE_FIELD
 from gateway.services.tools._web_tool_failure import (
     CALL_LIMIT_TAG,
     INTERNAL_ERROR_TAG,
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from gateway.services.tools._native import NativeCall
 
 OTARI_TOOL_CALLS_FIELD = "otari_tool_calls"
+_REPORT_FIELDS = (OTARI_TOOL_CALLS_FIELD, OTARI_SEARCH_TRACE_FIELD)
 
 MCP_CALL_ID_PREFIX = "otari_mcp_"
 
@@ -80,13 +82,13 @@ def refusal_error(reason: Refusal) -> OtariToolCallError:
     return OtariToolCallError.model_validate(WebToolFailure.of(None, None, tag).as_dict())
 
 
-def without_otari_tool_calls(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """A provider rejects a field it does not know, so the entries are taken off the assistant
-    messages a client sends back.
+def without_otari_reports(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A provider rejects a field it does not know, so the tool call entries and the search trace are
+    taken off the assistant messages a client sends back.
     """
     return [
-        {key: value for key, value in message.items() if key != OTARI_TOOL_CALLS_FIELD}
-        if message.get("role") == "assistant" and OTARI_TOOL_CALLS_FIELD in message
+        {key: value for key, value in message.items() if key not in _REPORT_FIELDS}
+        if message.get("role") == "assistant" and any(name in message for name in _REPORT_FIELDS)
         else message
         for message in messages
     ]
