@@ -28,10 +28,13 @@ class HostedModelProvider:
     async def resolve_hosted_credential(
         self, *, organization_id: uuid.UUID, workspace_id: uuid.UUID | None, provider: str, model: str | None
     ) -> HostedCredential | None:
-        del organization_id, workspace_id, model
-        if provider in self.providers:
-            return HostedCredential(api_key="fleet", api_base=None, response_provider=provider)
-        return None
+        del organization_id, workspace_id
+        if provider not in self.providers:
+            return None
+        roster = self.models.get(provider)
+        if model is not None and roster is not None and model not in roster:
+            return None
+        return HostedCredential(api_key="fleet", api_base=None, response_provider=provider)
 
     async def get_hosted_models(self, *, organization_id: uuid.UUID | None) -> HostedModels:
         self.asked_for.append(organization_id)
