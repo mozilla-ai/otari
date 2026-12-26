@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import Collection, Sequence
+from datetime import datetime
 from decimal import Decimal
 from typing import Never
 
@@ -12,6 +13,7 @@ from gateway.exceptions.budget_exceptions import BudgetStillReferencedError
 from gateway.models.budgets import BUDGET_ORIGIN_CONFIG, Budget, BudgetResetLog
 from gateway.models.users import User
 from gateway.repositories.base_repository import BaseRepository
+from gateway.repositories.users_repository import retime_budget_users
 
 _COPIED_CAPS = ("token_limit", "request_limit", "rpm_limit", "tpm_limit", "budget_duration_sec", "reset_alignment")
 
@@ -170,4 +172,15 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
             .where(Budget.origin == BUDGET_ORIGIN_CONFIG, Budget.budget_id.not_in(declared))
             .values(origin=None, declared_digest=None)
             .execution_options(synchronize_session=False)
+        )
+
+    async def retime_users_for_budget(
+        self, budget_id: str, *, budget_started_at: datetime | None, next_budget_reset_at: datetime | None
+    ) -> None:
+        """Set the reset schedule on the budget's users, leaving counters untouched.
+
+        A user whose period has already ended is skipped, so their due reset is kept.
+        """
+        await retime_budget_users(
+            self.db, budget_id, budget_started_at=budget_started_at, next_budget_reset_at=next_budget_reset_at
         )
