@@ -64,27 +64,32 @@ USER_MISMATCH_METADATA_DETAIL = (
 )
 
 
+_CACHE_WRITE_CONTAINERS = ("content", "system", "messages", "tools", "function")
+
+
 def requested_cache_write_ttl(*values: Any) -> Literal["5m", "1h"] | None:
     found_cache_write = False
 
-    def visit(value: Any) -> bool:
+    def note(control: Mapping[str, Any]) -> bool:
         nonlocal found_cache_write
-        if isinstance(value, dict):
-            cache_control = value.get("cache_control")
-            if value.get("type") == "ephemeral":
-                found_cache_write = True
-                if value.get("ttl") == "1h":
-                    return True
-            if isinstance(cache_control, dict) and cache_control.get("type") == "ephemeral":
-                found_cache_write = True
-                if cache_control.get("ttl") == "1h":
-                    return True
-            return any(visit(child) for child in value.values())
-        if isinstance(value, list):
-            return any(visit(item) for item in value)
-        return False
+        found_cache_write = True
+        return control.get("ttl") == "1h"
 
-    if any(visit(value) for value in values):
+    def visit(value: Any, *, bare_control: bool) -> bool:
+        if isinstance(value, list):
+            return any(visit(item, bare_control=False) for item in value)
+        if not isinstance(value, dict):
+            return False
+        # Messages passes a top-level cache_control object. Nested dicts are
+        # cache controls only when they carry a cache_control field.
+        if bare_control and value.get("type") == "ephemeral" and note(value):
+            return True
+        cache_control = value.get("cache_control")
+        if isinstance(cache_control, dict) and cache_control.get("type") == "ephemeral" and note(cache_control):
+            return True
+        return any(visit(value[key], bare_control=False) for key in _CACHE_WRITE_CONTAINERS if key in value)
+
+    if any(visit(value, bare_control=True) for value in values):
         return "1h"
     return "5m" if found_cache_write else None
 

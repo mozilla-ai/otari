@@ -66,10 +66,17 @@ def _plain_messages() -> list[dict[str, Any]]:
     return [{"role": "user", "content": PROMPT}]
 
 
-def _hold(messages: list[dict[str, Any]], ttl: Literal["5m", "1h"] | None) -> Decimal:
+def _hold(
+    messages: list[dict[str, Any]],
+    ttl: Literal["5m", "1h"] | None,
+    tools: list[dict[str, Any]] | None = None,
+) -> Decimal:
+    chars = prompt_chars(messages)
+    if tools is not None:
+        chars += len(str(tools))
     return estimate_cost(
         _pricing(),
-        prompt_chars=prompt_chars(messages),
+        prompt_chars=chars,
         max_output_tokens=1,
         default_output_tokens=1024,
         cache_write_ttl=ttl,
@@ -117,13 +124,41 @@ def _completion() -> ChatCompletion:
     )
 
 
+def _schema_tools() -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "set_mode",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "mode": {
+                            "type": "object",
+                            "default": {"type": "ephemeral", "ttl": "1h"},
+                        }
+                    },
+                },
+            },
+        }
+    ]
+
+
 def _post_chat(
-    client: TestClient, headers: dict[str, str], messages: list[dict[str, Any]], *, stream: bool = False
+    client: TestClient,
+    headers: dict[str, str],
+    messages: list[dict[str, Any]],
+    *,
+    stream: bool = False,
+    tools: list[dict[str, Any]] | None = None,
 ) -> Any:
+    payload: dict[str, Any] = {"model": MODEL, "messages": messages, "max_tokens": 1, "stream": stream}
+    if tools is not None:
+        payload["tools"] = tools
     with patch("gateway.api.routes.chat.acompletion", new=AsyncMock(return_value=_completion())):
         return client.post(
             f"{API_ROOT}/chat/completions",
-            json={"model": MODEL, "messages": messages, "max_tokens": 1, "stream": stream},
+            json=payload,
             headers=headers,
         )
 
@@ -159,6 +194,17 @@ def test_chat_without_cache_control_still_fits_the_input_rate_hold(tmp_path: Pat
     with _client(tmp_path) as client:
         headers = _setup(client, budget, "chat-plain-user")
         response = _post_chat(client, headers, messages)
+
+    assert response.status_code == 200, response.text
+
+
+def test_chat_ignores_cache_control_shaped_tool_schema_defaults(tmp_path: Path) -> None:
+    messages = _plain_messages()
+    tools = _schema_tools()
+    budget = _budget_between(_hold(messages, None, tools), _hold(messages, "1h", tools))
+    with _client(tmp_path) as client:
+        headers = _setup(client, budget, "chat-schema-user")
+        response = _post_chat(client, headers, messages, tools=tools)
 
     assert response.status_code == 200, response.text
 

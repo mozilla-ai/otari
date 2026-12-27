@@ -44,6 +44,29 @@ def test_requested_cache_write_ttl_detects_nested_and_top_level_controls() -> No
         == "1h"
     )
     assert requested_cache_write_ttl({"type": "text", "text": "uncached"}) is None
+    assert (
+        requested_cache_write_ttl(
+            [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "set_mode",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "mode": {
+                                    "type": "object",
+                                    "default": {"type": "ephemeral", "ttl": "1h"},
+                                }
+                            },
+                        },
+                    },
+                }
+            ]
+        )
+        is None
+    )
+    assert requested_cache_write_ttl([{"name": "Bash", "cache_control": {"type": "ephemeral"}}]) == "5m"
 
 
 def test_from_completion_usage_reads_cached_tokens_fallback() -> None:
