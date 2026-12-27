@@ -5,7 +5,7 @@ import json
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import HTTPException, Request, Response, status
 from fastapi.routing import APIRoute
@@ -62,6 +62,32 @@ USER_MISMATCH_END_USER_DETAIL = f"{USER_MISMATCH_DETAIL} To bill each end user s
 USER_MISMATCH_METADATA_DETAIL = (
     f"{USER_MISMATCH_END_USER_DETAIL} To tag a request with a free-form ID, put it in metadata instead."
 )
+
+
+def requested_cache_write_ttl(*values: Any) -> Literal["5m", "1h"] | None:
+    found_cache_write = False
+
+    def visit(value: Any) -> bool:
+        nonlocal found_cache_write
+        if isinstance(value, dict):
+            cache_control = value.get("cache_control")
+            if value.get("type") == "ephemeral":
+                found_cache_write = True
+                if value.get("ttl") == "1h":
+                    return True
+            if isinstance(cache_control, dict) and cache_control.get("type") == "ephemeral":
+                found_cache_write = True
+                if cache_control.get("ttl") == "1h":
+                    return True
+            return any(visit(child) for child in value.values())
+        if isinstance(value, list):
+            return any(visit(item) for item in value)
+        return False
+
+    if any(visit(value) for value in values):
+        return "1h"
+    return "5m" if found_cache_write else None
+
 
 DIRECT_TOOL_COST_HEADERS: dict[str, Any] = {
     COST_USD_HEADER: {

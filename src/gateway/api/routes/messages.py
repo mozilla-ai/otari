@@ -4,7 +4,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
 from functools import partial
 from http import HTTPStatus
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, cast
 
 from any_llm import AnyLLM
 from any_llm.types.completion import CompletionUsage
@@ -42,6 +42,7 @@ from gateway.api.routes._helpers import (
     InferenceBodyLimitRoute,
     billed_input_chars,
     opening_digest,
+    requested_cache_write_ttl,
     routing_signal,
     with_retry_hint,
 )
@@ -639,31 +640,6 @@ def _cache_write_1h_tokens(usage: Any) -> int:
     return getattr(cache_creation, "ephemeral_1h_input_tokens", 0) or 0
 
 
-def _requested_cache_write_ttl(*values: Any) -> Literal["5m", "1h"] | None:
-    found_cache_write = False
-
-    def visit(value: Any) -> bool:
-        nonlocal found_cache_write
-        if isinstance(value, dict):
-            cache_control = value.get("cache_control")
-            if value.get("type") == "ephemeral":
-                found_cache_write = True
-                if value.get("ttl") == "1h":
-                    return True
-            if isinstance(cache_control, dict) and cache_control.get("type") == "ephemeral":
-                found_cache_write = True
-                if cache_control.get("ttl") == "1h":
-                    return True
-            return any(visit(child) for child in value.values())
-        if isinstance(value, list):
-            return any(visit(item) for item in value)
-        return False
-
-    if any(visit(value) for value in values):
-        return "1h"
-    return "5m" if found_cache_write else None
-
-
 class _MessagesAdapter:
     """Provider-call and tool-loop functions are module globals at call time so tests can
     monkeypatch gateway.api.routes.messages.
@@ -983,7 +959,7 @@ async def create_message(
             user_id_from_request=str(user_from_metadata) if user_from_metadata else None,
             estimate_prompt_chars=_prompt_chars(),
             estimate_max_output_tokens=request.max_tokens,
-            estimate_cache_write_ttl=_requested_cache_write_ttl(
+            estimate_cache_write_ttl=requested_cache_write_ttl(
                 request.cache_control,
                 request.system,
                 request.messages,
