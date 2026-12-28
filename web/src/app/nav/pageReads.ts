@@ -1,5 +1,6 @@
 import type { ComponentType } from "react"
 import type { NavPath } from "@/app/nav/types"
+import { newActivity } from "@/features/activityDashboard/newActivity"
 
 /**
  * Each page's own query hooks, drawing nothing. The operator's are checked by
@@ -9,6 +10,7 @@ export const PAGE_READS: Partial<
   Record<NavPath, () => Promise<{ default: ComponentType }>>
 > = {
   "/": async () => {
+    if (!newActivity()) return import("@/features/home/HomeReads")
     const [reads] = await Promise.all([
       import("@/features/activityDashboard/DashboardReads"),
       // Its agents' marks, which are a chunk of their own.

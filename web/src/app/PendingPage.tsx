@@ -15,9 +15,5 @@
  * router here would close that circle. Nothing imports this one.
  */
 export function PendingPage() {
-  return (
-    <div role="status" className="otari-late">
-      Loading page…
-    </div>
-  )
+  return <div role="status">Loading page…</div>
 }

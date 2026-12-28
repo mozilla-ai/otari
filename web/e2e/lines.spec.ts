@@ -6,7 +6,7 @@ import { API_ROOT } from "@/shared/api/client"
 import { receipt, receiptDetail } from "@/tests/fixtures"
 import { testActivity } from "@/tests/traceActivity"
 
-import { authHeaders, gotoRoute, login } from "./helpers"
+import { authHeaders, gotoRoute, login, openNewActivity } from "./helpers"
 import { describeProblems, LINES, lineProblems } from "./lines"
 import { LOOK, picturePath } from "./look"
 
@@ -344,10 +344,20 @@ for (const [name, address] of [
       route.fulfill({ json: activity }),
     )
     await gotoRoute(page, address)
+    await openNewActivity(page)
     await expect(page.getByRole("region", { name: "Sessions" })).toBeVisible()
     await expectLines(page, "with rows")
   })
 }
+
+test("lines while a developer's own activity loads", async ({ page }) => {
+  await login(page)
+  await page.route(`**${API_ROOT}/**/traces/activity?**`, () => {})
+  await gotoRoute(page, "/")
+  await openNewActivity(page)
+  await expect(page.getByText("Loading your calls")).toBeAttached()
+  await expectLines(page, "loading")
+})
 
 test("lines in a task's detail", async ({ page }) => {
   test.skip(!!LOOK && LOOK !== "/", "another page is being looked at")

@@ -1,7 +1,7 @@
 import { expect, type Page, test } from "@playwright/test"
 import { API_ROOT } from "@/shared/api/client"
 import { testActivity } from "@/tests/traceActivity"
-import { gotoRoute, login } from "./helpers"
+import { gotoRoute, login, openNewActivity } from "./helpers"
 
 const DAY = 86_400_000
 
@@ -45,6 +45,7 @@ test.beforeEach(async ({ page }) => {
   )
   await page.setViewportSize({ width: 1440, height: 1000 })
   await gotoRoute(page, "/?show=7d")
+  await openNewActivity(page)
   await expect(chart(page)).toHaveAttribute("aria-valuetext", /^\$115\.00/)
 })
 
