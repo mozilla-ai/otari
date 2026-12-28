@@ -85,7 +85,12 @@ class Rates:
                 usage.image_output_tokens,
             ),
             "cache_read": self.input_price_per_million if cache_read is None else cache_read,
-            "cache_write": self.input_price_per_million if cache_write is None else cache_write,
+            "cache_write": _blended_rate(
+                self.input_price_per_million if cache_write is None else cache_write,
+                usage.cache_write_tokens,
+                self.cache_write_1h_price_per_million,
+                usage.cache_write_1h_tokens,
+            ),
         }
 
 
