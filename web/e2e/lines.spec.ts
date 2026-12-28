@@ -4,8 +4,9 @@ import { expect, type Page, type Route, test } from "@playwright/test"
 
 import { API_ROOT } from "@/shared/api/client"
 import { receipt, receiptDetail } from "@/tests/fixtures"
+import { testActivity } from "@/tests/traceActivity"
 
-import { authHeaders, gotoRoute, login } from "./helpers"
+import { authHeaders, gotoRoute, login, openNewActivity } from "./helpers"
 import { describeProblems, LINES, lineProblems } from "./lines"
 import { LOOK, picturePath } from "./look"
 
@@ -179,13 +180,33 @@ async function expectRealPage(page: Page) {
   ).toHaveCount(0)
 }
 
-/** The frame after a resize, once the page's gutter has followed it. */
+/**
+ * Once nothing has moved for three frames. Under reduced motion everything has a
+ * transition an instant long, the page's gutter included, so what a resize moves
+ * lands a frame late, and what is sized by that another one.
+ */
 async function painted(page: Page) {
   await page.evaluate(
     () =>
-      new Promise((done) =>
-        requestAnimationFrame(() => requestAnimationFrame(done)),
-      ),
+      new Promise<void>((done) => {
+        const places = () =>
+          Array.from(document.querySelectorAll("body *"), (el) => {
+            const { left, right, top } = el.getBoundingClientRect()
+            return `${left} ${right} ${top}`
+          }).join()
+        let before = ""
+        let still = 0
+        // Something that never rests is measured as it is after a second.
+        let left = 60
+        const next = () => {
+          const now = places()
+          still = now === before ? still + 1 : 0
+          before = now
+          if (still === 3 || left-- === 0) done()
+          else requestAnimationFrame(next)
+        }
+        requestAnimationFrame(next)
+      }),
   )
 }
 
@@ -309,6 +330,78 @@ for (const address of [
     await expectLines(page, "with rows")
   })
 }
+
+/**
+ * Forty sessions over two days: more than the list opens with. Closer together
+ * as a month begins, for all of them to be of it.
+ */
+const busy = () => {
+  const now = Date.now()
+  const today = new Date(now)
+  const month = new Date(today.getFullYear(), today.getMonth()).getTime()
+  const minute = Math.min(60_000, (now - month) / (41 * 70))
+  return testActivity({
+    start: now - 30 * 86_400_000,
+    sessions: Array.from({ length: 40 }, (_, n) => ({
+      id: `s${n}`,
+      name: "Move the sign-in form onto the shared field",
+      harness: ["claude-code", "codex", null][n % 3],
+      calls: [0, 1, 2].map((step) => ({
+        at: now - ((n + 1) * 70 - step) * minute,
+        model: ["claude-opus-4-8", "gpt-5.4"][n % 2],
+        task: n % 4 ? `acme/web@${n % 2 ? "main" : "sign-in-form"}` : undefined,
+        cost: 0.2 + (n % 5) / 4,
+        failed: n % 9 === 4 && step === 1,
+      })),
+    })),
+  })
+}
+
+for (const [name, address] of [
+  ["the month", "/"],
+  ["a week of one model", "/?show=7d&model=gpt-5.4"],
+]) {
+  test(`lines around ${name} of a developer's own activity`, async ({
+    page,
+  }) => {
+    const activity = busy()
+    await login(page)
+    await page.route(`**${API_ROOT}/**/traces/activity?**`, (route) =>
+      route.fulfill({ json: activity }),
+    )
+    await gotoRoute(page, address)
+    await openNewActivity(page)
+    await expect(page.getByRole("region", { name: "Sessions" })).toBeVisible()
+    await expectLines(page, "with rows")
+  })
+}
+
+test("lines where a developer's own activity has nothing in the week", async ({
+  page,
+}) => {
+  const now = Date.now()
+  const activity = testActivity({
+    start: now - 30 * 86_400_000,
+    sessions: [{ id: "a", calls: [{ at: now - 10 * 86_400_000 }] }],
+  })
+  await login(page)
+  await page.route(`**${API_ROOT}/**/traces/activity?**`, (route) =>
+    route.fulfill({ json: activity }),
+  )
+  await gotoRoute(page, "/?show=7d")
+  await openNewActivity(page)
+  await expect(page.getByText("Nothing ran in this view.")).toBeVisible()
+  await expectLines(page, "with rows")
+})
+
+test("lines while a developer's own activity loads", async ({ page }) => {
+  await login(page)
+  await page.route(`**${API_ROOT}/**/traces/activity?**`, () => {})
+  await gotoRoute(page, "/")
+  await openNewActivity(page)
+  await expect(page.getByText("Loading your calls")).toBeAttached()
+  await expectLines(page, "loading")
+})
 
 test("lines in a task's detail", async ({ page }) => {
   test.skip(!!LOOK && LOOK !== "/", "another page is being looked at")

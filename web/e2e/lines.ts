@@ -334,7 +334,7 @@ function measure(): LineProblem[] {
         content.push(range.getBoundingClientRect())
       }
       for (const el of scope.querySelectorAll(
-        "svg, img, canvas, button, input, .animate-pulse",
+        "svg, img, canvas, button, input, .animate-pulse, [data-loading]",
       ))
         if (mine(el)) content.push(el.getBoundingClientRect())
 
