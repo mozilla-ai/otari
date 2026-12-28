@@ -180,13 +180,32 @@ async function expectRealPage(page: Page) {
   ).toHaveCount(0)
 }
 
-/** The frame after a resize, once the page's gutter has followed it. */
+/**
+ * Once nothing has moved for three frames. After a resize the page's gutter
+ * follows in a later frame, and what is sized by a container in one after that.
+ */
 async function painted(page: Page) {
   await page.evaluate(
     () =>
-      new Promise((done) =>
-        requestAnimationFrame(() => requestAnimationFrame(done)),
-      ),
+      new Promise<void>((done) => {
+        const places = () =>
+          Array.from(document.querySelectorAll("body *"), (el) => {
+            const { left, right, top } = el.getBoundingClientRect()
+            return `${left} ${right} ${top}`
+          }).join()
+        let before = ""
+        let still = 0
+        // Something that never rests is measured as it is after a second.
+        let left = 60
+        const next = () => {
+          const now = places()
+          still = now === before ? still + 1 : 0
+          before = now
+          if (still === 3 || left-- === 0) done()
+          else requestAnimationFrame(next)
+        }
+        requestAnimationFrame(next)
+      }),
   )
 }
 
