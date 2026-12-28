@@ -164,7 +164,8 @@ order below. From step 2 on, starting Otari with the old user again is not
 enough to go back: it has no rights on the tables the new user makes or is
 given. To go back, stop Otari, swap the membership with
 `REVOKE otari FROM otari_new; GRANT otari_new TO otari;`, and only then start it
-with the old user.
+with the old user. If step 5 has run, let the old user sign in again first, with
+`ALTER ROLE otari LOGIN;`.
 
 1. In that database, as a superuser, make the new user a member of the old one.
    It can then use and drop every table there is:
