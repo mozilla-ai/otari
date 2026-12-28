@@ -338,11 +338,15 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 return row
         return None
 
-    async def ready_since(self, *, now: datetime, kind: VectorStoreJobKind) -> datetime | None:
-        """Since when the job of this kind that waited longest has been ready."""
-        probe = self.claim_probe(VectorStoreJobStatus.QUEUED, now=now, lease_expired_before=now, kind=kind)
-        result = await self.db.execute(probe.with_only_columns(VectorStoreJob.run_after))
-        return result.scalar_one_or_none()
+    async def ready_since(self, *, now: datetime, lease: timedelta, kind: VectorStoreJobKind) -> datetime | None:
+        """Since when the job of this kind that waited longest has been ready: a running one, since its lease ended."""
+        ready = []
+        for status, column in _READY_SINCE.items():
+            probe = self.claim_probe(status, now=now, lease_expired_before=now - lease, kind=kind)
+            since = (await self.db.execute(probe.with_only_columns(column))).scalar_one_or_none()
+            if since is not None:
+                ready.append(since + lease if status == VectorStoreJobStatus.RUNNING else since)
+        return min(ready, default=None)
 
     async def reindex_tally(self, reindex_id: str) -> dict[str, int]:
         """How many of the run's files are in each state."""

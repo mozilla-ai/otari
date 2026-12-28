@@ -593,27 +593,24 @@ class _FileCopies(VectorStoreIngestion):
 
     async def _end(self, claim: _Claim) -> bool:
         """Fail the run, whose new index is gone. False for one that ended: the store uses that index."""
-        assert claim.reindex_id is not None
         now = self._clock()
-        async with self._tx() as repos:
-            return await _fail(
-                repos,
-                claim.store_id,
-                claim.reindex_id,
-                _index_gone(),
-                now=now,
-                late_until=now + late_writes_window(self._config),
-            )
+        try:
+            async with self._tx() as repos:
+                store, run = await _led(repos, claim, moving=True)
+                return await _fail(
+                    repos, store, run, _index_gone(), now=now, late_until=now + late_writes_window(self._config)
+                )
+        except _Lost:
+            return False
 
     async def _hold_back(self, claim: _Claim, *, progressed: bool) -> None:
         """The whole run waits, and pauses once it has done nothing but wait for an hour."""
-        assert claim.reindex_id is not None
-        now = self._clock()
         async with self._tx() as repos:
-            await repos.stores.by_id_held(claim.store_id)
-            run = await repos.reindexes.locked(claim.reindex_id)
-            if run is None:
+            try:
+                _store, run = await _led(repos, claim)
+            except _Lost:
                 return
+            now = self._clock()
             since = run.rate_limited_since
             if since is None or progressed or await repos.jobs.any_done_since(run.id, since):
                 since = now
@@ -640,12 +637,13 @@ class _FileCopies(VectorStoreIngestion):
     async def _pause_for(
         self, claim: _Claim, target: _Target | None, reason: VectorStoreReindexReason, *, error: str | None = None
     ) -> str | None:
-        """The run's status as it was. A file still held to the key a resume replaced says nothing of the new one."""
-        assert claim.reindex_id is not None
+        """The run's status as it was, None when another worker has the file. A file still held to the key a resume
+        replaced says nothing of the new one.
+        """
         async with self._tx() as repos:
-            await repos.stores.by_id_held(claim.store_id)
-            run = await repos.reindexes.locked(claim.reindex_id)
-            if run is None:
+            try:
+                _store, run = await _led(repos, claim)
+            except _Lost:
                 return None
             status = run.status
             outdated = isinstance(target, _CopyTarget) and target.payer != _payer_of(run)
@@ -657,11 +655,14 @@ class _FileCopies(VectorStoreIngestion):
         """The file stays searchable in the index it is in, and the run counts it as failed. What was written for it
         is kept, for a resume that tries it again.
         """
-        now = self._clock()
+        assert claim.reindex_id is not None
         async with self._tx() as repos:
+            await repos.stores.by_id_held(claim.store_id)
+            # A resume leaves out what failed before the pause, so the two are dated one after the other.
+            await repos.reindexes.locked(claim.reindex_id)
             _store, _row, job = await self._hold(repos, claim)
+            now = self._clock()
             if job is not None:
-                assert claim.reindex_id is not None
                 await self._settle(
                     repos,
                     claim,
@@ -744,7 +745,9 @@ class VectorStoreReindexing(VectorStoreIngestion):
     async def _starved(self) -> bool:
         now = self._clock()
         async with self._tx() as repos:
-            since = await repos.jobs.ready_since(now=now, kind=VectorStoreJobKind.REINDEX_FILE)
+            since = await repos.jobs.ready_since(
+                now=now, lease=self._limits.lease, kind=VectorStoreJobKind.REINDEX_FILE
+            )
         return since is not None and since <= now - _LONGEST_STARVED
 
     async def any_moving(self) -> bool:
@@ -833,9 +836,9 @@ class VectorStoreReindexing(VectorStoreIngestion):
 
     async def _halt(self, step: _Step, reason: VectorStoreReindexReason) -> None:
         async with self._tx() as repos:
-            await repos.stores.by_id_held(step.store_id)
-            run = await repos.reindexes.locked(step.reindex_id)
-            if run is None or await repos.jobs.held(step.job_id, step.attempt) is None:
+            try:
+                _store, run = await _led(repos, step)
+            except _Lost:
                 return
             if run.status in (VectorStoreReindexStatus.QUEUED, VectorStoreReindexStatus.IN_PROGRESS):
                 await _pause(repos, run, reason, now=self._clock())
@@ -856,18 +859,11 @@ class VectorStoreReindexing(VectorStoreIngestion):
     async def _give_up(self, step: _Step, why: _CannotMove) -> None:
         now = self._clock()
         async with self._tx() as repos:
-            await repos.stores.by_id_locked(step.store_id)
-            await repos.reindexes.locked(step.reindex_id)
-            if await repos.jobs.held(step.job_id, step.attempt) is None:
+            try:
+                store, run = await _led(repos, step, moving=True)
+            except _Lost:
                 return
-            await _fail(
-                repos,
-                step.store_id,
-                step.reindex_id,
-                why,
-                now=now,
-                late_until=now + late_writes_window(self._config),
-            )
+            await _fail(repos, store, run, why, now=now, late_until=now + late_writes_window(self._config))
 
     # Preparing
 
@@ -907,9 +903,8 @@ class VectorStoreReindexing(VectorStoreIngestion):
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             raise self._database_failure(exc) from None
         async with self._tx() as repos:
-            held = await repos.stores.by_id_held(step.store_id)
-            current = await repos.reindexes.locked(step.reindex_id)
-            if held is None or current is None or current.status != VectorStoreReindexStatus.QUEUED:
+            held, current = await _led(repos, step)
+            if current.status != VectorStoreReindexStatus.QUEUED:
                 raise _Lost
             await repos.stores.change(
                 held, {"next_embedding_dimension": dimension, "collection_region": held.collection_region or region}
@@ -1066,12 +1061,9 @@ class VectorStoreReindexing(VectorStoreIngestion):
     # Copying, closing, moving
 
     async def _advance(self, step: _Step) -> timedelta:
-        now = self._clock()
         async with self._tx() as repos:
-            store = await repos.stores.by_id_held(step.store_id)
-            run = await repos.reindexes.locked(step.reindex_id)
-            if store is None or store.removing_at is not None or run is None:
-                raise _Lost
+            store, run = await _led(repos, step)
+            now = self._clock()
             if run.status != VectorStoreReindexStatus.IN_PROGRESS:
                 return timedelta(0)
             tally = await repos.jobs.reindex_tally(run.id)
@@ -1122,10 +1114,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
                 # Mostly here, so that little is left to write while uploads wait on the lock.
                 await repos.files.record_publications(step.store_id, run.from_index_version)
         async with self._tx() as repos:
-            store = await repos.stores.by_id_locked(step.store_id)
-            run = await repos.reindexes.locked(step.reindex_id)
-            if store is None or store.removing_at is not None or run is None:
-                raise _Lost
+            store, run = await _led(repos, step, moving=True)
             if run.status != VectorStoreReindexStatus.IN_PROGRESS:
                 return True
             await repos.files.record_publications(store.id, store.index_version)
@@ -1182,10 +1171,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
     async def _follow_up(self, step: _Step) -> timedelta:
         now = self._clock()
         async with self._tx() as repos:
-            store = await repos.stores.by_id_locked(step.store_id)
-            run = await repos.reindexes.locked(step.reindex_id)
-            if store is None or store.removing_at is not None or run is None:
-                raise _Lost
+            store, run = await _led(repos, step, moving=True)
             if run.old_index_removed_at is not None:
                 return timedelta(0)
             assert run.old_index_kept_until is not None and run.completed_at is not None
@@ -1265,19 +1251,32 @@ async def _show_left_out(
     return len(left_out)
 
 
+async def _led(
+    repos: VectorStoreRepositories, by: _Claim | _Step, *, moving: bool = False
+) -> tuple[VectorStore, VectorStoreReindex]:
+    """The store and the run, locked, for the attempt that may change the run. One that another worker took over
+    raises. ``moving`` when the store itself may change.
+    """
+    assert by.reindex_id is not None
+    store = await (repos.stores.by_id_locked if moving else repos.stores.by_id_held)(by.store_id)
+    run = await repos.reindexes.locked(by.reindex_id)
+    job = await repos.jobs.held(by.job_id, by.attempt)
+    if store is None or store.removing_at is not None or run is None or job is None:
+        raise _Lost
+    return store, run
+
+
 async def _fail(
     repos: VectorStoreRepositories,
-    store_id: str,
-    reindex_id: str,
+    store: VectorStore,
+    run: VectorStoreReindex,
     why: _CannotMove,
     *,
     now: datetime,
     late_until: datetime,
 ) -> bool:
     """End a run no resume could help. False for one that already ended."""
-    store = await repos.stores.by_id_locked(store_id)
-    run = await repos.reindexes.locked(reindex_id)
-    if store is None or run is None or run.status not in ACTIVE_REINDEX:
+    if run.status not in ACTIVE_REINDEX:
         return False
     await abandon_reindex(
         repos,
@@ -1289,7 +1288,7 @@ async def _fail(
         reason=why.reason,
         error=why.message,
     )
-    logger.warning("Re-index %s failed: %s", reindex_id, why.message)
+    logger.warning("Re-index %s failed: %s", run.id, why.message)
     return True
 
 

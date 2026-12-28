@@ -1763,7 +1763,7 @@ class VectorStoreIngestion:
             removed = await self._delete_file_chunks(claim, target)
         now = self._clock()
         async with self._tx() as repos:
-            _store, row, job = await self._hold(repos, claim)
+            store, row, job = await self._hold(repos, claim)
             if job is None or row is None:
                 lost = True
             else:
@@ -1772,6 +1772,10 @@ class VectorStoreIngestion:
                     await repos.chunks.forget_generations(
                         claim.store_id, claim.file_id, _settled_generations(claim, target)
                     )
+                if store is not None and target is not None and not self._uses(store, target):
+                    # The model the store has now may take what the former one refused.
+                    await repos.jobs.release(claim.job_id, claim.attempt, now)
+                    return
                 checkpoint: dict[str, Any] | None = None
                 kept_chunks = kept_bytes = 0
                 holds_chunks = bool(await repos.chunks.generations_for_file(claim.store_id, claim.file_id))
