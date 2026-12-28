@@ -402,6 +402,8 @@ def test_image_output_tokens_bill_at_the_image_price_the_block_gives() -> None:
 
     cost, _, lines = price_billable_usage(pricing, usage)
 
+    trace_rates = effective_rates(pricing, usage.total_input_tokens).token_rates(usage)
+    assert trace_rates["output"] * usage.completion_tokens / 1_000_000 == Decimal("0.034080")
     assert cost == Decimal("0.034085")
     assert [(line["meter"], line["units"]) for line in lines] == [
         ("input", 20),

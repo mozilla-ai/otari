@@ -334,7 +334,7 @@ def _rates(pricing: ModelPricing, usage: BillableUsage, at: datetime) -> dict[st
         rates = effective_rates(_priced_at(pricing, usage, at).rate, usage.total_input_tokens)
     except ValueError:
         return {}
-    return rates.token_rates()
+    return rates.token_rates(usage)
 
 
 class ExternalIngestError(BaseModel):

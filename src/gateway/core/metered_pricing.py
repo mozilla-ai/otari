@@ -73,14 +73,26 @@ class Rates:
     image_output_price_per_million: Decimal | None = None
     """``None`` when image output tokens bill at ``output_price_per_million`` like the rest."""
 
-    def token_rates(self) -> dict[str, Decimal]:
+    def token_rates(self, usage: BillableUsage) -> dict[str, Decimal]:
+        """Trace meters combine token types that settlement can price separately."""
         cache_read, cache_write = self.cache_read_price_per_million, self.cache_write_price_per_million
         return {
             "input": self.input_price_per_million,
-            "output": self.output_price_per_million,
+            "output": _blended_rate(
+                self.output_price_per_million,
+                usage.completion_tokens,
+                self.image_output_price_per_million,
+                usage.image_output_tokens,
+            ),
             "cache_read": self.input_price_per_million if cache_read is None else cache_read,
             "cache_write": self.input_price_per_million if cache_write is None else cache_write,
         }
+
+
+def _blended_rate(base: Decimal, total: int, alternate: Decimal | None, alternate_tokens: int) -> Decimal:
+    if alternate is None or not alternate_tokens or not total:
+        return base
+    return (base * (total - alternate_tokens) + alternate * alternate_tokens) / total
 
 
 def to_decimal(value: typing.Any) -> Decimal | None:

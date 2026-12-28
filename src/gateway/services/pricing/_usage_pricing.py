@@ -146,7 +146,7 @@ def price_completion(
     else:
         rates = effective_rates(rate, tokens.total_input_tokens)
         priced = price_at_rates(rates, tokens)
-        token_rates = rates.token_rates()
+        token_rates = rates.token_rates(tokens)
     if priced is None:
         return None
     cost, meters, lines = priced
