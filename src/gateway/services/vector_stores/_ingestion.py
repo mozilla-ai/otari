@@ -12,7 +12,7 @@ import math
 import re
 import threading
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -50,8 +50,9 @@ from gateway.models.vector_stores import (
     VectorStoreFileStatus,
     VectorStoreJob,
     VectorStoreJobStatus,
+    collection_name_for,
 )
-from gateway.repositories.vector_stores import VectorStoreRepositories
+from gateway.repositories.vector_stores import VectorStoreRepositories, WrittenChunks
 from gateway.schemas.vector_stores import DEFAULT_CHUNK_OVERLAP_TOKENS, DEFAULT_MAX_CHUNK_SIZE_TOKENS
 from gateway.services import file_extractors
 from gateway.services.files import FileScope, StagedFile
@@ -1296,17 +1297,25 @@ class VectorStoreIngestion:
                     "published_generation": target.generation,
                 },
             )
+            await repos.files.publish(
+                row,
+                index_version=target.index_version,
+                generation=target.generation,
+                chunk_count=row.chunk_count,
+                usage_bytes=row.usage_bytes,
+            )
             await self._settle(
                 repos,
                 claim,
                 {"status": VectorStoreJobStatus.SUCCEEDED, "last_error": None, "updated_at": self._clock()},
             )
-            recorded = await repos.chunks.generations_for_file(claim.store_id, claim.file_id)
-            superseded = [g for g in recorded if g != target.generation]
-            superseded_ids = await repos.chunks.ids_for_generations(claim.store_id, claim.file_id, superseded)
+            # Of this index alone: another one's chunks may be what it serves.
+            superseded = await repos.chunks.written(
+                claim.store_id, claim.file_id, index_version=target.index_version, besides=target.generation
+            )
         INGESTED_FILES.labels(outcome="completed").inc()
         if superseded:
-            await self._delete_chunks(claim, target, superseded, superseded_ids)
+            await self._delete_chunks(claim, target, superseded)
         logger.info("Ingested file %s into vector store %s: %d chunks", claim.file_id, claim.store_id, len(chunks))
 
     def _database_failure(self, exc: AnyVectorError | ValueError | TimeoutError) -> Exception:
@@ -1472,8 +1481,9 @@ class VectorStoreIngestion:
             )
             # Read with the job, while the attachment is still the one that failed: a re-attached
             # file records generations this sweep must never delete.
-            generations = {claim.generation, *await repos.chunks.generations_for_file(claim.store_id, claim.file_id)}
-            ids = list(await repos.chunks.ids_for_generations(claim.store_id, claim.file_id, generations))
+            written = await repos.chunks.written(claim.store_id, claim.file_id)
+            last_index = int((claim.checkpoint or {}).get("index_version", store.index_version))
+            written.setdefault(last_index, WrittenChunks()).generations.add(claim.generation)
             try:
                 database = await self._database_of(repos, store)
             except IngestionRefusedError:
@@ -1494,7 +1504,7 @@ class VectorStoreIngestion:
                     generation=claim.generation,
                 )
         # With no target no database was called, so nothing is known of the one the other stores use.
-        failure = None if target is None else await self._delete_chunks(claim, target, generations, ids)
+        failure = None if target is None else await self._delete_chunks(claim, target, written)
         if target is None or failure is not None:
             if failure in DATABASE_WIDE:
                 self._kept_skipped[connection_id] = self._clock() + _KEPT_SKIP
@@ -1556,11 +1566,15 @@ class VectorStoreIngestion:
                 logger.info("Ingestion job %s was taken over, or its file is being removed", claim.job_id)
                 return
             store_gone = await repos.stores.by_id(claim.store_id) is None
-            store_deleted = store_gone and await repos.leftovers.store_was_deleted(claim.store_id)
+            dropped = (
+                store_gone
+                and target is not None
+                and await repos.leftovers.drops_collection(claim.store_id, target.collection)
+            )
         INGESTED_FILES.labels(outcome="cancelled").inc()
-        if target is None or not target.collection_created or (store_gone and not store_deleted):
+        if target is None or not target.collection_created or (store_gone and not dropped):
             return
-        if store_deleted and target.created_here:
+        if dropped and target.created_here:
             try:
                 async with opened(self._databases, target.database, deadline=CLEANUP_SECONDS) as client:
                     await client.drop_collection(target.collection)
@@ -1572,7 +1586,8 @@ class VectorStoreIngestion:
                 )
             return
         if target.written:
-            await self._delete_chunks(claim, target, [target.generation], target.written)
+            written = {target.index_version: WrittenChunks({target.generation}, target.written)}
+            await self._delete_chunks(claim, target, written)
         logger.info("Ingestion of file %s in vector store %s stopped: it was removed", claim.file_id, claim.store_id)
 
     async def _delete_file_chunks(self, claim: _Claim, target: _Target) -> bool:
@@ -1581,41 +1596,48 @@ class VectorStoreIngestion:
         """
         async with self._tx() as repos:
             _store, _row, job = await self._hold(repos, claim)
-            if job is not None:
-                generations = {
-                    target.generation,
-                    *await repos.chunks.generations_for_file(claim.store_id, claim.file_id),
-                }
-            else:
-                generations = {target.generation}
-            ids = [
-                *target.written,
-                *await repos.chunks.ids_for_generations(claim.store_id, claim.file_id, generations),
-            ]
-        return await self._delete_chunks(claim, target, generations, ids) is None
+            written = await repos.chunks.written(
+                claim.store_id, claim.file_id, only=target.generation if job is None else None
+            )
+        here = written.setdefault(target.index_version, WrittenChunks())
+        here.generations.add(target.generation)
+        here.ids.extend(target.written)
+        return await self._delete_chunks(claim, target, written) is None
 
-    async def _delete_chunks(
-        self, claim: _Claim, target: _Target, generations: Iterable[uuid.UUID], ids: Sequence[str]
-    ) -> str | None:
-        """A generation is never another attachment's or a later attempt's, so a delete that lands
-        late removes nothing that stands. None once they are gone, else the failure's tag.
+    async def _delete_chunks(self, claim: _Claim, target: _Target, written: Mapping[int, WrittenChunks]) -> str | None:
+        """Each index's chunks from the collection that holds them. A generation is never another
+        attachment's or a later attempt's, so a delete that lands late removes nothing that stands. None once
+        they are gone, else the first failure's tag.
         """
-        if not target.collection_created:
-            return None
-        markers = sorted(str(generation) for generation in generations)
-        unique = list(dict.fromkeys(ids))
+        first: str | None = None
+        for version, chunks in written.items():
+            if version != target.index_version:
+                collection = collection_name_for(claim.store_id, version)
+            elif target.collection_created:
+                collection = target.collection
+            else:
+                continue
+            failure = await self._delete_from(claim, target, collection, chunks)
+            first = first or failure
+            if failure in DATABASE_WIDE:
+                break
+        return first
+
+    async def _delete_from(self, claim: _Claim, target: _Target, collection: str, chunks: WrittenChunks) -> str | None:
+        markers = sorted(str(generation) for generation in chunks.generations)
+        unique = list(dict.fromkeys(chunks.ids))
         missing = False
         try:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                 by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
                 try:
                     if by_filter and markers:
-                        await client.ensure_indexes(target.collection, [FILE_ID_KEY, GENERATION_KEY])
+                        await client.ensure_indexes(collection, [FILE_ID_KEY, GENERATION_KEY])
                         await client.delete_where(
-                            target.collection, and_(eq(FILE_ID_KEY, claim.file_id), in_(GENERATION_KEY, markers))
+                            collection, and_(eq(FILE_ID_KEY, claim.file_id), in_(GENERATION_KEY, markers))
                         )
                     elif not by_filter and unique:
-                        await client.delete(target.collection, unique)
+                        await client.delete(collection, unique)
                 except NotFoundError:
                     missing = True
         except TimeoutError as exc:
