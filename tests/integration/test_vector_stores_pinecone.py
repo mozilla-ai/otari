@@ -32,7 +32,7 @@ from gateway.models.vector_stores import (
     VectorStoreRemovalDatabase,
 )
 from gateway.services.secret_box import generate_secret_key
-from gateway.services.vector_stores import _database
+from gateway.services.vector_stores import VectorStoreIngestion, _database
 from gateway.services.vector_stores import _ingestion as _ingestion_module
 from gateway.services.vector_stores._database import AnyVectorDatabases, OwnedDatabaseTransport, operator_database
 from gateway.services.web_retrieval_network import SystemAddressResolver
@@ -444,7 +444,7 @@ def test_a_collection_made_while_the_key_changed_is_not_recorded_as_the_new_proj
     test_db.expire_all()
     store = test_db.get(VectorStore, store_id)
     assert store is not None and store.collection_created is False
-    run_removals(client, AnyVectorDatabases())
+    run_removals_to_the_end(client, AnyVectorDatabases())
     assert _namespaces(service.mine) == []
     assert test_db.execute(select(VectorStoreRemovalDatabase)).first() is None
 
@@ -1203,3 +1203,140 @@ def test_text_that_is_mostly_padding_is_cut_as_often_as_the_database_needs(
     assert _file(client, api_key_header, store_id, file_id)["status"] == "completed"
     assert embeddings.refused
     assert _documents(service.mine) > 32
+
+
+@pytest.mark.parametrize("then", ["retried", "deleted"])
+@pytest.mark.parametrize("revoked", [False, True])
+def test_a_collection_a_stopped_worker_made_is_dropped_with_its_own_projects_key(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    connected: dict[str, Any],
+    service: Service,
+    test_db: Session,
+    embeddings: Embeddings,  # noqa: F811
+    then: str,
+    revoked: bool,
+) -> None:
+    project = service.mine
+    store_id = _store(client, api_key_header)
+    file_id = _attach(client, api_key_header, store_id)
+
+    def make_it_and_stop(request: httpx.Request) -> None:
+        if _makes_namespace(request):
+            assert project.handle(request).status_code == 200
+            raise httpx.ReadTimeout("stopped", request=request)
+
+    service.before = make_it_and_stop
+    clock = Clock()
+    worker = _worker(client, AnyVectorDatabases(), clock=clock)
+    _run(client, worker)
+    service.before = None
+    left = _namespaces(project)
+    assert len(left) == 1
+
+    saved = _connect(client, master_key_header, workspace_id, api_key=_OTHER_KEY)
+    assert saved.status_code == 200, saved.text
+    assert "Keep that key valid for a day" in saved.json()["notice"]
+    if then == "deleted":
+        assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    else:
+        clock.now += timedelta(minutes=5)
+        _run(client, worker)
+        assert _file(client, api_key_header, store_id, file_id)["status"] == "completed"
+    if revoked:
+        del service.projects[_KEY]
+        run_removals(client, AnyVectorDatabases(), later=timedelta(hours=25))
+    run_removals_to_the_end(client, AnyVectorDatabases())
+    run_removals(client, AnyVectorDatabases(), later=timedelta(hours=30))
+    test_db.expire_all()
+    assert test_db.execute(select(VectorStoreLeftover)).first() is None
+    assert test_db.execute(select(VectorStoreRemovalDatabase)).first() is None
+    listed = _listed(client, master_key_header, workspace_id)
+    assert [(each["collection_names"], each["provider"], each["reason"]) for each in listed] == (
+        [(left, "pinecone", "unreachable")] if revoked else []
+    )
+    assert _namespaces(project) == (left if revoked else [])
+    assert (_documents(service.other) > 0) is (then == "retried")
+
+
+def test_a_worker_back_from_making_a_collection_never_records_the_one_that_replaced_it(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    connected: dict[str, Any],
+    service: Service,
+    test_db: Session,
+    embeddings: Embeddings,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key goes to another project's and back while the first worker makes the collection."""
+    store_id = _store(client, api_key_header)
+    files = [_attach(client, api_key_header, store_id) for _ in range(2)]
+    clock = Clock()
+    first, second = (_worker(client, AnyVectorDatabases(), clock=clock) for _ in range(2))
+    same_account = VectorStoreIngestion._same_account
+    names: list[str] = []
+
+    def stop_the_second(request: httpx.Request) -> None:
+        if _makes_namespace(request):
+            raise httpx.ConnectError("stopped", request=request)
+
+    async def after_the_second(self: VectorStoreIngestion, target: Any) -> bool:
+        if not names:
+            names.append(target.collection)
+            _set_key(test_db, _OTHER_KEY)
+            _set_key(test_db, _KEY)
+            service.before = stop_the_second
+            assert await second.run_once() is True
+            service.before = None
+        return await same_account(self, target)
+
+    monkeypatch.setattr(VectorStoreIngestion, "_same_account", after_the_second)
+    _run(client, first)
+    test_db.expire_all()
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None
+    assert store.collection_name != names[0]
+    assert store.collection_created is False
+    clock.now += timedelta(minutes=5)
+    for _ in files:
+        _run(client, first)
+    assert {_file(client, api_key_header, store_id, each)["status"] for each in files} == {"completed"}
+    run_removals_to_the_end(client, AnyVectorDatabases())
+    test_db.expire_all()
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None and _namespaces(service.mine) == [store.collection_name]
+
+
+def test_a_collection_that_appears_after_the_first_drop_goes_with_the_second(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    connected: dict[str, Any],
+    service: Service,
+    test_db: Session,
+    embeddings: Embeddings,  # noqa: F811
+) -> None:
+    store_id = _store(client, api_key_header)
+    _attach(client, api_key_header, store_id)
+    late: list[httpx.Request] = []
+
+    def never_answer(request: httpx.Request) -> None:
+        if _makes_namespace(request):
+            late.append(request)
+            raise httpx.ReadTimeout("no answer", request=request)
+
+    service.before = never_answer
+    _run(client, _worker(client, AnyVectorDatabases()))
+    service.before = None
+    assert _connect(client, master_key_header, workspace_id, api_key=_OTHER_KEY).status_code == 200
+    run_removals(client, AnyVectorDatabases())
+    assert service.mine.handle(late[0]).status_code == 200
+    assert len(_namespaces(service.mine)) == 1
+    run_removals(client, AnyVectorDatabases(), later=timedelta(hours=2))
+    assert _namespaces(service.mine) == []
+    assert _listed(client, master_key_header, workspace_id) == []

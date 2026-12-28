@@ -123,6 +123,7 @@ from gateway.services.vector_stores._removals import (
     late_writes_window,
     stage_file_removal,
     stage_store_removal,
+    stage_unrecorded_collections,
 )
 from gateway.services.web_retrieval_network import RetrievalTargetError, validate_retrieval_target
 
@@ -1009,6 +1010,9 @@ class VectorStoreService:
                 f"be confirmed ({check.missed or 'the connection changed meanwhile'}). Use a key for that account, "
                 "or delete or forget the stores first",
             )
+        now = _now()
+        late_until = now + late_writes_window(self._config)
+        await stage_unrecorded_collections(self._repos, row, now=now, late_until=late_until)
         return await keep_for_removals(self._repos, row, organization_id)
 
     async def _store(

@@ -297,6 +297,26 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         await self.db.flush()
         return store, given_up
 
+    async def abandon_unrecorded(self, connection_id: uuid.UUID) -> list[tuple[VectorStore, str]]:
+        """Move every store off a collection a worker may have made but none recorded, before the connection's key
+        becomes one that may not reach it. Each store with the name it gave up."""
+        result = await self.db.execute(
+            select(VectorStore)
+            .where(
+                VectorStore.connection_id == connection_id,
+                VectorStore.collection_created.is_(False),
+                VectorStore.collection_revision.is_not(None),
+            )
+            .order_by(VectorStore.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        given_up = [(store, store.collection_name) for store in result.scalars()]
+        for store, _ in given_up:
+            self._move_off(store)
+        await self.db.flush()
+        return given_up
+
     async def abandon_collection(self, store_id: str, name: str) -> bool:
         """Move the store off a collection made with a former key, for good. False when the store has recorded it, so
         it is the one in use."""
@@ -305,10 +325,14 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
             return True
         if store.collection_created:
             return False
-        store.collection_name = _another_name(store)
-        store.collection_revision = store.collection_region = None
+        self._move_off(store)
         await self.db.flush()
         return True
+
+    @staticmethod
+    def _move_off(store: VectorStore) -> None:
+        store.collection_name = _another_name(store)
+        store.collection_revision = store.collection_region = None
 
     async def release_region(self, store_id: str, collection: str, region: str) -> None:
         """The provider refused it, so nothing was made there and another may be chosen. The collection's name says the

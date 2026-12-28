@@ -297,8 +297,9 @@ jobs:
       run: uv run pytest -v -rs any-vector/tests
 
   # Not on pull requests. Runs share one project, which may hold only a few indexes, and each run deletes the ones
-  # it finds, so one runs at a time whatever its ref, and none is cancelled. The project holds no Pinecone key yet,
-  # so without one the job does nothing.
+  # it finds, so one runs at a time whatever its ref, and none is stopped midway. GitHub keeps one run waiting: a newer
+  # one takes its place, which is fine here. The repository holds no Pinecone key yet, so without one the job does
+  # nothing.
   pinecone-live:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest

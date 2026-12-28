@@ -77,7 +77,12 @@ from gateway.services.vector_stores._database import (
     tenant_database,
 )
 from gateway.services.vector_stores._idle import IdlePoll, work_queued
-from gateway.services.vector_stores._removals import DATABASE_WIDE, VectorStoreRemovals, stage_abandoned_collection
+from gateway.services.vector_stores._removals import (
+    DATABASE_WIDE,
+    VectorStoreRemovals,
+    late_writes_window,
+    stage_abandoned_collection,
+)
 
 _RESERVED_KEYS = frozenset(
     {FILE_ID_KEY, GENERATION_KEY, "vector_store_id", "chunk_index", "chunk_part", "start_char", "end_char", "filename"}
@@ -1241,7 +1246,8 @@ class VectorStoreIngestion:
             if store is None:
                 raise _Lost
             if given_up is not None:
-                # A worker that stopped may have made it. Another account answers that it has none.
+                # A worker that stopped may have made it. The key there is now is for the same account: one that may
+                # not be had the store moved off before it was saved.
                 await self._stage_abandoned(uow, claim, target, given_up)
             target.collection = store.collection_name
             target.database = replace(target.database, region=store.collection_region or asked)
@@ -1306,13 +1312,15 @@ class VectorStoreIngestion:
         if organization_id is None:
             logger.warning("The collection of vector store %s was left behind: its workspace is gone", claim.store_id)
             return
+        now = self._clock()
         await stage_abandoned_collection(
             VectorStoreRepositories.on(uow),
             workspace_id=target.workspace_id,
             organization_id=organization_id,
             store_id=claim.store_id,
             collection=collection,
-            now=self._clock(),
+            now=now,
+            late_until=now + late_writes_window(self._config),
             database=kept_values(target.database),
         )
 

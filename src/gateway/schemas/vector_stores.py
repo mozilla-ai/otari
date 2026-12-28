@@ -419,8 +419,9 @@ class ConnectionProbe(BaseModel):
 
 
 _FORMER_KEY_IN_USE = (
-    "Data of deleted stores is still being removed with the address and key this connection had before. Keep that key "
-    "valid for a day, or data may be left behind and listed with the forgotten stores."
+    "Data of deleted stores, or an empty collection a file was about to use, is still being removed with the address "
+    "and key this connection had before. Keep that key valid for a day, or what is left is listed with the forgotten "
+    "stores."
 )
 
 

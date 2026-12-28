@@ -137,7 +137,8 @@ second. Otari's own search leaves them out from the start.
 while.** The store then takes a new name for its collection, such as
 `otari_<store id>_v1_1a2b3c4d`, and a worker deletes the old namespace with the
 key it was made with. The store never goes back to the old name, so this is safe
-even if you put the old key back. If it cannot be deleted for a day, it is
+even if you put the old key back. The old key must stay valid for this too, and
+the answer's `notice` says so. If the namespace cannot be deleted for a day, it is
 listed with the forgotten stores under its own name.
 
 **Upgrade first.** Connect Pinecone only once every instance and worker runs a

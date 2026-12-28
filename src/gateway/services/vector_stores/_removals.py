@@ -161,6 +161,23 @@ async def stage_store_removal(
     await repos.stores.remove(store)
 
 
+async def stage_unrecorded_collections(
+    repos: VectorStoreRepositories, connection: VectorDatabaseConnection, *, now: datetime, late_until: datetime
+) -> None:
+    """For a key about to be replaced by one that may be another account's: what a worker that stopped may have made
+    with it is removed with it, and listed as left behind if that fails. The caller holds the connection and then
+    keeps its database for the removals waiting on it."""
+    for store, collection in await repos.stores.abandon_unrecorded(connection.id):
+        repos.leftovers.after_commit(work_queued.raise_)
+        await repos.leftovers.add(
+            **{**await _of_store(repos, store), "collection_names": [collection]},
+            file_id=None,
+            removed_at=now,
+            run_after=now,
+            late_writes_until=late_until,
+        )
+
+
 async def stage_abandoned_collection(
     repos: VectorStoreRepositories,
     *,
@@ -169,6 +186,7 @@ async def stage_abandoned_collection(
     store_id: str,
     collection: str,
     now: datetime,
+    late_until: datetime,
     database: dict[str, Any],
 ) -> None:
     """A collection its store, which goes on, was moved off. Nothing was written to it and no store takes its name
@@ -182,7 +200,7 @@ async def stage_abandoned_collection(
         collection_names=[collection],
         removed_at=now,
         run_after=now,
-        late_writes_until=now,
+        late_writes_until=late_until,
     )
 
 
@@ -766,4 +784,5 @@ __all__ = [
     "late_writes_window",
     "stage_file_removal",
     "stage_store_removal",
+    "stage_unrecorded_collections",
 ]
