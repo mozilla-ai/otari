@@ -403,6 +403,43 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         )
         return list(result.scalars())
 
+    async def missing_among(self, vector_store_id: str, index_version: int, file_ids: Sequence[str]) -> list[str]:
+        """Which of these files are searchable and not served by this index, locked, by file id."""
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStoreFile).where(false()))
+        found: list[str] = []
+        for start in range(0, len(file_ids), _IDS_PER_QUERY):
+            result = await self.db.execute(
+                select(VectorStoreFile.file_id)
+                .where(
+                    *_missing(vector_store_id, index_version),
+                    VectorStoreFile.file_id.in_(file_ids[start : start + _IDS_PER_QUERY]),
+                )
+                .order_by(VectorStoreFile.file_id)
+                .with_for_update()
+            )
+            found.extend(result.scalars())
+        return found
+
+    async def fail(self, vector_store_id: str, messages: dict[str, str]) -> None:
+        """These files are not searchable any more. The caller locks them."""
+        if messages:
+            await self.db.execute(
+                update(VectorStoreFile),
+                [
+                    {
+                        "vector_store_id": vector_store_id,
+                        "file_id": file_id,
+                        "status": VectorStoreFileStatus.FAILED,
+                        "last_error_code": "server_error",
+                        "last_error_message": message[:1024],
+                        "chunk_count": 0,
+                        "usage_bytes": 0,
+                    }
+                    for file_id, message in messages.items()
+                ],
+            )
+
     async def chunking_strategies(self, vector_store_id: str) -> list[dict[str, Any]]:
         """Every way the store's files were cut."""
         written = cast(VectorStoreFile.chunking_strategy, String)

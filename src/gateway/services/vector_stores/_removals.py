@@ -29,7 +29,7 @@ from gateway.models.vector_stores import (
     VectorStoreVisibility,
     collection_name_for,
 )
-from gateway.repositories.vector_stores import Finished, RemovalDatabase, VectorStoreRepositories
+from gateway.repositories.vector_stores import Finished, RemovalDatabase, VectorStoreRepositories, WrittenChunks
 from gateway.services.vector_stores._database import (
     CLEANUP_SECONDS,
     CLOSE_SECONDS,
@@ -116,6 +116,7 @@ async def stage_file_removal(
         generations = sorted(
             {
                 *await repos.jobs.generations_for_file(store.id, file_id),
+                *await repos.files.served_generations(store.id, file_id),
                 *await repos.chunks.generations_for_file(store.id, file_id),
             },
             key=str,
@@ -132,6 +133,31 @@ async def stage_file_removal(
             late_writes_until=late_until,
         )
     await repos.files.remove(row)
+
+
+async def stage_chunks_removal(
+    repos: VectorStoreRepositories,
+    store: VectorStore,
+    file_id: str,
+    chunks: WrittenChunks,
+    *,
+    now: datetime,
+    late_until: datetime,
+) -> None:
+    """Forget what a file left in the store's current index without ever being served from it, recording it for a
+    worker to delete. The caller holds the store and locks the file.
+    """
+    repos.leftovers.after_commit(work_queued.raise_)
+    await repos.leftovers.add(
+        **{**await _of_store(repos, store), "collection_names": [store.collection_name]},
+        file_id=file_id,
+        generations=sorted(str(generation) for generation in chunks.generations),
+        chunk_ids=chunks.ids,
+        removed_at=now,
+        run_after=now,
+        late_writes_until=late_until,
+    )
+    await repos.chunks.forget_generations(store.id, file_id, chunks.generations)
 
 
 async def stage_store_removal(

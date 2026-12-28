@@ -351,6 +351,8 @@ class _Target:
     unsure: bool = False
     fingerprint: str = ""
     usage_bytes: int = 0
+    # Whether this attempt moved the checkpoint on.
+    advanced: bool = False
 
     @property
     def in_flight(self) -> bool:
@@ -417,6 +419,14 @@ def _fitting(target: "_Target", pieces: Sequence[_Piece]) -> list[_Piece]:
     if target.text_limit is None:
         return list(pieces)
     return [part for piece in pieces for part in piece.fitting(target.text_limit)]
+
+
+def _whole_passages(pieces: list[_Piece], most: int) -> list[_Piece]:
+    """The first passages whose parts come to at most ``most``, and always one."""
+    if len(pieces) <= most:
+        return pieces
+    end = pieces[most].chunk.ordinal
+    return [piece for piece in pieces if piece.chunk.ordinal < max(end, pieces[0].chunk.ordinal + 1)]
 
 
 class _Source(Protocol):
@@ -652,8 +662,11 @@ def _unexpected() -> IngestionRetryableError:
     return IngestionRetryableError("The file could not be ingested.")
 
 
-def _collection_missing() -> IngestionRefusedError:
-    return IngestionRefusedError(
+class CollectionMissingError(IngestionRefusedError): ...
+
+
+def _collection_missing() -> CollectionMissingError:
+    return CollectionMissingError(
         "server_error",
         "The store's collection is missing from its vector database.",
         reason=VectorStoreReindexReason.VECTOR_DATABASE,
@@ -1038,9 +1051,11 @@ class VectorStoreIngestion:
                 unchecked = {}
         await self._reach_database(claim, target)
         while offset < source.count:
-            end = min(offset + self._limits.batch, source.count)
-            batch = await source.pieces(offset, end)
-            pieces = await self._embed(claim, target, _fitting(target, batch))
+            batch = await source.pieces(offset, min(offset + self._limits.batch, source.count))
+            cut = _whole_passages(_fitting(target, batch), self._limits.batch)
+            end = cut[-1].chunk.ordinal + 1
+            batch = [piece for piece in batch if piece.chunk.ordinal < end]
+            pieces = await self._embed(claim, target, cut)
             await asyncio.to_thread(_check_vectors, target, pieces)
             if not target.pinned:
                 pieces = await self._pin(claim, target, source.fingerprint, batch, pieces)
@@ -1237,6 +1252,10 @@ class VectorStoreIngestion:
         is sent, since admission can wait and each call is billed.
         """
         assert target.acting is not None
+        most = self._limits.batch
+        if len(pieces) > most:
+            calls = [pieces[start : start + most] for start in range(0, len(pieces), most)]
+            return [embedded for call in calls for embedded in await self._embed(claim, target, call)]
         await self._may_spend(claim, target)
         try:
             vectors = await _detachable(
@@ -1392,6 +1411,7 @@ class VectorStoreIngestion:
                 },
             )
         target.usage_bytes = usage_bytes
+        target.advanced = True
 
     @staticmethod
     def _checkpoint(claim: _Claim, target: _Target, next_ordinal: int, *, usage_bytes: int) -> dict[str, Any]:
@@ -1755,9 +1775,9 @@ class VectorStoreIngestion:
             await self._delete_chunks(claim, target, written)
         logger.info("Ingestion of file %s in vector store %s stopped: it was removed", claim.file_id, claim.store_id)
 
-    async def _delete_file_chunks(self, claim: _Claim, target: _Target, *, index_version: int | None = None) -> bool:
+    async def _delete_file_chunks(self, claim: _Claim, target: _Target) -> bool:
         """Generations are read under the claim's lock, so a re-attached file's new generations and
-        a successor's are never among them. With ``index_version``, only that index's.
+        a successor's are never among them.
         """
         async with self._tx() as repos:
             _store, _row, job = await self._hold(repos, claim)
@@ -1765,7 +1785,6 @@ class VectorStoreIngestion:
                 claim.store_id,
                 claim.file_id,
                 besides=await repos.files.served_generations(claim.store_id, claim.file_id),
-                index_version=index_version,
                 generation=target.generation if job is None else None,
             )
         here = written.setdefault(target.index_version, WrittenChunks())

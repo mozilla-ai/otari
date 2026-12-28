@@ -50,6 +50,7 @@ class JobBacklog:
     ready_since: datetime | None
 
 
+_IDS_PER_QUERY = 10_000
 _CALLER_FKS = ("fk_vector_store_jobs_api_key", "fk_vector_store_jobs_user")
 
 
@@ -390,6 +391,47 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             .values(run_after=now)
             .execution_options(synchronize_session=False)
         )
+
+    async def reindex_failures(self, reindex_id: str) -> dict[str, str | None]:
+        """The run's failed files, by file id, each with what went wrong."""
+        result = await self.db.execute(
+            select(VectorStoreJob.file_id, VectorStoreJob.last_error)
+            .where(
+                VectorStoreJob.reindex_id == reindex_id,
+                VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE,
+                VectorStoreJob.status == VectorStoreJobStatus.FAILED,
+            )
+            .order_by(VectorStoreJob.file_id)
+        )
+        return {file_id: error for file_id, error in result.all() if file_id is not None}
+
+    async def make_resumable(self, vector_store_id: str, file_ids: Sequence[str], error: str) -> None:
+        """Attaching one of these files again ingests it from the start, in a generation of its own: the one it had
+        may still be served by another index. The caller locks the files.
+        """
+        for start in range(0, len(file_ids), _IDS_PER_QUERY):
+            result = await self.db.execute(
+                select(VectorStoreJob.id).where(
+                    VectorStoreJob.vector_store_id == vector_store_id,
+                    VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
+                    VectorStoreJob.file_id.in_(file_ids[start : start + _IDS_PER_QUERY]),
+                )
+            )
+            if job_ids := list(result.scalars()):
+                await self.db.execute(
+                    update(VectorStoreJob),
+                    [
+                        {
+                            "id": job_id,
+                            "status": VectorStoreJobStatus.FAILED,
+                            "generation": uuid.uuid4(),
+                            "checkpoint": {"resumable": True},
+                            "kept_until": None,
+                            "last_error": error[:1024],
+                        }
+                        for job_id in job_ids
+                    ],
+                )
 
     async def any_done_since(self, reindex_id: str, since: datetime) -> bool:
         """Whether a file of the run was brought over since then."""

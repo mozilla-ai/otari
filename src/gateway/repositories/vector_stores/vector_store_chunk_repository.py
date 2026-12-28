@@ -68,6 +68,27 @@ class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never])
             chunks.ids.append(chunk_id)
         return written
 
+    async def in_index(
+        self, vector_store_id: str, index_version: int, file_ids: Sequence[str]
+    ) -> dict[str, WrittenChunks]:
+        """Every chunk of these files recorded in one index, by file."""
+        written: dict[str, WrittenChunks] = {}
+        for start in range(0, len(file_ids), _IDS_PER_STATEMENT):
+            result = await self.db.execute(
+                select(VectorStoreChunk.file_id, VectorStoreChunk.generation, VectorStoreChunk.chunk_id).where(
+                    VectorStoreChunk.vector_store_id == vector_store_id,
+                    VectorStoreChunk.index_version == index_version,
+                    VectorStoreChunk.file_id.in_(file_ids[start : start + _IDS_PER_STATEMENT]),
+                    VectorStoreChunk.generation.is_not(None),
+                )
+            )
+            for file_id, generation, chunk_id in result:
+                chunks = written.setdefault(file_id, WrittenChunks())
+                if generation is not None:
+                    chunks.generations.add(generation)
+                chunks.ids.append(chunk_id)
+        return written
+
     async def ids_for_generations(
         self, vector_store_id: str, file_id: str, generations: Iterable[uuid.UUID]
     ) -> Sequence[str]:
