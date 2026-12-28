@@ -44,6 +44,7 @@ class StoredCall:
     cost_snapshot: Decimal | None = None
     request_id: str | None = None
     otel_span_id: str | None = None
+    recovered: bool = False
     attributes: Mapping[str, str | int | float | bool] = field(default_factory=dict)
 
 

@@ -60,7 +60,8 @@ class _Quarter:
         self.until = max(self.until, ended)
         self.ms += ms
         if span.outcome == "error":
-            self.failed += 1
+            # What a recovered attempt cost counts, but the call is the one that answered.
+            self.failed += not span.recovered
         else:
             self.took.append((ms + 50) // 100)
         self.tokens_in += span.input_tokens or 0
@@ -89,6 +90,9 @@ class ActivityFold:
             return
         quarters: dict[tuple[int, int, int], _Quarter] = {}
         for call in _calls(session, spans):
+            # A fallback recovered this attempt, and it came to nothing.
+            if call.span.recovered and not (call.cost or call.span.input_tokens or call.span.output_tokens):
+                continue
             at, ended = _millis(call.at), _millis(call.ended)
             place = (at // ACTIVITY_QUARTER_MS, self._model(call.span), self._task(key, call.ended))
             if place not in quarters:

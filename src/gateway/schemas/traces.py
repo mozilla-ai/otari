@@ -202,7 +202,7 @@ class ActivityWorkPublic(_FromActivity):
     took: list[list[int]] = Field(description="How long each call that did not fail took, in tenths of a second.")
     failed: list[int] = Field(
         description="How many calls failed. With those of `took`, they are all the calls: an attempt a fallback "
-        "recovered is part of the call that answered."
+        "recovered adds to the time, tokens and cost, and is not a call of its own."
     )
     ms: list[int] = Field(description="How long all of the calls took, added up.")
     tokens_in: list[int] = Field(description="Input tokens, cache reads and writes included.")

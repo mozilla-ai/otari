@@ -228,24 +228,26 @@ def test_a_member_gets_nothing_of_a_session_the_list_hides_from_them(client: Tes
         assert hidden not in json.dumps(activity)
 
 
-def test_an_attempt_a_fallback_recovered_is_not_a_failed_call(
+def test_an_attempt_a_fallback_recovered_counts_for_what_it_cost_and_not_as_a_call(
     client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
 ) -> None:
     with db_session_factory() as session:
         answered = session.scalars(select(TraceSpan).filter_by(trace_id="s-mine", kind="llm")).one()
-        for span_id, recovered in (("llm-recovered", True), ("llm-failed", False)):
+        for name, recovered in (("recovered", True), ("failed", False)):
             session.add(
                 TraceSpan(
                     workspace_id=answered.workspace_id,
                     trace_id="s-mine",
-                    span_id=span_id,
+                    span_id=name,
                     kind="llm",
                     origin="gateway",
                     name="chat",
                     outcome="error",
                     recovered=recovered,
-                    model=f"model-{span_id}",
+                    model=f"model-{name}",
                     provider="openai",
+                    input_tokens=7,
+                    cost_snapshot=Decimal("0.02"),
                     start_time=answered.start_time,
                     end_time=answered.end_time,
                 )
@@ -254,8 +256,15 @@ def test_an_attempt_a_fallback_recovered_is_not_a_failed_call(
 
     activity = _activity(client, world["member"])
 
-    assert sorted(model["id"] for model in activity["models"]) == ["model-llm-failed", "model-mine"]
-    assert (sum(activity["work"]["failed"]), sum(map(len, activity["work"]["took"]))) == (1, 1)
+    work = activity["work"]
+    models = [activity["models"][model]["id"] for model in work["model"]]
+    assert dict(
+        zip(models, zip(work["failed"], work["took"], work["tokens_in"], work["cost"], strict=True), strict=True)
+    ) == {
+        "model-mine": (0, [50], 10, 0.01),
+        "model-recovered": (0, [], 7, 0.02),
+        "model-failed": (1, [], 7, 0.02),
+    }
 
 
 def test_an_owner_gets_every_session_of_the_organization_and_no_other(

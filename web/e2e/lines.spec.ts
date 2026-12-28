@@ -181,8 +181,9 @@ async function expectRealPage(page: Page) {
 }
 
 /**
- * Once nothing has moved for three frames. After a resize the page's gutter
- * follows in a later frame, and what is sized by a container in one after that.
+ * Once nothing has moved for three frames. Under reduced motion everything has a
+ * transition an instant long, the page's gutter included, so what a resize moves
+ * lands a frame late, and what is sized by that another one.
  */
 async function painted(page: Page) {
   await page.evaluate(

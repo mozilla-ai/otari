@@ -90,6 +90,22 @@ def test_calls_of_one_model_in_one_quarter_are_one_row() -> None:
     assert (work.tokens_in, work.tokens_out, work.cache_read) == ([15, 0, 0], [2, 0, 0], [6, 0, 0])
 
 
+def test_an_attempt_a_fallback_recovered_is_no_call_and_shows_only_what_it_came_to() -> None:
+    activity = _activity(
+        {
+            "s-1": [
+                _llm("refused", 0, 1, model="refused", outcome="error", recovered=True),
+                _llm("cut", 1, 3, model="cut", outcome="error", recovered=True, output_tokens=4),
+                _llm("answered", 3, 5, model="answered"),
+            ]
+        }
+    )
+
+    assert [model.id for model in activity.models] == ["cut", "answered"]
+    assert (activity.work.failed, activity.work.took) == ([0, 0], [[], [20]])
+    assert (activity.work.tokens_out, activity.work.ms) == ([4, 0], [2_000, 2_000])
+
+
 def test_a_call_with_no_time_is_when_its_session_began_and_a_canceled_one_did_not_fail() -> None:
     activity = _activity({"s-1": [_llm("a", None, None), _llm("b", None, 5, outcome="cancelled")]})
 
