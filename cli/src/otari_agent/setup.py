@@ -100,6 +100,7 @@ from otari_agent._common import (
     pending_path,
     publish_profiles,
     read_manifest,
+    read_state,
     resolve_url,
     state_dir,
     tilde,
@@ -2200,7 +2201,7 @@ def pi(arguments: tuple[str, ...]) -> None:
         if receipts_on():
             env.setdefault(RECEIPTS_ENV, RECEIPTS_MANAGED)
         pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent")
-        login = _read_state(pi_dir / "auth.json")
+        login = read_state(pi_dir / "auth.json")
         if login and login.get("otari"):
             click.echo(
                 "pi has its own saved Otari login, which it uses instead of this machine's key. "
