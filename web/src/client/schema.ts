@@ -11219,7 +11219,7 @@ export interface components {
             cost: number[];
             /**
              * Failed
-             * @description How many calls failed. With those of `took`, they are all the calls: an attempt a fallback recovered adds to the time, tokens and cost, and is not a call of its own.
+             * @description How many calls failed. With those of `took`, they are all the calls: an attempt a fallback recovered is none of its own, and adds its time, tokens and cost only where it used or cost anything.
              */
             failed: number[];
             /**
