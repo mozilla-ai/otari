@@ -219,6 +219,17 @@ def override_as_model_pricing(override: OrganizationModelPricing) -> ModelPricin
     )
 
 
+def _applicable_organization_override(as_of: datetime) -> list[ColumnElement[bool]]:
+    return [
+        OrganizationModelPricing.kind == MODEL_KIND,
+        OrganizationModelPricing.effective_from <= as_of,
+        or_(
+            OrganizationModelPricing.effective_to.is_(None),
+            OrganizationModelPricing.effective_to > as_of,
+        ),
+    ]
+
+
 async def _find_organization_override(
     db: AsyncSession,
     organization_id: uuid.UUID,
@@ -239,13 +250,8 @@ async def _find_organization_override(
         select(OrganizationModelPricing)
         .where(
             OrganizationModelPricing.organization_id == organization_id,
-            OrganizationModelPricing.kind == MODEL_KIND,
             OrganizationModelPricing.model_key.in_(model_keys),
-            OrganizationModelPricing.effective_from <= as_of,
-            or_(
-                OrganizationModelPricing.effective_to.is_(None),
-                OrganizationModelPricing.effective_to > as_of,
-            ),
+            *_applicable_organization_override(as_of),
             OrganizationModelPricing.origin == OPERATOR_ORIGIN if operator_set_only else true(),
         )
         # The second ordering term picks the newest period between a pre-rule row and one that
@@ -304,12 +310,7 @@ async def load_organization_input_rates(
             )
             .where(
                 OrganizationModelPricing.organization_id.in_(ids[start : start + _KEY_CHUNK]),
-                OrganizationModelPricing.kind == MODEL_KIND,
-                OrganizationModelPricing.effective_from <= as_of,
-                or_(
-                    OrganizationModelPricing.effective_to.is_(None),
-                    OrganizationModelPricing.effective_to > as_of,
-                ),
+                *_applicable_organization_override(as_of),
             )
             .order_by(OrganizationModelPricing.effective_from)
         )
