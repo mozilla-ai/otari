@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from any_vector import AnyVectorError, Capability, NotFoundError, and_, in_
 from gateway.core.config import GatewayConfig
@@ -40,9 +41,11 @@ from gateway.services.vector_stores._database import (
     VectorDatabaseOpener,
     comparable_address,
     failure_tag,
+    fixed_address,
     kept_database,
     opened,
     operator_database,
+    same_database,
     tenant_database,
     without_secrets,
 )
@@ -54,7 +57,8 @@ GIVEN_UP_BY = "otari"
 _FIRST_WAIT = timedelta(minutes=1)
 _LONGEST_WAIT = timedelta(hours=1)
 # A claim holds its row past every call it makes, client close included, so no other worker takes it meanwhile.
-_HELD_FOR = timedelta(seconds=2 * (CLEANUP_SECONDS + CLOSE_SECONDS))
+# Four: a former key's collection is looked for with the key there is now, before a delete and once one is refused.
+_HELD_FOR = timedelta(seconds=4 * (CLEANUP_SECONDS + CLOSE_SECONDS))
 _ORPHANS_EVERY = timedelta(minutes=5)
 # The file records of one store a worker deletes in one call.
 _BATCH = 50
@@ -65,6 +69,10 @@ _DATABASE_CHANGED = "database_changed"
 _UNCONFIGURED = "unconfigured"
 # A failure of a kind the worker does not expect, retried and given up like any other.
 _UNEXPECTED = "unexpected"
+# A collection known to exist is not there. At a hosted provider the deployment's key may be for another account.
+_MISSING = "collection_missing"
+# The connection's key changed while a former one's collection was checked.
+_KEY_CHANGED = "key_changed"
 # Failures of the database as a whole, which hold back every other record on it; any other is the record's own.
 DATABASE_WIDE = frozenset(
     {
@@ -75,6 +83,8 @@ DATABASE_WIDE = frozenset(
         "invalid_settings",
         "rate_limited",
         "server_error",
+        "payment_required",
+        "unexpected_host",
         _UNCONFIGURED,
         _DATABASE_CHANGED,
     }
@@ -154,6 +164,31 @@ async def stage_store_removal(
     await repos.stores.remove(store)
 
 
+async def stage_former_collection(
+    repos: VectorStoreRepositories,
+    *,
+    workspace_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    store_id: str,
+    collection: str,
+    now: datetime,
+    database: dict[str, Any],
+) -> None:
+    """A collection made with a key the store's connection no longer holds, or may not. The store goes on, so the
+    worker drops it only once the connection is seen not to reach it."""
+    repos.leftovers.after_commit(work_queued.raise_)
+    await repos.leftovers.add_on_former_key(
+        **database,
+        organization_id=organization_id,
+        workspace_id=workspace_id,
+        vector_store_id=store_id,
+        collection_names=[collection],
+        removed_at=now,
+        run_after=now,
+        late_writes_until=now,
+    )
+
+
 async def _of_store(repos: VectorStoreRepositories, store: VectorStore) -> dict[str, object]:
     shared = store.visibility == VectorStoreVisibility.WORKSPACE.value
     provider, api_base = (store.operator_database or "").partition(":")[0] or None, None
@@ -169,6 +204,7 @@ async def _of_store(repos: VectorStoreRepositories, store: VectorStore) -> dict[
         "provider": provider,
         "api_base": api_base,
         "collection_names": _collections(store),
+        "collection_created": store.collection_created,
         "visibility": store.visibility,
         "created_by": store.created_by,
         # Managers read every record: a private store's name stays its creator's to know.
@@ -222,6 +258,7 @@ class _Claimed:
     removed_at: datetime
     late_until: datetime | None
     deleted_once: bool
+    collection_created: bool
     connection_id: uuid.UUID | None
     operator_database: str | None
     kept_database_id: uuid.UUID | None
@@ -246,6 +283,7 @@ class _Claimed:
             removed_at=_as_utc(row.removed_at),
             late_until=None if row.late_writes_until is None else _as_utc(row.late_writes_until),
             deleted_once=row.deleted_once,
+            collection_created=row.collection_created is True,
             connection_id=row.connection_id,
             operator_database=row.operator_database,
             kept_database_id=row.kept_database_id,
@@ -430,7 +468,20 @@ class VectorStoreRemovals:
             logger.exception("Could not resolve the vector database of %s", lead.what)
             tag = _UNEXPECTED
         if database is not None:
-            tag = await self._delete(database, claims)
+            try:
+                if await self._used_again(lead, database):
+                    async with self._tx() as repos:
+                        await _finish(repos, lead, freed)
+                        await repos.leftovers.erase_unused(freed)
+                    return
+                tag = await self._delete(database, claims)
+            except _Unusable as unusable:
+                tag = unusable.tag
+            except Exception:
+                logger.exception("Unexpected failure looking for what %s left in its vector database", lead.what)
+                tag = _UNEXPECTED
+            if tag == "authentication" and lead.kept_database_id is not None:
+                tag = await self._delete_with_the_current_key(database, claims)
         try:
             async with self._tx() as repos:
                 # In id order, as a connection delete takes them, so the two never wait on each other in a cycle.
@@ -487,18 +538,91 @@ class VectorStoreRemovals:
         except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
             raise _Unusable(_UNCONFIGURED) from None
 
+    async def _current(self, workspace_id: uuid.UUID) -> ResolvedDatabase | None:
+        async with self._tx() as repos:
+            connection = await repos.connections.for_workspace(workspace_id)
+            if connection is None:
+                return None
+            try:
+                return tenant_database(connection, use_recorded_capabilities=False)
+            except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
+                raise _Unusable(_UNCONFIGURED) from None
+
+    async def _holds_one(self, database: ResolvedDatabase, collections: Collection[str]) -> bool:
+        async with opened(self._databases, database, deadline=CLEANUP_SECONDS) as client:
+            for collection in collections:
+                try:
+                    await client.describe_collection(collection)
+                except NotFoundError:
+                    continue
+                return True
+        return False
+
+    async def _used_again(self, claimed: _Claimed, database: ResolvedDatabase) -> bool:
+        """Whether a collection left on a former key is one its store, which goes on, reaches with the key it has now.
+
+        Raises:
+            _Unusable: that could not be told, so nothing may be dropped yet.
+        """
+        if claimed.file_id is not None or claimed.kept_database_id is None or not await self._goes_on(claimed):
+            return False
+        current = await self._current(claimed.workspace_id)
+        if current is None or same_database(current, database):
+            return True
+        try:
+            if await self._holds_one(current, claimed.collections):
+                return True
+        except (AnyVectorError, ValueError, TimeoutError) as exc:
+            raise _Unusable(failure_tag(exc)) from None
+        now = await self._current(claimed.workspace_id)
+        if now is None or not same_database(now, current):
+            raise _Unusable(_KEY_CHANGED)
+        return False
+
+    async def _goes_on(self, claimed: _Claimed) -> bool:
+        async with self._tx() as repos:
+            return await repos.stores.by_id(claimed.store_id) is not None
+
+    async def _delete_with_the_current_key(self, kept: ResolvedDatabase, claims: Sequence[_Claimed]) -> str | None:
+        """For a former key refused, as one revoked after a new key of the same account was saved. The workspace's key
+        now is for that account only if it finds the collection."""
+        refused = "authentication"
+        try:
+            current = await self._current(claims[0].workspace_id)
+            if (
+                current is None
+                or fixed_address(kept.provider) is None
+                or (current.provider, current.api_base) != (kept.provider, kept.api_base)
+                or not await self._holds_one(current, sorted({name for each in claims for name in each.collections}))
+            ):
+                return refused
+        except (_Unusable, AnyVectorError, ValueError, TimeoutError):
+            return refused
+        except Exception:
+            logger.exception("Unexpected failure looking for what %s left in its vector database", claims[0].what)
+            return _UNEXPECTED
+        return await self._delete(current, claims)
+
     async def _delete(self, database: ResolvedDatabase, claims: Sequence[_Claimed]) -> str | None:
-        """None once every collection named holds none of them; otherwise the failure's tag.
+        """None once every collection named holds none of them; otherwise the failure's tag. Not finding a collection
+        proves nothing on the deployment's account at a hosted provider, where nothing checks a new key.
 
         File records of one store share a call per collection: a generation is one attachment's alone, so the
         union of their files and generations names their chunks and nothing else.
         """
+        doubted = database.connection_id is None and fixed_address(database.provider) is not None
+        # The store's own; a second one, for an index being built, may not exist yet.
+        expected = {
+            claimed.collections[0] for claimed in claims if claimed.collection_created and not claimed.deleted_once
+        }
+        missing: set[str] = set()
         try:
             async with opened(self._databases, database, deadline=CLEANUP_SECONDS) as client:
                 if claims[0].file_id is None:
                     for collection in claims[0].collections:
-                        await client.drop_collection(collection)
-                    return None
+                        if not await client.drop_collection(collection):
+                            missing.add(collection)
+                    return _MISSING if doubted and missing & expected else None
                 by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
                 for collection in sorted({name for claimed in claims for name in claimed.collections}):
                     named = [claimed for claimed in claims if collection in claimed.collections]
@@ -514,13 +638,14 @@ class VectorStoreRemovals:
                         elif chunk_ids:
                             await client.delete(collection, chunk_ids)
                     except NotFoundError:
-                        continue
+                        missing.add(collection)
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             return failure_tag(exc)
         except Exception:
             logger.exception("Unexpected failure deleting what %s left in its vector database", claims[0].what)
             return _UNEXPECTED
-        return None
+        # Once the store is deleted too, its own record has the doubt.
+        return _MISSING if doubted and missing & expected and await self._goes_on(claims[0]) else None
 
     async def _record(
         self,
@@ -589,6 +714,11 @@ class VectorStoreRemovals:
         freed: set[uuid.UUID],
     ) -> None:
         finished = await _finish(repos, claimed, freed)
+        former = claimed.file_id is None and claimed.kept_database_id is not None
+        if finished is not None and former and await repos.stores.by_id(claimed.store_id) is not None:
+            # Never listed: the store may use the collection, and what is listed is there to be deleted by hand.
+            logger.warning("Gave up on a collection %s may have left on a former key", claimed.what)
+            return
         if finished is not None:
             await _record_given_up(repos, replace(claimed, created_by=finished.created_by), reason, last_error)
 
@@ -616,7 +746,7 @@ def _by_id(claimed: _Claimed) -> uuid.UUID:
 
 
 def _reason_of(tag: str) -> RemovalGivenUp:
-    return RemovalGivenUp.DATABASE_CHANGED if tag == _DATABASE_CHANGED else RemovalGivenUp.UNREACHABLE
+    return RemovalGivenUp.DATABASE_CHANGED if tag in (_DATABASE_CHANGED, _MISSING) else RemovalGivenUp.UNREACHABLE
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -625,10 +755,12 @@ def _as_utc(value: datetime) -> datetime:
 
 async def keep_for_removals(
     repos: VectorStoreRepositories, connection: VectorDatabaseConnection, organization_id: uuid.UUID
-) -> None:
+) -> bool:
     """Keep the connection's database, as it is now, for the removals still waiting on it there: it is about to be
-    deleted or moved."""
-    await repos.leftovers.keep_database(connection, organization_id, address=without_secrets(connection.api_base))
+    deleted or moved. Whether any was."""
+    return await repos.leftovers.keep_database(
+        connection, organization_id, address=without_secrets(connection.api_base)
+    )
 
 
 async def _record_given_up(
@@ -670,6 +802,7 @@ __all__ = [
     "VectorStoreFileRemovals",
     "VectorStoreRemovals",
     "keep_for_removals",
+    "stage_former_collection",
     "late_writes_window",
     "stage_file_removal",
     "stage_store_removal",

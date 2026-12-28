@@ -294,3 +294,16 @@ jobs:
       env:
         ANY_VECTOR_QDRANT_URL: http://127.0.0.1:6334
       run: uv run pytest -v -rs any-vector/tests
+
+    # Not on pull requests: runs share one project, which may hold only a few indexes, and each run deletes
+    # the ones it finds. The project holds no Pinecone key yet, so without one the step does nothing.
+    - name: Live vector database, Pinecone
+      if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+      env:
+        ANY_VECTOR_PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+      run: |
+        if [ -z "$ANY_VECTOR_PINECONE_API_KEY" ]; then
+          echo "::notice::The PINECONE_API_KEY secret is not available to this run; the Pinecone live tests skip."
+          exit 0
+        fi
+        uv run pytest -v -rs any-vector/tests -k pinecone

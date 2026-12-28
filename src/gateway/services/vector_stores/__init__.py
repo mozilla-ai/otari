@@ -35,6 +35,7 @@ from gateway.services.vector_stores._service import (
     VectorStoreService,
     WorkspaceChecks,
     adopt_operator_database_name,
+    warn_of_another_account,
 )
 
 __all__ = [
@@ -70,4 +71,5 @@ __all__ = [
     "close_database_clients",
     "reset_vector_store_backlog",
     "run_vector_store_backlog",
+    "warn_of_another_account",
 ]

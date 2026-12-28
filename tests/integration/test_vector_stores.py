@@ -136,7 +136,7 @@ def test_an_unknown_provider_is_refused(
 ) -> None:
     response = client.put(
         _connection_url(workspace_id),
-        json={"provider": "pinecone", "api_base": "https://1.1.1.1"},
+        json={"provider": "another", "api_base": "https://1.1.1.1"},
         headers=master_key_header,
     )
     assert response.status_code == 400

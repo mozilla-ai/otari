@@ -284,6 +284,29 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         )
         return int(result.scalar_one())
 
+    async def collections_on_connection(self, connection_id: uuid.UUID) -> list[str]:
+        """The collections recorded as created, the newest store's first."""
+        result = await self.db.execute(
+            select(VectorStore.collection_name)
+            .where(VectorStore.connection_id == connection_id, VectorStore.collection_created.is_(True))
+            .order_by(VectorStore.created_at.desc(), VectorStore.id)
+        )
+        return list(result.scalars())
+
+    async def collections_on_operator_database(self, identity: str, *, limit: int) -> list[str]:
+        """The oldest first: those made before a key was changed tell more than those made after."""
+        result = await self.db.execute(
+            select(VectorStore.collection_name)
+            .where(
+                VectorStore.connection_id.is_(None),
+                VectorStore.operator_database == identity,
+                VectorStore.collection_created.is_(True),
+            )
+            .order_by(VectorStore.created_at, VectorStore.id)
+            .limit(limit)
+        )
+        return list(result.scalars())
+
     async def rename_operator_database(self, old: str, new: str) -> int:
         named = VectorStore.connection_id.is_(None) & (VectorStore.operator_database == old)
         # In id order, as every write to many stores locks them.

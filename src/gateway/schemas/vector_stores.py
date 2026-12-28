@@ -364,11 +364,26 @@ class VectorDatabaseConnectionWrite(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    provider: Text = Field(min_length=1, max_length=64, description="The any-vector provider, such as qdrant.")
-    api_base: Text = Field(
+    provider: Text = Field(
+        min_length=1, max_length=64, description="The any-vector provider, such as qdrant or pinecone."
+    )
+    api_base: Text | None = Field(
+        default=None,
         min_length=1,
         max_length=1024,
-        description="The database's URL. It must reach public addresses only.",
+        description=(
+            "The database's URL. It must reach public addresses only. Leave it out for pinecone, which has one "
+            "address; every other provider needs it."
+        ),
+    )
+    region: Text | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description=(
+            "Where Otari creates indexes, as cloud/region, for a provider that has regions. Left out, pinecone uses "
+            "aws/us-east-1."
+        ),
     )
     api_key: DatabaseKey = Field(default=None, max_length=4096, description="The database's key, if it takes one.")
     default_embedding_model: Text | None = Field(default=None, min_length=1, max_length=255)
@@ -386,6 +401,9 @@ class VectorDatabaseConnectionUpdate(BaseModel):
 
     provider: Text | None = Field(default=None, min_length=1, max_length=64)
     api_base: Text | None = Field(default=None, min_length=1, max_length=1024)
+    region: Text | None = Field(
+        default=None, min_length=1, max_length=64, description="Applies to indexes created from now on."
+    )
     api_key: DatabaseKey = Field(default=None, max_length=4096)
     default_embedding_model: Text | None = Field(default=None, min_length=1, max_length=255)
     default_embedding_dimension: int | None = Field(default=None, ge=1, le=65536)
@@ -400,6 +418,12 @@ class ConnectionProbe(BaseModel):
     capabilities: list[str] | None
 
 
+_FORMER_KEY_IN_USE = (
+    "Data of deleted stores is still being removed with the address and key this connection had before. Keep that key "
+    "valid for a day, or data may be left behind and listed with the forgotten stores."
+)
+
+
 class VectorDatabaseConnectionPublic(BaseModel):
     """A workspace's connection as it is shown: never the key, only its last four characters."""
 
@@ -407,6 +431,7 @@ class VectorDatabaseConnectionPublic(BaseModel):
     workspace_id: uuid.UUID
     provider: str
     api_base: str
+    region: str | None
     has_api_key: bool
     last4: str | None
     default_embedding_model: str | None
@@ -414,14 +439,18 @@ class VectorDatabaseConnectionPublic(BaseModel):
     last_probe: ConnectionProbe
     created_at: datetime
     updated_at: datetime
+    notice: str | None = Field(
+        default=None, description="What still depends on the settings a change just replaced. Null anywhere else."
+    )
 
     @classmethod
-    def of(cls, row: VectorDatabaseConnection) -> Self:
+    def of(cls, row: VectorDatabaseConnection, *, former_key_in_use: bool = False) -> Self:
         return cls(
             id=row.id,
             workspace_id=row.workspace_id,
             provider=row.provider,
             api_base=row.api_base,
+            region=row.region,
             has_api_key=row.encrypted_api_key is not None,
             # Only beside a key that is still stored, so a suffix never outlives the key it came from.
             last4=row.last4 if row.encrypted_api_key is not None else None,
@@ -435,6 +464,7 @@ class VectorDatabaseConnectionPublic(BaseModel):
             ),
             created_at=_as_utc(row.created_at),
             updated_at=_as_utc(row.updated_at),
+            notice=_FORMER_KEY_IN_USE if former_key_in_use else None,
         )
 
 

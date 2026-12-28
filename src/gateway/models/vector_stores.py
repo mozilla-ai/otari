@@ -94,6 +94,7 @@ class VectorDatabaseConnection(Base):
     )
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     api_base: Mapped[str] = mapped_column(String(1024), nullable=False)
+    region: Mapped[str | None] = mapped_column(String(64), default=None)
     encrypted_api_key: Mapped[str | None] = mapped_column(Text, default=None)
     last4: Mapped[str | None] = mapped_column(String(8), default=None)
     default_embedding_model: Mapped[str | None] = mapped_column(String(255), default=None)
@@ -395,6 +396,8 @@ class VectorStoreLeftover(Base):
     run_after: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     late_writes_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     deleted_once: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # Whether the store's collection was known to exist, so that not finding it is no proof it was deleted.
+    collection_created: Mapped[bool | None] = mapped_column(default=None)
     last_error: Mapped[str | None] = mapped_column(String(64), default=None)
     # The store's, as it was removed, for the record a removal given up leaves: who may read it.
     visibility: Mapped[str] = mapped_column(

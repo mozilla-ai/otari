@@ -19,8 +19,12 @@ served: attach files one at a time.
 ## Supported databases
 
 Otari reaches a database through [any-vector](https://github.com/mozilla-ai/otari/tree/main/any-vector).
-Today that is Qdrant, Cloud or self-hosted. Keyword and hybrid search need
-Qdrant 1.20 or later.
+Today that is:
+
+- **Qdrant**, Cloud or self-hosted. Keyword and hybrid search need Qdrant 1.20
+  or later.
+- **Pinecone**, its serverless indexes. See [Pinecone](#pinecone) for what Otari
+  creates in your project.
 
 ## Connect your database
 
@@ -60,12 +64,73 @@ Rules the connection follows:
   `https://` `api_base`, on `PUT` and on `PATCH`, so the key is never sent in
   the clear. A database without a key may use `http://`.
 - **The key is encrypted** with `OTARI_SECRET_KEY`, as provider keys are.
+- **Some providers have one address.** Leave `api_base` out for Pinecone; any
+  other value is refused. Every other provider needs it.
 - **A connection that stores use cannot move.** Its `provider` and `api_base`
   are fixed while any store is recorded on it, an empty one included; its key
   and defaults can change. A new `api_base` on a connection that holds a key needs the key in the
   same request, since the next call would send it there.
 - **A failed test is an answer, not an error.** `POST .../test` answers 200
   with `last_probe.ok` false and `last_probe.error` naming the kind of failure.
+
+#### Pinecone
+
+A key is all it takes:
+
+```json
+{
+  "provider": "pinecone",
+  "api_key": "<pinecone-key>",
+  "region": "aws/us-east-1",
+  "default_embedding_model": "openai:text-embedding-3-small"
+}
+```
+
+The key must be allowed to list and create indexes and to read and write data.
+One that may not create them fails a file with "the key may not create indexes".
+
+**Otari creates the indexes.** A Pinecone index holds vectors of one width, in
+one region, for good. So Otari creates one the first time a store needs it,
+named for example `otari-1536-cosine-aws-us-east-1`, and keeps each store in a
+namespace of its own there. Stores with vectors of the same width share the
+index. A first file can wait up to a minute while its index gets ready.
+
+**Otari never deletes an index.** Deleting a store deletes its namespace.
+Deleting the connection leaves the indexes, empty once the stores' data is gone;
+delete them in Pinecone's console if you want them gone.
+
+**`region` says where new indexes go**, as `cloud/region`. Left out, it is
+`aws/us-east-1`, the only region Pinecone's free plan offers. Changing it moves
+nothing: stores already made stay where they are and keep working.
+
+**Your plan's limits apply.** On the free plan that is 5 indexes, so stores of at
+most 5 different vector widths, and 100 stores in each. Past a limit, a file
+fails and its message names the limit. Attach it again once there is room.
+Pinecone also holds at most 100,000 bytes of text in a record. A chunk over that,
+such as a table padded with long runs of spaces, is cut in parts, each its own
+record with a `chunk_part` field.
+
+**A new key must be for the same project.** Every Pinecone project has the same
+address, so Otari looks for one of the workspace's collections with the new key
+before it saves it. While stores have data, it looks for up to 10 of them, and
+refuses (400) a key that finds none, or any new key while Pinecone does not
+answer.
+
+**Keep the old key valid for a day after deleting your last store.** With no
+store left to look for, a new key is saved even when Otari could not tell whose
+project it is for. Data still waiting to be [deleted](#deleting) is then removed
+with the old key, and the answer's `notice` says so. If you revoke the old key
+first, Otari tries the new one, and uses it only where it finds the data. Where
+it finds none, the removal is retried for a day and then listed with the
+[forgotten stores](#forgetting-a-store-whose-database-is-gone), even if nothing
+was left.
+
+**A file is completed once searches find it.** Pinecone's searches see a write a
+moment after it is made, usually under a second. Otari waits for that, for at
+most two minutes, then completes the file anyway and logs a warning.
+
+**Upgrade first.** Connect Pinecone only once every instance and worker runs a
+version that supports it: an older one cannot ingest into it or delete from it.
 
 #### After a connection is deleted or moved
 
@@ -104,13 +169,23 @@ vector_store_default_embedding_model: openai:text-embedding-3-small
 vector_store_default_embedding_dimension: 1536
 ```
 
+For Pinecone, leave `vector_store_database_url` out, and set
+`vector_store_database_region` if new indexes should go elsewhere than
+`aws/us-east-1`. The URL cannot tell two Pinecone projects apart, so
+`vector_store_database_name` is required: give it another value whenever you
+change to a key of another project. If you forget, Otari logs a warning at
+startup when the key finds none of the stores it looks for, at most 10. A
+removal that does not find a store's collection is not taken as done either: it
+is retried for a day, then listed with the forgotten stores as
+`database_changed`. The same happens if you deleted the namespace yourself.
+
 A store remembers which database it was created on. Connecting a workspace
 database later does not move the stores already on the deployment's.
 
 The store records the database by `vector_store_database_name` when it is set,
 and by the URL otherwise. Changing `vector_store_database_api_key` is always
-fine. With a name, the URL's host, port and scheme can change too, as long as
-the name stays. Without one, a new URL reads as another database: deleting a
+fine, except to another Pinecone project's (above). With a name, the URL's host,
+port and scheme can change too, as long as the name stays. Without one, a new URL reads as another database: deleting a
 store made before still answers at once, but the worker does not look for its
 chunks on the new server, where it would find nothing and lose track of the
 ones still on the old one. It keeps trying for a day, then lists the removal
@@ -365,7 +440,7 @@ default size differs, files fail with a dimension mismatch. Create the store
 again to fix it. The number is the index version, so a later re-index can build
 its collection beside the one in use. When the dimension is not known, the
 collection is created once the first file is ingested. A file whose vectors are
-wider than the database holds (65,536 dimensions on Qdrant) fails, and leaves
+wider than the database holds (65,536 dimensions on Qdrant, 20,000 on Pinecone) fails, and leaves
 the store unpinned and without a collection.
 
 If creating a store fails once its collection exists (the workspace's
@@ -475,7 +550,7 @@ stores](#forgetting-a-store-whose-database-is-gone), with `reason` saying why:
 | `reason` | What happened |
 | --- | --- |
 | `unreachable` | Your database could not be reached or refused the delete for a day, or its key could not be decrypted. |
-| `database_changed` | The store is on the deployment's database, which is no longer configured, or is configured as another one (see above). |
+| `database_changed` | The store is on the deployment's database, which is no longer configured, or is configured as another one (see above), or its Pinecone key does not find the store's collection. |
 | `connection_removed` | The connection was gone and nothing of it was kept, as when it was deleted outside Otari. |
 
 Every process with `vector_store_ingestion_enabled` runs these removals, up to
@@ -489,9 +564,10 @@ down to every 30 seconds, and goes back to the interval once a file or store is
 removed through it. Within a process, the two never work at once on databases
 with the same provider and address, whichever connection they are reached
 through and however the address is written. So one that does not answer keeps
-one of the two waiting, at most 25 seconds a try, while the other goes on with
+one of the two waiting, 25 seconds a try as a rule, while the other goes on with
 other databases' removals. One server reached under two host names counts as
-two databases, and each process has its own two.
+two databases, and each process has its own two. All Pinecone connections share
+one address, so they count as one database here.
 
 The `otari_vector_store_removals_total` counter counts removals finished
 (`outcome="deleted"`), failed tries (`retried`) and removals given up
@@ -838,7 +914,7 @@ the query.
 
 ### Hybrid or vector search
 
-Where your database can run hybrid search (Qdrant 1.20 or later), Otari runs it:
+Where your database can run hybrid search (Qdrant 1.20 or later, Pinecone), Otari runs it:
 vector and keyword search fused by your database. Otherwise it runs vector
 search. The page says which in `search_mode` (`hybrid` or `vector`, or `null`
 when the store had nothing to search), an Otari addition. A request can choose

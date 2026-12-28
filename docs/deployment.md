@@ -702,7 +702,7 @@ for each file, in this order:
 5. Attach the file again if you still need it, with the attributes and chunking
    you saved. This embeds, and bills, the whole file once more.
 
-With Qdrant, step 4 finds something only for a failed file, or for a removal
+With Qdrant or Pinecone, step 4 finds something only for a failed file, or for a removal
 given up after a day of failures. A database that could delete only by recorded
 id would need it for completed files too; Otari supports none today.
 
