@@ -192,10 +192,10 @@ removal that does not find a store's collection is not taken as done either: it
 is retried for a day, then listed with the forgotten stores as
 `database_changed`. The same happens if you deleted the namespace yourself.
 
-After a move to another Pinecone project, with its new name, a namespace whose
-creation was cut short just before the move can stay behind, empty, in the
-former project. Otari does not list it, so delete it by hand: its name starts
-with `otari_<store id>_v`.
+After a move to another Pinecone project, a namespace whose creation was cut
+short just before the move can stay behind, empty, in the former project. Delete
+it by hand: its name starts with `otari_<store id>_v`. If you forgot to change
+`vector_store_database_name`, the forgotten stores may not list it.
 
 A store remembers which database it was created on. Connecting a workspace
 database later does not move the stores already on the deployment's.
