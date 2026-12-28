@@ -1,13 +1,18 @@
 import uuid
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from gateway.core.config import REGION_SEPARATOR, GatewayConfig
 from gateway.core.settings.inference import data_location_admitted
 from gateway.core.settings.providers import HostedProviderEntry
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.providers import HostedProvider, HostedProviderRegion
-from gateway.repositories.providers import HostedProviderRegionRepository, HostedProviderRepository
+from gateway.repositories.providers import (
+    HostedProviderModelRepository,
+    HostedProviderRegionRepository,
+    HostedProviderRepository,
+)
 from gateway.services.providers._hosted_credentials import (
     ResolvedHostedProvider,
     credential_of,
@@ -274,6 +279,52 @@ class HostedSources:
         if source is None or source.region(slug) is None:
             return None
         return source, slug
+
+
+@dataclass(frozen=True)
+class HostedDecisionProvider:
+    name: str
+    implementation: str
+    enabled: bool
+    api_base: str | None
+    zero_data_retention: bool
+    models: tuple[str, ...]
+    api_key: str | None = field(default=None, repr=False)
+
+
+def _to_hosted_decision_provider(source: HostedSource, enabled_models: Collection[str]) -> HostedDecisionProvider:
+    credential = source.credential(quiet=True)
+    return HostedDecisionProvider(
+        name=source.name,
+        implementation=source.implementation,
+        enabled=source.enabled,
+        api_key=credential.api_key if credential is not None else None,
+        api_base=credential.api_base if credential is not None else None,
+        zero_data_retention=source.zero_data_retention,
+        models=tuple(sorted(set(enabled_models) | set(source.declared_models))),
+    )
+
+
+async def list_hosted_decision_providers(uow: UnitOfWork, config: GatewayConfig) -> list[HostedDecisionProvider]:
+    sources = HostedSources(config, HostedProviderRepository(uow), HostedProviderRegionRepository(uow))
+    models_repo = HostedProviderModelRepository(uow)
+    async with uow:
+        all_sources = await sources.all()
+        enabled_by_provider = await models_repo.enabled_models_for_providers([source.name for source in all_sources])
+    return [_to_hosted_decision_provider(source, enabled_by_provider.get(source.name, ())) for source in all_sources]
+
+
+async def get_hosted_decision_provider(
+    uow: UnitOfWork, config: GatewayConfig, name: str
+) -> HostedDecisionProvider | None:
+    sources = HostedSources(config, HostedProviderRepository(uow), HostedProviderRegionRepository(uow))
+    models_repo = HostedProviderModelRepository(uow)
+    async with uow:
+        source = await sources.get(name)
+        if source is None:
+            return None
+        enabled_by_provider = await models_repo.enabled_models_for_providers([source.name])
+    return _to_hosted_decision_provider(source, enabled_by_provider.get(source.name, ()))
 
 
 async def refuse_unsafe_configured_endpoints(config: GatewayConfig) -> None:

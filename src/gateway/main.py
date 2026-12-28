@@ -607,7 +607,7 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
     ),
     _LifespanWorker(
         "subagent router",
-        lambda _config, _container: run_agent_recommender_refresher(),
+        lambda config, _container: run_agent_recommender_refresher(config),
         reset_agent_recommenders,
     ),
     # Holds constructed vendor clients, so its tick rebuilds only what a write moved and its reset
@@ -1258,7 +1258,7 @@ def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
         await _import_configured_providers(config)
         await _serve_models_defaults_price(config)
         await load_hosted_names_at_startup(config)
-        await load_agent_recommenders_at_startup()
+        await load_agent_recommenders_at_startup(config)
         await _report_hosted_providers_config(config)
         await _warn_about_legacy_tool_grants(config)
         container: Container = app.state.container

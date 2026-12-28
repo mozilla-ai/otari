@@ -418,10 +418,16 @@ def tool_not_allowed_detail(
 
 
 def _known_prefix(config: GatewayConfig, prefix: str, key_slugs: Collection[str]) -> bool:
-    """Configured decision providers are accepted because /v1/decisions checks <provider>:<model>."""
+    """Configured decision providers and hosted providers are accepted because /v1/decisions checks
+    <provider>:<model>.
+    """
     if prefix in config.providers or prefix in key_slugs:
         return True
     if prefix in config.decision_providers:
+        return True
+    from gateway.services.providers import hosted_provider_named
+
+    if hosted_provider_named(prefix):
         return True
     try:
         LLMProvider(prefix)

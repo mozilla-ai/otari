@@ -49,6 +49,15 @@ function mockApi(
     /** Answers the list 404, as the router refusing a non-operator. */
     listRefused?: boolean
     rows?: AgentRecommender[]
+    decisionModels?: Array<{
+      provider: string
+      implementation: string
+      model: string
+      selector: string
+      source: "hosted" | "config" | "recommender"
+      zero_data_retention?: boolean
+      enabled?: boolean
+    }>
   } = {},
 ) {
   const granted = opts.granted ?? true
@@ -63,6 +72,9 @@ function mockApi(
 
     if (url.includes(`${API_ROOT}/admin/access`)) {
       return jsonResponse({ granted })
+    }
+    if (url.includes(`${API_ROOT}/routing/decision-models`)) {
+      return jsonResponse({ data: opts.decisionModels ?? [] })
     }
     if (url.includes(`${API_ROOT}/routing/recommenders`)) {
       if (opts.listRefused) return jsonResponse({ detail: "Not found" }, 404)
@@ -312,6 +324,25 @@ describe("AgentRecommendersPage", () => {
     )
 
     expect(key).toHaveValue("")
+  })
+
+  it("displays hosted-backed rows with Hosted (<name>) in Endpoint and API key", async () => {
+    mockApi({
+      rows: [
+        recommender({
+          hosted_provider_name: "ts-prod",
+          provider: "typesafe",
+          model: "jev-latest",
+          has_api_key: false,
+          api_key_last4: null,
+        }),
+      ],
+    })
+    await renderPage()
+
+    const table = await screen.findByRole("grid", { name: "Subagent routers" })
+    const row = await within(table).findByRole("row", { name: /jev-latest/ })
+    expect(within(row).getAllByText("Hosted (ts-prod)")).toHaveLength(2)
   })
 
   it("edits a router, naming the kept key by its tail and leaving it out of the patch", async () => {

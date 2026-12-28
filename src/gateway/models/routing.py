@@ -500,6 +500,8 @@ class AgentRecommender(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    hosted_provider_name: Mapped[str | None] = mapped_column(String(64), default=None)
+    """When set, credentials and live prices come from the named hosted provider."""
     provider: Mapped[str] = mapped_column(String(32))
     """The decision provider kind, one of ``DECISION_PROVIDERS``."""
     model: Mapped[str] = mapped_column(String(255))

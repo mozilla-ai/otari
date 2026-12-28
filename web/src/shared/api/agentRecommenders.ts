@@ -7,7 +7,7 @@ import type {
   UpdateAgentRecommenderRequest,
 } from "@/client"
 import { apiFetch } from "@/shared/api/client"
-import { AGENT_RECOMMENDERS } from "@/shared/api/queryKeys"
+import { AGENT_RECOMMENDERS, DECISION_MODELS } from "@/shared/api/queryKeys"
 
 // The subagent routers: the decision models that pick a subagent's model when
 // a coding agent asks (`/routing/recommenders`). Operator-only: the API answers
@@ -25,6 +25,7 @@ function useInvalidateRecommenders() {
   const queryClient = useQueryClient()
   return () => {
     void queryClient.invalidateQueries({ queryKey: [AGENT_RECOMMENDERS] })
+    void queryClient.invalidateQueries({ queryKey: [DECISION_MODELS] })
   }
 }
 

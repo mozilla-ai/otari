@@ -729,8 +729,11 @@ def get_platform_connect_service(
 PlatformConnectServiceDep = Annotated[PlatformConnectService, Depends(get_platform_connect_service)]
 
 
-def get_agent_recommender_service(uow: Annotated[UnitOfWork, Depends(get_unit_of_work)]) -> AgentRecommenderService:
-    return AgentRecommenderService(uow, AgentRecommenderRepository(uow))
+def get_agent_recommender_service(
+    uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
+    config: Annotated[GatewayConfig, Depends(get_config)],
+) -> AgentRecommenderService:
+    return AgentRecommenderService(uow, AgentRecommenderRepository(uow), config=config)
 
 
 AgentRecommenderServiceDep = Annotated[AgentRecommenderService, Depends(get_agent_recommender_service)]

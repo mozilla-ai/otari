@@ -20,6 +20,7 @@ from gateway.services.providers._hosted_credentials import last4, normalize_api_
 from gateway.services.providers._hosted_name_index import (
     HostedRegionIndex,
     hosted_implementation,
+    hosted_provider_named,
     load_hosted_names_at_startup,
     reset_hosted_name_index,
     run_hosted_name_refresher,
@@ -43,7 +44,10 @@ from gateway.services.providers._hosted_runtime import (
 )
 from gateway.services.providers._hosted_sources import (
     HostedDataLocations,
+    HostedDecisionProvider,
     HostedSources,
+    get_hosted_decision_provider,
+    list_hosted_decision_providers,
     refuse_unsafe_configured_endpoints,
 )
 from gateway.services.providers._hosted_vendors import OTHER_VENDOR, filter_vendor_of
@@ -129,6 +133,7 @@ __all__ = [
     "EnclaveOrigin",
     "HostedCatalogUpdate",
     "HostedDataLocations",
+    "HostedDecisionProvider",
     "HostedProviderService",
     "HostedRegionIndex",
     "HostedServing",
@@ -167,9 +172,12 @@ __all__ = [
     "dispatch_on_hosted_credential",
     "ensure_hosted_country",
     "ensure_provider_country",
+    "get_hosted_decision_provider",
     "hosted_credential_for",
     "hosted_implementation",
+    "hosted_provider_named",
     "last4",
+    "list_hosted_decision_providers",
     "hosted_models_for",
     "load_hosted_names_at_startup",
     "load_provider_endpoints_at_startup",

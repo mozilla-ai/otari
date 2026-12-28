@@ -436,6 +436,8 @@ export type AgentRecommender = Schemas["AgentRecommenderPublic"]
 export type AgentRecommenders = Schemas["AgentRecommendersPublic"]
 export type CreateAgentRecommenderRequest = Schemas["AgentRecommenderCreate"]
 export type UpdateAgentRecommenderRequest = Schemas["AgentRecommenderUpdate"]
+export type DecisionModel = Schemas["DecisionModelPublic"]
+export type DecisionModels = Schemas["DecisionModelsPublic"]
 
 // What the subagent router saved: the tokens routed subagents consumed, priced
 // at the models they ran on and at the models they would have started on.

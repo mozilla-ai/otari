@@ -244,4 +244,12 @@ class DeploymentPricingService:
             return prices, overrides
 
 
-__all__ = ["DeploymentPricingService"]
+async def latest_model_rates(uow: UnitOfWork, model_keys: Collection[str]) -> dict[str, tuple[Decimal, Decimal]]:
+    if not model_keys:
+        return {}
+    async with uow:
+        versions = await ModelPricingRepository(uow).latest_versions(model_keys)
+    return {key: (row.input_price_per_million, row.output_price_per_million) for key, row in versions.items()}
+
+
+__all__ = ["DeploymentPricingService", "latest_model_rates"]

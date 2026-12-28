@@ -73,14 +73,14 @@ class DecisionProviderRecommender(AgentModelRecommenderPort):
             provider=ROUTER_LABEL_PROVIDER,
             model=ROUTER_LABEL_MODEL,
             charge=stored.price.hold(),
-            served_by=stored.provider,
+            served_by=stored.hosted_provider_name or stored.provider,
             served_model=stored.model,
         )
 
     async def recommend(self, spawn: SubagentSpawn, *, candidates: Mapping[str, str | None]) -> ModelRecommendation:
         stored = self._router()
         provider = decision_provider_for(
-            stored.provider,
+            stored.hosted_provider_name or stored.provider,
             stored.provider,
             api_key=stored.api_key,
             api_base=stored.api_base,

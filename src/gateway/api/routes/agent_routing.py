@@ -39,6 +39,7 @@ from gateway.schemas.routing import (
 )
 from gateway.services.routing import ROUTER_LABEL, build_decision_request, candidates_for
 from gateway.services.upstream_redaction import PASSTHROUGH_PROVIDER_ERROR_DETAIL
+from gateway.types.country_gate import CountryGate
 from gateway.types.key_scope import KeyScope
 
 router = APIRouter(prefix="/routing", tags=["routing"])
@@ -52,7 +53,14 @@ class _RecommenderCall:
         self._spawn = spawn
         self._candidates = candidates
 
-    def resolve(self) -> DecisionQuote:
+    async def resolve(
+        self,
+        *,
+        organization_id: uuid.UUID | None,
+        workspace_id: uuid.UUID | None,
+        country_gate: CountryGate | None = None,
+    ) -> DecisionQuote:
+        del organization_id, workspace_id, country_gate
         try:
             quote = self._recommender.quote()
         except RecommenderNotConfiguredError as exc:

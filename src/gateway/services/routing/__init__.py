@@ -14,6 +14,7 @@ from gateway.services.routing._agent_recommenders import (
     refresh_agent_recommenders,
     reset_agent_recommenders,
     run_agent_recommender_refresher,
+    stored_decision_model,
 )
 from gateway.services.routing._automatic import AutomaticObservation, AutomaticRouter, preferred_region
 from gateway.services.routing._service import (
@@ -111,4 +112,5 @@ __all__ = [
     "reset_agent_recommenders",
     "run_agent_recommender_refresher",
     "selection_consults_router",
+    "stored_decision_model",
 ]

@@ -1120,6 +1120,20 @@
             "description": "Stored encrypted, never returned.",
             "title": "Api Key"
           },
+          "hosted_provider_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Name of a hosted provider whose credentials and live prices back this router.",
+            "title": "Hosted Provider Name"
+          },
           "input_price_per_million": {
             "default": 0.0,
             "maximum": 1000000.0,
@@ -1142,15 +1156,21 @@
             "type": "number"
           },
           "provider": {
-            "description": "The decision provider: typesafe, openrouter, gemini or llamacpp.",
-            "maxLength": 32,
-            "minLength": 1,
-            "title": "Provider",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The decision provider: typesafe, openrouter, gemini or llamacpp. Optional when hosted_provider_name is set.",
+            "title": "Provider"
           }
         },
         "required": [
-          "provider",
           "model"
         ],
         "title": "AgentRecommenderCreate",
@@ -1193,6 +1213,17 @@
           "has_api_key": {
             "title": "Has Api Key",
             "type": "boolean"
+          },
+          "hosted_provider_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hosted Provider Name"
           },
           "id": {
             "format": "uuid",
@@ -1283,6 +1314,19 @@
               }
             ],
             "title": "Enabled"
+          },
+          "hosted_provider_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hosted Provider Name"
           },
           "input_price_per_million": {
             "anyOf": [
@@ -5146,7 +5190,7 @@
             "type": "boolean"
           },
           "endpoints": {
-            "description": "The Otari routes its models.dev protocols map to, below the API base, in models.dev's order. `/decisions` and `/systemone` take only a `decision_providers` selector, not this one. Empty when not known: models.dev has no entry for the offering, or names no protocol Otari serves.",
+            "description": "The Otari routes its models.dev protocols map to, below the API base, in models.dev's order. Decision-only providers list `/decisions` and `/systemone` directly. Empty when not known: models.dev has no entry for the offering, or names no protocol Otari serves.",
             "items": {
               "enum": [
                 "/chat/completions",
@@ -8485,6 +8529,79 @@
           "type"
         ],
         "title": "DecisionAnswer",
+        "type": "object"
+      },
+      "DecisionModelPublic": {
+        "description": "One decision model a routing policy or subagent router may name.\n\nNo key and no price: this is a chooser, not the admin surface.",
+        "properties": {
+          "enabled": {
+            "default": false,
+            "description": "Whether it answers subagent recommendations.",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "implementation": {
+            "description": "The decision provider kind: typesafe, openrouter, gemini or llamacpp.",
+            "title": "Implementation",
+            "type": "string"
+          },
+          "model": {
+            "description": "The decision model, as the provider names it.",
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The hosted provider name or decision provider kind.",
+            "title": "Provider",
+            "type": "string"
+          },
+          "selector": {
+            "description": "`<provider>:<model>`, which is what a policy's `model` field carries.",
+            "title": "Selector",
+            "type": "string"
+          },
+          "source": {
+            "description": "Where the decision model's credentials come from.",
+            "enum": [
+              "hosted",
+              "config",
+              "recommender"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "zero_data_retention": {
+            "default": false,
+            "description": "Whether the backing hosted provider declares zero data retention.",
+            "title": "Zero Data Retention",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "implementation",
+          "model",
+          "selector",
+          "source"
+        ],
+        "title": "DecisionModelPublic",
+        "type": "object"
+      },
+      "DecisionModelsPublic": {
+        "description": "Decision models available from hosted providers and standalone subagent routers.",
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionModelPublic"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "DecisionModelsPublic",
         "type": "object"
       },
       "DecisionRequest": {
@@ -66827,6 +66944,36 @@
         ],
         "x-otari-key-scopes": [
           "inference:run"
+        ]
+      }
+    },
+    "/api/v1/routing/decision-models": {
+      "get": {
+        "description": "List the decision models a routing policy or subagent router may name.\n\nReturns names and capability metadata only; no API key or price leaves this endpoint.",
+        "operationId": "routing-list_decision_models",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionModelsPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Decision Models",
+        "tags": [
+          "routing"
         ]
       }
     },

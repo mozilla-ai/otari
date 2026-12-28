@@ -172,7 +172,11 @@ export function credentialFieldsFor(
  * pseudo-provider: `AnyLLM.get_supported_providers()` carries no `platform`
  * entry, so there is nothing to exclude.
  */
-export const BYO_UNSUPPORTED_PROVIDERS: readonly string[] = ["sagemaker"]
+export const HOSTED_UNSUPPORTED_PROVIDERS: readonly string[] = ["sagemaker"]
+export const BYO_UNSUPPORTED_PROVIDERS: readonly string[] = [
+  "sagemaker",
+  "typesafe",
+]
 
 /** The typed fields' current values, keyed by their SDK keyword argument. */
 export type CredentialFieldValues = Record<string, string>

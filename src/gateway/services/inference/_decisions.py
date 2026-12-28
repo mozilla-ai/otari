@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 
+from gateway.core.config import DECISION_PROVIDERS
 from gateway.core.metered_pricing import quantize_cost
 from gateway.services.provider_kwargs import split_selector
 
@@ -87,6 +88,23 @@ def resolve_decision_provider(config: GatewayConfig, selector: str) -> tuple[Dec
         ),
         model,
     )
+
+
+def decision_provider_from_hosted(
+    name: str,
+    implementation: str,
+    *,
+    api_key: str | None,
+    api_base: str | None,
+    timeout_s: float = _DEFAULT_TIMEOUT_S,
+) -> DecisionProvider:
+    if implementation not in DECISION_PROVIDERS:
+        msg = (
+            f"Hosted provider '{name}' uses '{implementation}', which is not a supported decision provider "
+            f"(one of: {', '.join(DECISION_PROVIDERS)})."
+        )
+        raise UnknownDecisionProviderError(msg)
+    return decision_provider_for(name, implementation, api_key=api_key, api_base=api_base, timeout_s=timeout_s)
 
 
 def decision_provider_for(
