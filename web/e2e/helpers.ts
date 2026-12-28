@@ -263,6 +263,12 @@ export async function gotoRoute(page: Page, route: string): Promise<void> {
   await page.goto(route)
 }
 
+/** Swaps Activity for its new page, once it is there to hear the key. */
+export async function openNewActivity(page: Page): Promise<void> {
+  await page.getByRole("heading", { name: "Activity" }).waitFor()
+  await page.keyboard.press("n")
+}
+
 // Fail with the server's own body rather than a bare status code: a 422 from the
 // content-free ingest schema names the offending field, and losing that turns a
 // seeding typo into an unexplained assertion failure three tests later.

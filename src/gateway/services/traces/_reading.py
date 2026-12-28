@@ -8,6 +8,7 @@ from gateway.log_config import logger
 from gateway.services.traces._native_tools import is_native_tool
 from gateway.services.traces._search_charges import search_charges
 from gateway.services.traces._tool_costs import tool_costs
+from gateway.types.trace_activity import StoredCall
 from gateway.types.trace_views import GateSummary, TraceView, TurnState, TurnView
 from gateway.types.traces import (
     GATE_USAGE_SEPARATOR,
@@ -56,8 +57,8 @@ def _fill_client_tool_starts(spans: list[SpanRecord], steps: list[SpanRecord]) -
 _PRICED_KINDS = frozenset({"llm", "guardrail"})
 
 
-def _price_requests(spans: list[SpanRecord]) -> list[SpanRecord]:
-    priced: dict[str, SpanRecord] = {}
+def price_requests[S: (SpanRecord, StoredCall)](spans: list[S]) -> list[S]:
+    priced: dict[str, S] = {}
     further: dict[str, Decimal] = {}
     for span in spans:
         if span.operation != USAGE_OPERATION or not span.request_id or span.cost_snapshot is None:
@@ -66,7 +67,7 @@ def _price_requests(spans: list[SpanRecord]) -> list[SpanRecord]:
         if separator:
             further[gate] = further.get(gate, Decimal(0)) + span.cost_snapshot
         priced[span.request_id] = span
-    read: list[SpanRecord] = []
+    read: list[S] = []
     for span in spans:
         if span.operation == USAGE_OPERATION:
             continue
@@ -208,12 +209,12 @@ def counted_errors(spans: Sequence[SpanRecord]) -> list[SpanRecord]:
     return [span for span in failed if span.kind != "step" or span.request_id not in carried]
 
 
-def counted_once(llm: list[SpanRecord]) -> list[SpanRecord]:
+def counted_once[S: (SpanRecord, StoredCall)](llm: list[S]) -> list[S]:
     """Two instrumentations of one process can describe a call with one response id; the span
     reporting most tokens counts, cache counts break a tie.
     """
 
-    def shared(span: SpanRecord) -> bool:
+    def shared(span: S) -> bool:
         return (
             span.origin == "otlp"
             and bool(span.request_id)
@@ -221,11 +222,11 @@ def counted_once(llm: list[SpanRecord]) -> list[SpanRecord]:
             and span.operation != USAGE_OPERATION
         )
 
-    def tokens(span: SpanRecord) -> tuple[int, int, int]:
+    def tokens(span: S) -> tuple[int, int, int]:
         calls = (span.input_tokens or 0) + (span.output_tokens or 0)
         return calls, span.cache_read_tokens or 0, span.cache_write_tokens or 0
 
-    richest: dict[str, SpanRecord] = {}
+    richest: dict[str, S] = {}
     for span in llm:
         if not shared(span):
             continue
@@ -338,7 +339,7 @@ def trace_view(
     charge_lines: Mapping[str, tuple[SearchChargeLine, ...]] | None = None,
 ) -> TraceView:
     steps = sorted((span for span in detail.spans if span.kind == "step"), key=_moment)
-    priced = _price_requests(list(detail.spans))
+    priced = price_requests(list(detail.spans))
     spans, approximate = _fill_client_tool_starts(_settle_tools(_attach_gates(priced, steps)), steps)
     native = [span for span in spans if is_native_tool(span)]
     spans = sorted((span for span in spans if not is_native_tool(span)), key=_moment)

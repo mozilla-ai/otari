@@ -65,6 +65,7 @@ from gateway.services.usage_and_telemetry._window import (
     error_class_for,
     resolve_window,
 )
+from gateway.types.trace_activity import SessionTask
 from gateway.types.traces import SearchChargeLine
 
 _BREAKDOWN_TOP_N = 100
@@ -235,6 +236,13 @@ class UsageService:
             return await self._task_contexts.insert_absent(
                 workspace_id=workspace_id, trace_id=trace_id, observed_at=at, user_id=user_id, repo=repo, branch=branch
             )
+
+    async def session_tasks(
+        self, workspace_ids: Collection[uuid.UUID], trace_ids: Collection[str]
+    ) -> list[SessionTask]:
+        """Every repository and branch those sessions reported, oldest first."""
+        async with self._uow:
+            return await self._task_contexts.for_sessions(workspace_ids, trace_ids)
 
     async def receipts(
         self,
