@@ -36117,9 +36117,32 @@
           "last_probe": {
             "$ref": "#/components/schemas/ConnectionProbe"
           },
+          "notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What still depends on the settings a change just replaced. Null anywhere else.",
+            "title": "Notice"
+          },
           "provider": {
             "title": "Provider",
             "type": "string"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
           },
           "updated_at": {
             "format": "date-time",
@@ -36137,6 +36160,7 @@
           "workspace_id",
           "provider",
           "api_base",
+          "region",
           "has_api_key",
           "last4",
           "default_embedding_model",
@@ -36215,6 +36239,20 @@
               }
             ],
             "title": "Provider"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Applies to indexes created from now on.",
+            "title": "Region"
           }
         },
         "title": "VectorDatabaseConnectionUpdate",
@@ -36225,11 +36263,18 @@
         "description": "A workspace's vector database, as a person connects it.",
         "properties": {
           "api_base": {
-            "description": "The database's URL. It must reach public addresses only.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "title": "Api Base",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The database's URL. It must reach public addresses only. Leave it out for pinecone, which has one address; every other provider needs it.",
+            "title": "Api Base"
           },
           "api_key": {
             "anyOf": [
@@ -36271,16 +36316,29 @@
             "title": "Default Embedding Model"
           },
           "provider": {
-            "description": "The any-vector provider, such as qdrant.",
+            "description": "The any-vector provider, such as qdrant or pinecone.",
             "maxLength": 64,
             "minLength": 1,
             "title": "Provider",
             "type": "string"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where Otari creates indexes, as cloud/region, for a provider that has regions. Left out, pinecone uses aws/us-east-1.",
+            "title": "Region"
           }
         },
         "required": [
-          "provider",
-          "api_base"
+          "provider"
         ],
         "title": "VectorDatabaseConnectionWrite",
         "type": "object"

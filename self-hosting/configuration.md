@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/c6a8c118fee62b242959c8d7e4654626fd87d604/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/ee407cb64c3945e590107b6ed19e7a1c4ee98a13/config.example.yml);
 the running dashboard's Gateway page (account menu, then **Settings**, then
 **Deployment** → **Gateway**) shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
@@ -125,8 +125,9 @@ the corresponding startup value after the database is available.
 | `update_check` | Check otari.ai daily for new releases and security fixes, sending the version and a random install id. Unset (the default) asks an operator in the dashboard, except that `DO_NOT_TRACK` (`1`, `true` or `yes`) or a non-empty `CI` then answers `false` and nothing is asked; `true` or `false` answers for them and wins over both. See [Update check](update-check.md). |
 | `health_checks_enabled` | Offer the Health page and its scheduled checks of the hosted providers' models. Defaults to `true`; startup setting. See [Health checks](health-checks.md). |
 | `mcp_catalog_enabled` | Offer the MCP server catalog. Defaults to `true`; startup setting. See [MCP server catalog](mcp-catalog.md). |
-| `vector_store_database_provider`, `vector_store_database_url`, `vector_store_database_api_key` | The vector database the deployment's vector stores use when a workspace has not connected its own. The URL may be private, since the operator sets it. See [Vector stores](https://docs.otari.ai/reference/gateway/vector-stores). |
-| `vector_store_database_name` | A stable name for that database. Stores record it, so the URL can change without stranding them. Stores recorded by the current URL move to it when an instance starts with it set; change the URL only once every instance runs with the name. Unset, stores record the URL itself. See [Vector stores](https://docs.otari.ai/reference/gateway/vector-stores#the-deployments-database). |
+| `vector_store_database_provider`, `vector_store_database_url`, `vector_store_database_api_key` | The vector database the deployment's vector stores use when a workspace has not connected its own. The URL may be private, since the operator sets it. Pinecone has one address and needs no URL. See [Vector stores](https://docs.otari.ai/reference/gateway/vector-stores). |
+| `vector_store_database_region` | Where Otari creates indexes on that database, as `cloud/region`, for a provider that has regions. Unset, Pinecone uses `aws/us-east-1`. A change applies to new indexes only. See [Vector stores](https://docs.otari.ai/reference/gateway/vector-stores#pinecone). |
+| `vector_store_database_name` | A stable name for that database. Stores record it, so the URL can change without stranding them. Stores recorded by the current URL move to it when an instance starts with it set; change the URL only once every instance runs with the name. Unset, stores record the URL itself. Required for Pinecone, where every project has the same URL. See [Vector stores](https://docs.otari.ai/reference/gateway/vector-stores#the-deployments-database). |
 | `vector_store_default_embedding_model`, `vector_store_default_embedding_dimension` | The embedding model a new vector store is pinned to when neither the request nor its workspace names one. See [Vector stores](https://docs.otari.ai/reference/gateway/vector-stores). |
 | `vector_store_search_timeout_sec` | The longest the vector database part of one search may take, every call included except closing the connection afterwards (default 30 seconds). A search that runs over answers 504: unbilled while the database is being readied, before the query is embedded, and billed after. See [Search](https://docs.otari.ai/reference/gateway/vector-stores#search). |
 | `vector_store_ingestion_enabled` | Whether this process ingests files attached to vector stores and deletes the chunks of removed files and deleted stores (default `true`). Files attached and removals made while it is off wait in the gateway's database. `otari worker` refuses to start with it off. See [Ingestion](https://docs.otari.ai/reference/gateway/vector-stores#ingestion), [Separate ingestion workers](deployment.md#separate-ingestion-workers) and [Deleting](https://docs.otari.ai/reference/gateway/vector-stores#deleting). |
@@ -964,7 +965,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/c6a8c118fee62b242959c8d7e4654626fd87d604/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/ee407cb64c3945e590107b6ed19e7a1c4ee98a13/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -2133,7 +2134,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/c6a8c118fee62b242959c8d7e4654626fd87d604/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/ee407cb64c3945e590107b6ed19e7a1c4ee98a13/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team
