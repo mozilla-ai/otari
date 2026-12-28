@@ -36,6 +36,7 @@ from gateway.core.config import (
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.services.budgets import report_estimate
+from gateway.services.catalog import SPEECH, TRANSCRIPTION
 from gateway.services.inference import audio_seconds, speech_billing, speech_cost_headers, transcription_billing
 from gateway.services.log_writer import LogWriter
 from gateway.services.provider_kwargs import ResolvedProvider
@@ -197,6 +198,7 @@ async def create_transcription(
             reserve_before_resolve=True,
             relabel=False,
             billing=transcription_billing(lambda: measured[0] if measured else None),
+            capability=TRANSCRIPTION,
         )
         return outcome.result.model_dump()
 
@@ -318,6 +320,7 @@ async def create_speech(
         enforce_require_pricing=True,
         relabel=False,
         billing=billing,
+        capability=SPEECH,
     )
 
     content_type = _SPEECH_CONTENT_TYPES.get(request.response_format, "audio/mpeg")

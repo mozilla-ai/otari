@@ -72,6 +72,8 @@ const provider = (
 
 describe("listWebTools", () => {
   const tools: SearchToolsResponse = {
+    stored_total: 1,
+    has_more: false,
     stored: [
       {
         name: "exa",
@@ -124,6 +126,8 @@ describe("listWebTools", () => {
 
   it("marks the built-in fetcher apart from the config.yml tools", () => {
     const rows = listWebTools("fetch", {
+      stored_total: 0,
+      has_more: false,
       stored: [],
       config: [
         {

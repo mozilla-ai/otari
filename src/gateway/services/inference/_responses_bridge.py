@@ -12,7 +12,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from any_llm import AnyLLM, LLMProvider, acompletion
+from any_llm import AnyLLM, LLMProvider
 from any_llm.exceptions import UnsupportedParameterError
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk
 from any_llm.types.responses import Response, ResponseStreamEvent
@@ -42,6 +42,7 @@ from gateway.services.inference._upstream_errors import (
     upstream_exception_shape,
 )
 from gateway.services.inference._upstream_user import END_USER_OVERRIDES_FIELD, chat_user_fields, end_user_fields
+from gateway.services.providers import acompletion
 from gateway.services.tools import is_anthropic_web_search_tool
 from gateway.streaming import IncompleteStreamError, leave_cut_round
 

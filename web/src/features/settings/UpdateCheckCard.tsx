@@ -51,7 +51,7 @@ export function UpdateCheckCard() {
 
   return (
     <SettingsGroup title="Update check">
-      <div className="flex flex-col gap-4 py-4">
+      <div className="otari-gutter flex flex-col gap-4 py-4">
         <ErrorBanner error={status.error ?? answer.error} />
         {loading ? <PageLoading label="Loading the update check…" /> : null}
         {data ? (

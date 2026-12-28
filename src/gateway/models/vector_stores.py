@@ -174,7 +174,7 @@ class VectorStore(Base):
 class VectorStoreFile(Base):
     """No foreign key to ``file_objects`` because this row must outlive the file to find its chunks
     for deletion. A search counts a chunk only when its ``ingestion_id`` is the file's
-    ``published_generation``, so a late write by a taken-over attempt is never found.
+    ``published_generation``, so a late write under an abandoned generation is never found.
 
     ``attached_by`` is kept here because the file's own row is swept once the file is deleted. None is
     read as somebody other than the store's creator.
@@ -238,7 +238,8 @@ class VectorStoreChunk(Base):
 
 class VectorStoreJob(Base):
     """``attempts`` is the claim's fence: a worker writes only while the row still holds the attempt it
-    claimed. A takeover gets a new ``generation``, so a late write never touches the later chunks.
+    claimed. Attempts share a ``generation`` until the file would be cut or embedded otherwise, so a late
+    write can only repeat a chunk, never change one.
     """
 
     __tablename__ = "vector_store_jobs"

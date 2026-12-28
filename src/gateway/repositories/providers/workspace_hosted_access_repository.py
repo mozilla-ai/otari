@@ -1,13 +1,52 @@
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Never
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, literal, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.providers import WorkspaceHostedProviderAccess, WorkspaceProviderPolicy
+from gateway.models.providers import (
+    OrganizationProviderFilters,
+    ProviderFilterLists,
+    WorkspaceHostedProviderAccess,
+    WorkspaceProviderFilters,
+    WorkspaceProviderPolicy,
+)
 from gateway.repositories.base_repository import BaseRepository
+
+FILTER_COLUMNS = ("allowed_providers", "blocked_providers", "allowed_vendors", "blocked_vendors")
+
+
+@dataclass(frozen=True)
+class StoredProviderFilter:
+    """Names as stored, lowercased. ``None`` on an allow list allows every name."""
+
+    allowed_providers: frozenset[str] | None
+    blocked_providers: frozenset[str]
+    allowed_vendors: frozenset[str] | None
+    blocked_vendors: frozenset[str]
+
+    @property
+    def is_empty(self) -> bool:
+        return (
+            self.allowed_providers is None
+            and not self.blocked_providers
+            and self.allowed_vendors is None
+            and not self.blocked_vendors
+        )
+
+
+@dataclass(frozen=True)
+class WorkspacePolicyRequirements:
+    zero_retention: frozenset[uuid.UUID]
+    locations: dict[uuid.UUID, frozenset[str]]
+
+
+def _names(stored: list[str] | None) -> frozenset[str] | None:
+    return None if not stored else frozenset(name.lower() for name in stored)
 
 
 class WorkspaceHostedAccessRepository(BaseRepository[WorkspaceHostedProviderAccess, Never, Never]):
@@ -73,7 +112,7 @@ class WorkspaceProviderPolicyRepository(BaseRepository[WorkspaceProviderPolicy, 
     async def get_for(self, workspace_id: uuid.UUID) -> WorkspaceProviderPolicy | None:
         return await self.db.get(WorkspaceProviderPolicy, workspace_id)
 
-    async def requirements(self) -> tuple[frozenset[uuid.UUID], dict[uuid.UUID, frozenset[str]]]:
+    async def requirements(self) -> WorkspacePolicyRequirements:
         result = await self.db.execute(
             select(
                 WorkspaceProviderPolicy.workspace_id,
@@ -91,7 +130,7 @@ class WorkspaceProviderPolicyRepository(BaseRepository[WorkspaceProviderPolicy, 
                 zero_retention.add(workspace_id)
             if allowed is not None:
                 locations[workspace_id] = frozenset(allowed)
-        return frozenset(zero_retention), locations
+        return WorkspacePolicyRequirements(frozenset(zero_retention), locations)
 
     async def put(
         self,
@@ -123,3 +162,88 @@ class WorkspaceProviderPolicyRepository(BaseRepository[WorkspaceProviderPolicy, 
         await self.db.flush()
         await self.db.refresh(policy)
         return policy
+
+
+def _stored_filter(row: ProviderFilterLists | None) -> StoredProviderFilter | None:
+    """None where the row restricts nothing."""
+    if row is None:
+        return None
+    stored = StoredProviderFilter(
+        allowed_providers=_names(row.allowed_providers),
+        blocked_providers=_names(row.blocked_providers) or frozenset(),
+        allowed_vendors=_names(row.allowed_vendors),
+        blocked_vendors=_names(row.blocked_vendors) or frozenset(),
+    )
+    return None if stored.is_empty else stored
+
+
+type ProviderFilterDatabase = UnitOfWork | AsyncSession
+
+
+class _ProviderFilterRepository[RowT: (OrganizationProviderFilters, WorkspaceProviderFilters)](
+    BaseRepository[RowT, Never, Never]
+):
+    """The four lists of one owner, keyed by the owner's id."""
+
+    _owner: str
+
+    async def get_for(self, owner_id: uuid.UUID) -> RowT | None:
+        return await self.db.get(self.model_class, owner_id, populate_existing=True)
+
+    async def all_filters(self) -> dict[uuid.UUID, StoredProviderFilter]:
+        rows = (await self.db.execute(select(self.model_class))).scalars().all()
+        return {getattr(row, self._owner): stored for row in rows if (stored := _stored_filter(row)) is not None}
+
+    async def put(self, owner_id: uuid.UUID, *, lists: dict[str, list[str] | None]) -> RowT:
+        """Two writers may both find no row; the primary key refuses the second, which applies its
+        value over the winner's in a SAVEPOINT.
+        """
+        filters = await self.get_for(owner_id)
+        if filters is None:
+            filters = self.model_class(**{self._owner: owner_id})
+            try:
+                async with self.db.begin_nested():
+                    self.db.add(filters)
+            except IntegrityError:
+                filters = await self.get_for(owner_id)
+                if filters is None:
+                    raise  # not the race: nothing is there to have collided with
+        for column, names in lists.items():
+            setattr(filters, column, names)
+        await self.db.flush()
+        await self.db.refresh(filters)
+        return filters
+
+
+class OrganizationProviderFilterRepository(_ProviderFilterRepository[OrganizationProviderFilters]):
+    _owner = "organization_id"
+
+    def __init__(self, db: ProviderFilterDatabase) -> None:
+        super().__init__(db, OrganizationProviderFilters)
+
+    async def current(
+        self, organization_id: uuid.UUID, workspace_id: uuid.UUID | None
+    ) -> tuple[StoredProviderFilter | None, StoredProviderFilter | None]:
+        """The organization's and the workspace's filters in one read, for admission."""
+        if workspace_id is None:
+            return _stored_filter(await self.get_for(organization_id)), None
+        # Joined from a one-row anchor, so either row may be missing without losing the other.
+        anchor = select(literal(1).label("anchor")).subquery()
+        statement = (
+            select(OrganizationProviderFilters, WorkspaceProviderFilters)
+            .select_from(anchor)
+            .outerjoin(OrganizationProviderFilters, OrganizationProviderFilters.organization_id == organization_id)
+            .outerjoin(WorkspaceProviderFilters, WorkspaceProviderFilters.workspace_id == workspace_id)
+            .execution_options(populate_existing=True)
+        )
+        row = (await self.db.execute(statement)).first()
+        if row is None:
+            return None, None
+        return _stored_filter(row[0]), _stored_filter(row[1])
+
+
+class WorkspaceProviderFilterRepository(_ProviderFilterRepository[WorkspaceProviderFilters]):
+    _owner = "workspace_id"
+
+    def __init__(self, db: ProviderFilterDatabase) -> None:
+        super().__init__(db, WorkspaceProviderFilters)

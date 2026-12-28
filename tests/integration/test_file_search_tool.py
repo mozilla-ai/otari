@@ -41,11 +41,14 @@ from openai.types.responses import (
     ResponseUsage,
 )
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
+from sqlalchemy import event as sa_event
 from sqlalchemy import select
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from conftest import seed_workspace_id
 from gateway.core.config import API_KEY_HEADER, API_ROOT
+from gateway.core.error_codes import ERROR_CODE_HEADER, KEY_SCOPE_MISSING
 from gateway.models.api_keys import APIKey
 from gateway.models.budgets import RESERVATION_ACTIVE, BudgetReservation
 from gateway.models.tenancy import Organization, Workspace
@@ -1351,6 +1354,64 @@ def test_a_missing_scope_is_refused_before_anything_is_held(
     assert "'vector-stores:read'" in response.text
     assert not sent
     _assert_nothing_held(db_session_factory, "fs-scopeless")
+
+
+def test_a_scope_the_admission_step_finds_missing_leaves_one_row(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_db: Session,
+    db_session_factory: Callable[[], Session],
+) -> None:
+    """OpenAI's ``file_search`` type is checked against the key only once its stores are read."""
+    headers = _budgeted_key(client, master_key_header, "fs-halfscoped", scopes=["inference:run", "vector-stores:read"])
+    key = test_db.execute(select(APIKey).where(APIKey.user_id == "fs-halfscoped")).scalar_one()
+    store = _store(test_db, key.workspace_id, created_by=key.user_id)
+    with _searching(_FakeSearch()), _scripted([]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=headers)
+
+    assert response.status_code == 403, response.text
+    assert "'files:read'" in response.text
+    assert response.headers[ERROR_CODE_HEADER] == KEY_SCOPE_MISSING
+    assert not sent
+    _assert_nothing_held(db_session_factory, "fs-halfscoped")
+    rows = client.get(f"{API_ROOT}/usage", params={"status": "error"}, headers=master_key_header).json()
+    assert len(rows) == 1, rows
+    assert rows[0]["error_code"] == KEY_SCOPE_MISSING
+    assert rows[0]["endpoint"] == "/v1/responses"
+    assert "'files:read'" in rows[0]["error_message"]
+
+
+def test_the_scope_check_of_an_accepted_tool_request_issues_no_query(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    def statements_of_one_request() -> list[str]:
+        statements: list[str] = []
+
+        def record(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+            statements.append(statement)
+
+        sa_event.listen(Engine, "before_cursor_execute", record)
+        try:
+            with (
+                _searching(_FakeSearch(hits={store_id: [_hit()]})),
+                _scripted([_response([_call({"query": _QUERY})]), _response([])]),
+            ):
+                response = client.post(
+                    f"{API_ROOT}/responses", json=_body(store_id, tool_type="otari_file_search"), headers=api_key_header
+                )
+        finally:
+            sa_event.remove(Engine, "before_cursor_execute", record)
+        assert response.status_code == 200, response.text
+        return statements
+
+    statements_of_one_request()
+    with_check = statements_of_one_request()
+    with patch("gateway.api.routes._pipeline_admission._missing_tool_scope", return_value=None) as unchecked:
+        without_check = statements_of_one_request()
+
+    assert unchecked.called
+    assert with_check
+    assert len(with_check) == len(without_check)
 
 
 # ---------- One call's deadline ----------

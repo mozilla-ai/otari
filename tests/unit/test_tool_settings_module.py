@@ -718,6 +718,18 @@ def test_the_warning_names_the_instances_a_default_may_name(caplog: pytest.LogCa
     assert "Set web_search_default_tool to one of exa, other, or to 'none'" in logged
 
 
+@pytest.mark.parametrize(("count", "suffix"), [(50, ""), (51, ", ...")])
+def test_the_default_warning_caps_tool_names(count: int, suffix: str, caplog: pytest.LogCaptureFixture) -> None:
+    names = [f"search-{index:02d}" for index in range(count)]
+    config = GatewayConfig(search_tools={name: _EXA for name in reversed(names)})
+
+    logged = _warnings(caplog, config)
+
+    shown = ", ".join(names[:50])
+    assert f"There are {count} search instances" in logged
+    assert f"Set web_search_default_tool to one of {shown}{suffix}, or to 'none'" in logged
+
+
 def test_the_warning_with_no_usable_instance_says_so(caplog: pytest.LogCaptureFixture) -> None:
     config = _with_stored(GatewayConfig(), local=_RETIRED, other=_RETIRED)
     logged = _warnings(caplog, config)

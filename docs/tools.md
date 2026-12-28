@@ -208,8 +208,8 @@ otari:web_fetch
 
 Where the prices are set and read:
 
-- The dashboard's Web search and Code execution pricing pages, in the
-  deployment view, set these rates; the Web search page also sets each search
+- The dashboard's Web search and Code execution pricing pages, under
+  **Deployment** in **Settings**, set these rates; the Web search page also sets each search
   or fetch tool's own, in dollars per call.
 - The pricing API stores the value in `input_price_per_million`, so one cent
   per call is `10000`.

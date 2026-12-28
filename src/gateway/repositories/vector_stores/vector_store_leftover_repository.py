@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, and_, case, delete, false, or_, select, true, update
+from sqlalchemy import ColumnElement, and_, case, delete, false, func, not_, or_, select, true, update
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
@@ -31,6 +31,7 @@ class RemovalDatabase:
     connection_id: uuid.UUID | None
     operator_database: str | None
     kept_database_id: uuid.UUID | None
+    provider: str | None
     api_base: str | None
 
 
@@ -47,6 +48,28 @@ def _on(database: RemovalDatabase) -> ColumnElement[bool]:
     return and_(
         VectorStoreLeftover.connection_id.is_(None), VectorStoreLeftover.operator_database == database.operator_database
     )
+
+
+def _may_reach(database: RemovalDatabase) -> ColumnElement[bool]:
+    """Wider than ``_on``: every record that may lead to the same server, through whichever connection or kept
+    copy. A process has one deployment database, whatever name its records give it.
+    """
+    at_address = and_(
+        VectorStoreLeftover.provider == database.provider, VectorStoreLeftover.api_base == database.api_base
+    )
+    if database.connection_id is None:
+        return or_(VectorStoreLeftover.operator_database.is_not(None), at_address)
+    if database.api_base is None:
+        return VectorStoreLeftover.connection_id == database.connection_id
+    return or_(
+        at_address,
+        and_(VectorStoreLeftover.connection_id == database.connection_id, VectorStoreLeftover.api_base.is_(None)),
+    )
+
+
+def _elsewhere(busy: Collection[RemovalDatabase]) -> list[ColumnElement[bool]]:
+    # A comparison with a column that is NULL is NULL, which NOT would keep NULL and so drop the row.
+    return [not_(func.coalesce(_may_reach(database), false())) for database in busy]
 
 
 def _made_for(connection: VectorDatabaseConnection, address: str) -> ColumnElement[bool]:
@@ -80,28 +103,57 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         )
         return result.scalar_one_or_none() is not None
 
-    async def any_due(self, now: datetime) -> bool:
+    async def any_due(self, now: datetime, *, busy: Collection[RemovalDatabase] = ()) -> bool:
         result = await self.db.execute(
-            select(VectorStoreLeftover.id).where(VectorStoreLeftover.run_after <= now).limit(1)
+            select(VectorStoreLeftover.id).where(VectorStoreLeftover.run_after <= now, *_elsewhere(busy)).limit(1)
         )
         return result.scalar_one_or_none() is not None
 
+    async def any_left(self) -> bool:
+        """Whether any removal is still to be done, due or not."""
+        result = await self.db.execute(select(VectorStoreLeftover.id).limit(1))
+        return result.scalar_one_or_none() is not None
+
+    async def backlog(self, now: datetime) -> tuple[int, datetime | None]:
+        """How many records are due and since when the first has been."""
+        result = await self.db.execute(
+            select(func.count(), func.min(VectorStoreLeftover.run_after)).where(VectorStoreLeftover.run_after <= now)
+        )
+        count, since = result.one()
+        return count, since
+
+    async def addresses_due(self, now: datetime) -> list[tuple[str, str]]:
+        """The provider and address, as recorded, of every record due that has one."""
+        provider, api_base = VectorStoreLeftover.provider, VectorStoreLeftover.api_base
+        result = await self.db.execute(
+            select(provider, api_base)
+            .where(VectorStoreLeftover.run_after <= now, provider.is_not(None), api_base.is_not(None))
+            .distinct()
+        )
+        return [(name, address) for name, address in result.all() if name is not None and address is not None]
+
     async def claim_due(
-        self, now: datetime, *, held_until: Callable[[int], datetime], batch: int = 1
+        self,
+        now: datetime,
+        *,
+        held_until: Callable[[int], datetime],
+        batch: int = 1,
+        busy: Collection[RemovalDatabase] = (),
     ) -> list[VectorStoreLeftover]:
         """The record due longest and, for a file's, up to ``batch`` due file records of its store in all, each with
         ``attempts`` and ``failures`` counted and ``run_after`` pushed to ``held_until(failures)`` so no other
         worker takes it meanwhile; ``attempts`` then fences what this claim records.
 
-        A record another transaction holds is skipped, never waited for. SQLite has no row locks, so there a write
-        that matches no row takes the engine's one write lock first.
+        A record that may lead to a ``busy`` database is passed over. One another transaction holds is skipped,
+        never waited for. SQLite has no row locks, so there a write that matches no row takes the engine's one
+        write lock first.
         """
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(VectorStoreLeftover).where(false()))
         for _ in range(3):
             result = await self.db.execute(
                 select(VectorStoreLeftover)
-                .where(VectorStoreLeftover.run_after <= now)
+                .where(VectorStoreLeftover.run_after <= now, *_elsewhere(busy))
                 .order_by(VectorStoreLeftover.run_after, VectorStoreLeftover.id)
                 .limit(1)
                 .with_for_update(skip_locked=True)
@@ -121,6 +173,7 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
                         VectorStoreLeftover.file_id.is_not(None),
                         VectorStoreLeftover.kept_database_id.is_not_distinct_from(lead.kept_database_id),
                         VectorStoreLeftover.id != lead.id,
+                        *_elsewhere(busy),
                     )
                     .order_by(VectorStoreLeftover.run_after, VectorStoreLeftover.id)
                     .limit(batch - 1)

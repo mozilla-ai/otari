@@ -274,7 +274,7 @@ describe("RequestDetail", () => {
     await flushRouter()
 
     expect(screen.getByText("web search ×3, 1 failed")).toBeInTheDocument()
-    expect(screen.getByText("$0.03")).toBeInTheDocument()
+    expect(screen.getByText("$0.030")).toBeInTheDocument()
   })
 
   it("says a tool is unpriced rather than reporting it as free", async () => {
@@ -338,14 +338,16 @@ describe("RequestDetail", () => {
     // Pricing a model is a deployment-wide write, so offering the button to a
     // tenant would be offering a refusal; the sentence is still theirs to read.
     mockApi()
-    renderPage(<RequestDetail entry={entry({ cost: null })} />)
+    renderPage(
+      <RequestDetail entry={entry({ cost: null, deployment_paid: false })} />,
+    )
     await flushRouter()
 
     expect(
       screen.queryByRole("button", { name: "Price this model" }),
     ).not.toBeInTheDocument()
     expect(
-      screen.getByText(/A deployment operator sets one/),
+      screen.getByText(/Check your provider bill for charges/),
     ).toBeInTheDocument()
   })
 

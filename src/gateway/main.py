@@ -42,7 +42,12 @@ from gateway.api.deps import (
     set_config,
 )
 from gateway.api.error_body import BodyHTTPException, is_openai_error_route, openai_error
-from gateway.api.main import register_routers, run_job_settlement_sweeper, run_vector_store_ingestion
+from gateway.api.main import (
+    register_routers,
+    register_worker_routers,
+    run_job_settlement_sweeper,
+    run_vector_store_ingestion,
+)
 from gateway.api.mcp_server import McpEndpoint, mount_mcp_server
 from gateway.api.request_id import with_request_id
 from gateway.api.trace_capture import TraceCaptureMiddleware
@@ -79,12 +84,14 @@ from gateway.core.database import (
 from gateway.core.error_codes import (
     BILLING_URL_HEADER,
     ERROR_CODE_HEADER,
+    ERROR_REASON_HEADER,
     INVALID_REQUEST,
     body_fields_of,
     error_code_of,
     error_headers,
 )
 from gateway.core.feature import CoreFeature, Worker
+from gateway.core.heap import keep_heap_settled
 from gateway.core.unit_of_work import create_unit_of_work, create_unit_of_work_with_session
 from gateway.dashboard import (
     DASHBOARD_PACKAGE_PATH,
@@ -113,7 +120,6 @@ from gateway.services.bootstrap_service import bootstrap_first_api_key
 from gateway.services.budgets import run_reservation_sweeper
 from gateway.services.catalog import (
     load_served_models_at_startup,
-    reset_selector_index,
     reset_served_models,
     run_served_model_refresher,
 )
@@ -135,7 +141,12 @@ from gateway.services.log_writer import (
     TracingLogWriter,
     create_log_writer,
 )
-from gateway.services.master_key_service import ensure_master_key, load_master_key_hash, startup_notice
+from gateway.services.master_key_service import (
+    adopt_stored_master_key,
+    ensure_master_key,
+    load_master_key_hash,
+    startup_notice,
+)
 from gateway.services.model_catalog_service import configure_models_dev_base_url, load_bundled_fallback
 from gateway.services.model_discovery_service import (
     reset_discovery_cache,
@@ -209,7 +220,7 @@ from gateway.services.secret_box import (
     use_local_secret_key,
     validate_secret_key,
 )
-from gateway.services.selector_index_service import run_selector_index_refresher
+from gateway.services.selector_index_service import forget_selector_index, run_selector_index_refresher
 from gateway.services.tenancy.org_provider_key_service import (
     load_org_provider_keys_at_startup,
     reset_org_provider_cache,
@@ -237,7 +248,12 @@ from gateway.services.tools import (
     warn_about_tool_instances,
 )
 from gateway.services.traces import RequestTraces, SpanContent, TraceWriter
-from gateway.services.vector_stores import adopt_operator_database_name, close_database_clients
+from gateway.services.vector_stores import (
+    adopt_operator_database_name,
+    close_database_clients,
+    reset_vector_store_backlog,
+    run_vector_store_backlog,
+)
 from gateway.services.workspace_scope import default_workspace_id
 from gateway.types.traces import TraceWrite, WriteResult
 from gateway.version import __version__
@@ -650,7 +666,7 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
         lambda config, container: run_selector_index_refresher(
             config, lambda session, uow: container.resolve(ModelProviderPort, session, uow=uow)
         ),
-        reset_selector_index,
+        forget_selector_index,
     ),
     # Not a cache reload: this returns leaked budget holds, so a user whose single request leaked
     # does not hold against their budget forever.
@@ -669,6 +685,12 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
     _LifespanWorker(
         "invitation cleanup",
         lambda _config, _container: ExpiredInvitationCleanup.poll(build_invitation_cleanup),
+    ),
+    # In every process that serves metrics, so the counts are there with ingestion off or no worker running.
+    _LifespanWorker(
+        "vector store backlog",
+        lambda config, _container: run_vector_store_backlog(config) if config.enable_metrics else None,
+        reset_vector_store_backlog,
     ),
     # Turns files attached to vector stores into chunks in the tenant's database.
     _LifespanWorker(
@@ -739,6 +761,7 @@ _CORS_EXPOSE_HEADERS = (
     COST_USD_HEADER,
     DEPLOYMENT_PAID_HEADER,
     ERROR_CODE_HEADER,
+    ERROR_REASON_HEADER,
     PRICING_SOURCE_HEADER,
     SPONSORED_HEADER,
     UNAVAILABLE_FILES_HEADER,
@@ -1013,6 +1036,10 @@ def _log_refresher_stop(task: asyncio.Task[None], name: str) -> None:
         logger.warning("%s stopped with an unexpected error", name, exc_info=error)
 
 
+def _stopped_badly(task: asyncio.Task[None]) -> bool:
+    return not task.done() or (not task.cancelled() and task.exception() is not None)
+
+
 def _reset_worker_cache(worker: _LifespanWorker) -> None:
     """Each reset is another module's code with no shared error type, and the log writer, pooled
     clients and engine still need closing after it.
@@ -1075,11 +1102,40 @@ async def _use_local_secret_key(config: GatewayConfig) -> None:
     use_local_secret_key(key_file, may_generate=key_file.exists() or not await holds_encrypted_secrets())
 
 
-def _create_lifespan() -> Callable[[FastAPI], Any]:
+class _GatewayApp(FastAPI):
+    def setup(self) -> None:
+        self._openapi_body: tuple[dict[str, Any], str, bytes] | None = None
+        if self.openapi_url:
+            # Before FastAPI's own route for it, which encodes the whole schema again on every read.
+            self.add_route(self.openapi_url, self._serve_openapi, include_in_schema=False)
+        super().setup()
+
+    async def _serve_openapi(self, request: Request) -> Response:
+        root_path = request.scope.get("root_path", "").rstrip("/") if self.root_path_in_servers else ""
+        schema = self.openapi()
+        if (last := self._openapi_body) is None or last[0] is not schema or last[1] != root_path:
+            served = schema
+            if root_path and root_path not in {server.get("url") for server in schema.get("servers", [])}:
+                served = {**schema, "servers": [{"url": root_path}, *schema.get("servers", [])]}
+            last = self._openapi_body = (schema, root_path, bytes(JSONResponse(served).body))
+        return Response(last[2], media_type="application/json")
+
+
+def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         config: GatewayConfig = app.state.config
+        app.state.app_worker_tasks = []
+
+        def ingestion_ended(task: asyncio.Task[None]) -> None:
+            logger.error(
+                "Vector store ingestion stopped; this process ingests nothing until it is restarted (%s)",
+                "cancelled" if task.cancelled() else type(task.exception()).__name__,
+            )
+            if (notify := getattr(app.state, "on_ingestion_ended", None)) is not None:
+                notify()
+
         app.state.automatic_router = None
         configure_default_pricing(config.default_pricing)
         configure_closed_models(
@@ -1154,12 +1210,17 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
                 stored_settings=stored_tool_settings,
                 stored_tools_loaded=stored_tools_loaded,
             )
-            generated_master_key = await ensure_master_key(config, session)
-            await revoke_sessions_on_master_key_change(config, session)
+            generated_master_key = None
+            if worker_only:
+                await adopt_stored_master_key(config, session)
+            else:
+                generated_master_key = await ensure_master_key(config, session)
+                await revoke_sessions_on_master_key_change(config, session)
             settle_configured_providers(config)
             warn_about_ignored_provider_variables(config)
             await load_org_provider_keys_at_startup(session)
-            await bootstrap_first_api_key(config, session, app.state.container.resolve(ApiKeyFormatPort, session))
+            if not worker_only:
+                await bootstrap_first_api_key(config, session, app.state.container.resolve(ApiKeyFormatPort, session))
             await release_session(session)
             async with create_unit_of_work() as pricing_uow:
                 await initialize_pricing_from_config(config, session, build_deployment_pricing_service(pricing_uow))
@@ -1222,6 +1283,7 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         trace_writer: TraceWriter | None = None
         trace_writer_started = False
         content_check: asyncio.Task[None] | None = None
+        heap: asyncio.Task[None] | None = None
         app_workers: list[tuple[asyncio.Task[None], _LifespanWorker]] = []
         mcp_serving = AsyncExitStack()
         try:
@@ -1245,18 +1307,36 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
                 await trace_writer.start()
                 trace_writer_started = True
                 app.state.trace_writer = trace_writer
+            app.state.serves_api = not worker_only
             # After the writers, which a worker acting as a request to the app records its calls through.
             app_workers = _start_lifespan_workers(config, container, app, in_app=True)
-            # Last, so the setup link is the final thing a first start prints. The
-            # link is a credential: shown whatever the log level, here and nowhere else.
-            log_plain(
-                *startup_notice(config, __version__, generated_master_key),
-                level=logging.INFO if generated_master_key is None else logging.CRITICAL,
-            )
+            app.state.app_worker_tasks = [task for task, _worker in app_workers]
+            for task in app.state.app_worker_tasks:
+                task.add_done_callback(ingestion_ended)
+            if worker_only:
+                logger.info(
+                    "Otari %s worker is ingesting up to %d file(s) at once",
+                    __version__,
+                    config.vector_store_ingestion_concurrency,
+                )
+            else:
+                # Last, so the setup link is the final thing a first start prints. The
+                # link is a credential: shown whatever the log level, here and nowhere else.
+                log_plain(
+                    *startup_notice(config, __version__, generated_master_key),
+                    level=logging.INFO if generated_master_key is None else logging.CRITICAL,
+                )
+            heap = asyncio.create_task(keep_heap_settled())
             yield
         finally:
+            if heap is not None:
+                await _stop_refreshers([(heap, "heap")])
+            for task in app.state.app_worker_tasks:
+                task.remove_done_callback(ingestion_ended)
             # Started last, so stopped first, while the writers they record through still run.
             await _stop_refreshers([(task, f"{worker.name} refresher") for task, worker in app_workers])
+            if any(_stopped_badly(task) for task, _worker in app_workers) and app.state.on_ingestion_ended is not None:
+                app.state.on_ingestion_ended()
             await mcp_serving.aclose()
             await _stop_refreshers([(task, f"{worker.name} refresher") for task, worker in workers] + feature_workers)
             for _task, worker in [*workers, *app_workers]:
@@ -1343,7 +1423,7 @@ async def _tenancy_error_handler(request: Request, exc: Exception) -> Response:
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.message, "code": exc.error_code},
-        headers=error_headers(exc.error_code),
+        headers={**error_headers(exc.error_code), **getattr(exc, "challenge", {})},
     )
 
 
@@ -1366,8 +1446,8 @@ async def _validation_error_handler(_: Request, exc: Exception) -> Response:
     )
 
 
-def create_app(config: GatewayConfig) -> FastAPI:
-
+def create_app(config: GatewayConfig, *, worker_only: bool = False) -> FastAPI:
+    """With ``worker_only``, the same process, overlay included, serving nothing but its probes and metrics."""
     _validate_metrics_support(config)
     _validate_client_country_database(config)
     _validate_rate_limit_store(config)
@@ -1382,16 +1462,17 @@ def create_app(config: GatewayConfig) -> FastAPI:
     any_fetch.install_log_filter()
     register_builtin_fetcher()
 
-    app = FastAPI(
+    serves_docs = config.enable_docs and not worker_only
+    app = _GatewayApp(
         title="otari",
         description="Otari, an OpenAI-compatible AI gateway with API key management",
         version=__version__,
-        docs_url=f"{API_ROOT}/docs" if config.enable_docs else None,
-        redoc_url=f"{API_ROOT}/redoc" if config.enable_docs else None,
-        openapi_url=f"{API_ROOT}/openapi.json" if config.enable_docs else None,
+        docs_url=f"{API_ROOT}/docs" if serves_docs else None,
+        redoc_url=f"{API_ROOT}/redoc" if serves_docs else None,
+        openapi_url=f"{API_ROOT}/openapi.json" if serves_docs else None,
         swagger_ui_oauth2_redirect_url=f"{API_ROOT}/docs/oauth2-redirect",
         generate_unique_id_function=_operation_id,
-        lifespan=_create_lifespan(),
+        lifespan=_create_lifespan(worker_only=worker_only),
     )
 
     def custom_openapi() -> dict[str, Any]:
@@ -1446,91 +1527,11 @@ def create_app(config: GatewayConfig) -> FastAPI:
 
     app.openapi = custom_openapi  # type: ignore[method-assign]
 
-    @app.get("/auth/{provider}/callback", include_in_schema=False)
-    async def oauth_callback_landing(provider: str, request: Request) -> RedirectResponse:
-        """Bounce a provider's redirect into the dashboard page that finishes it.
-
-        The provider is given a path this process always answers, because the
-        dashboard may be served from another origin or path prefix than the
-        gateway. This sends the browser to the page ``DeploymentRoot`` renders
-        ahead of the auth gate, carrying the query the provider appended.
-
-        It holds no credential and decides nothing: the code in that query
-        is spent by ``POST /api/v1/auth/oauth/{provider}/callback``, which the
-        page reaches only after checking the state against the value the
-        browser stored. 303 rather than 307, so a browser that followed a
-        POST here would not repeat it against a page.
-
-        Not gated on the provider being configured, and not on the bundle
-        being built. A person is here because a provider sent them, and
-        landing on the dashboard's own "that did not work" panel beats a
-        bare 404 from a path they never typed.
-
-        The target is built from ``effective_ui_base_url`` rather than as
-        a root-absolute path, so a deployment whose dashboard sits under a
-        path prefix (``https://example.com/otari``) sends the browser there
-        rather than to the origin's root.
-        """
-        return RedirectResponse(
-            url=callback_landing_target(request.app.state.config, provider, request.url.query),
-            status_code=status.HTTP_303_SEE_OTHER,
-        )
-
-    # At the root rather than under the API, where an MCP client's configuration expects a short URL.
+    app.state.app_worker_tasks = []
+    app.state.on_ingestion_ended = None
     app.state.mcp_endpoint = None
-    if config.mcp_server_enabled:
-        app.state.mcp_endpoint = mount_mcp_server(app, config)
-
-    @app.get("/welcome", response_class=HTMLResponse, include_in_schema=False)
-    async def root_tutorial() -> str:
-        return ROOT_TUTORIAL_HTML
-
-    @app.get("/favicon.svg", include_in_schema=False)
-    async def favicon() -> Response:
-        return Response(
-            content=FAVICON_SVG,
-            media_type="image/svg+xml",
-            headers={"Cache-Control": "public, max-age=86400"},
-        )
-
-    dashboard_dir = get_dashboard_dir()
-    if dashboard_dir is not None:
-        index_file = dashboard_dir / "index.html"
-        app.mount(
-            "/assets",
-            StaticFiles(directory=dashboard_dir / "assets"),
-            name="dashboard-assets",
-        )
-        pwa_dir = dashboard_dir / "pwa"
-        if pwa_dir.is_dir():
-            app.mount("/pwa", StaticFiles(directory=pwa_dir), name="dashboard-pwa")
-        # Self-hosted so the page makes no third-party request; the SIL OFL texts are served with
-        # the faces as the license requires.
-        fonts_dir = dashboard_dir / "fonts"
-        if fonts_dir.is_dir():
-            app.mount("/fonts", StaticFiles(directory=fonts_dir), name="dashboard-fonts")
-
-        @app.get("/", include_in_schema=False)
-        async def dashboard_index() -> FileResponse:
-            return FileResponse(index_file, media_type="text/html")
-
-        # Public like the page it describes, and read per request so an in-place rebuild is picked
-        # up. The security middleware marks it no-store, which the poll depends on.
-        @app.get("/dashboard-build.json", include_in_schema=False)
-        async def dashboard_build() -> dict[str, str]:
-            return {"build": get_dashboard_build_id(dashboard_dir), "version": __version__}
-
-        app.router.default = dashboard_fallback(index_file, app.router.not_found)
-    else:
-        logger.info(
-            'No dashboard bundle found at gateway/%s, so "/" serves the get-started tutorial '
-            "(the API is unaffected). Run `make dashboard` to build it; the Docker image builds it for you.",
-            DASHBOARD_PACKAGE_PATH,
-        )
-
-        @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-        async def root_index() -> str:
-            return ROOT_TUTORIAL_HTML
+    if not worker_only:
+        _mount_pages(app, config)
 
     # Middleware stack is registered in reverse order (last-added runs first)
     app.add_middleware(ChangeActorMiddleware)
@@ -1600,9 +1601,96 @@ def create_app(config: GatewayConfig) -> FastAPI:
     )
     install_rate_limits(app, config)
 
-    register_routers(app, config)
+    (register_worker_routers if worker_only else register_routers)(app, config)
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
     app.add_exception_handler(TenancyError, _tenancy_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
 
     return app
+
+
+def _mount_pages(app: FastAPI, config: GatewayConfig) -> None:
+    @app.get("/auth/{provider}/callback", include_in_schema=False)
+    async def oauth_callback_landing(provider: str, request: Request) -> RedirectResponse:
+        """Bounce a provider's redirect into the dashboard page that finishes it.
+
+        The provider is given a path this process always answers, because the
+        dashboard may be served from another origin or path prefix than the
+        gateway. This sends the browser to the page ``DeploymentRoot`` renders
+        ahead of the auth gate, carrying the query the provider appended.
+
+        It holds no credential and decides nothing: the code in that query
+        is spent by ``POST /api/v1/auth/oauth/{provider}/callback``, which the
+        page reaches only after checking the state against the value the
+        browser stored. 303 rather than 307, so a browser that followed a
+        POST here would not repeat it against a page.
+
+        Not gated on the provider being configured, and not on the bundle
+        being built. A person is here because a provider sent them, and
+        landing on the dashboard's own "that did not work" panel beats a
+        bare 404 from a path they never typed.
+
+        The target is built from ``effective_ui_base_url`` rather than as
+        a root-absolute path, so a deployment whose dashboard sits under a
+        path prefix (``https://example.com/otari``) sends the browser there
+        rather than to the origin's root.
+        """
+        return RedirectResponse(
+            url=callback_landing_target(request.app.state.config, provider, request.url.query),
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    # At the root rather than under the API, where an MCP client's configuration expects a short URL.
+    if config.mcp_server_enabled:
+        app.state.mcp_endpoint = mount_mcp_server(app, config)
+
+    @app.get("/welcome", response_class=HTMLResponse, include_in_schema=False)
+    async def root_tutorial() -> str:
+        return ROOT_TUTORIAL_HTML
+
+    @app.get("/favicon.svg", include_in_schema=False)
+    async def favicon() -> Response:
+        return Response(
+            content=FAVICON_SVG,
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    dashboard_dir = get_dashboard_dir()
+    if dashboard_dir is not None:
+        index_file = dashboard_dir / "index.html"
+        app.mount(
+            "/assets",
+            StaticFiles(directory=dashboard_dir / "assets"),
+            name="dashboard-assets",
+        )
+        pwa_dir = dashboard_dir / "pwa"
+        if pwa_dir.is_dir():
+            app.mount("/pwa", StaticFiles(directory=pwa_dir), name="dashboard-pwa")
+        # Self-hosted so the page makes no third-party request; the SIL OFL texts are served with
+        # the faces as the license requires.
+        fonts_dir = dashboard_dir / "fonts"
+        if fonts_dir.is_dir():
+            app.mount("/fonts", StaticFiles(directory=fonts_dir), name="dashboard-fonts")
+
+        @app.get("/", include_in_schema=False)
+        async def dashboard_index() -> FileResponse:
+            return FileResponse(index_file, media_type="text/html")
+
+        # Public like the page it describes, and read per request so an in-place rebuild is picked
+        # up. The security middleware marks it no-store, which the poll depends on.
+        @app.get("/dashboard-build.json", include_in_schema=False)
+        async def dashboard_build() -> dict[str, str]:
+            return {"build": get_dashboard_build_id(dashboard_dir), "version": __version__}
+
+        app.router.default = dashboard_fallback(index_file, app.router.not_found)
+    else:
+        logger.info(
+            'No dashboard bundle found at gateway/%s, so "/" serves the get-started tutorial '
+            "(the API is unaffected). Run `make dashboard` to build it; the Docker image builds it for you.",
+            DASHBOARD_PACKAGE_PATH,
+        )
+
+        @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+        async def root_index() -> str:
+            return ROOT_TUTORIAL_HTML

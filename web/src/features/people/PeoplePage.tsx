@@ -409,7 +409,6 @@ export function PeoplePage() {
                   : ""
               }`
         }
-        isLast
       >
         {canManage ? (
           <TabRow wraps>

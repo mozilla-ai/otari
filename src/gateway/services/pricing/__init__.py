@@ -7,6 +7,7 @@ from gateway.services.pricing._price_rules import (
     apply_rules,
     resolve_rates,
 )
+from gateway.services.pricing._routing_outcome import routing_outcome
 from gateway.services.pricing._slot_pricing import (
     UNIT_METER,
     Quantities,
@@ -80,6 +81,7 @@ from gateway.services.pricing.models_dev_index import (
 )
 
 __all__ = [
+    "routing_outcome",
     "AppliedRate",
     "BUNDLED_SNAPSHOT_NAME",
     "DeploymentPricingService",

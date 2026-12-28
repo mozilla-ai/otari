@@ -83,6 +83,18 @@ def _read_at(path: Path) -> tuple[dict[str, Any], float]:
     return (value if isinstance(value, dict) else {}), written
 
 
+def _version(path: Path) -> tuple[int, int]:
+    """Which write of `path` is there now, all zeros when there is none: each write replaces the file.
+
+    Compared for equality only: a file's time comes from a coarser clock than `time.time()` and can read earlier.
+    """
+    try:
+        found = path.stat()
+    except OSError:
+        return 0, 0
+    return found.st_ino, found.st_mtime_ns
+
+
 def _age(path: Path) -> float:
     try:
         return time.time() - path.stat().st_mtime
@@ -129,11 +141,17 @@ def _write_if_not_superseded(
     name: str,
     body: Mapping[str, Any],
     *,
-    read_at: float | None,
+    replaces: tuple[int, int] | None,
 ) -> None:
-    if read_at is not None and _age(directory / name) < time.time() - read_at:
+    # A state that is gone was pruned, not superseded.
+    if replaces is not None and _version(directory / name) not in (replaces, (0, 0)):
         return
     report._write_entry(directory, name, dict(body))  # noqa: SLF001
+
+
+def state_version(server: str, context: TaskContext, *, home: Path | None = None) -> tuple[int, int]:
+    """The state kept for a branch as a read of its budget begins, for `write_state`'s `replaces`."""
+    return _version(_state_path(budget_dir(server, home), context))
 
 
 def write_state(
@@ -142,18 +160,18 @@ def write_state(
     body: Mapping[str, Any],
     *,
     home: Path | None = None,
-    read_at: float | None = None,
+    replaces: tuple[int, int] | None = None,
 ) -> None:
     """Keep what Otari answered about a branch's budget, for the hook to show.
 
-    `read_at` is when the read that gave `body` began. A state saved after it
-    is newer than that read, so it stays.
+    `replaces` is the `state_version` from when the read that gave `body` began.
+    A state saved since is newer than that read, so it stays.
     """
     directory = budget_dir(server, home)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     name = _state_path(directory, context).name
     with _exclusive(directory, name, wait=True):
-        _write_if_not_superseded(directory, name, body, read_at=read_at)
+        _write_if_not_superseded(directory, name, body, replaces=replaces)
 
 
 def forget_history_budgets(home: Path | None = None) -> None:
@@ -440,10 +458,10 @@ def _read_for_launch(start: Path, env: Mapping[str, str], home: Path | None, get
         import httpx  # noqa: PLC0415
 
         get = httpx.get
-    asked_at = time.time()
+    seen = state_version(server, context, home=home)
     state = _fetch(get, server, key, context, _LAUNCH_TIMEOUT_S)
     if state is not None:
-        write_state(server, context, state, home=home, read_at=asked_at)
+        write_state(server, context, state, home=home, replaces=seen)
 
 
 def refresh_pending(queue: Path, env: Mapping[str, str], get: Any = None) -> bool:
@@ -475,16 +493,16 @@ def refresh_pending(queue: Path, env: Mapping[str, str], get: Any = None) -> boo
                 # A request that can be neither read nor removed must end the pass, or the sender repeats it forever.
                 answered = False
             continue
-        asked_at = time.time()
+        name = _state_path(queue, context).name
+        seen = _version(queue / name)
         state = _fetch(get, server, key, context, report._SEND_TIMEOUT_S)  # noqa: SLF001
         if state is None:
             answered = False
             continue
-        name = _state_path(queue, context).name
         try:
             with _exclusive(queue, name, wait=True):
                 # Only the CLI writes a state meanwhile: what it saved after this read began is newer than the read.
-                _write_if_not_superseded(queue, name, state, read_at=asked_at)
+                _write_if_not_superseded(queue, name, state, replaces=seen)
             path.unlink(missing_ok=True)
         except OSError:
             # A file that cannot be written or removed here must not stop the reads for the other branches.

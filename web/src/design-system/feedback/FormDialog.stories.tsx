@@ -374,6 +374,25 @@ export const ResultWithoutCancel: Story = {
 }
 
 /**
+ * Nothing to choose from yet: a Save could only save an empty draft, so the
+ * footer offers Cancel alone and the body says how to get something to pick.
+ */
+export const NothingToChoose: Story = {
+  args: {
+    hideSubmit: true,
+    title: "Allowed providers",
+    submitLabel: "Save",
+  },
+  render: (args) => (
+    <FormDialog {...args}>
+      <p className="text-sm text-muted">
+        No providers to choose yet. Add a key under Providers.
+      </p>
+    </FormDialog>
+  ),
+}
+
+/**
  * Content that cannot be recovered once the frame closes, which is the one case
  * for taking the dismiss away: a key's plaintext secret is shown once. There is
  * no close control and no Cancel, because both are dismissals; the footer's one

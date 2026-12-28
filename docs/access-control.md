@@ -65,8 +65,9 @@ deployment.
 - **Pages someone may not use** are left out of their menus, and opening one
   by its address goes to Activity: the organization's pages for anyone but an
   owner or admin, the deployment's pages for anyone but its operator, and the
-  Playground for a viewer. A workspace's own page under **Workspaces** also
-  opens to that workspace's owner or admin.
+  Playground for a viewer. A workspace's own settings (account menu, then
+  **Settings**, then **Workspace**) also open to that workspace's owner or
+  admin.
 
 ## How a request is attributed
 

@@ -1,13 +1,12 @@
 import uuid
-from collections.abc import Callable, Collection
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, Select, case, delete, event, func, select, update
+from sqlalchemy import ColumnElement, Select, case, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session, SessionTransaction
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
@@ -155,33 +154,6 @@ class McpUserConnectionRepository(BaseRepository[McpUserConnection, Never, Never
             await self.db.execute(select(func.count()).select_from(McpUserConnection).where(*conditions))
         ).scalar_one()
         return found, total
-
-    def after_commit(self, callback: Callable[[], None]) -> None:
-        """SQLAlchemy fires commit and rollback events for savepoints too, so each is narrowed to
-        the outermost transaction the callback was registered in.
-        """
-        session = self.db.sync_session
-        scope = session.get_nested_transaction() or session.get_transaction()
-        settled = False
-
-        def committed(committing: Session) -> None:
-            nonlocal settled
-            if settled or committing.get_nested_transaction() is not None:
-                return
-            settled = True
-            callback()
-
-        def rolled_back(_session: Session, previous: SessionTransaction) -> None:
-            nonlocal settled
-            transaction = scope
-            while transaction is not None:
-                if transaction is previous:
-                    settled = True
-                    return
-                transaction = transaction.parent
-
-        event.listen(session, "after_commit", committed)
-        event.listen(session, "after_soft_rollback", rolled_back)
 
     async def count_for_server(self, server_id: uuid.UUID) -> int:
         counted = select(func.count()).select_from(McpUserConnection).where(McpUserConnection.server_id == server_id)

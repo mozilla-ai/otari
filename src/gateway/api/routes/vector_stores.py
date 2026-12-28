@@ -284,8 +284,7 @@ async def create_vector_store_file(
     failed on something that may pass (a timeout, an outage, a spent budget) resumes it after the chunks
     already embedded, while they are kept (``vector_store_ingestion_kept_chunks_days``). Omit both
     ``chunking_strategy`` and ``attributes`` to resume: a request with either one answers 409. A resume starts
-    from the first chunk, so every chunk is embedded, and billed, again, when a write anywhere in the last
-    attempt went unconfirmed, when the worker died on the file's last try, or when the file's text, attributes or
+    from the first chunk, so every chunk is embedded, and billed, again, when the file's text, attributes or
     chunking changed since the last chunks were kept.
 
     Attaching again answers 409 after every other failure: the file itself was refused; the key is gone, revoked,

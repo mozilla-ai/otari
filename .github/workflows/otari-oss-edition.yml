@@ -65,6 +65,11 @@ on:
       - '.github/workflows/otari-oss-edition.yml'
   workflow_dispatch:
 
+# A new push to a pull request supersedes its older run. Every other run gets a group of its own, so it always finishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   oss-edition:
     runs-on: ubuntu-latest

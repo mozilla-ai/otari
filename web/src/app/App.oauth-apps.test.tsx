@@ -6,6 +6,9 @@ import { Provider } from "@/app/provider"
 import { apiFetch } from "@/shared/api/client"
 import { currentRoute } from "@/shared/helpers/appLocation"
 import { bootstrap } from "@/tests/fixtures"
+// The page the app loads lazily, loaded here so that compiling it is not counted
+// in a `findBy` wait.
+import "@/features/auth/AppAuthorizationPage"
 
 vi.mock("@/shared/api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/shared/api/client")>()

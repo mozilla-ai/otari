@@ -24,6 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from _roster_support import SeededMember, seed_member_for_the_operator
+from _two_client_support import another_browser
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.log_config import logger as gateway_logger
 from gateway.main import create_app
@@ -670,7 +671,8 @@ def test_the_master_key_resets_a_forgotten_password_without_the_old_one(tmp_path
 
 def test_a_password_change_revokes_the_identity_s_other_sessions(tmp_path: Path) -> None:
     """A cookie minted under the old password must not outlive it."""
-    with _client(tmp_path) as elsewhere, _client(tmp_path) as here:
+    with _client(tmp_path) as here:
+        elsewhere = another_browser(here)
         _claim(here)
         assert (
             elsewhere.post(f"{API_ROOT}/auth/session", json={"email": EMAIL, "password": PASSWORD}).status_code == 200

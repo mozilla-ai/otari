@@ -1059,20 +1059,6 @@ class DepartedWorkspaceMember(Base):
     )
 
 
-INVITATION_STATUSES = {"pending", "accepted", "cancelled", "expired"}
-InvitationStatus = Literal["pending", "accepted", "cancelled", "expired"]
-
-
-class InvitationBase(SQLModel):
-    email: str = Field(max_length=255)
-    status: str = Field(default="pending", max_length=32)
-
-    @field_validator("status")
-    @classmethod
-    def validate_status(cls, value: str) -> str:
-        return _validate_membership(value, allowed=INVITATION_STATUSES, kind="invitation status")
-
-
 class InviteOrganizationMemberRequest(SQLModel):
     # Not ``EmailStr`` (avoids email-validator for one field); SQLModel's ``schema_extra`` drops
     # unrecognized keys, so the format hint goes under ``json_schema_extra``.
@@ -1095,32 +1081,6 @@ class BulkInviteOrganizationMembersRequest(SQLModel):
         default=None,
         max_length=MAX_WORKSPACE_ASSIGNMENTS,
     )
-
-
-class Invitation(InvitationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
-    """The old invitation flow's table. Nothing reads or writes it; it stays mapped until a migration
-    drops it, so the schema and the models agree.
-    """
-
-    __tablename__ = "invitation"
-
-    organization_id: uuid.UUID = Field(foreign_key="organization.id", ondelete="CASCADE", index=True)
-    # Not unique: each re-invite after a revoke mints a fresh row to keep history; at most one
-    # ``pending`` per membership is enforced in the service, not by a constraint.
-    organization_member_id: uuid.UUID = Field(
-        foreign_key="organization_member.id",
-        ondelete="CASCADE",
-        index=True,
-    )
-    invited_by_user_id: uuid.UUID | None = Field(
-        default=None,
-        foreign_key="user.id",
-        ondelete="SET NULL",
-        index=True,
-    )
-    token_hash: str = Field(unique=True, index=True, max_length=64)
-    workspace_assignments: list[dict[str, str]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
-    expires_at: datetime = Field(sa_type=UtcDateTime())
 
 
 MAX_WEBAUTHN_CREDENTIAL_NAME = 255
@@ -1338,7 +1298,6 @@ __all__ = [
     "DeploymentUsersPublic",
     "DOMAIN_PROOF_TTL",
     "DOMAIN_VERIFICATION_TXT_PREFIX",
-    "INVITATION_STATUSES",
     "MAX_CREDENTIAL_ID_LENGTH",
     "MAX_WEBAUTHN_CREDENTIAL_NAME",
     "MembershipEndedReason",
@@ -1373,8 +1332,6 @@ __all__ = [
     "CallerOrganizationMembershipsPublic",
     "CallerWorkspaceMembershipPublic",
     "DashboardSession",
-    "Invitation",
-    "InvitationStatus",
     "InviteOrganizationMemberRequest",
     "OAuthPendingState",
     "Organization",

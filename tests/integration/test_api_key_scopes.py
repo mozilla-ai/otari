@@ -75,6 +75,8 @@ def test_a_refusal_names_the_scope_in_the_bearer_challenge(
 
     assert refused.status_code == status.HTTP_403_FORBIDDEN, refused.text
     assert refused.headers["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="usage:read"'
+    assert refused.headers["Otari-Error-Code"] == "key_scope_missing"
+    assert refused.json()["code"] == "key_scope_missing"
 
 
 def test_the_catalog_reads_are_open_to_every_key(client: TestClient, master_key_header: dict[str, str]) -> None:

@@ -8,6 +8,8 @@ import type {
   DiscoverableModelsResponse,
   ModelListResponse,
   ModelMetadataOverride,
+  ProviderFilterPreview,
+  ProviderFilterPreviewRequest,
 } from "@/client"
 import { apiFetch } from "@/shared/api/client"
 import {
@@ -40,6 +42,7 @@ export function useCatalog(
   return useQuery({
     ...NO_RETRY,
     queryKey: [CATALOG, "list", params],
+    refetchOnWindowFocus: "always",
     meta: workspaceMeta(params.workspace_id),
     queryFn: ({ signal }) =>
       apiFetch<CatalogResponse>(`/catalog/models?${search}`, { signal }),
@@ -82,6 +85,42 @@ export function useCatalogSearch(
   })
 }
 
+/** One read of what `request`'s filter lists would keep, outside a query. */
+export function readProviderFilterPreview(
+  request: ProviderFilterPreviewRequest,
+  signal?: AbortSignal,
+): Promise<ProviderFilterPreview> {
+  const timeout = AbortSignal.timeout(15000)
+  return apiFetch<ProviderFilterPreview>("/catalog/provider-filters/preview", {
+    method: "POST",
+    body: JSON.stringify(request),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  })
+}
+
+/**
+ * What `request`'s filter lists would keep of the organization's catalog, read
+ * with its saved filters lifted, so the answer also lists every provider and
+ * maker a list can name. Send all four lists: an omitted one counts as unset,
+ * not as the stored one. The previous answer stands in while a new draft is
+ * counted. `within` is the organization's lists around a workspace's: the
+ * gateway reads its own copy, so here they only date the answer.
+ */
+export function useProviderFilterPreview(
+  request: ProviderFilterPreviewRequest,
+  enabled = true,
+  within?: object,
+) {
+  return useQuery({
+    ...NO_RETRY,
+    queryKey: [CATALOG, "provider-filters-preview", request, within ?? null],
+    queryFn: ({ signal }) => readProviderFilterPreview(request, signal),
+    staleTime: 60_000,
+    placeholderData: (previous) => previous,
+    enabled,
+  })
+}
+
 /**
  * One model, as the caller may use it. `workspaceId` narrows its offerings to
  * what a request billed to that workspace may call; empty is the caller's whole
@@ -103,6 +142,7 @@ export function useCatalogModel(
     queryFn: () => {
       const search = new URLSearchParams()
       if (workspaceId) search.set("workspace_id", workspaceId)
+      search.set("include_filtered", "true")
       if (includeSpeed) search.set("include_speed", "true")
       const query = search.size > 0 ? `?${search}` : ""
       // Segment by segment: the id carries its vendor, `z-ai/glm-5.3`, and
@@ -115,6 +155,10 @@ export function useCatalogModel(
       )
     },
     staleTime: 60_000,
+    // Another tab can change the workspace's filters, which this read carries,
+    // and the app turns focus refetches off. The speed read is too slow to
+    // repeat on every return to the tab.
+    refetchOnWindowFocus: includeSpeed ? false : "always",
     enabled: modelId !== undefined && enabled,
   })
 }

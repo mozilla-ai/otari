@@ -102,10 +102,11 @@ describe("nav registry", () => {
       "Single sign-on",
       "Spend & budgets",
       "Providers",
+      "Model & provider access",
       "MCP servers",
       "Guardrails",
-      "Org settings",
-      "Settings",
+      "General",
+      "Gateway",
       "Accounts",
       "Hosted providers",
       "Subagent router",
@@ -216,7 +217,7 @@ describe("nav registry", () => {
     expect(navContextForPath("/account")).toBe("workspace")
   })
 
-  it("places providers above Org settings in General", () => {
+  it("places providers above General in its section", () => {
     const path = "/organization/provider-keys"
     const visible = (item: NavItem) =>
       item.surface === "organization_providers" ||
@@ -274,7 +275,7 @@ describe("nav registry", () => {
     expect(navItemForPath("/organization/members")?.label).toBe(
       "Members & roles",
     )
-    expect(navItemForPath("/organization")?.label).toBe("Org settings")
+    expect(navItemForPath("/organization")?.label).toBe("General")
   })
 
   it("resolves a deeper path to the deepest entry above it", () => {
@@ -455,15 +456,17 @@ describe("nav registry", () => {
     expect(general?.label).toBe("General")
     expect(general?.items.map((item) => item.to)).toEqual([
       "/organization/provider-keys",
+      "/organization/provider-access",
       "/organization/mcp-servers",
       "/organization/guardrails",
       "/organization",
     ])
     expect(general?.items.map((item) => item.label)).toEqual([
       "Providers",
+      "Model & provider access",
       "MCP servers",
       "Guardrails",
-      "Org settings",
+      "General",
     ])
     // Providers groups the organization's two kinds of provider key.
     expect(
@@ -943,6 +946,7 @@ const ORGANIZATION = [
   "/budgets",
   "/organization/provider-keys",
   "/organization/web-search-keys",
+  "/organization/provider-access",
   "/organization/mcp-servers",
   "/organization/guardrails",
   "/organization",

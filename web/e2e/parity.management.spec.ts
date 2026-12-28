@@ -7,7 +7,6 @@ import {
   gotoRoute,
   login,
   nav,
-  openAccountMenu,
   openDeployment,
   pageHeading,
   pressRowAction,
@@ -97,10 +96,7 @@ test.describe("hosted provider setup", () => {
     page,
   }) => {
     await login(page)
-    // The deployment's own rail, entered from the account menu as an operator
-    // reaches it.
-    const menu = await openAccountMenu(page)
-    await menu.getByRole("link", { name: "Deployment" }).click()
+    await openDeployment(page)
     await openPage(page, "Hosted providers", "Hosted providers")
 
     await page.getByRole("button", { name: "Add provider" }).first().click()
@@ -181,8 +177,7 @@ test.describe("subagent router setup", () => {
     page,
   }) => {
     await login(page)
-    const menu = await openAccountMenu(page)
-    await menu.getByRole("link", { name: "Deployment" }).click()
+    await openDeployment(page)
     await openPage(page, "Subagent router", "Subagent router")
     await expect(page.getByText("No router added")).toBeVisible()
 

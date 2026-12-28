@@ -83,7 +83,7 @@ export function MultiSelect({
    * is inside a modal. The footer says when it is capping.
    */
   maxVisible?: number
-  /** A form's first field takes this; see feedback.md. */
+  /** A form's first field takes this; see dialogs.md. */
   autoFocus?: boolean
   /**
    * Lets what was typed become a choice of its own, for a value the list does
@@ -335,7 +335,7 @@ export function MultiSelect({
             }
             value={query}
             autoComplete="off"
-            // biome-ignore lint/a11y/noAutofocus: a form's first field takes it; see feedback.md
+            // biome-ignore lint/a11y/noAutofocus: a form's first field takes it; see dialogs.md
             autoFocus={autoFocus && allowsFieldAutoFocus()}
             onChange={(event) => {
               setQuery(event.target.value)

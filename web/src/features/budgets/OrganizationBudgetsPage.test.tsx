@@ -532,6 +532,21 @@ describe("OrganizationBudgetsPage", () => {
     expect(within(table).getByText(/held/)).toBeInTheDocument()
   })
 
+  it("shows nothing spent once a ceiling's period has ended", async () => {
+    mockApi({
+      ceilings: [
+        spendCeiling({ current_spend: 95, period_end: "2026-01-01T00:00:00Z" }),
+      ],
+    })
+    renderPage()
+
+    const table = await screen.findByRole("grid", {
+      name: "Organization spend ceilings",
+    })
+    expect(await within(table).findByText("$0.00")).toBeInTheDocument()
+    expect(within(table).queryByText("$95.00")).not.toBeInTheDocument()
+  })
+
   it("asks for a page of ceilings rather than walking them", async () => {
     const requests = mockApi({
       ceilings: Array.from({ length: 30 }, (_, index) =>

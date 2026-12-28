@@ -145,7 +145,9 @@ class ProbeBilling(BillingPort):
         if "funds" in FAULTS:
             raise RuntimeError("billing down")
         if FUNDS["available"] <= 0:
-            raise InsufficientFundsError(FUNDS["available"], action_url=FUNDS.get("action_url"))
+            raise InsufficientFundsError(
+                FUNDS["available"], action_url=FUNDS.get("action_url"), reason=FUNDS.get("reason")
+            )
 
     async def has_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id):
         GATES.append(("has_funds_on_deposit", str(organization_id)))
@@ -170,7 +172,7 @@ class ProbeBilling(BillingPort):
 
     async def hold(self, *, organization_id, amount, hold_id):
         if self._unheld() < amount:
-            raise InsufficientFundsError(self._unheld())
+            raise InsufficientFundsError(self._unheld(), reason=FUNDS.get("reason"))
         self._stage_hold(hold_id, amount)
         HOLDS.append(("hold", amount))
 
@@ -178,7 +180,7 @@ class ProbeBilling(BillingPort):
         if FUNDING["plan"]:
             return Decimal("0")
         if self._unheld() < amount:
-            raise InsufficientFundsError(self._unheld())
+            raise InsufficientFundsError(self._unheld(), reason=FUNDS.get("reason"))
         self._stage_hold(hold_id, amount)
         HOLDS.append(("hold", amount, lasts))
         return amount
@@ -2815,14 +2817,22 @@ def test_a_decision_refused_without_funds_records_why_on_its_row(
         _price_decisions(client)
     key = _key(client)
     probe.FUNDS["available"] = Decimal("0")
+    probe.FUNDS["reason"] = "plan_stopped"
 
     response, upstream = _decide(client, key)
 
     assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
     upstream.assert_not_called()
     with db_session_factory() as db:
-        rows = list(db.execute(select(UsageLog.status_code, UsageLog.error_code).where(UsageLog.user_id == "billed")))
-    assert [tuple(row) for row in rows] == [(402, INSUFFICIENT_FUNDS)]
+        rows = list(
+            db.execute(
+                select(UsageLog.status_code, UsageLog.error_code, UsageLog.error_reason).where(
+                    UsageLog.user_id == "billed"
+                )
+            )
+        )
+    assert [tuple(row) for row in rows] == [(402, INSUFFICIENT_FUNDS, "plan_stopped")]
+    assert response.headers["Otari-Error-Reason"] == "plan_stopped"
 
 
 def test_a_decision_whose_hold_does_not_commit_is_not_served(billed_decisions: tuple[TestClient, ModuleType]) -> None:

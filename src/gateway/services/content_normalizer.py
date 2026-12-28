@@ -391,6 +391,7 @@ async def _extract_to_text(
     stats: NormalizationStats,
     upstream_user: str | None,
     country_gate: CountryGate | None,
+    billed_workspace_id: uuid.UUID | None,
 ) -> str | None:
     if src.data is None:
         stats.details.append(f"skip remote {src.kind} url (not fetched)")
@@ -402,11 +403,11 @@ async def _extract_to_text(
             label = src.filename or "document"
             return f"[Attached file: {label}]\n{result.text}\n[End of {label}]"
         if src.mime.split(";", 1)[0] == "application/pdf":
-            return await _describe_pdf_pages(src, config, stats, upstream_user, country_gate)
+            return await _describe_pdf_pages(src, config, stats, upstream_user, country_gate, billed_workspace_id)
         stats.details.append(f"document extract failed: {result.detail}")
         return None
 
-    return await _render_image(src, config, stats, upstream_user, country_gate)
+    return await _render_image(src, config, stats, upstream_user, country_gate, billed_workspace_id)
 
 
 async def _render_image(
@@ -415,6 +416,7 @@ async def _render_image(
     stats: NormalizationStats,
     upstream_user: str | None,
     country_gate: CountryGate | None,
+    billed_workspace_id: uuid.UUID | None,
 ) -> str | None:
     assert src.data is not None
     strategy = config.vision_strategy
@@ -424,6 +426,7 @@ async def _render_image(
             _to_data_url(src.data, src.mime),
             upstream_user=upstream_user,
             country_gate=country_gate,
+            workspace_id=billed_workspace_id,
         )
         if usage is not None:
             stats.vision_spend.add(usage)
@@ -443,6 +446,7 @@ async def _describe_pdf_pages(
     stats: NormalizationStats,
     upstream_user: str | None,
     country_gate: CountryGate | None,
+    billed_workspace_id: uuid.UUID | None,
 ) -> str | None:
     assert src.data is not None
     pages = await rasterize_pdf(src.data)
@@ -452,7 +456,7 @@ async def _describe_pdf_pages(
     descriptions: list[str] = []
     for index, page_png in enumerate(pages, start=1):
         page_src = _Source(_IMAGE, page_png, "image/png", None, None)
-        rendered = await _render_image(page_src, config, stats, upstream_user, country_gate)
+        rendered = await _render_image(page_src, config, stats, upstream_user, country_gate, billed_workspace_id)
         if rendered:
             descriptions.append(f"-- Page {index} --\n{rendered}")
     if not descriptions:
@@ -534,6 +538,7 @@ async def _normalize_block(
     workspace_id: uuid.UUID | None,
     upstream_user: str | None,
     country_gate: CountryGate | None = None,
+    billed_workspace_id: uuid.UUID | None = None,
     sandbox_requested: bool = False,
     provider_container: bool = False,
     inline_limit: InlineLimit | None = None,
@@ -602,7 +607,7 @@ async def _normalize_block(
         return _inline_passthrough(block, fmt, src) if src.needs_inline else block
 
     try:
-        text = await _extract_to_text(src, config, stats, upstream_user, country_gate)
+        text = await _extract_to_text(src, config, stats, upstream_user, country_gate, billed_workspace_id)
     except Exception as exc:  # noqa: BLE001
         logger.warning("content normalizer: extraction failed for %s: %s", src.kind, exc)
         if src.needs_inline:
@@ -692,13 +697,15 @@ async def normalize_messages(
     workspace_id: uuid.UUID | None = None,
     upstream_user: str | None = None,
     country_gate: CountryGate | None = None,
+    billed_workspace_id: uuid.UUID | None = None,
     sandbox_requested: bool = False,
     provider_container: bool = False,
     inline_limit: InlineLimit | None = None,
     vision_spend: VisionSpend | None = None,
 ) -> tuple[list[dict[str, Any]], NormalizationStats]:
-    """``workspace_id`` None means any, which is what a master-key request gets; nesting past
-    ``_MAX_NEST_DEPTH`` is refused, not forwarded as it came.
+    """``workspace_id`` None means any, which is what a master-key request gets, so the provider
+    filters read ``billed_workspace_id``; nesting past ``_MAX_NEST_DEPTH`` is refused, not forwarded
+    as it came.
     """
     stats = NormalizationStats(vision_spend=vision_spend if vision_spend is not None else VisionSpend())
     if not isinstance(messages, list):
@@ -717,6 +724,7 @@ async def normalize_messages(
             workspace_id=workspace_id,
             upstream_user=upstream_user,
             country_gate=country_gate,
+            billed_workspace_id=billed_workspace_id,
             sandbox_requested=sandbox_requested,
             provider_container=provider_container,
             inline_limit=inline_limit,

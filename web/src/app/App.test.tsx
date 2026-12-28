@@ -9,6 +9,11 @@ import {
 import { API_ROOT, apiFetch, siteFetch } from "@/shared/api/client"
 import { currentRoute } from "@/shared/helpers/appLocation"
 import { bootstrap } from "@/tests/fixtures"
+// The pages the app loads lazily, loaded here so that compiling them is not
+// counted in a `findBy` wait.
+import "@/features/home/Home"
+import "@/features/models/PublicCatalogPage"
+import "@/features/providers/PublicProvidersPage"
 
 vi.mock("@/shared/api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/shared/api/client")>()
@@ -55,9 +60,8 @@ describe("App", () => {
     renderApp(bootstrap())
 
     expect(screen.getByRole("status")).toHaveTextContent("Loading page…")
-    expect(
-      await screen.findByText("Lazy overview", undefined, { timeout: 3000 }),
-    ).toBeInTheDocument()
+    await vi.dynamicImportSettled()
+    expect(await screen.findByText("Lazy overview")).toBeInTheDocument()
     expect(document.title).toBe("Activity · Otari")
   })
 
@@ -260,10 +264,9 @@ describe("App", () => {
     )
     renderApp(bootstrap({ oauth_providers: ["google"] }))
 
-    expect(
-      await screen.findByText("Lazy overview", undefined, { timeout: 3000 }),
-    ).toBeInTheDocument()
-    expect(currentRoute()).toBe("/")
+    await waitFor(() => expect(currentRoute()).toBe("/"))
+    await vi.dynamicImportSettled()
+    expect(await screen.findByText("Lazy overview")).toBeInTheDocument()
     expect(screen.queryByText("Checking with the gateway…")).toBeNull()
   })
 

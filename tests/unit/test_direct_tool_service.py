@@ -890,3 +890,18 @@ async def test_an_exception_inside_the_fetcher_is_still_logged_as_an_error(caplo
     assert failed.value.headers is not None and failed.value.headers["Otari-Error-Tag"] == "internal_error"
     (record,) = [record for record in caplog.records if "failed for tool" in record.getMessage()]
     assert record.levelno == logging.ERROR
+
+
+@pytest.mark.asyncio
+async def test_a_tool_refusal_persists_the_same_funding_reason_it_returns() -> None:
+    from gateway.core.error_codes import error_reason_of
+    from gateway.ports.billing_port import InsufficientFundsError
+    from gateway.repositories.usage_and_telemetry.usage_log_repository import new_usage_row
+
+    ledger, gates = _Ledger(funding=InsufficientFundsError(Decimal(0), reason="plan_stopped")), _Gates()
+    with pytest.raises(DirectToolCallError) as refused:
+        await _search(ledger=ledger, gates=gates)
+    [usage] = gates.rows
+    row = new_usage_row(**vars(usage))
+    assert row.error_code == "insufficient_funds"
+    assert row.error_reason == error_reason_of(refused.value.headers) == "plan_stopped"

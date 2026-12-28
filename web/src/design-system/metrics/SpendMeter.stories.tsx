@@ -101,3 +101,17 @@ export const Unallocated: Story = {
     </div>
   ),
 }
+
+/** A reading of its own for screen readers, when the share alone says too little. */
+export const ValueText: Story = {
+  render: () => (
+    <div className="w-64">
+      <SpendMeter
+        spent={15.61}
+        allocated={30}
+        ariaLabel="Otari Go used"
+        valueText="52% used, $14.39 left"
+      />
+    </div>
+  ),
+}

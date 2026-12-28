@@ -186,7 +186,7 @@ export function WorkspaceDefaultLimit({
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-y border-border py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
           <span className="text-foreground">
             Default limit for each person added to

@@ -31,7 +31,7 @@ export function MaintenanceModeCard() {
 
   return (
     <SettingsGroup title="Maintenance mode">
-      <div className="flex flex-col gap-4 py-4">
+      <div className="otari-gutter flex flex-col gap-4 py-4">
         <ErrorBanner error={maintenance.error ?? setMaintenance.error} />
         {data || loading ? (
           <div className="flex flex-wrap items-start justify-between gap-4">

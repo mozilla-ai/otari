@@ -31,6 +31,8 @@ from gateway.types.traces import (
 
 _ABSORBED = "absorbed"
 _SUCCESS = "success"
+_CLIENT = "client"
+CLIENT_DISCONNECTED = "client_disconnected"
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,17 @@ class LlmCall:
     attempt_position: int | None = None
     dispatch_ms: int | None = None
     private_inference: bool = False
+    first_choice: str | None = None
+    routing_reason: str | None = None
+    routing_move: str | None = None
+    first_choice_cost: Decimal | None = None
+    rates: Mapping[str, float] = field(default_factory=dict)
+    """This offering's list rates per million tokens, by meter (``input``, ``output``, ``cache_read``,
+    ``cache_write``)."""
+    first_choice_rates: Mapping[str, float] = field(default_factory=dict)
+    error_code: str | None = None
+    error_reason: str | None = None
+    stream_cut_by: str | None = None
 
 
 def identifier_or_none(value: object) -> str | None:
@@ -193,6 +206,22 @@ class RequestTrace:
             attributes["http.response.status_code"] = call.status_code
         if call.private_inference:
             attributes["otari.private_inference"] = True
+        if (first_choice := identifier_or_none(call.first_choice)) is not None:
+            attributes["otari.routing.first_choice"] = first_choice
+        if (routing_reason := identifier_or_none(call.routing_reason)) is not None:
+            attributes["otari.routing.reason"] = routing_reason
+        if (move := identifier_or_none(call.routing_move)) is not None:
+            attributes["otari.routing.move"] = move
+        if call.first_choice_cost is not None:
+            attributes["otari.routing.first_choice_cost"] = float(call.first_choice_cost)
+        for meter, rate in call.rates.items():
+            attributes[f"otari.routing.rate.{meter}"] = rate
+        for meter, rate in call.first_choice_rates.items():
+            attributes[f"otari.routing.first_choice.rate.{meter}"] = rate
+        if (cut_by := identifier_or_none(call.stream_cut_by)) is not None:
+            attributes["otari.stream.cut_by"] = cut_by
+        # The client stopped waiting: nothing failed, so it is neither an error nor counted as one.
+        cancelled = call.status != _SUCCESS and call.stream_cut_by == _CLIENT
         if self.context is not None:
             attributes.update(self.context.attributes())
         self._add(
@@ -203,9 +232,15 @@ class RequestTrace:
                 origin="gateway",
                 name="chat",
                 operation="chat",
-                outcome="ok" if call.status == _SUCCESS else "error",
+                outcome="ok" if call.status == _SUCCESS else "cancelled" if cancelled else "error",
                 recovered=call.status == _ABSORBED,
-                error_class=None if call.status == _SUCCESS else (_status_class(call.status_code) or "provider_error"),
+                error_class=None
+                if call.status == _SUCCESS
+                else CLIENT_DISCONNECTED
+                if cancelled
+                else (_status_class(call.status_code) or "provider_error"),
+                error_code=None if call.status == _SUCCESS else identifier_or_none(call.error_code),
+                error_reason=None if call.status == _SUCCESS else identifier_or_none(call.error_reason),
                 start_time=started,
                 end_time=ended,
                 # From the endpoints as stored, which the dispatch offset moved: the same span
@@ -441,8 +476,16 @@ class RequestTrace:
             None,
         )
         ok = completed and status_code is not None and status_code < 400 and failed_call is None
+        cancelled = (
+            not ok
+            and not completed
+            and failed_call is None
+            and any(span.kind == "llm" and span.outcome == "cancelled" for span in self.spans)
+        )
         if ok:
             error_class = None
+        elif cancelled:
+            error_class = CLIENT_DISCONNECTED
         elif not completed:
             error_class = "incomplete"
         elif failed_call is not None and status_code is not None and status_code < 400:
@@ -456,7 +499,7 @@ class RequestTrace:
             origin="gateway",
             name=self.endpoint if is_endpoint(self.endpoint) else "request",
             opens_turn=opens_turn,
-            outcome="ok" if ok else "error",
+            outcome="ok" if ok else "cancelled" if cancelled else "error",
             error_class=error_class,
             start_time=self.started_at,
             end_time=ended,

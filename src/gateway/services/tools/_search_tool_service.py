@@ -8,6 +8,7 @@ from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.settings.tools import (
     BUILTIN_FETCH,
     BUILTIN_FETCH_PROVIDER,
+    MAX_LIST_SEARCH_TOOLS,
     ToolInstance,
     ToolKind,
     normalized_fetch_tool,
@@ -148,10 +149,19 @@ class SearchToolService:
         self.stage_setting = stage_setting
         self.read_rate = read_rate
 
-    async def list_tools(self, kind: ToolKind) -> SearchToolsResponse:
+    async def list_tools(self, kind: ToolKind, *, skip: int, limit: int) -> SearchToolsResponse:
         from_config = config_file_tools(self.config, kind)
         async with self.uow:
-            stored = await self.tools.list_by_kind(kind)
+            stored, has_more = await self.tools.list_by_kind(kind, skip=skip, limit=limit)
+            stored_total = await self.tools.count_by_kind(kind) if skip or has_more else len(stored)
+            stored_names = {row.name for row in stored}
+            if has_more and skip == 0 and limit == MAX_LIST_SEARCH_TOOLS:
+                logger.warning(
+                    "Listing the first %d stored %s tools by name; additional tools were omitted", len(stored), kind
+                )
+            if skip or has_more:
+                # Stored tools on other pages can still shadow config entries.
+                stored_names.update(await self.tools.stored_names_among(kind, names=from_config.keys() - stored_names))
             listed: list[ListedSearchToolSchema] = []
             for row in stored:
                 per_call, source = await self._price(kind, row.name, row.provider, set_in_config=False)
@@ -165,7 +175,6 @@ class SearchToolService:
                         price_source=source,
                     )
                 )
-            stored_names = {row.name for row in stored}
             configured: list[ConfigSearchToolSchema] = []
             if kind == "fetch":
                 per_call, source = await self._price(kind, BUILTIN_FETCH, BUILTIN_FETCH_PROVIDER, set_in_config=False)
@@ -197,7 +206,7 @@ class SearchToolService:
                         price_source=source,
                     )
                 )
-        return SearchToolsResponse(stored=listed, config=configured)
+        return SearchToolsResponse(stored=listed, config=configured, stored_total=stored_total, has_more=has_more)
 
     async def catalog(
         self, organization_id: uuid.UUID | None, caller: SearchCatalogCaller | None, *, skip: int, limit: int

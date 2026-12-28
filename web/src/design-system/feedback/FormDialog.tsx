@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react"
+import { createPortal } from "react-dom"
 import { FiX } from "react-icons/fi"
 
 import { Button } from "../actions/Button"
@@ -83,6 +84,11 @@ export interface FormDialogProps {
   /** For a result screen: the footer's one action acknowledges, so no Cancel. */
   hideCancel?: boolean
   /**
+   * For a form with nothing to choose from yet: Cancel is the only way out, and
+   * a Save that could only save an empty draft is not offered at all.
+   */
+  hideSubmit?: boolean
+  /**
    * Where focus goes if the frame's own restore has nowhere to land.
    *
    * react-aria returns focus to the control that opened the dialog, which is
@@ -147,6 +153,7 @@ export function FormDialog({
   isDirty = false,
   isDismissable = true,
   hideCancel = false,
+  hideSubmit = false,
   returnFocusRef,
   isSubmitDisabled = false,
   footerStart,
@@ -196,14 +203,18 @@ export function FormDialog({
       {/* HeroUI renders a press responder for the trigger slot and warns when
           nothing fills it. These dialogs are driven from state, so the slot is
           filled and hidden rather than absent; `WorkspaceSwitcher` does the
-          same. `aria-hidden` as well as the class, because the label rule puts
+          same. In the body, so a closed dialog leaves nothing between two parts of a
+          page (design/lines.md). `aria-hidden` as well as the class, because the label rule puts
           the same string on the real trigger and on the submit, and a third
           copy of it in the accessibility tree makes all three ambiguous to a
           screen reader and to a test. `display: none` would do it in a browser;
           this also does it in jsdom, which loads no stylesheet. */}
-      <Modal.Trigger aria-hidden className="hidden">
-        {submitLabel}
-      </Modal.Trigger>
+      {createPortal(
+        <Modal.Trigger aria-hidden className="hidden">
+          {submitLabel}
+        </Modal.Trigger>,
+        document.body,
+      )}
       {/* No `bg-backdrop/50`: an unlayered globals.css rule dims
           `.modal__backdrop--opaque` and outranks the utility. */}
       <Modal.Backdrop isDismissable={isDismissable && !isHeld}>
@@ -231,7 +242,7 @@ export function FormDialog({
           >
             {returnFocusRef ? <RestoreFocus target={returnFocusRef} /> : null}
             <header
-              className={`flex shrink-0 items-start justify-between gap-4 px-6 pt-5 ${
+              className={`flex shrink-0 items-start justify-between gap-4 otari-gutter pt-5 ${
                 tabs ? "" : "pb-4"
               } ${!tabs && isScrolled ? "border-border border-b" : ""}`}
             >
@@ -267,7 +278,7 @@ export function FormDialog({
               ) : null}
             </header>
             {tabs ? (
-              <div className="border-border shrink-0 border-b px-6 pt-4 pb-3">
+              <div className="border-border shrink-0 border-b otari-gutter pt-4 pb-3">
                 {tabs}
               </div>
             ) : null}
@@ -283,7 +294,8 @@ export function FormDialog({
                 // control is not even on screen; `isSubmitDisabled` renders it
                 // disabled, which stops a click and a plain Enter but is not
                 // consulted by `requestSubmit`.
-                if (!isHeld && !isGuarding && !isSubmitDisabled) onSubmit()
+                if (!isHeld && !isGuarding && !isSubmitDisabled && !hideSubmit)
+                  onSubmit()
               }}
               onKeyDown={(event) => {
                 if (event.key !== "Enter") return
@@ -297,7 +309,7 @@ export function FormDialog({
                 // Gated here as well as in `onSubmit`, where every path funnels,
                 // because `requestSubmit` validates before it submits and would
                 // focus an invalid field to answer a gesture that is refused.
-                if (!isHeld && !isGuarding && !isSubmitDisabled)
+                if (!isHeld && !isGuarding && !isSubmitDisabled && !hideSubmit)
                   event.currentTarget.requestSubmit()
               }}
               aria-busy={isPending}
@@ -316,7 +328,7 @@ export function FormDialog({
                 onScroll={(event) =>
                   setIsScrolled(event.currentTarget.scrollTop > 0)
                 }
-                className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pt-1 pb-6"
+                className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto otari-gutter pt-1 pb-6"
               >
                 <ErrorBanner error={error} />
                 {children}
@@ -326,12 +338,12 @@ export function FormDialog({
                   moves up to sit above the notice, so the pair reads as one
                   pinned band. */}
               {footerNotice ? (
-                <div className="border-border text-muted shrink-0 border-t px-6 pt-3 text-sm">
+                <div className="border-border text-muted shrink-0 border-t otari-gutter pt-3 text-sm">
                   {footerNotice}
                 </div>
               ) : null}
               <footer
-                className={`otari-form-dialog__footer border-border flex shrink-0 items-center justify-between gap-2 px-6 py-3 ${
+                className={`otari-form-dialog__footer border-border flex shrink-0 items-center justify-between gap-2 otari-gutter py-3 ${
                   footerNotice ? "" : "border-t"
                 }`}
               >
@@ -380,30 +392,32 @@ export function FormDialog({
                           `aria-busy` rather than the button's: react-aria
                           filters unrecognized ARIA off a Button, so an
                           `aria-busy` here reaches no DOM node at all. */}
-                      <Button
-                        type="submit"
-                        variant="primary"
-                        isDisabled={isSubmitDisabled || isCloseBlocked}
-                        className={`relative ${isPending ? "pointer-events-none" : ""}`}
-                      >
-                        <span className={isPending ? "opacity-0" : undefined}>
-                          {submitLabel}
-                        </span>
-                        {isPending ? (
-                          <span className="absolute inset-0 flex items-center justify-center">
-                            {/* `current`, not the default `accent`: the accent
+                      {hideSubmit ? null : (
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          isDisabled={isSubmitDisabled || isCloseBlocked}
+                          className={`relative ${isPending ? "pointer-events-none" : ""}`}
+                        >
+                          <span className={isPending ? "opacity-0" : undefined}>
+                            {submitLabel}
+                          </span>
+                          {isPending ? (
+                            <span className="absolute inset-0 flex items-center justify-center">
+                              {/* `current`, not the default `accent`: the accent
                                 is this button's own fill, so the default paints
                                 teal on teal. `current` inherits the button's
                                 ink, which is what makes it white here and would
                                 make it right on any other ground. */}
-                            <Spinner
-                              size="sm"
-                              color="current"
-                              aria-hidden="true"
-                            />
-                          </span>
-                        ) : null}
-                      </Button>
+                              <Spinner
+                                size="sm"
+                                color="current"
+                                aria-hidden="true"
+                              />
+                            </span>
+                          ) : null}
+                        </Button>
+                      )}
                     </div>
                   </>
                 )}

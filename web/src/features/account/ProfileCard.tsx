@@ -17,11 +17,7 @@ export function ProfileCard() {
   const savedName = context.data?.caller?.full_name?.trim() ?? ""
 
   return (
-    <Section
-      aria-labelledby="account-name-title"
-      className="border-t border-border pt-6 pb-5"
-      contentClassName="flex flex-col gap-4"
-    >
+    <Section aria-labelledby="account-name-title">
       <h2 id="account-name-title" className="text-title">
         Your name
       </h2>

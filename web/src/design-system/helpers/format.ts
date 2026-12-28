@@ -5,7 +5,7 @@
  * one a page reaches for, and still the only one DESIGN.md documents. These
  * live here because components in this layer need them and cannot import that
  * one: `TrendChip` and `RefreshButton` for the percentage and the relative
- * time, `TablePagination` and `BulkActionBar` for the grouped count. The rest
+ * time, `TablePagination` for the grouped count. The rest
  * of that module (`formatUsd`, `formatTokens`, `formatCost`, `formatContext`)
  * stays there, because a spend figure and a token count are this product's
  * vocabulary where a grouped integer is not.

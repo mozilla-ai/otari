@@ -557,6 +557,65 @@ def test_a_session_whose_spans_name_no_model_lists_none(client: TestClient, worl
     assert _models_of(client, world, "s-two") == []
 
 
+def _routed_spans(db_session_factory: Callable[[], Session], spans: list[dict[str, Any]]) -> None:
+    workspace_id = _workspace_id(db_session_factory, "One")
+    with db_session_factory() as session:
+        for index, given in enumerate(spans):
+            attributes = {key: value for key, value in given.items() if key != "cost"}
+            session.add(
+                TraceSpan(
+                    workspace_id=workspace_id,
+                    trace_id="s-one",
+                    span_id=f"routed-{index}",
+                    kind="llm",
+                    origin="gateway",
+                    name="chat",
+                    outcome="ok",
+                    cost_snapshot=given.get("cost", Decimal("0.0100")),
+                    start_time=_T0,
+                    end_time=_T0 + timedelta(seconds=1),
+                    attributes=attributes,
+                )
+            )
+        session.commit()
+
+
+def test_a_listed_session_counts_its_routing_moves_and_what_they_cost_over_the_first_choice(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    _routed_spans(
+        db_session_factory,
+        [
+            {"otari.routing.move": "fallback", "otari.routing.first_choice_cost": 0.0040},
+            {"otari.routing.move": "fallback", "otari.routing.first_choice_cost": 0.0070},
+            {"otari.routing.move": "pinned", "otari.routing.first_choice_cost": 0.0080},
+            # Across models: a move with no figure, so it is counted but adds nothing to the difference.
+            {"otari.routing.move": "routed"},
+            # Served with no price on file: counted, and never a negative difference.
+            {"otari.routing.move": "fallback", "otari.routing.first_choice_cost": 0.0050, "cost": None},
+            # Served by the first choice, or for no more money: no move.
+            {"otari.routing.first_choice": "deepseek:deepseek-v3"},
+        ],
+    )
+
+    [item] = _operator_get(client, world, "/traces", {"q": "s-one"}).json()["items"]
+
+    assert (item["fallback_count"], item["pinned_count"], item["routed_count"]) == (3, 1, 1)
+    assert item["unpriced_count"] == 1
+    assert item["routing_extra_cost"] == pytest.approx(0.0110)
+
+
+def test_a_session_that_never_left_its_first_choice_lists_no_moves(client: TestClient, world: dict[str, str]) -> None:
+    [item] = _operator_get(client, world, "/traces", {"q": "s-two"}).json()["items"]
+    assert item["unpriced_count"] == 0
+    assert (item["fallback_count"], item["pinned_count"], item["routed_count"], item["routing_extra_cost"]) == (
+        0,
+        0,
+        0,
+        0.0,
+    )
+
+
 def test_the_header_master_key_reads_the_default_organization(
     client: TestClient, master_key_header: dict[str, str], world: dict[str, str]
 ) -> None:

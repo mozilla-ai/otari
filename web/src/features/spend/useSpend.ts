@@ -356,8 +356,6 @@ export interface Spend {
   keys: SpendRow[]
   models: SpendRow[]
   providers: SpendRow[]
-  /** The organization's own limit, with its edit target for a manager. */
-  organization: { limits: RowLimits; target: LimitTarget | null }
   /** Every ceiling a manager may read; empty for anyone else. */
   ceilings: OrganizationSpendCeiling[]
   /**
@@ -395,7 +393,6 @@ export function useSpend(
   },
 ): Spend {
   const canSetLimits = useIsOrganizationManager()
-  const context = useOrganizationContext().data
   const scope = {
     workspace_id: workspaceId,
     user_id: userId ? [userId] : undefined,
@@ -454,8 +451,6 @@ export function useSpend(
     canSetLimits,
     { isUnread, isRosterRead: reads.roster === "ready" },
   )
-  const organizationId = context?.organization?.id
-  const organizationLimits = limitsOf("organization", organizationId)
   const priorCost = previous.data?.cost ?? 0
 
   return {
@@ -479,18 +474,6 @@ export function useSpend(
     ),
     models: modelRows(summary?.by_model ?? []),
     providers: providerRows(summary?.by_provider ?? []),
-    organization: {
-      limits: organizationLimits,
-      target:
-        canSetLimits && organizationId && !organizationLimits.isUnknown
-          ? {
-              scope: "organization",
-              scopeId: organizationId,
-              name: context?.organization?.name ?? "Organization",
-              own: organizationLimits.own,
-            }
-          : null,
-    },
     ceilings: ceilingList,
     reads,
     isLoading:
@@ -509,7 +492,7 @@ export function useSpend(
 }
 
 /**
- * The organization's own limit as Home reads it: the ceiling over every
+ * The organization's own limit: the ceiling over every
  * provider, with a period that has ended counted as nothing spent. Null until
  * the ceilings are read, and for anyone not shown limits.
  */

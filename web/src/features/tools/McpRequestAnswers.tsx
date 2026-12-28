@@ -117,36 +117,34 @@ export function McpRequestAnswers({
   const shown = showsAll ? answers : answers.slice(0, VISIBLE)
 
   return (
-    <section aria-label="Answers to your requests" className="flex flex-col">
+    <section aria-label="Answers to your requests" className="otari-stack">
       <ErrorBanner error={acknowledge.error} />
-      {shown.map(({ request, tone, message, connect }, index) => (
-        // One rule between two notices, not two.
-        <div key={request.id} className={index > 0 ? "-mt-px" : undefined}>
-          <McpNotice
-            tone={tone}
-            message={message}
-            action={
-              connect ? (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  onPress={() => onConnect(connect)}
-                  isPending={connectingId === connect.id}
-                  aria-label={`Connect ${connect.name}`}
-                  className="min-h-11 md:min-h-0"
-                >
-                  Connect
-                </Button>
-              ) : undefined
-            }
-            onDismiss={() =>
-              acknowledge.mutate({ workspaceId, requestId: request.id })
-            }
-          />
-        </div>
+      {shown.map(({ request, tone, message, connect }) => (
+        <McpNotice
+          key={request.id}
+          tone={tone}
+          message={message}
+          action={
+            connect ? (
+              <Button
+                size="sm"
+                variant="primary"
+                onPress={() => onConnect(connect)}
+                isPending={connectingId === connect.id}
+                aria-label={`Connect ${connect.name}`}
+                className="min-h-11 md:min-h-0"
+              >
+                Connect
+              </Button>
+            ) : undefined
+          }
+          onDismiss={() =>
+            acknowledge.mutate({ workspaceId, requestId: request.id })
+          }
+        />
       ))}
       {answers.length > shown.length ? (
-        <div className="pt-1">
+        <div>
           <Button size="sm" onPress={() => setShowsAll(true)}>
             Show all ({answers.length})
           </Button>

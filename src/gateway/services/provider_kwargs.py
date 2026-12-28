@@ -29,7 +29,13 @@ from gateway.core.error_codes import PROVIDER_NOT_CONFIGURED
 from gateway.core.provider_params import FORBIDDEN_ENDPOINT_DEFAULTS
 from gateway.log_config import logger
 from gateway.services.alias_service import resolve_effective_alias
-from gateway.services.catalog import resolve_catalog_offerings, resolve_catalog_selector, resolve_undated_selector
+from gateway.services.catalog import (
+    EndpointCapability,
+    provider_supports,
+    resolve_catalog_offerings,
+    resolve_catalog_selector,
+    resolve_undated_selector,
+)
 from gateway.services.policy_store import resolve_effective_policy
 from gateway.services.tenancy.org_provider_key_service import cached_org_provider_kwargs, cached_org_slug_provider
 from gateway.types.endpoint_auth import ENDPOINT_AUTH_HEADERS_KEY
@@ -693,14 +699,22 @@ def resolve_catalog_fallback(
 
 
 def claimed_target(
-    config: GatewayConfig, model_selector: str, user_id: str | None, workspace_id: uuid.UUID | None
+    config: GatewayConfig,
+    model_selector: str,
+    user_id: str | None,
+    workspace_id: uuid.UUID | None,
+    *,
+    capability: EndpointCapability | None = None,
+    allowlist: list[str] | None = None,
 ) -> str | None:
     alias = resolve_effective_alias(config, model_selector, user_id, workspace_id=workspace_id)
     if alias is not None:
         return alias
     # A dynamic policy is left unresolved: its candidate depends on request state this path cannot
     # see, and a default would serve the wrong model.
-    return resolve_static_policy_target(config, model_selector, user_id, workspace_id=workspace_id)
+    return resolve_static_policy_target(
+        config, model_selector, user_id, workspace_id=workspace_id, capability=capability, allowlist=allowlist
+    )
 
 
 def tinfoil_relay_only_detail(selector: str) -> str:
@@ -715,16 +729,79 @@ def resolve_provider_selector(
     workspace_id: uuid.UUID | None = None,
     owned_endpoints: bool = False,
     tinfoil_relay: bool = False,
+    capability: EndpointCapability | None = None,
+    allowlist: list[str] | None = None,
 ) -> ResolvedProvider:
     """Tinfoil is served only through its relay: elsewhere the gateway would attest and encrypt for
     the caller and so read the plaintext.
+
+    A catalog id, or a policy's catalog-id target, lands on its first offering whose provider has
+    ``capability`` and which ``allowlist`` covers.
     """
     resolved = _resolve_selector(
-        config, model_selector, user_id, workspace_id=workspace_id, owned_endpoints=owned_endpoints
+        config,
+        model_selector,
+        user_id,
+        workspace_id=workspace_id,
+        owned_endpoints=owned_endpoints,
+        capability=capability,
+        allowlist=allowlist,
     )
     if resolved.provider == LLMProvider.TINFOIL and not tinfoil_relay:
         raise ValueError(tinfoil_relay_only_detail(model_selector))
     return resolved
+
+
+def _filtered_offering(config: GatewayConfig, model_selector: str, best: str, workspace_id: uuid.UUID) -> str:
+    """The best offering of a catalog ID the provider filters leave, or ``best`` where they leave
+    none, so the refusal names what refused it.
+    """
+    # Imported here because both import this module.
+    from gateway.services.model_access import workspace_serves_target
+    from gateway.services.providers import workspace_provider_filters
+
+    if not workspace_provider_filters(workspace_id):
+        return best
+    offerings = resolve_catalog_offerings(model_selector, workspace_id=workspace_id)
+    return next((offering for offering in offerings if workspace_serves_target(config, workspace_id, offering)), best)
+
+
+def _provider_can(
+    config: GatewayConfig,
+    offering: str,
+    capability: EndpointCapability,
+    user_id: str | None,
+    workspace_id: uuid.UUID | None,
+) -> bool:
+    try:
+        provider = _resolve_selector(config, offering, user_id, workspace_id=workspace_id).provider
+    except (ValueError, AnyLLMError):
+        return False
+    return provider_supports(provider, capability)
+
+
+def _capable_offering(
+    config: GatewayConfig,
+    model_selector: str,
+    best: str,
+    capability: EndpointCapability,
+    user_id: str | None,
+    workspace_id: uuid.UUID | None,
+    allowlist: list[str] | None,
+) -> str:
+    """``best`` where no offering the key may use has the capability, so the refusal names what was reached."""
+    # Imported here because it imports this module.
+    from gateway.services.model_access import is_model_allowed, workspace_serves_target
+
+    offerings = resolve_catalog_offerings(model_selector, workspace_id=workspace_id)
+    for offering in dict.fromkeys((best, *offerings)):
+        if workspace_id is not None and not workspace_serves_target(config, workspace_id, offering):
+            continue
+        if not is_model_allowed(allowlist, offering):
+            continue
+        if _provider_can(config, offering, capability, user_id, workspace_id):
+            return offering
+    return best
 
 
 def _resolve_selector(
@@ -734,15 +811,29 @@ def _resolve_selector(
     *,
     workspace_id: uuid.UUID | None = None,
     owned_endpoints: bool = False,
+    capability: EndpointCapability | None = None,
+    allowlist: list[str] | None = None,
 ) -> ResolvedProvider:
     """user_id and workspace_id are omitted only for operator-configured selectors; omitting them
     for caller input would ignore the caller's own aliases.
     """
-    alias = claimed_target(config, model_selector, user_id, workspace_id)
+    alias = claimed_target(config, model_selector, user_id, workspace_id, capability=capability, allowlist=allowlist)
     if alias is None:
         # Consulted last and only for a selector naming no offering, so nothing sent verbatim is
         # rewritten; relabeled like an alias, priced on the target.
         alias = resolve_catalog_selector(model_selector, workspace_id=workspace_id)
+        if alias is not None and workspace_id is not None:
+            alias = _filtered_offering(config, model_selector, alias, workspace_id)
+        if alias is not None and capability is not None:
+            alias = _capable_offering(config, model_selector, alias, capability, user_id, workspace_id, allowlist)
+        elif alias is None and capability is not None:
+            # ``provider/model`` of an offering reads as that offering, though it also spells the catalog id.
+            named = resolve_catalog_offerings(model_selector, workspace_id=workspace_id)
+            if named and not _provider_can(config, named[0], capability, user_id, workspace_id):
+                moved = _capable_offering(
+                    config, model_selector, named[0], capability, user_id, workspace_id, allowlist
+                )
+                alias = moved if moved != named[0] else None
     if (
         alias is None
         and (written := split_selector(model_selector)) is not None
@@ -822,6 +913,8 @@ def resolve_static_policy_target(
     user_id: str | None = None,
     *,
     workspace_id: uuid.UUID | None = None,
+    capability: EndpointCapability | None = None,
+    allowlist: list[str] | None = None,
 ) -> str | None:
     """None for a non-policy, a dynamic policy (target depends on the request) or routing disabled;
     scoped like an alias.
@@ -829,7 +922,25 @@ def resolve_static_policy_target(
     spec = resolve_effective_policy(config, model_selector, user_id, workspace_id=workspace_id)
     if spec is None or spec.is_dynamic:
         return None
-    return resolve_catalog_selector(spec.default_target, workspace_id=workspace_id) or spec.default_target
+    offering = resolve_catalog_selector(spec.default_target, workspace_id=workspace_id)
+    if offering is None:
+        if capability is not None:
+            # A ``provider/model`` target reads as that offering, though it also spells the catalog id.
+            named = resolve_catalog_offerings(spec.default_target, workspace_id=workspace_id)
+            if named and not _provider_can(config, named[0], capability, user_id, workspace_id):
+                moved = _capable_offering(
+                    config, spec.default_target, named[0], capability, user_id, workspace_id, allowlist
+                )
+                if moved != named[0]:
+                    return moved
+        return spec.default_target
+    if workspace_id is not None:
+        offering = _filtered_offering(config, spec.default_target, offering, workspace_id)
+    if capability is not None:
+        offering = _capable_offering(
+            config, spec.default_target, offering, capability, user_id, workspace_id, allowlist
+        )
+    return offering
 
 
 def normalize_pricing_key(config: GatewayConfig, raw_key: str) -> str:

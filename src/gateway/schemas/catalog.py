@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from gateway.core.settings.inference import data_locations
 from gateway.models.pricing import PriceSource
+from gateway.schemas.providers import MAX_FILTER_NAMES, filter_names
 from gateway.types.model_type import ModelType
 from gateway.types.price_unit import PriceUnit
 
@@ -132,6 +133,13 @@ class CatalogQuery(BaseModel):
             "For a signed-in caller, list only what a request billed to this workspace may call, with its "
             "own disabled keys and model lists applied. A workspace the caller cannot see answers 404. "
             "Ignored for an API key, which already names its workspace."
+        ),
+    )
+    provider_filters: Literal["apply", "hidden"] = Field(
+        default="apply",
+        description=(
+            "With `workspace_id`, `hidden` lists instead only the models the workspace's provider and model maker "
+            "filters hide: those no provider it allows serves. Their prices are every provider's."
         ),
     )
     skip: int = Field(default=0, ge=0, description="Number of matching models to skip.")
@@ -293,3 +301,67 @@ class CatalogProviderDetail(CatalogProviderSummary):
     """One provider instance and a page of the models it offers the caller, sorted by name."""
 
     models: list[CatalogProviderModel] = Field(description="The requested page; `model_count` is the total.")
+
+
+class CatalogCredential(StrEnum):
+    """Whose key serves a catalog offering, which also says who may price it."""
+
+    DEPLOYMENT = "deployment"
+    ORGANIZATION = "organization"
+    HOSTED = "hosted"
+
+
+class ProviderFilterPreviewRequest(BaseModel):
+    """Filters to try on an organization's catalog without saving them."""
+
+    allowed_providers: list[str] | None = Field(default=None, max_length=MAX_FILTER_NAMES)
+    blocked_providers: list[str] | None = Field(default=None, max_length=MAX_FILTER_NAMES)
+    allowed_vendors: list[str] | None = Field(default=None, max_length=MAX_FILTER_NAMES)
+    blocked_vendors: list[str] | None = Field(default=None, max_length=MAX_FILTER_NAMES)
+    workspace_id: uuid.UUID | None = Field(
+        default=None,
+        description=(
+            "Try the lists on this workspace, counting from what the organization's saved filters leave it. "
+            "Omitted, they are tried on the organization."
+        ),
+    )
+
+    @field_validator("allowed_providers", "blocked_providers", "allowed_vendors", "blocked_vendors")
+    @classmethod
+    def _names(cls, value: list[str] | None) -> list[str] | None:
+        return filter_names(value)
+
+
+class ProviderFilterSource(StrEnum):
+    HOSTED = "hosted"
+    OWN_KEY = "own_key"
+    CONFIGURED = "configured"
+
+
+class ProviderFilterOption(BaseModel):
+    provider_type: str | None = Field(
+        default=None, description="Provider type that also matches an organization key by slug."
+    )
+    name: str = Field(
+        description=(
+            "What a filter list stores: a hosted provider's name, or a key's slug. A key's provider type "
+            "also matches it, so a list may hold one key or every key of a type."
+        )
+    )
+    display_name: str
+    sources: list[ProviderFilterSource] = Field(description="Who pays for it here, sorted.")
+    model_count: int = Field(description="Catalog models it offers this organization, before any filter.")
+
+
+class VendorFilterOption(BaseModel):
+    name: str = Field(description="The maker as the catalog names it, which is what a maker list stores.")
+    model_count: int
+
+
+class ProviderFilterPreview(BaseModel):
+    """What the organization could call with the filters sent, and every provider and maker they can name."""
+
+    total_models: int = Field(description="Catalog models the organization reaches before any provider filter.")
+    kept_models: int = Field(description="Of those, the ones at least one offering the filters admit serves.")
+    providers: list[ProviderFilterOption]
+    vendors: list[VendorFilterOption]

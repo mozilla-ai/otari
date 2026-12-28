@@ -5,6 +5,7 @@ import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Field } from "@/design-system/forms/Field"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
+import { Section } from "@/design-system/layout/Section"
 import { DEFAULT_LIMIT_REACH } from "@/features/spend/limitCopy"
 import {
   DefaultBudgetPicker,
@@ -125,91 +126,95 @@ export function WorkspaceGeneralForm({
     )
   }
 
-  // One column at the fields' own width, so every control on the tab shares
-  // its left and right edges, and Save closes the fields it saves.
+  // The fields share one width, so every control has the same left and right
+  // edges.
   return (
-    <div className="flex max-w-md flex-col gap-8">
-      <form
-        className="flex flex-col gap-4"
-        onSubmit={(event) => {
-          event.preventDefault()
-          save()
-        }}
-      >
-        <h2 className="text-title">Details</h2>
-        <ErrorBanner
-          error={
-            update.error ??
-            createDefault.error ??
-            updateDefault.error ??
-            deleteDefault.error
-          }
-        />
-        <Field
-          label="Name"
-          value={name}
-          onChange={setName}
-          isRequired
-          shouldReserveMessage={false}
-        />
-        <Field
-          label="Description"
-          value={description}
-          onChange={setDescription}
-          shouldReserveMessage={false}
-        />
-        {/* Withheld from a caller who does not operate the deployment: the
-          picker's options come from the operator-gated `/budgets` read, so
-          offering it would be offering a control whose list is empty and whose
-          save cannot succeed. */}
-        {isOperator ? (
-          <>
-            <DefaultBudgetPicker
-              budgets={budgets.data ?? []}
-              value={selectedBudget}
-              onChange={setBudgetId}
-            />
-            <span className="text-caption">
-              Each person added to this workspace gets their own allowance of
-              this budget. A change applies to people added afterwards.
-              {selectedBudget === NO_DEFAULT ? null : ` ${DEFAULT_LIMIT_REACH}`}
-            </span>
-          </>
-        ) : null}
-        <div>
-          <Button
-            type="submit"
-            variant="primary"
-            isPending={update.isPending || savingDefault}
-            // Held while the defaults load: until they answer, the aggregate
-            // reads as absent and a save would create a second one.
-            isDisabled={
-              !canManage ||
-              !isDirty ||
-              trimmed === "" ||
-              (isOperator && defaults.isPending)
+    <>
+      <Section>
+        <form
+          className="flex max-w-md flex-col gap-4"
+          onSubmit={(event) => {
+            event.preventDefault()
+            save()
+          }}
+        >
+          <h2 className="text-title">Details</h2>
+          <ErrorBanner
+            error={
+              update.error ??
+              createDefault.error ??
+              updateDefault.error ??
+              deleteDefault.error
             }
-          >
-            Save
-          </Button>
-        </div>
-      </form>
+          />
+          <Field
+            label="Name"
+            value={name}
+            onChange={setName}
+            isRequired
+            shouldReserveMessage={false}
+          />
+          <Field
+            label="Description"
+            value={description}
+            onChange={setDescription}
+            shouldReserveMessage={false}
+          />
+          {/* Withheld from a caller who does not operate the deployment: the
+            picker's options come from the operator-gated `/budgets` read, so
+            offering it would be offering a control whose list is empty and whose
+            save cannot succeed. */}
+          {isOperator ? (
+            <>
+              <DefaultBudgetPicker
+                budgets={budgets.data ?? []}
+                value={selectedBudget}
+                onChange={setBudgetId}
+              />
+              <span className="text-caption">
+                Each person added to this workspace gets their own allowance of
+                this budget. A change applies to people added afterwards.
+                {selectedBudget === NO_DEFAULT
+                  ? null
+                  : ` ${DEFAULT_LIMIT_REACH}`}
+              </span>
+            </>
+          ) : null}
+          <div>
+            <Button
+              type="submit"
+              variant="primary"
+              isPending={update.isPending || savingDefault}
+              // Held while the defaults load: until they answer, the aggregate
+              // reads as absent and a save would create a second one.
+              isDisabled={
+                !canManage ||
+                !isDirty ||
+                trimmed === "" ||
+                (isOperator && defaults.isPending)
+              }
+            >
+              Save
+            </Button>
+          </div>
+        </form>
+      </Section>
       {/* Both save as they change, so they sit after the form rather than
           inside what Save commits. */}
       {isOperator ? (
-        <section className="flex flex-col gap-3 border-t border-border pt-6">
-          <NarrowedDefaults
-            workspaceId={workspace.id}
-            budgets={budgets.data ?? []}
-            narrowed={narrowed}
-            providers={providers}
-            isReadOnly={!canManage}
-          />
-        </section>
+        <Section>
+          <div className="flex max-w-md flex-col">
+            <NarrowedDefaults
+              workspaceId={workspace.id}
+              budgets={budgets.data ?? []}
+              narrowed={narrowed}
+              providers={providers}
+              isReadOnly={!canManage}
+            />
+          </div>
+        </Section>
       ) : null}
-      <section className="flex flex-col gap-3 border-t border-border pt-6">
-        <WorkspaceTraceContent workspace={workspace} />
-      </section>
-    </div>
+      <WorkspaceTraceContent workspace={workspace} />
+    </>
   )
 }

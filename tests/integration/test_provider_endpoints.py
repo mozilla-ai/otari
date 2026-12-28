@@ -230,6 +230,19 @@ def test_a_keyless_endpoint_may_use_http_until_it_is_given_a_key(client: TestCli
 # ----------------------------------------------------------------------------
 
 
+def test_an_owned_endpoint_obeys_the_organization_block_before_dispatch(client: TestClient) -> None:
+    headers = _user_with_key(client, "alice")
+    assert _create(client, user_id="alice").status_code == 201
+    saved = client.put(
+        f"{API_ROOT}/organizations/me/provider-filters", json={"blocked_providers": ["my-vllm"]}, headers=HEADERS
+    )
+    assert saved.status_code == 200, saved.text
+    response, calls = _chat(client, headers, "my-vllm:qwen3")
+    assert response.status_code == 403, response.text
+    assert response.headers["Otari-Error-Code"] == "provider_filtered"
+    assert not calls
+
+
 def test_a_request_to_an_owned_endpoint_uses_its_key_and_skips_the_budget(
     client: TestClient, db_session: Session
 ) -> None:

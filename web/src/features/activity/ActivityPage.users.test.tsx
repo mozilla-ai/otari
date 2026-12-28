@@ -2,7 +2,13 @@ import { screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { ActivityPage } from "@/features/activity/ActivityPage"
-import { entry, jsonResponse, mockApi, renderPage } from "@/tests/activity"
+import {
+  entry,
+  jsonResponse,
+  listRequested,
+  mockApi,
+  renderPage,
+} from "@/tests/activity"
 import { organizationMember } from "@/tests/fixtures"
 
 afterEach(() => {
@@ -26,12 +32,13 @@ const headers = () =>
 
 describe("ActivityPage User column", () => {
   it("is left out for one member", async () => {
-    mockApi({
+    const { calls } = mockApi({
       rows: [entry({ user_id: "alice" })],
       members: [alice],
       callerId: "alice",
     })
     renderPage(<ActivityPage />, "/activity?range=24h")
+    await listRequested(calls)
     await screen.findByText("gpt-4o")
     expect(headers()).not.toContain("User")
   })

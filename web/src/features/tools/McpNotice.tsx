@@ -30,16 +30,15 @@ export function McpNotice({
   onDismiss: () => void
 }) {
   return (
-    <div
-      role="status"
-      className="flex items-center gap-3 border-y border-border py-1 text-sm text-muted"
-    >
-      <Dot className={DOT[tone]} />
-      <p className="min-w-0 flex-1 break-words">{message}</p>
-      {action ? <span className="shrink-0">{action}</span> : null}
-      <IconButton label="Dismiss" onPress={onDismiss}>
-        <FiX aria-hidden className="size-4" />
-      </IconButton>
+    <div role="status" className="otari-banner otari-bleed">
+      <div className="otari-gutter flex items-center gap-3 py-1 text-sm text-muted">
+        <Dot className={DOT[tone]} />
+        <p className="min-w-0 flex-1 break-words">{message}</p>
+        {action ? <span className="shrink-0">{action}</span> : null}
+        <IconButton label="Dismiss" onPress={onDismiss}>
+          <FiX aria-hidden className="size-4" />
+        </IconButton>
+      </div>
     </div>
   )
 }

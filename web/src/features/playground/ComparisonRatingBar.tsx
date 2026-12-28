@@ -38,7 +38,7 @@ export function ComparisonRatingBar({
   }
 
   return (
-    <div className="flex shrink-0 items-center gap-2 border-t border-border py-3">
+    <div className="flex shrink-0 items-center gap-2 pb-3">
       <div className="flex min-w-0 flex-1 justify-center">
         <Button
           size="sm"

@@ -78,6 +78,7 @@ BUILTIN_FETCH_PROVIDER = "builtin"
 NO_SEARCH_DEFAULT = "none"
 NO_FETCH_TOOL = "none"
 ALL_SEARCH_TOOLS = "*"
+MAX_LIST_SEARCH_TOOLS = 1_000
 # Each already means something to a default setting, a ``fetch_tool`` or an access list.
 RESERVED_INSTANCE_NAMES = frozenset({BUILTIN_FETCH, NO_SEARCH_DEFAULT, ALL_SEARCH_TOOLS})
 

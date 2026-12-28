@@ -362,12 +362,7 @@ def gateway(config_path: Path, env: dict[str, str], base_url: str, log_path: Pat
         _await_health(process, base_url)
         yield
     finally:
-        process.terminate()
-        try:
-            process.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=20)
+        _stop(process)
 
 
 @contextmanager
@@ -416,6 +411,36 @@ def gateway_container(
             logs.stdout + logs.stderr if logs is not None else "'docker logs' timed out\n", encoding="utf-8"
         )
         _docker(["rm", "--force", name])
+
+
+def check_worker(config_path: Path, env: dict[str, str], log_path: Path) -> None:
+    """On the database the edition is serving, as a deployment runs the two."""
+    port = _free_port()
+    base_url = f"http://{LOOPBACK}:{port}"
+    log("Starting a worker beside it")
+    with log_path.open("ab") as log_file:
+        process = subprocess.Popen(
+            [_otari_executable(), "worker", "--config", str(config_path), "--port", str(port)],
+            env=env,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+        )
+    try:
+        _await_health(process, base_url)
+        check_health(base_url)
+        status, body = _request("GET", f"{base_url}{API_ROOT}/bootstrap")
+        _expect(status, 404, "GET /bootstrap on a worker, which serves no API", body)
+    finally:
+        _stop(process)
+
+
+def _stop(process: subprocess.Popen[bytes]) -> None:
+    process.terminate()
+    try:
+        process.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=20)
 
 
 def _docker(args: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str] | None:
@@ -763,6 +788,8 @@ def main(argv: list[str] | None = None) -> int:
                     run_gateway = gateway(config_path, env, base_url, log_path)
                 with run_gateway:
                     smoke(base_url, provider, mock_base_url, names)
+                    if not args.image:
+                        check_worker(config_path, env, log_path)
         except SmokeFailure as failure:
             log(f"\nOSS-edition smoke FAILED: {failure}\n\n{_tail(log_path)}")
             return 1

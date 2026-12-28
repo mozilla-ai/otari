@@ -161,9 +161,13 @@ class UsageLog(Base):
     # tool-loop cap, 504 timeout, 502 unreachable).
     status_code: Mapped[int | None] = mapped_column()
 
-    # The ``Otari-Error-Code`` of a gateway refusal, distinguishing refusals that share a status;
-    # null on historical rows and provider failures.
+    # The ``Otari-Error-Code`` of a gateway refusal, or the code a provider failure was classified
+    # under, distinguishing failures that share a status; null on historical rows and on provider
+    # failures no class fits.
     error_code: Mapped[str | None] = mapped_column()
+    # The ``Otari-Error-Reason`` that narrows ``error_code`` where one code has several causes, such
+    # as an empty wallet or a used-up plan behind ``insufficient_funds``. Null when none was named.
+    error_reason: Mapped[str | None] = mapped_column()
 
     # Total server-side wall-clock in milliseconds. Null on historical rows and on write paths with
     # no meaningful duration (batch jobs, provider-never-reached rejections).
@@ -198,9 +202,9 @@ class UsageHourly(Base):
     any window of whole hours; whatever depends on a row's status (requests, errors,
     the latency average, unpriced rows) is read with ``status`` from the key.
 
-    ``api_key_id`` keeps a key's id after the key is deleted, where the usage log's
-    own column is set to NULL, so a reader joins ``api_keys`` and reads a missing
-    key as no key.
+    ``api_key_id`` and ``user_id`` keep their ids after deletion, where the usage
+    log's own columns are set to NULL, so readers check which still exist and fold
+    missing ones into the absent group.
     """
 
     __tablename__ = "usage_hourly"

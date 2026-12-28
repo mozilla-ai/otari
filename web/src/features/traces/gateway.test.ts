@@ -129,31 +129,26 @@ describe("gatewayEvents", () => {
 
     expect(events.map((e) => [e.spanId, e.word])).toEqual([
       ["g-1", "Flagged"],
-      ["llm-2a", "Fallback"],
-      ["llm-2b", "Switched"],
+      ["llm-2b", "Fallback"],
       ["g-3", "Blocked"],
       ["mcp-3", "Unreachable"],
-      ["llm-4", "Switched"],
     ])
-    const [flagged, fallback, toClaude, blocked, mcp, back] = events
+    const [flagged, fallback, blocked, mcp] = events
     expect(flagged.title).toBe("Flagged by the pii guardrail")
-    expect(fallback.title).toBe("gpt-5 failed, claude-sonnet-4-5 answered")
+    expect(fallback.title).toBe(
+      "gpt-5 rate-limited, claude-sonnet-4-5 answered",
+    )
+    // The session going back to its first model is told on the fallback, not as a switch of its own.
     expect(fallback.detail).toBe(
-      "Failed with HTTP 429. Routing tried the next candidate.",
+      "OpenAI returned HTTP 429, so routing tried its next model. The next request went back to gpt-5.",
     )
-    expect(toClaude.title).toBe("Switched from gpt-5 to claude-sonnet-4-5")
-    expect(toClaude.detail).toBe(
-      "A fallback moved the session. The prompt cache built on gpt-5 does not carry over.",
-    )
+    expect(fallback.requests).toBe("request 2")
+    expect(fallback.failureSpanId).toBe("llm-2a")
     expect(blocked).toMatchObject({
       tone: "danger",
       title: "Blocked by the pii guardrail",
     })
     expect(mcp.title).toBe("Could not reach the github MCP server")
-    expect(back.title).toBe("Switched from claude-sonnet-4-5 to gpt-5")
-    expect(back.detail).toBe(
-      "Routing policy cheapest chose it (lowest cost). The prompt cache built on claude-sonnet-4-5 does not carry over.",
-    )
   })
 
   it("reports nothing for a session the gateway only passed through", () => {
@@ -229,6 +224,36 @@ describe("gatewayEvents, a fallback read from what followed it", () => {
       (e) => e.word === "Fallback",
     )
 
+  it("keeps a disconnect after an unsuccessful attempt", () => {
+    const events = gatewayEvents(
+      traceDetail({
+        spans: [
+          step("req-1", 0),
+          failed("a", 1, "status_503", "gpt-5"),
+          call("b", "req-1", 2, {
+            outcome: "cancelled",
+            error_class: "client_disconnected",
+          }),
+        ],
+      }),
+    )
+    expect(events.map((e) => e.word)).toContain("Disconnected")
+  })
+  it("distinguishes a new destination from a return", () => {
+    const events = gatewayEvents(
+      traceDetail({
+        spans: [
+          step("req-1", 0),
+          failed("a", 1, "status_503", "gpt-5"),
+          call("b", "req-1", 2, { provider: "fireworks" }),
+          step("req-2", 3),
+          call("c", "req-2", 4, { provider: "deepseek" }),
+        ],
+      }),
+    )
+    expect(events.map((e) => e.word)).toContain("Switched")
+    expect(events[0].detail).not.toContain("went back")
+  })
   it("says the next candidate answered when one did", () => {
     const [event] = fallbacks([
       failed("a", 1, "status_400", "gpt-5"),
@@ -237,9 +262,26 @@ describe("gatewayEvents, a fallback read from what followed it", () => {
 
     expect(event).toMatchObject({
       tone: "warning",
-      title: "gpt-5 failed, gpt-oss-120b answered",
-      detail: "Failed with HTTP 400. Routing tried the next candidate.",
+      title: "gpt-5 rejected the request, gpt-oss-120b answered",
+      detail: "OpenAI returned HTTP 400, so routing tried its next model.",
     })
+  })
+
+  it("keeps the final classified failure after a retry", () => {
+    const events = gatewayEvents(
+      traceDetail({
+        spans: [
+          step("req-1", 0),
+          failed("a", 1, "status_503", "gpt-5"),
+          failed("b", 2, "status_401", "m", false),
+        ],
+      }),
+    )
+    expect(
+      events.filter(
+        (event) => event.spanId === "b" && event.word === "Key rejected",
+      ),
+    ).toHaveLength(1)
   })
 
   it("says the fallback failed too when two candidates all failed", () => {
@@ -347,7 +389,9 @@ describe("gatewayEvents, a fallback read from what followed it", () => {
       }),
     ])
 
-    expect(event.title).toBe("gpt-5 failed, gpt-oss-120b answered")
+    expect(event.title).toBe(
+      "gpt-5 rejected the request, gpt-oss-120b answered",
+    )
   })
 
   it("orders same-instant calls by their end, then by their position", () => {
@@ -369,5 +413,114 @@ describe("gatewayEvents, a fallback read from what followed it", () => {
     ])
 
     expect(event.title).toBe("gpt-5 failed")
+  })
+})
+
+describe("gatewayEvents, failures read from what Otari recorded", () => {
+  const refused = (id: string, start: number) =>
+    call(id, `req-${id}`, start, {
+      request_id: `req-${id}`,
+      outcome: "error",
+      error_class: "status_402",
+      error_code: "insufficient_funds",
+      error_reason: "wallet_empty",
+    })
+
+  it("says once how many requests were refused for want of funds", () => {
+    const events = gatewayEvents(
+      traceDetail({ spans: [refused("a", 1), refused("b", 2)] }),
+    )
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      word: "Out of funds",
+      tone: "danger",
+      title: "Out of funds, 2 requests refused",
+      action: { label: "Add funds", to: "billing" },
+    })
+  })
+
+  it("says one request, not one requests", () => {
+    const [event] = gatewayEvents(traceDetail({ spans: [refused("a", 1)] }))
+    expect(event.title).toBe("Out of funds, 1 request refused")
+  })
+
+  it.each([
+    [0.0004, 0.0004, "$0.00040 each, $0.00080 total"],
+    [0.0004, 0.0006, "$0.0010 total"],
+    [0.0004, null, "$0.00040 for 1 priced, 1 unpriced"],
+    [null, null, "no price on file"],
+  ] as const)("groups fallback costs %s and %s", (a, b, price) => {
+    const limited = (id: string, start: number) => [
+      step(`req-${id}`, start),
+      call(`${id}-1`, `req-${id}`, start, {
+        request_id: `req-${id}`,
+        provider: "verda",
+        outcome: "error",
+        recovered: true,
+        error_class: "status_429",
+      }),
+      call(`${id}-2`, `req-${id}`, start + 1, {
+        request_id: `req-${id}`,
+        provider: "fireworks",
+        cost: id === "a" ? a : b,
+      }),
+    ]
+    const events = gatewayEvents(
+      traceDetail({ spans: [...limited("a", 1), ...limited("b", 5)] }),
+    ).filter((e) => e.word === "Fallback")
+    expect(events).toHaveLength(1)
+    expect(events[0].title).toBe(
+      "Verda rate-limited 2 times, Fireworks AI answered each time",
+    )
+    expect(events[0].detail).toBe(
+      `Fireworks AI answered 2 requests (${price}).`,
+    )
+  })
+
+  it("names every attempt that failed before one answered", () => {
+    const spans = [
+      step("req-1", 0),
+      call("a", "req-1", 1, {
+        request_id: "req-1",
+        provider: "verda",
+        outcome: "error",
+        recovered: true,
+        error_class: "status_429",
+      }),
+      call("b", "req-1", 2, {
+        request_id: "req-1",
+        provider: "bedrock",
+        outcome: "error",
+        recovered: true,
+        error_class: "status_400",
+      }),
+      call("c", "req-1", 3, { request_id: "req-1", provider: "fireworks" }),
+    ]
+    const [event] = gatewayEvents(traceDetail({ spans })).filter(
+      (e) => e.word === "Fallback",
+    )
+    expect(event.title).toBe("2 attempts failed before Fireworks AI answered")
+    expect(event.detail).toMatch(
+      /^Verda rate-limited, Amazon Bedrock rejected the request\. Fireworks AI answered/,
+    )
+  })
+
+  it("does not count a disconnect as a failure", () => {
+    const [event] = gatewayEvents(
+      traceDetail({
+        spans: [
+          call("a", "req-a", 1, {
+            request_id: "req-a",
+            outcome: "cancelled",
+            error_class: "client_disconnected",
+          }),
+        ],
+      }),
+    )
+    expect(event).toMatchObject({
+      word: "Disconnected",
+      tone: "neutral",
+      title: "Disconnected, 1 request cut short",
+    })
   })
 })

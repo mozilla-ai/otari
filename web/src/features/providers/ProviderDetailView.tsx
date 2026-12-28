@@ -5,6 +5,8 @@ import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { formatPricedRate } from "@/features/models/pricingUnit"
 import { publicCatalogHref } from "@/features/models/publicCatalog"
@@ -135,7 +137,7 @@ export function ProviderDetailView({
       selected.error.status === 404
     ) {
       return (
-        <div className="flex flex-col gap-6">
+        <PageStack>
           <ListBackLink />
           <PageIntro
             title="Provider not found"
@@ -143,7 +145,7 @@ export function ProviderDetailView({
               <>No provider named {name} serves models on this deployment.</>
             }
           />
-        </div>
+        </PageStack>
       )
     }
     if (selected.isError) return <ErrorBanner error={selected.error} />
@@ -151,26 +153,21 @@ export function ProviderDetailView({
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <PageStack>
       <ListBackLink />
       {selected.isError ? <ErrorBanner error={selected.error} /> : null}
-      <div className="flex flex-col gap-2">
-        <PageIntro
-          title={provider.display_name}
-          leading={
-            <ProviderMark
-              providerId={provider.provider}
-              label={provider.display_name}
-            />
-          }
-        />
-        <ProviderPolicyLinks provider={provider} />
-      </div>
-      <section
-        aria-labelledby="provider-models-title"
-        className="flex flex-col gap-3"
-      >
-        <h2 id="provider-models-title" className="text-heading">
+      <PageIntro
+        title={provider.display_name}
+        leading={
+          <ProviderMark
+            providerId={provider.provider}
+            label={provider.display_name}
+          />
+        }
+      />
+      <ProviderPolicyLinks provider={provider} />
+      <Section aria-labelledby="provider-models-title">
+        <h2 id="provider-models-title" className="text-title">
           Models
         </h2>
         <TableScrollFrame className="otari-provider-models-table">
@@ -198,7 +195,7 @@ export function ProviderDetailView({
             onPageSizeChange={(pageSize) => onListChange({ page: 0, pageSize })}
           />
         ) : null}
-      </section>
-    </div>
+      </Section>
+    </PageStack>
   )
 }

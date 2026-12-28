@@ -41,6 +41,17 @@ async function openPage(
   ).toBeVisible()
 }
 
+// Scoped to its group: the Workspace group has a "General" row too.
+async function openOrganizationGeneral(page: Page): Promise<void> {
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("link", { name: "General", exact: true })
+    .click()
+  await expect(
+    page.getByRole("heading", { name: "Organization", exact: true }),
+  ).toBeVisible()
+}
+
 // The value beside a term in the organization's detail list, the way
 // `tileValue` reads the value beside a tile's label.
 function organizationDetail(page: Page, term: string): Locator {
@@ -91,7 +102,7 @@ test.describe("tenancy", () => {
   }) => {
     await login(page)
     await openOrganization(page)
-    await openPage(page, "Org settings", "Organization")
+    await openOrganizationGeneral(page)
 
     // The master key names no user, so the first authenticated request
     // provisions this: one organization, one owner identity, one workspace.
@@ -584,7 +595,7 @@ test.describe("tenancy", () => {
   }) => {
     await login(page)
     await openOrganization(page)
-    await openPage(page, "Org settings", "Organization")
+    await openOrganizationGeneral(page)
 
     // Creating an organization and moving between them are the scope switcher's,
     // which sits on the workspace rail and is replaced by the way back out on

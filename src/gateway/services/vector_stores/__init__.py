@@ -1,3 +1,4 @@
+from gateway.services.vector_stores._backlog import reset_vector_store_backlog, run_vector_store_backlog
 from gateway.services.vector_stores._creators import VectorStoreCreators
 from gateway.services.vector_stores._database import (
     AnyVectorDatabases,
@@ -67,4 +68,6 @@ __all__ = [
     "WorkspaceChecks",
     "adopt_operator_database_name",
     "close_database_clients",
+    "reset_vector_store_backlog",
+    "run_vector_store_backlog",
 ]

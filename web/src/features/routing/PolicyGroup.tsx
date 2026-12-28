@@ -2,7 +2,9 @@ import type { ReactNode } from "react"
 
 import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
-import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
+import { Collection } from "@/design-system/layout/Collection"
+import { Section } from "@/design-system/layout/Section"
+import { SettingsBlock } from "@/design-system/layout/SettingsGroup"
 import { useRoutingSyncing } from "@/shared/api/routing"
 
 /**
@@ -42,34 +44,38 @@ export function PolicyGroup({
 }) {
   const isSyncing = useRoutingSyncing()
   return (
-    // One element around the group's two bands, so the page's gap falls
-    // between groups rather than between a heading and its rows.
-    <section aria-label={title}>
-      <SettingsGroup title={title} description={description}>
-        {/* Full width, so the rule under it spans the band; the measure is
-            the inner column's. */}
-        <div className="py-4">
-          <div className="flex max-w-[40rem] flex-col gap-4">
+    <Section aria-label={title}>
+      <div className="flex flex-col gap-1">
+        <h2 className="text-title">{title}</h2>
+        {description ? (
+          <div className="max-w-prose text-sm text-muted">{description}</div>
+        ) : null}
+      </div>
+      <Collection>
+        <SettingsBlock>
+          <div className="flex max-w-[40rem] flex-col gap-4 py-1">
             <ErrorBanner error={error} />
             {children}
           </div>
-        </div>
+        </SettingsBlock>
         {isReadOnly || onSave === undefined ? null : (
-          <div className="flex flex-wrap items-center gap-3 py-3">
-            <Button
-              variant="primary"
-              isDisabled={!isDirty || !canSave || isSyncing}
-              isPending={isPending}
-              onPress={onSave}
-            >
-              {saveLabel ?? "Save"}
-            </Button>
-            {isDirty ? (
-              <span className="text-caption">Unsaved changes</span>
-            ) : null}
-          </div>
+          <SettingsBlock>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                variant="primary"
+                isDisabled={!isDirty || !canSave || isSyncing}
+                isPending={isPending}
+                onPress={onSave}
+              >
+                {saveLabel ?? "Save"}
+              </Button>
+              {isDirty ? (
+                <span className="text-caption">Unsaved changes</span>
+              ) : null}
+            </div>
+          </SettingsBlock>
         )}
-      </SettingsGroup>
-    </section>
+      </Collection>
+    </Section>
   )
 }

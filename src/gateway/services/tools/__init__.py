@@ -139,6 +139,7 @@ from gateway.services.tools._search_tool_service import (
     StageToolSetting,
     ToolRateInForce,
 )
+from gateway.services.tools._search_trace import OTARI_SEARCH_TRACE_FIELD, page_reads, search_trace
 from gateway.services.tools._tool_prices import (
     PricedTool,
     admitted_tools,
@@ -280,6 +281,7 @@ __all__ = [
     "screened_backend",
     "CONTAINER_GONE_DETAIL_TEMPLATE",
     "MAX_USES_EXCEEDED_ERROR",
+    "OTARI_SEARCH_TRACE_FIELD",
     "OTARI_TOOL_CALLS_FIELD",
     "SERVER_TOOL_USE_ID_PREFIX",
     "WEB_SEARCH_CALL_ID_PREFIX",
@@ -444,6 +446,8 @@ __all__ = [
     "build_web_provider_client",
     "filter_hits_by_domain",
     "owning_backend",
+    "page_reads",
+    "search_trace",
     "page_budget_chars",
     "pick_direct_fetch_instance",
     "pick_direct_search_instance",

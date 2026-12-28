@@ -95,6 +95,9 @@ from gateway.api.routes._pipeline_admission import (
     _missing_scope as _missing_scope,
 )
 from gateway.api.routes._pipeline_admission import (
+    _missing_tool_scope as _missing_tool_scope,
+)
+from gateway.api.routes._pipeline_admission import (
     _note_origin as _note_origin,
 )
 from gateway.api.routes._pipeline_admission import (
@@ -117,9 +120,6 @@ from gateway.api.routes._pipeline_admission import (
 )
 from gateway.api.routes._pipeline_admission import (
     _request_price_of as _request_price_of,
-)
-from gateway.api.routes._pipeline_admission import (
-    _require_declared_tool_scopes as _require_declared_tool_scopes,
 )
 from gateway.api.routes._pipeline_admission import (
     _resolve_keyed_user_id as _resolve_keyed_user_id,

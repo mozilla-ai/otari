@@ -412,6 +412,12 @@ def test_a_key_without_files_read_cannot_hand_a_stored_file_to_a_model(
     assert resp.status_code == 403, resp.text
     assert "files:read" in resp.json()["detail"]
     assert not reached_provider
+    assert resp.headers["Otari-Error-Code"] == "key_scope_missing"
+    rows = client.get(f"{API_ROOT}/usage", params={"status": "error"}, headers=master_key_header).json()
+    assert len(rows) == 1, rows
+    assert rows[0]["error_code"] == "key_scope_missing"
+    assert rows[0]["endpoint"] == "/v1/chat/completions"
+    assert "'files:read'" in rows[0]["error_message"]
 
 
 def test_a_key_without_files_read_still_sends_back_a_code_execution_result(

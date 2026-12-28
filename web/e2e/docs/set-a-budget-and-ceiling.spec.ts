@@ -85,8 +85,11 @@ test("create a budget and a spend ceiling", async ({ browser, page }) => {
   try {
     await signInAsAdmin(page, browser)
     const menu = await openAccountMenu(page)
-    await menu.getByRole("link", { name: "Organization settings" }).click()
-    await nav(page).getByRole("link", { name: "Spend & budgets" }).click()
+    await menu.getByRole("link", { name: "Settings", exact: true }).click()
+    await nav(page)
+      .getByRole("region", { name: "Organization" })
+      .getByRole("link", { name: "Spend & budgets" })
+      .click()
 
     await page.getByRole("button", { name: "Add budget" }).click()
     const budgetDialog = page.getByRole("dialog")

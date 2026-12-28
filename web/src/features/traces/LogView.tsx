@@ -27,7 +27,7 @@ import type { Trace } from "./types"
 const INDENT_PX = 12
 
 const gridClass = (showMs: boolean) =>
-  `grid ${showMs ? "grid-cols-[1rem_minmax(0,1fr)_3rem_5rem_4.5rem]" : "grid-cols-[1rem_minmax(0,1fr)_3rem_3rem_4.5rem]"} items-center gap-2 px-3`
+  `grid ${showMs ? "grid-cols-[1rem_minmax(0,1fr)_3rem_5rem_4.5rem]" : "grid-cols-[1rem_minmax(0,1fr)_3rem_3rem_4.5rem]"} items-center gap-2 otari-gutter`
 
 // A toggle keeps one name and says its state through `aria-pressed`; only the
 // tooltip reads as the action.
@@ -101,7 +101,7 @@ export function LogView({ trace, format }: { trace: Trace; format: Format }) {
 
   return (
     <div className="flex min-w-0 flex-1 flex-col">
-      <div className="otari-toolbar flex h-11 shrink-0 items-center gap-1 border-b border-border px-2">
+      <div className="otari-toolbar flex h-11 shrink-0 items-center gap-1 border-b border-border-subtle otari-gutter">
         <SearchField
           label="Search spans"
           placeholder="Search spans"
@@ -152,7 +152,7 @@ export function LogView({ trace, format }: { trace: Trace; format: Format }) {
 
       <div className="min-h-0 flex-1 overflow-auto overscroll-x-contain">
         <div
-          className={`${gridClass(showMs)} sticky top-0 z-10 min-h-6 border-b border-border bg-surface py-0.5 text-overline`}
+          className={`${gridClass(showMs)} sticky top-0 z-10 min-h-6 border-b border-border-subtle bg-surface py-0.5 text-overline`}
         >
           <span />
           <span>Span</span>
@@ -168,7 +168,10 @@ export function LogView({ trace, format }: { trace: Trace; format: Format }) {
           const isOpen = expanded.has(obs.id)
           const childCount = node.children.length
           return (
-            <div key={obs.id} className="border-b border-border">
+            <div
+              key={obs.id}
+              className="border-b border-border-subtle last:border-border"
+            >
               <button
                 type="button"
                 aria-expanded={isOpen}
@@ -212,7 +215,7 @@ export function LogView({ trace, format }: { trace: Trace; format: Format }) {
                 </span>
               </button>
               {isOpen ? (
-                <div className="flex flex-col gap-4 border-t border-border bg-surface-alt px-4 py-3">
+                <div className="flex flex-col gap-4 border-t border-border-subtle bg-surface-alt otari-gutter py-3">
                   {obs.input == null && obs.noInput ? (
                     <NoInputNote noInput={obs.noInput} />
                   ) : null}

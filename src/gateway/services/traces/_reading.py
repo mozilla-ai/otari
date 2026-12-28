@@ -199,6 +199,15 @@ def _gate_summaries(
     return tuple(sorted(summaries, key=order))
 
 
+def counted_errors(spans: Sequence[SpanRecord]) -> list[SpanRecord]:
+    """Each unrecovered failure once: a request's step fails because a span inside it did, so a
+    step counts only when nothing inside its request failed.
+    """
+    failed = [span for span in spans if span.outcome == "error" and not span.recovered]
+    carried = {span.request_id for span in failed if span.kind != "step" and span.request_id is not None}
+    return [span for span in failed if span.kind != "step" or span.request_id not in carried]
+
+
 def counted_once(llm: list[SpanRecord]) -> list[SpanRecord]:
     """Two instrumentations of one process can describe a call with one response id; the span
     reporting most tokens counts, cache counts break a tie.
@@ -266,8 +275,10 @@ def _turns(spans: list[SpanRecord], *, now: datetime, last_activity: datetime) -
     views: list[TurnView] = []
     for index, turn in enumerate(turns):
         last = turn.steps[-1]
-        if last.outcome == "error":
-            state: TurnState = "incomplete" if last.error_class == "incomplete" else "failed"
+        if last.outcome == "cancelled":
+            state: TurnState = "incomplete"
+        elif last.outcome == "error":
+            state = "incomplete" if last.error_class == "incomplete" else "failed"
         elif recent and index == len(turns) - 1:
             state = "active"
         else:
@@ -283,7 +294,7 @@ def _turns(spans: list[SpanRecord], *, now: datetime, last_activity: datetime) -
                 step_ids=tuple(step.span_id for step in turn.steps),
                 tool_calls=sum(1 for span in turn.children if span.kind == "tool"),
                 llm_calls=sum(rounds.get(span.span_id, 1) for span in calls),
-                errors=sum(1 for span in turn.children + turn.steps if span.outcome == "error" and not span.recovered),
+                errors=len(counted_errors([*turn.children, *turn.steps])),
                 input_tokens=sum(span.input_tokens or 0 for span in calls),
                 output_tokens=sum(span.output_tokens or 0 for span in calls),
                 cache_read_tokens=sum(span.cache_read_tokens or 0 for span in calls),

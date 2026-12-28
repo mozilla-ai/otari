@@ -5,7 +5,7 @@
 
 import uuid
 from collections.abc import AsyncIterator, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -16,10 +16,21 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlmodel import SQLModel
 
 import gateway.models  # noqa: F401  (registers every table on the metadata)
+from gateway.api.deps.usage_and_telemetry import get_usage_service
 from gateway.core.sql import insert_ignoring_duplicates
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.usage import UsageHourly, UsageLog
-from gateway.repositories.usage_and_telemetry import Coverage, UsageLogRepository, UsageRollupRepository
+from gateway.models.users import User
+from gateway.repositories import users_repository
+from gateway.repositories.usage_and_telemetry import (
+    Coverage,
+    UsageFilters,
+    UsageLogRepository,
+    UsageRollupRepository,
+    UsageScope,
+)
 from gateway.repositories.usage_and_telemetry.usage_log_repository import HOUR_S, hour_of
+from gateway.schemas.usage_and_telemetry import Bucket
 
 pytestmark = pytest.mark.asyncio
 
@@ -158,6 +169,31 @@ async def test_a_row_before_1970_is_in_the_hour_before_it(session: AsyncSession)
     assert hour_of(at) == hour_of(at + timedelta(minutes=29, seconds=59, microseconds=999_999)) == -1
 
 
+@pytest.mark.parametrize("bucket", ["hour", "day"])
+async def test_a_summary_from_the_rollup_answers_as_one_from_the_rows(session: AsyncSession, bucket: Bucket) -> None:
+    session.add_all([make() for make in ROWS])
+    await session.commit()
+    await build(session)
+    # Partial hours at both ends, so the read joins cells to rows.
+    window = UsageFilters(start_date=_HOUR + timedelta(minutes=30), end_date=_HOUR + timedelta(hours=2, minutes=30))
+    scope = UsageScope(workspaces={_WORKSPACE})
+
+    async def summary() -> dict[str, Any]:
+        service = get_usage_service(UnitOfWork(session))
+        result = await service.summary(window, scope, bucket=bucket, dimensions=["model", "provider", "status_code"])
+        dumped = result.model_dump()
+        dumped["totals"]["avg_latency_ms"] = pytest.approx(dumped["totals"]["avg_latency_ms"])
+        return dumped
+
+    # No coverage yet, so this one sums the rows.
+    expected = await summary()
+    await UsageRollupRepository(session).set_coverage(Coverage(_FIRST, _FIRST + 6))
+    await session.commit()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(UsageLogRepository, "summary_aggregates", None)
+        assert await summary() == expected
+
+
 async def test_coverage_starts_unset_and_moves(session: AsyncSession) -> None:
     rollup = UsageRollupRepository(session)
     assert await rollup.coverage() is None
@@ -188,3 +224,67 @@ async def test_rebuilding_hours_leaves_the_hours_between_them_alone(session: Asy
     await session.commit()
 
     assert {cell.hour for cell in (await session.execute(select(UsageHourly))).scalars()} == {hour, middle, hour + 5}
+
+
+async def test_a_pre_1970_day_series_from_the_rollup_stays_on_1969_12_31(session: AsyncSession) -> None:
+    session.add(usage_row("old", at=datetime(1969, 12, 31, 23, 30, tzinfo=UTC)))
+    await session.commit()
+    rollup = UsageRollupRepository(session)
+    await rollup.rebuild(-2, 2)
+    await session.commit()
+    window = UsageFilters(
+        start_date=datetime(1969, 12, 31, 22, 0, tzinfo=UTC),
+        end_date=datetime(1970, 1, 1, 1, 0, tzinfo=UTC),
+    )
+    scope = UsageScope(workspaces={_WORKSPACE})
+
+    async def summary() -> dict[str, Any]:
+        result = await get_usage_service(UnitOfWork(session)).summary(window, scope, bucket="day", dimensions=["model"])
+        return result.model_dump()
+
+    expected = await summary()
+    await rollup.set_coverage(Coverage(-2, 2))
+    await session.commit()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(UsageLogRepository, "summary_aggregates", None)
+        served = await summary()
+    assert served == expected
+    assert [point["bucket_start"] for point in served["series"] if point["requests"]] == ["1969-12-31T00:00:00Z"]
+
+
+async def test_a_summary_with_non_utc_offsets_matches_the_rows(session: AsyncSession) -> None:
+    session.add_all([make() for make in ROWS])
+    await session.commit()
+    await build(session)
+    offset = timezone(timedelta(hours=2))
+    window = UsageFilters(
+        start_date=(_HOUR + timedelta(minutes=30)).astimezone(offset),
+        end_date=(_HOUR + timedelta(hours=2, minutes=30)).astimezone(offset),
+    )
+    scope = UsageScope(workspaces={_WORKSPACE})
+
+    async def summary() -> dict[str, Any]:
+        result = await get_usage_service(UnitOfWork(session)).summary(
+            window, scope, bucket="hour", dimensions=["model", "provider"]
+        )
+        dumped = result.model_dump()
+        dumped["totals"]["avg_latency_ms"] = pytest.approx(dumped["totals"]["avg_latency_ms"])
+        return dumped
+
+    expected = await summary()
+    await UsageRollupRepository(session).set_coverage(Coverage(_FIRST, _FIRST + 6))
+    await session.commit()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(UsageLogRepository, "summary_aggregates", None)
+        assert await summary() == expected
+
+
+async def test_user_aliases_batches_lookups(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(users_repository, "_ALIASES_BATCH", 2)
+    users = [User(user_id=f"u-{i}", alias=f"User {i}") for i in range(5)]
+    session.add_all(users)
+    await session.commit()
+
+    async with UnitOfWork(session) as uow:
+        got = await users_repository.UserAccessRepository(uow).aliases({u.user_id for u in users} | {"missing"})
+    assert got == {f"u-{i}": f"User {i}" for i in range(5)}

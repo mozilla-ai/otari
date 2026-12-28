@@ -14,7 +14,13 @@ import anyio.lowlevel
 
 from gateway.core.config import COST_USD_HEADER, END_USER_BUDGET_HEADER, PRICING_SOURCE_HEADER
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
-from gateway.core.error_codes import INSUFFICIENT_FUNDS, PRICING_REQUIRED, WEB_ACCESS_DISABLED, error_headers
+from gateway.core.error_codes import (
+    PRICING_REQUIRED,
+    WEB_ACCESS_DISABLED,
+    error_code_of,
+    error_headers,
+    error_reason_of,
+)
 from gateway.core.metered_pricing import quantize_cost
 from gateway.core.run_to_completion import run_to_completion
 from gateway.exceptions import TenancyError
@@ -123,6 +129,8 @@ class DirectToolUsage:
     counts_toward_budget: bool
     request_group_id: str
     error_message: str | None = None
+    error_code: str | None = None
+    error_reason: str | None = None
     status_code: int | None = None
     cost: Decimal | None = None
     prompt_tokens: int | None = None
@@ -423,6 +431,8 @@ class DirectToolService:
                         deployment_paid=deployment_paid,
                         request_group_id=request_id,
                         error_message=redacted_upstream_detail(detail, PASSTHROUGH_PROVIDER_ERROR_DETAIL),
+                        error_code=error_code_of(answer_headers),
+                        error_reason=error_reason_of(answer_headers),
                         status_code=status_code,
                     )
                 )
@@ -561,7 +571,7 @@ class DirectToolService:
                 raise await refused_after_hold(
                     unfunded_tool_detail([tool.name], exc.public_message, declared=False),
                     HTTPStatus.PAYMENT_REQUIRED,
-                    error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                    exc.refusal_headers(),
                 ) from exc
             except FundsCheckFailedError as exc:
                 logger.error(

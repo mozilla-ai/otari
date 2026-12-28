@@ -568,6 +568,11 @@ async def test_expired_invitations_older_than_a_cutoff_are_deleted(async_db: Asy
         assert await repository.get_in_organization(not_expired.id, organization.id) is not None
 
 
+async def _refuse_lock_waits(session: AsyncSession) -> None:
+    """Make PostgreSQL fail a statement of this transaction that waits on a lock, however slow the client is."""
+    await session.execute(text("SET LOCAL lock_timeout = '1ms'"))
+
+
 async def test_delete_expired_before_skips_a_renewal_in_progress_and_leaves_it_in_place(postgres_url: str) -> None:
     engine = create_async_engine(_to_async_url(postgres_url))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
@@ -612,7 +617,8 @@ async def test_delete_expired_before_skips_a_renewal_in_progress_and_leaves_it_i
         async with sessions() as renewal, sessions() as deleting:
             await renew(renewal, renewed_id)
             # The renewal holds its row locked, uncommitted; skip_locked skips it rather than waiting.
-            deleted = await asyncio.wait_for(cleanup(deleting), timeout=0.5)
+            await _refuse_lock_waits(deleting)
+            deleted = await cleanup(deleting)
             await deleting.commit()
             await renewal.commit()
     finally:
@@ -657,7 +663,8 @@ async def test_delete_expired_before_does_not_wait_on_the_invite_paths_delete(po
             replaced_count = await replace(replacing, invitation_id, organization_id)
             assert replaced_count == 1
             # The replace has not committed, so its row is still locked when the sweep runs here.
-            swept = await asyncio.wait_for(sweep(sweeping), timeout=0.5)
+            await _refuse_lock_waits(sweeping)
+            swept = await sweep(sweeping)
             await sweeping.commit()
             await replacing.commit()
     finally:

@@ -4,6 +4,7 @@ import { act, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { AutoUpdate, reloadOnStaleChunk } from "@/app/AutoUpdate"
+import { speculate, watchNavigation } from "@/app/speculation"
 import { flushRouter, withRouter } from "@/tests/router"
 
 // The build the fake gateway is currently serving. Tests flip it to stand in
@@ -198,5 +199,32 @@ describe("reloadOnStaleChunk", () => {
     window.dispatchEvent(new Event("vite:preloadError"))
 
     expect(reload).not.toHaveBeenCalled()
+  })
+
+  it("leaves the page alone when a chunk nobody asked for yet is gone", async () => {
+    const reload = mockReload()
+    uninstall = reloadOnStaleChunk()
+
+    await speculate(() => {
+      window.dispatchEvent(new Event("vite:preloadError"))
+      throw new Error("the chunk is gone")
+    })
+    expect(reload).not.toHaveBeenCalled()
+
+    window.dispatchEvent(new Event("vite:preloadError"))
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it("reloads for a warm-up that a navigation is waiting on", async () => {
+    const reload = mockReload()
+    uninstall = reloadOnStaleChunk()
+    watchNavigation(() => true)
+
+    await speculate(() => {
+      window.dispatchEvent(new Event("vite:preloadError"))
+    })
+    watchNavigation(() => false)
+
+    expect(reload).toHaveBeenCalledTimes(1)
   })
 })

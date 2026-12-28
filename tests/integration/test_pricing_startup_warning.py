@@ -56,7 +56,7 @@ async def test_warning_when_default_pricing_disabled_and_no_rows(
     assert _WARNING_MARKER in caplog.text
 
 
-_SEARCH_WARNING_MARKER = "No price is set for search or fetch tool(s)"
+_SEARCH_WARNING_MARKER = "No price is set for"
 
 
 def _search_config(*, require_pricing: bool) -> GatewayConfig:
@@ -102,6 +102,25 @@ async def test_the_search_tool_warning_names_the_402_under_require_pricing(
     assert _SEARCH_WARNING_MARKER in caplog.text
     assert "HTTP 402" in caplog.text
     assert "nothing is reserved" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_search_tool_warning_counts_all_unpriced_tools_and_caps_names(
+    async_db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    names = [f"search-{index:02d}" for index in range(52)]
+    config = GatewayConfig(
+        web_fetch_enabled=False,
+        web_search_extract=False,
+        search_tools={name: {"provider": "fake"} for name in reversed(names)},
+    )
+    async_db.add(_tool_row(names[0], kind="search"))
+    await async_db.commit()
+
+    await _warn_for_web_tools(async_db, caplog, config)
+
+    shown = ", ".join(names[1:51])
+    assert f"No price is set for 51 search or fetch tools ({shown}, ...)" in caplog.text
 
 
 @pytest.mark.asyncio

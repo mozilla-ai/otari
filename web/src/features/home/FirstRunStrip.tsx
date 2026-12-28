@@ -53,7 +53,8 @@ export function FirstRunStrip() {
   )
 }
 
-function OperatorFirstRun() {
+/** Whether an operator's gateway has no provider and has served nothing. */
+export function useOperatorNeedsSetup(): boolean {
   const providers = useProviders()
   const hosted = useHostedProviders()
   // A failed providers query leaves the setup state unknown, so it stays
@@ -63,13 +64,15 @@ function OperatorFirstRun() {
     : 0
   const needsSetup = providers.isSuccess && providerCount === 0
   const usage = useHasAnyUsage(needsSetup)
-  return needsSetup && usage.isKnown && !usage.hasUsage ? (
-    <GetStartedStrip />
-  ) : null
+  return needsSetup && usage.isKnown && !usage.hasUsage
 }
 
-function OrganizationFirstRun() {
-  const managesSpend = canManage(useOrganizationContext().data)
+function OperatorFirstRun() {
+  return useOperatorNeedsSetup() ? <GetStartedStrip /> : null
+}
+
+/** Whether the selected workspace has no model to call and has served nothing. */
+export function useOrganizationNeedsSetup(): boolean {
   const { selected } = useSelectedWorkspace()
   const scope = selected?.workspace_id
   // What this caller could route a request to. Not asked until a workspace is
@@ -77,7 +80,12 @@ function OrganizationFirstRun() {
   const models = useModels(scope !== undefined, scope)
   const hasNoModels = models.isSuccess && models.data.data.length === 0
   const usage = useHasAnyUsage(hasNoModels)
-  return hasNoModels && usage.isKnown && !usage.hasUsage ? (
+  return hasNoModels && usage.isKnown && !usage.hasUsage
+}
+
+function OrganizationFirstRun() {
+  const managesSpend = canManage(useOrganizationContext().data)
+  return useOrganizationNeedsSetup() ? (
     <GetStartedStrip
       description={
         managesSpend
@@ -100,37 +108,36 @@ function GetStartedStrip({
   const navigate = useNavigate()
 
   return (
-    <Section
-      className="border-y border-border py-5"
-      contentClassName="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"
-    >
-      <div className="flex items-start gap-3">
-        <Dot className="mt-2.5 bg-accent" />
-        <div>
-          <h2 className="text-display-sub">Get started with Otari</h2>
-          <p className="mt-1 text-sm text-muted">{description}</p>
+    <Section>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-start gap-3">
+          <Dot className="mt-2.5 bg-accent" />
+          <div>
+            <h2 className="text-display-sub">Get started with Otari</h2>
+            <p className="mt-1 text-sm text-muted">{description}</p>
+          </div>
         </div>
+        {action === null ? null : (
+          <Button
+            variant="primary"
+            className="shrink-0"
+            onPress={() =>
+              navigate({
+                to:
+                  // Only an operator is offered "provider" (`FirstRunStrip`), so
+                  // it goes to the deployment's own providers.
+                  action === "provider"
+                    ? "/admin/hosted-providers"
+                    : "/organization/provider-keys",
+              })
+            }
+          >
+            {action === "provider"
+              ? "Add your first provider"
+              : "Add a provider key"}
+          </Button>
+        )}
       </div>
-      {action === null ? null : (
-        <Button
-          variant="primary"
-          className="shrink-0"
-          onPress={() =>
-            navigate({
-              to:
-                // Only an operator is offered "provider" (`FirstRunStrip`), so
-                // it goes to the deployment's own providers.
-                action === "provider"
-                  ? "/admin/hosted-providers"
-                  : "/organization/provider-keys",
-            })
-          }
-        >
-          {action === "provider"
-            ? "Add your first provider"
-            : "Add a provider key"}
-        </Button>
-      )}
     </Section>
   )
 }

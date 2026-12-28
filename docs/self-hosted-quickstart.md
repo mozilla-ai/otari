@@ -116,8 +116,8 @@ The answer is an OpenAI-style chat completion, with the model's reply in
 
 Open <http://localhost:8000/> and sign in with your master key (`echo
 $OTARI_MASTER_KEY` prints it). Open **Traces**, then its **Requests** view, to
-see your request with its model, tokens and cost. The OpenAI provider is under
-**Deployment**, **Hosted providers**, in the account menu.
+see your request with its model, tokens and cost. For the OpenAI provider, open the account menu
+and choose **Settings**, then **Deployment** → **Hosted providers**.
 
 ## Next steps
 

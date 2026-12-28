@@ -31,6 +31,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.schemas.inference import ImageEditForm
 from gateway.services.budgets import BudgetService, report_estimate
+from gateway.services.catalog import IMAGE_EDIT, IMAGE_GENERATION
 from gateway.services.inference import InferenceService, image_billing, image_quantities
 from gateway.services.log_writer import LogWriter
 from gateway.services.pricing import PriceFacts
@@ -129,6 +130,7 @@ async def create_image(
         billing=billing,
         relabel=False,
         price_facts=facts,
+        capability=IMAGE_GENERATION,
     )
     return _priced_body(outcome)
 
@@ -323,5 +325,6 @@ async def _run_edit(
         billing=billing,
         relabel=False,
         price_facts=facts,
+        capability=IMAGE_EDIT,
     )
     return _priced_body(outcome)

@@ -98,7 +98,7 @@ class ProbeBilling:
 
     async def require_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id, api_key_id=None):
         GATES.append(str(organization_id))
-        raise InsufficientFundsError(Decimal("0"), action_url=STATE["url"])
+        raise InsufficientFundsError(Decimal("0"), action_url=STATE["url"], reason=STATE.get("reason"))
 
     async def has_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id):
         return False
@@ -153,7 +153,7 @@ class ProbeBilling:
     async def claim_sponsorship(self, *, organization_id, claim, request_id, worst_case):
         CLAIM_CALLS.append({"claim": claim, "request_id": request_id, "worst_case": worst_case})
         if STATE["grants"] <= 0 or (STATE["ceiling"] is not None and worst_case > STATE["ceiling"]):
-            raise InsufficientFundsError(Decimal("0"), action_url=STATE["url"])
+            raise InsufficientFundsError(Decimal("0"), action_url=STATE["url"], reason=STATE.get("reason"))
         STATE["grants"] -= 1
         CLAIMS.append({"claim": claim, "request_id": request_id, "worst_case": worst_case})
 
@@ -1317,6 +1317,7 @@ def test_a_refused_embeddings_request_is_recorded_as_unfunded(
     sponsored: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
 ) -> None:
     client, probe = sponsored
+    probe.STATE["reason"] = "plan_stopped"
     headers = _world(client)
     _price(client, "openai:text-embedding-3-small")
 
@@ -1328,6 +1329,7 @@ def test_a_refused_embeddings_request_is_recorded_as_unfunded(
     _assert_refused_as_unfunded(response, probe)
     upstream.assert_not_called()
     (row,) = _rows(db_session_factory)
+    assert row.error_reason == response.headers["Otari-Error-Reason"] == "plan_stopped"
     assert (row.status, row.status_code, row.error_code) == ("error", 402, "insufficient_funds")
 
 
