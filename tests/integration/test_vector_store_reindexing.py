@@ -43,8 +43,10 @@ from gateway.models.vector_stores import (
     VectorStoreJob,
     VectorStoreLeftover,
     VectorStoreReindex,
+    VectorStoreReindexReason,
 )
 from gateway.repositories.vector_stores import VectorStoreRepositories
+from gateway.repositories.vector_stores.vector_store_chunk_repository import VectorStoreChunkRepository
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
 from gateway.services.vector_stores import (
     ReindexPayer,
@@ -564,10 +566,11 @@ def test_failures_accepted_from_the_start_are_at_most_one_file_in_ten(
     run_id = _start(client, ready, api_key_obj, skip_failed_files=True)
     _drive(client, worker, clock)
     assert _run(test_db, run_id).reason == "files_failed"
+    _cancel(client, ready, run_id, clock)
     for number in range(8):
         _attach(client, api_key_header, ready, content=f"Harbor note {number}.".encode())
     _work(client, worker)
-    _resume(client, ready, run_id, api_key_obj, clock)
+    run_id = _start(client, ready, api_key_obj, skip_failed_files=True)
     _drive(client, worker, clock)
     assert _run(test_db, run_id).status == "completed"
 
@@ -2985,3 +2988,134 @@ def test_a_file_that_failed_after_the_pause_is_not_left_out_by_the_resume(
     _drive(client, worker, clock)
     assert _run(test_db, run_id).status == "completed"
     assert _served(test_db, filled[1]) == {1, 2}
+
+
+def test_a_resume_that_does_not_skip_ends_what_the_start_allowed(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    for number in range(8):
+        _attach(client, api_key_header, ready, content=f"Harbor note {number}.".encode())
+    _work(client, worker)
+    run_id = _prepared(client, worker, ready, api_key_obj, skip_failed_files=True)
+    embeddings.fails = lambda model, texts: (
+        InvalidRequestError("content policy", provider_name="openai") if model == _LARGE and _SHORT in texts else None
+    )
+    _call(client, lambda: _pause(run_id))
+    _resume(client, ready, run_id, api_key_obj, clock)
+    _drive(client, worker, clock)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "files_failed")
+    _resume(client, ready, run_id, api_key_obj, clock, skip_failed_files=True)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_file_that_could_not_even_be_looked_up_is_not_blamed(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    late: bool,
+) -> None:
+    file_id = filled[0]
+    if late:
+        file_id = _attach(client, api_key_header, ready, content=b"A late harbor note.")
+        _work(client, worker)
+        _ends_late(test_db, file_id, completed=False)
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    if late:
+        _drive(client, worker, clock)
+        assert _run(test_db, run_id).status == "completed"
+        _ends_late(test_db, file_id, completed=True)
+        clock.now += timedelta(minutes=2)
+        _steer(client, worker)
+
+    async def unreachable(*_args: Any) -> Any:
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(VectorStoreChunkRepository, "in_order", unreachable)
+    for _ in range(12):
+        _work(client, worker)
+        clock.now += timedelta(minutes=16)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == (("completed", None) if late else ("paused", "unexpected"))
+    assert _failed_jobs(test_db, run_id) == 0
+    if late:
+        for _ in range(30):
+            _work(client, worker)
+            clock.now += timedelta(hours=1)
+        assert _failed_jobs(test_db, run_id) == 1
+
+
+def test_a_step_another_worker_took_over_neither_pauses_nor_fails_the_run(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    test_db: Session,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.kind == "reindex_store")).scalar_one()
+    stale = _reindexing._Step(job.id, 1, 1, ready, run_id)
+    test_db.execute(update(VectorStoreJob).where(VectorStoreJob.id == job.id).values(status="running", attempts=5))
+    test_db.commit()
+    reason = VectorStoreReindexReason.VECTOR_DATABASE
+    _call(client, lambda: worker._halt(stale, reason))
+    assert _run(test_db, run_id).status == "in_progress"
+    _call(client, lambda: worker._give_up(stale, _reindexing._CannotMove(reason, "gone")))
+    assert _run(test_db, run_id).status == "in_progress"
+
+
+def test_the_text_of_a_file_removed_since_it_was_read_is_not_sent(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _attach(client, api_key_header, ready, content=b"Another harbor note.")
+    _work(client, worker)
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    _only(test_db, filled[0], clock)
+    embeddings.fails = lambda model, texts: (
+        InvalidRequestError("content policy", provider_name="openai")
+        if model == _LARGE and "Paragraph" in " ".join(texts)
+        else None
+    )
+    embeddings.sent.clear()
+    text_of_others = _reindexing._FileCopies._text_of_others
+    read: list[list[str]] = []
+
+    async def then_remove_the_first(self: _reindexing._FileCopies, *args: Any) -> Any:
+        samples = await text_of_others(self, *args)
+        read.extend([piece.text for piece in sample.pieces] for sample in samples)
+        removed = update(VectorStoreFile).where(VectorStoreFile.file_id == samples[0].file_id)
+        test_db.execute(removed.values(removing_at=clock()))
+        test_db.commit()
+        return samples
+
+    monkeypatch.setattr(_reindexing._FileCopies, "_text_of_others", then_remove_the_first)
+    assert _call(client, worker.run_once) is True
+    assert len(read) == 2
+    assert [texts for _model, texts in embeddings.sent] == [read[1]]
+    assert _job_of(test_db, run_id, filled[0]).status == "failed"

@@ -204,6 +204,18 @@ class _Stored:
         return [piece for passage in self.passages[start:end] for piece in passage]
 
 
+class _SampleGone(Exception):
+    """The file whose text was to be sent left the store meanwhile."""
+
+
+@dataclass(frozen=True)
+class _Sample:
+    file_id: str
+    generation: uuid.UUID
+    index_version: int
+    pieces: list[_Piece]
+
+
 @dataclass
 class _CopyTarget(_Target):
     payer: ReindexPayer = field(default_factory=lambda: ReindexPayer(None, None))
@@ -211,6 +223,8 @@ class _CopyTarget(_Target):
     usage_as_ingested: int = 0
     # The collections serving the file, newest first, with the ordinal and id of its chunks in each.
     held_in: list[tuple[str, list[tuple[int, str]]]] = field(default_factory=list)
+    # Another file's text being sent in place of this one's.
+    lent_by: _Sample | None = None
 
 
 class _FileCopies(VectorStoreIngestion):
@@ -349,6 +363,10 @@ class _FileCopies(VectorStoreIngestion):
             or _payer_of(run) != target.payer
         ):
             raise _IndexMoved
+        if (lent := target.lent_by) is not None:
+            async with self._tx() as repos:
+                if not await repos.files.serves(claim.store_id, lent.index_version, lent.file_id, lent.generation):
+                    raise _SampleGone
 
     async def _publish(self, claim: _Claim, target: _CopyTarget, source: _Source) -> None:
         async with self._tx() as repos:
@@ -417,8 +435,14 @@ class _FileCopies(VectorStoreIngestion):
         if isinstance(target, _CopyTarget):
             await self._leave_out_if_others_pass(claim, target, exc.message)
         else:
-            # Without a target the model was never reached: this deployment's own database or settings failed.
-            await self._leave_out(claim, target, exc.message)
+            # Without a target nothing of the file was looked at: this deployment's own database or settings failed.
+            await self._refused(
+                claim,
+                target,
+                IngestionRefusedError(
+                    "server_error", exc.message, reason=exc.reason or VectorStoreReindexReason.UNEXPECTED
+                ),
+            )
 
     async def _late_too_long(self, claim: _Claim) -> bool:
         """Whether this file of a run that ended was tried for long enough."""
@@ -500,9 +524,13 @@ class _FileCopies(VectorStoreIngestion):
             return exc
         except IngestionRetryableError:
             return _down(VectorStoreReindexReason.VECTOR_DATABASE)
-        for pieces in samples:
+        tried = False
+        for sample in samples:
+            target.lent_by = sample
             try:
-                await asyncio.to_thread(_check_vectors, target, await self._embed(claim, target, pieces))
+                await asyncio.to_thread(_check_vectors, target, await self._embed(claim, target, sample.pieces))
+            except _SampleGone:
+                continue
             except IngestionRateLimitedError as exc:
                 return exc
             except IngestionRefusedError as exc:
@@ -520,15 +548,18 @@ class _FileCopies(VectorStoreIngestion):
                 logger.exception("Trying the model of a re-index on another file failed")
             else:
                 return None
+            finally:
+                target.lent_by = None
+            tried = True
         return _model_down(
             claim,
             message,
             "The other files it was compared with failed too."
-            if samples
+            if tried
             else "No other file was available to compare it with.",
         )
 
-    async def _text_of_others(self, claim: _Claim, target: _CopyTarget) -> list[list[_Piece]]:
+    async def _text_of_others(self, claim: _Claim, target: _CopyTarget) -> list[_Sample]:
         """One call's worth of each of a few files the new index has, which the model is known to take; of files the
         store still serves from its old one, while the new index has none.
         """
@@ -545,7 +576,7 @@ class _FileCopies(VectorStoreIngestion):
             collection = (await collections_by_version(repos, store.id))[version]
             chunks = [(await repos.chunks.in_order(store.id, *other))[:most] for other in others]
         samples = []
-        for wanted in chunks:
+        for (file_id, generation), wanted in zip(others, chunks, strict=True):
             ordinals = {chunk_id: ordinal for ordinal, chunk_id in wanted}
             try:
                 async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
@@ -556,7 +587,7 @@ class _FileCopies(VectorStoreIngestion):
             except (AnyVectorError, ValueError, TimeoutError) as exc:
                 raise self._database_failure(exc) from None
             if pieces:
-                samples.append(pieces[:most])
+                samples.append(_Sample(file_id, generation, version, pieces[:most]))
         return samples
 
     async def _end(self, claim: _Claim) -> bool:
@@ -803,7 +834,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
         async with self._tx() as repos:
             await repos.stores.by_id_held(step.store_id)
             run = await repos.reindexes.locked(step.reindex_id)
-            if run is None:
+            if run is None or await repos.jobs.held(step.job_id, step.attempt) is None:
                 return
             if run.status in (VectorStoreReindexStatus.QUEUED, VectorStoreReindexStatus.IN_PROGRESS):
                 await _pause(repos, run, reason, now=self._clock())
@@ -824,6 +855,10 @@ class VectorStoreReindexing(VectorStoreIngestion):
     async def _give_up(self, step: _Step, why: _CannotMove) -> None:
         now = self._clock()
         async with self._tx() as repos:
+            await repos.stores.by_id_locked(step.store_id)
+            await repos.reindexes.locked(step.reindex_id)
+            if await repos.jobs.held(step.job_id, step.attempt) is None:
+                return
             await _fail(
                 repos,
                 step.store_id,

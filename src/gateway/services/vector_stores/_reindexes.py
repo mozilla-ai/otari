@@ -120,6 +120,8 @@ async def resume_reindex(
             "api_key_id": payer.api_key_id,
             "user_id": payer.user_id,
             "client_country": payer.client_country,
+            # What the start allowed can end here but not begin: agreeing to these files covers no later one.
+            "skip_failed_files": run.skip_failed_files and skip_failed_files,
             "wait_until": None,
             "rate_limited_since": None,
             "close_after": None,

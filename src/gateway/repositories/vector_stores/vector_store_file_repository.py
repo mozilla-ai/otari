@@ -338,6 +338,17 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         )
         return [(file_id, served) for file_id, served in result.all() if served is not None]
 
+    async def serves(self, vector_store_id: str, index_version: int, file_id: str, generation: uuid.UUID) -> bool:
+        """Whether this index still serves this generation of the file."""
+        result = await self.db.execute(
+            select(VectorStoreFile.file_id).where(
+                *_published(vector_store_id, index_version),
+                VectorStoreFile.file_id == file_id,
+                _generation_in(index_version) == generation,
+            )
+        )
+        return result.first() is not None
+
     async def record_publications(self, vector_store_id: str, index_version: int) -> None:
         """Record what the files' own rows say this index serves, where an older instance wrote only those. Each
         insert locks its file, so they go in the order a purge locks files.
