@@ -280,6 +280,9 @@ These `/metrics` series count the whole deployment, not one process:
 | `gateway_vector_store_ingestion_waiting` | Files a worker could start on now, including those whose worker died and whose lease has run out |
 | `gateway_vector_store_ingestion_running` | Files being ingested, including those of a killed worker until their lease runs out (5 minutes by default) |
 | `gateway_vector_store_ingestion_oldest_waiting_seconds` | How long the file waiting longest has been ready |
+| `gateway_vector_store_reindex_waiting` | Files of re-indexes a worker could start on now |
+| `gateway_vector_store_reindex_running` | Files being brought to another index of their store |
+| `gateway_vector_store_reindex_oldest_waiting_seconds` | How long the file of a re-index waiting longest has been ready |
 | `gateway_vector_store_removals_waiting` | Removals due now |
 | `gateway_vector_store_removals_oldest_waiting_seconds` | How long the removal waiting longest has been due |
 
@@ -685,6 +688,23 @@ seconds on a laptop, and under one second with a hundred thousand.
 
 Downgrading drops the table and loses nothing: every file's own row still says
 what is searchable.
+
+## Upgrading to vector store re-indexes
+
+Rolling upgrades stay supported, and nothing needs stopping. The new version
+adds a table, `vector_store_reindexes`, and columns an older instance does not
+read. No store is re-indexed by the upgrade itself.
+
+Start no re-index until every instance and worker runs the new version. An older
+worker does not know a store can change its index: a file it is ingesting when
+the store moves ends in the old index and is not searchable until a new worker
+brings it over, which is about a minute later. An older instance also does not
+delete an old index that is being kept when it deletes the store.
+
+Downgrading below `ea33948b600a` is refused while a re-index is running or paused,
+or while an old index is still kept, since the earlier version would neither
+finish the one nor delete the other. Cancel what runs and let the kept indexes
+expire (`vector_store_reindex_kept_index_days`) first.
 
 ## The country file
 
