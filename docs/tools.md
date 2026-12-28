@@ -345,15 +345,18 @@ A model's own search tool, such as Anthropic's `web_search_<date>` forwarded to
 an Anthropic model on `/v1/messages`, `web_search` forwarded to an OpenAI
 model on `/v1/responses`, or `google_search` forwarded to a Gemini model on
 `/v1/chat/completions`, is run and billed by the provider, per search. Otari
-reads the count from Anthropic's `usage.server_tool_use.web_search_requests`,
-OpenAI's top-level `tool_usage.web_search.num_requests` (beside `usage`), or
-Gemini's grounding queries. If OpenAI does not report a count, Otari counts
-`web_search_call` items with a `search` action or no action type. It does not
-count `open_page` or `find_in_page` actions. Otari adds those searches to the
-row as `web_search` calls labeled `<provider>:web_search`, so the row and the
-budget carry what the provider will charge. Gemini 2.5 and earlier bill a
-grounded prompt once however many queries it ran, so a call there counts as one
-search; Gemini 3 bills each query. They are priced at, in order:
+reads the count from Anthropic's `usage.server_tool_use.web_search_requests`
+or Gemini's grounding queries. For OpenAI, Otari checks
+`usage.tool_usage.web_search.num_requests` first, then the top-level
+`tool_usage.web_search.num_requests` (beside `usage`). If neither contains a
+valid count, Otari counts `web_search_call` items with a `search` action or no
+action type. It skips `open_page` and `find_in_page` actions and items with IDs
+starting with `otari_ws_`, which represent searches Otari runs and bills
+separately. Otari adds the provider's searches to the row as `web_search` calls
+labeled `<provider>:web_search`, so the row and the budget carry what the
+provider will charge. Gemini 2.5 and earlier bill a grounded prompt once
+however many queries it ran, so a call there counts as one search; Gemini 3
+bills each query. They are priced at, in order:
 
 1. the operator's `<provider>:web_search` row, such as `openai:web_search`;
 2. the `web_search` price the model's own rate carries, per 1,000 searches,
