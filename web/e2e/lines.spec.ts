@@ -331,9 +331,15 @@ for (const address of [
   })
 }
 
-/** Forty sessions over two days: more than the list opens with. */
+/**
+ * Forty sessions over two days: more than the list opens with. Closer together
+ * as a month begins, for all of them to be of it.
+ */
 const busy = () => {
   const now = Date.now()
+  const today = new Date(now)
+  const month = new Date(today.getFullYear(), today.getMonth()).getTime()
+  const minute = Math.min(60_000, (now - month) / (41 * 70))
   return testActivity({
     start: now - 30 * 86_400_000,
     sessions: Array.from({ length: 40 }, (_, n) => ({
@@ -341,7 +347,7 @@ const busy = () => {
       name: "Move the sign-in form onto the shared field",
       harness: ["claude-code", "codex", null][n % 3],
       calls: [0, 1, 2].map((step) => ({
-        at: now - (n + 1) * 70 * 60_000 + step * 60_000,
+        at: now - ((n + 1) * 70 - step) * minute,
         model: ["claude-opus-4-8", "gpt-5.4"][n % 2],
         task: n % 4 ? `acme/web@${n % 2 ? "main" : "sign-in-form"}` : undefined,
         cost: 0.2 + (n % 5) / 4,
@@ -369,6 +375,24 @@ for (const [name, address] of [
     await expectLines(page, "with rows")
   })
 }
+
+test("lines where a developer's own activity has nothing in the week", async ({
+  page,
+}) => {
+  const now = Date.now()
+  const activity = testActivity({
+    start: now - 30 * 86_400_000,
+    sessions: [{ id: "a", calls: [{ at: now - 10 * 86_400_000 }] }],
+  })
+  await login(page)
+  await page.route(`**${API_ROOT}/**/traces/activity?**`, (route) =>
+    route.fulfill({ json: activity }),
+  )
+  await gotoRoute(page, "/?show=7d")
+  await openNewActivity(page)
+  await expect(page.getByText("Nothing ran in this view.")).toBeVisible()
+  await expectLines(page, "with rows")
+})
 
 test("lines while a developer's own activity loads", async ({ page }) => {
   await login(page)

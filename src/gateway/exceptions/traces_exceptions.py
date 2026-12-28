@@ -41,6 +41,13 @@ class TraceActivityWindowError(TenancyValidationError):
         super().__init__("start is after end.")
 
 
+class TraceActivityWindowFullError(TenancyValidationError):
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    def __init__(self) -> None:
+        super().__init__("This window holds more than one answer can. Ask for a shorter one.")
+
+
 class GuardrailVersionLimitError(TenancyConflictError):
     def __init__(self, limit: int) -> None:
         super().__init__(f"This workspace already keeps {limit} guardrail versions; no more are stored.")

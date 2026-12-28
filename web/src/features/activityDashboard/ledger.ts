@@ -76,7 +76,10 @@ export function runningOf(
     at[i] = work.at[row]
     sum[i + 1] = sum[i] + work.cost[row]
   })
-  return { from: Math.max(start, at[0] ?? start), at, sum }
+  const first = at[0] ?? start
+  // What a row cost is spread over its whole quarter, so the first one's is counted from there.
+  const from = first < start ? start : Math.floor(first / QUARTER) * QUARTER
+  return { from, at, sum }
 }
 
 /** How many are before an instant. */
@@ -230,7 +233,9 @@ export function binsOf(
   return edges
     .slice(0, -1)
     .flatMap((start, i) =>
-      start > now ? [] : [binOf(ledger, rows, at, start, edges[i + 1])],
+      start > now
+        ? []
+        : [binOf(ledger, rows, at, start, Math.min(edges[i + 1], now + 1))],
     )
 }
 

@@ -86,7 +86,9 @@ export function SessionList({
   const [shownDays, setShownDays] = useState(DAYS)
   if (days.length === 0) {
     return (
-      <p className="px-(--pad) py-10 text-caption">Nothing ran in this view.</p>
+      <p className="border-b border-border px-(--pad) py-10 text-caption">
+        Nothing ran in this view.
+      </p>
     )
   }
   return (

@@ -26186,6 +26186,11 @@ export interface components {
             end: number;
             /** Models */
             models: components["schemas"]["ActivityModelPublic"][];
+            /**
+             * Organization Id
+             * @description The organization this answers for, or null where it is the whole deployment.
+             */
+            organization_id: string | null;
             sessions: components["schemas"]["ActivitySessionsPublic"];
             /**
              * Start

@@ -25,12 +25,14 @@ const moved = (places: readonly number[]) => (index: number) =>
 
 /**
  * What was read later laid over what was held. Both hold whole sessions, so one
- * that is on both is the later one's.
+ * that is on both is the later one's. Where the later one starts only after the
+ * other's end, what ran between them is not known, so it is all there is.
  */
 export function mergeActivity(
   held: TraceActivity,
   later: TraceActivity,
 ): TraceActivity {
+  if (later.start > held.end) return later
   const models = union(held.models, later.models, ({ provider, id }) =>
     JSON.stringify([provider, id]),
   )
@@ -68,6 +70,7 @@ export function mergeActivity(
     ...of(later),
   ]
   return {
+    organization_id: later.organization_id,
     start: Math.min(held.start, later.start),
     end: Math.max(held.end, later.end),
     models: models.all,

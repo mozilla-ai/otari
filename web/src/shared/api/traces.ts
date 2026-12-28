@@ -28,7 +28,11 @@ import {
   useDeploymentOperator,
   useOrganizationContext,
 } from "@/shared/api/organizations"
-import { TRACES, workspaceMeta } from "@/shared/api/queryKeys"
+import {
+  ORGANIZATION_CONTEXT,
+  TRACES,
+  workspaceMeta,
+} from "@/shared/api/queryKeys"
 import { mergeActivity } from "@/shared/helpers/mergeActivity"
 import type { ChartBucket } from "@/shared/helpers/timeRange"
 
@@ -493,11 +497,20 @@ export function useTraceActivity(userId: string) {
         `${ORGANIZATION_TRACES}/activity?${params}`,
         { signal },
       )
+      // Another tab can have moved the account to another organization since.
+      if (
+        organization &&
+        read.organization_id &&
+        read.organization_id !== organization
+      ) {
+        void client.invalidateQueries({ queryKey: ORGANIZATION_CONTEXT })
+        throw new Error("These sessions are another organization's")
+      }
       if (isWhole) return { activity: read, tail: null, wholeAt: now }
       const { tail } = held
       const isSame =
         tail !== null &&
-        (["sessions", "work"] as const).every(
+        (["models", "tasks", "sessions", "work"] as const).every(
           (part) => replaceEqualDeep(tail[part], read[part]) === tail[part],
         )
       // The same object back, so nothing on the page renders for it.

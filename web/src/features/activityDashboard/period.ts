@@ -1,4 +1,4 @@
-import { DAY, dayMonth, startOfDay } from "./time"
+import { DAY, dayMonth, HOUR, startOfDay } from "./time"
 
 export type PeriodId = "today" | "7d" | "month" | "all"
 
@@ -39,8 +39,12 @@ const dayAfter = (time: number, days: number) =>
 const daysFrom = (start: number, count: number) =>
   Array.from({ length: count + 1 }, (_, i) => dayAfter(start, i))
 
-const hoursOf = (day: number) =>
-  Array.from({ length: 25 }, (_, hour) => new Date(day).setHours(hour, 0, 0, 0))
+/** The hours of a local day, which are 23 or 25 where the clocks change. */
+const hoursOf = (day: number) => {
+  const end = startOfDay(dayAfter(day, 1))
+  const count = Math.ceil((end - day) / HOUR)
+  return [...Array.from({ length: count }, (_, i) => day + i * HOUR), end]
+}
 
 const monthOf = (day: number) => {
   const at = new Date(day)
@@ -56,13 +60,16 @@ export function periodOf(id: PeriodId, now: number, since: number): Period {
   const held = daysHeld(since, now)
   const drawn = (): Omit<Period, "id" | "from"> => {
     switch (id) {
-      case "today":
+      case "today": {
+        const edges = hoursOf(today)
         return {
-          edges: hoursOf(today),
-          previous: hoursOf(dayAfter(today, -1)),
+          edges,
+          // At the same times on the clock, whichever of the two days it changed on.
+          previous: edges.map((edge) => dayAfter(edge, -1)),
           name: "Today",
           before: "yesterday",
         }
+      }
       case "7d":
         return {
           edges: daysFrom(dayAfter(today, -6), 7),

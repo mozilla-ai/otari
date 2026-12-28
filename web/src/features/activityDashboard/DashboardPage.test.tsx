@@ -1,6 +1,6 @@
 import { act, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { OrganizationMember, TraceActivity } from "@/client"
 import { API_ROOT } from "@/shared/api/client"
 import { jsonResponse, operatorContext, renderPage } from "@/tests/activity"
@@ -77,7 +77,12 @@ const oldHome = () =>
   })
 const chart = () => screen.findByRole("slider", DASHBOARD)
 
+// Well inside a day and a month, for what ran an hour ago to be of both.
+beforeEach(() => {
+  vi.setSystemTime(new Date(2026, 5, 17, 15, 20))
+})
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -135,6 +140,66 @@ describe("DashboardPage", () => {
     await userEvent.keyboard("{Escape}")
     expect(await chart()).toHaveAttribute("aria-valuetext", "$5.00 so far")
     expect(screen.queryByText("1 of 2 sessions")).not.toBeInTheDocument()
+  })
+
+  it("keeps to a model whose name gets longer as another like it comes", async () => {
+    const at = Date.now() - 1000
+    const one = { id: "a", calls: [{ at, cost: 4, model: "lab/big" }] }
+    const two = { id: "b", calls: [{ at, cost: 1, model: "other/big" }] }
+    api({
+      answers: [
+        testActivity({ sessions: [one], end: at }),
+        testActivity({ sessions: [two], start: at }),
+      ],
+    })
+    show()
+    await chart()
+    await userEvent.click(screen.getByRole("button", { name: /^big/ }))
+    window.dispatchEvent(new Event("visibilitychange"))
+    expect(await screen.findByText("1 of 2 sessions")).toBeVisible()
+    expect(await chart()).toHaveAttribute("aria-valuetext", "$4.00 so far")
+    expect(screen.getByRole("button", { name: /^other\/big/ })).toBeVisible()
+  })
+
+  it("holds the last days of a month against all of a shorter one", async () => {
+    vi.setSystemTime(new Date(2026, 2, 31, 12))
+    const calls = [
+      { at: new Date(2026, 1, 28, 23).getTime(), cost: 3 },
+      { at: Date.now() - 1000, cost: 1 },
+    ]
+    api({
+      answers: [
+        testActivity({
+          start: new Date(2026, 0, 5).getTime(),
+          sessions: [{ id: "a", calls }],
+        }),
+      ],
+    })
+    show()
+    await chart()
+    expect(screen.getByText("February by the 28th")).toBeVisible()
+    expect(
+      screen.getByRole("region", { name: "Failed calls" }),
+    ).toHaveTextContent("By Feb 28")
+  })
+
+  it("points at no day of a month that is over", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setInterval", "clearInterval"],
+      now: new Date(2026, 0, 31, 23, 59, 50),
+    })
+    api()
+    show()
+    const january = await chart()
+    january.focus()
+    await userEvent.keyboard("{End}")
+    expect(january).toHaveAttribute("aria-valuenow", "31")
+    act(() => {
+      vi.advanceTimersByTime(30_000)
+    })
+    const february = await chart()
+    expect(february).toHaveAttribute("aria-valuemax", "1")
+    expect(february).not.toHaveAttribute("aria-valuenow", "31")
   })
 
   it("leaves the small charts on the day that was picked", async () => {

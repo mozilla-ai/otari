@@ -4,7 +4,7 @@ import { formatUsd, formatUsdHeadline } from "@/shared/helpers/format"
 import { Climbing } from "./Climbing"
 import { Blank, Figure } from "./Figure"
 import type { Bin } from "./ledger"
-import { binName, type Period, timeAt } from "./period"
+import { binName, type Period, placeOf, timeAt } from "./period"
 import type { Curve } from "./SpendChart"
 import { clock, dayMonth } from "./time"
 import type { OwnLimit } from "./useOwnLimit"
@@ -43,14 +43,19 @@ const Hatch = () => (
   </svg>
 )
 
-const beforeName = (period: Period, now: number) =>
-  `${capital(period.before)}${
-    period.id === "month"
-      ? ` by the ${ordinal(new Date(now).getDate())}`
-      : period.id === "today"
-        ? ` by ${clock(now)}`
-        : " by now"
-  }`
+/** As far into the month before, or all of it where that is a shorter one. */
+const inMonthBefore = (previous: number[], place: number) =>
+  Math.min(timeAt(previous, place), previous[previous.length - 1] - 1)
+
+const beforeName = ({ id, edges, previous, before }: Period, now: number) => {
+  const by = () => {
+    if (id === "today") return clock(now)
+    if (id !== "month" || !previous) return "now"
+    const then = inMonthBefore(previous, placeOf(edges, now))
+    return `the ${ordinal(new Date(then).getDate())}`
+  }
+  return `${capital(before)} by ${by()}`
+}
 
 /** The stretch before to the same moment, where there is little room. */
 export const previousName = (
@@ -58,7 +63,7 @@ export const previousName = (
   place: number,
 ) =>
   id === "month" && previous
-    ? `By ${dayMonth(timeAt(previous, place))}`
+    ? `By ${dayMonth(inMonthBefore(previous, place))}`
     : capital(before)
 
 const hasAhead = ({ id }: Period) => id === "month" || id === "today"

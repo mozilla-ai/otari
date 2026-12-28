@@ -11,6 +11,7 @@ import { Charts } from "./Charts"
 import { colored } from "./colors"
 import { StandInsLeaving } from "./DashboardLoading"
 import { chipsOf, Header } from "./Header"
+import { keyOf } from "./lanes"
 import { MOST, type Rows, rowsOf, useRemember } from "./lastVisit"
 import {
   aheadOf,
@@ -68,8 +69,8 @@ export function Dashboard({
   const ledger = colored(ledgerOf(activity), view.period, startOfDay(now))
   const { models, agents } = ledger
   const picks: Picks = {
-    model: models.findIndex(({ name }) => name === view.model),
-    agent: agents.findIndex(({ name }) => name === view.agent),
+    model: models.findIndex((lane) => keyOf(lane) === view.model),
+    agent: agents.findIndex((lane) => keyOf(lane) === view.agent),
   }
   const isFiltered = picks.model >= 0 || picks.agent >= 0
   const everything = picked(ledger, { model: -1, agent: -1 })
@@ -140,8 +141,8 @@ export function Dashboard({
   const chips = chipsOf(
     {
       ...view,
-      model: picks.model >= 0 ? view.model : "",
-      agent: picks.agent >= 0 ? view.agent : "",
+      model: models[picks.model]?.name ?? "",
+      agent: agents[picks.agent]?.name ?? "",
       at: alone >= 0 ? view.at : Number.NaN,
     },
     period,
@@ -181,7 +182,7 @@ export function Dashboard({
 
         <div className="relative isolate">
           <Charts
-            key={view.period}
+            key={`${view.period}${start}`}
             {...{ period, bins, curve, before, ahead, stop, now }}
             {...{ ledger, sessionsOf }}
             whole={total}
@@ -201,7 +202,9 @@ export function Dashboard({
             shares={modelShares}
             room={room[0]}
             model={picks.model}
-            onModel={(lane) => go({ model: models[lane]?.name ?? "" })}
+            onModel={(lane) =>
+              go({ model: lane < 0 ? "" : keyOf(models[lane]) })
+            }
             money={
               <Money
                 {...{ period, now, tiles, limit, days }}
@@ -240,7 +243,9 @@ export function Dashboard({
                   most={MOST.agents}
                   room={room[1]}
                   picked={picks.agent}
-                  onPick={(lane) => go({ agent: agents[lane]?.name ?? "" })}
+                  onPick={(lane) =>
+                    go({ agent: lane < 0 ? "" : keyOf(agents[lane]) })
+                  }
                   mark={({ lane }) => ({
                     icon: <HarnessMark harness={agents[lane].id} step={14} />,
                     bar: "bg-chart-cat-other",

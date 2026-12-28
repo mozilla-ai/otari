@@ -1,5 +1,6 @@
 """How stored model calls become the activity of a window, a quarter of an hour at a time."""
 
+import threading
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -14,6 +15,7 @@ from sqlmodel import SQLModel
 import gateway.models  # noqa: F401  (registers every table on the metadata)
 from gateway.api.deps import NoSessionOwners
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.traces_exceptions import TraceActivityWindowFullError
 from gateway.repositories.traces import TracesRepositories, span_repository
 from gateway.services.traces import SpanContent, TraceService, _service
 from gateway.services.traces._activity import ActivityFold
@@ -25,7 +27,7 @@ from gateway.types.trace_activity import (
     StoredCall,
     TraceActivity,
 )
-from gateway.types.traces import SpanRecord, TraceFilter, TraceScope, TraceWrite
+from gateway.types.traces import SpanRecord, TraceFilter, TraceKey, TraceScope, TraceWrite
 
 _T0 = datetime(2026, 10, 7, 12, tzinfo=UTC)
 _T0_MS = int(_T0.timestamp() * 1000)
@@ -237,16 +239,53 @@ async def test_a_window_past_what_one_answer_holds_starts_later_with_the_newest_
     await store.write(
         (_written("s-long", ago(90), ago(5)), _written("s-old", ago(60), ago(50)), _written("s-new", ago(30), ago(20)))
     )
-    after_the_old_one = int(ago(50).timestamp() * 1000)
+    after_the_old_one = int(ago(50).timestamp() * 1000) + 1
 
     assert (await read())[:2] == (["s-long", "s-old", "s-new"], 6)
     monkeypatch.setattr(_service, "MAX_ACTIVITY_SPANS", 4)
     assert await read() == (["s-long", "s-new"], 4, after_the_old_one)
     monkeypatch.setattr(_service, "MAX_ACTIVITY_SPANS", 1)
-    assert (await read())[:2] == (["s-long"], 2)
+    # The newest alone is past it, and is read as far as it goes.
+    assert (await read())[:2] == (["s-long"], 1)
     monkeypatch.setattr(_service, "MAX_ACTIVITY_SPANS", 100)
     monkeypatch.setattr(_service, "MAX_ACTIVITY_SESSIONS", 2)
     assert await read() == (["s-long", "s-new"], 4, after_the_old_one)
+
+
+@pytest.mark.asyncio
+async def test_a_window_whose_overflow_outlived_it_is_refused(
+    store: TraceService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    ended = now - timedelta(minutes=55)
+    await store.write(
+        (
+            _written("s-long", now - timedelta(minutes=90), now - timedelta(minutes=5)),
+            _written("s-old", now - timedelta(minutes=60), now - timedelta(minutes=50)),
+        )
+    )
+    monkeypatch.setattr(_service, "MAX_ACTIVITY_SPANS", 2)
+
+    with pytest.raises(TraceActivityWindowFullError):
+        await store.activity(TraceScope.deployment(), TraceFilter(end=ended), retention_days=30)
+
+
+@pytest.mark.asyncio
+async def test_no_session_is_folded_on_the_event_loop(store: TraceService, monkeypatch: pytest.MonkeyPatch) -> None:
+    threads: list[int] = []
+    add = ActivityFold.add
+
+    def watched(fold: ActivityFold, key: TraceKey, spans: Sequence[StoredCall]) -> None:
+        threads.append(threading.get_ident())
+        add(fold, key, spans)
+
+    monkeypatch.setattr(ActivityFold, "add", watched)
+    await store.write((_written("s-one", datetime.now(UTC)), _written("s-two", datetime.now(UTC))))
+
+    activity = await store.activity(TraceScope.deployment(), TraceFilter(), retention_days=30)
+
+    assert len(activity.sessions.id) == len(threads) == 2
+    assert threading.get_ident() not in threads
 
 
 @pytest.mark.asyncio

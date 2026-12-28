@@ -216,6 +216,9 @@ class ActivityWorkPublic(_FromActivity):
 class TraceActivityPublic(_FromActivity):
     """What the sessions of a window came to, by column."""
 
+    organization_id: uuid.UUID | None = Field(
+        description="The organization this answers for, or null where it is the whole deployment."
+    )
     start: int = Field(description="The window served, in epoch milliseconds.")
     end: int
     models: list[ActivityModelPublic]

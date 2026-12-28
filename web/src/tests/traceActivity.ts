@@ -26,6 +26,7 @@ export interface ActivityInput {
   }[]
   start?: number
   end?: number
+  organization?: string
 }
 
 function table() {
@@ -44,6 +45,7 @@ export function testActivity({
   sessions = [],
   start,
   end,
+  organization,
 }: ActivityInput = {}): TraceActivity {
   const models = table()
   const tasks = table()
@@ -54,6 +56,7 @@ export function testActivity({
   const model = calls.map((call) => models.of(call.model ?? "opus"))
   const task = calls.map((call) => (call.task ? tasks.of(call.task) : -1))
   return {
+    organization_id: organization ?? null,
     start: start ?? calls[0]?.at ?? T0,
     end: end ?? Math.max(T0, ...calls.map((call) => call.at + lasting(call))),
     models: models.keys.map((id) => ({ id, provider: null })),

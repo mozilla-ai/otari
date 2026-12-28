@@ -26,11 +26,11 @@ export function Bands({
         >
           {main}
         </section>
-        <div className="flex min-w-0 flex-col gap-6 border-border px-(--pad) pt-5 pb-4 max-[60rem]:border-t @min-[60rem]:border-l @min-[60rem]:pl-(--in)">
+        <div className="flex min-w-0 flex-col gap-6 border-border px-(--pad) pt-5 pb-4 @max-[60rem]:border-t @min-[60rem]:border-l @min-[60rem]:pl-(--in)">
           {beside}
         </div>
       </div>
-      <div className="grid divide-border border-b border-border max-[60rem]:divide-y @min-[60rem]:grid-cols-[calc(var(--out)+(100%-2*var(--out))/3)_calc((100%-2*var(--out))/3)_minmax(0,1fr)] @min-[60rem]:divide-x">
+      <div className="grid divide-border border-b border-border @max-[60rem]:divide-y @min-[60rem]:grid-cols-[calc(var(--out)+(100%-2*var(--out))/3)_calc((100%-2*var(--out))/3)_minmax(0,1fr)] @min-[60rem]:divide-x">
         {small}
       </div>
     </>

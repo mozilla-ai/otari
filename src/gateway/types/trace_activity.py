@@ -108,3 +108,4 @@ class TraceActivity:
     tasks: tuple[ActivityTask, ...]
     sessions: ActivitySessions
     work: ActivityWork
+    organization_id: uuid.UUID | None = None

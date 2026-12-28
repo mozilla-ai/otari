@@ -81,6 +81,21 @@ describe("ActivityIndex", () => {
     expect(screen.queryByRole("slider")).not.toBeInTheDocument()
   })
 
+  it("is the current page after two of them, however long the new one's code takes", async () => {
+    api()
+    show()
+    await current()
+    fireEvent.keyDown(document.body, { key: "n" })
+    fireEvent.keyDown(document.body, { key: "n" })
+    await act(async () => {
+      await import("./DashboardPage")
+    })
+    expect(newActivity()).toBeNull()
+
+    fireEvent.keyDown(document.body, { key: "n" })
+    await dashboard()
+  })
+
   it.each([
     ["with Command", { metaKey: true }],
     ["with Control", { ctrlKey: true }],

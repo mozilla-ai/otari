@@ -5,6 +5,9 @@ import { gotoRoute, login, openNewActivity } from "./helpers"
 
 const DAY = 86_400_000
 
+const dayBefore = (time: number) =>
+  new Date(time).setDate(new Date(time).getDate() - 1)
+
 /** Two sessions today worth a block of their own, over twenty that are not. */
 const today = () => {
   const now = Date.now() - 1000
@@ -19,7 +22,7 @@ const today = () => {
       session("dearest", 60),
       session("second", 40),
       ...Array.from({ length: 20 }, (_, n) => session(`small-${n}`, 0.5)),
-      session("before", 5, now - DAY),
+      session("before", 5, dayBefore(now)),
     ],
   })
 }

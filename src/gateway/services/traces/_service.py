@@ -17,6 +17,7 @@ from gateway.exceptions.traces_exceptions import (
     GuardrailVersionLimitError,
     RequestTraceNotFoundError,
     TraceActivityWindowError,
+    TraceActivityWindowFullError,
     TraceAmbiguousError,
     TraceContentShareForbiddenError,
     TraceContentShareNotFoundError,
@@ -92,7 +93,8 @@ SHARE_LATEST_READS = 10
 MAX_SERIES_BUCKETS = 720
 MAX_GUARDRAIL_VERSIONS_PER_WORKSPACE = 1_000
 ACTIVITY_DEFAULT_WINDOW = timedelta(hours=24)
-# A quarter of a year of heavy use is about half of either.
+# A quarter of a year of heavy use is about half of either. A session past the first on its own
+# is read that far, newest calls first.
 MAX_ACTIVITY_SPANS = 500_000
 MAX_ACTIVITY_SESSIONS = 5_000
 # Keeps the arithmetic on a caller's bound inside what a datetime can hold.
@@ -312,18 +314,21 @@ class TraceService:
         async with self._uow:
             newest = await self._traces.active(scope.reach, window, limit=MAX_ACTIVITY_SESSIONS + 1)
             sessions, start = _with_room(newest, start)
+            if start > end:
+                raise TraceActivityWindowFullError
             tasks: Sequence[SessionTask] = ()
             if sessions and self._session_tasks is not None:
                 tasks = await self._session_tasks(
                     {session.workspace_id for session in sessions}, {session.trace_id for session in sessions}
                 )
+            # Folded off the loop: the process serving this also serves inference.
             fold = ActivityFold(sessions, tasks)
             if sessions:
                 matching = self._traces.matching(scope.reach, dataclasses.replace(window, start=start))
-                async for key, calls in self._spans.model_calls(matching):
-                    fold.add(key, calls)
-        # Off the loop: the process serving this also serves inference.
-        return await asyncio.to_thread(fold.result, start, end)
+                async for key, calls in self._spans.model_calls(matching, limit=MAX_ACTIVITY_SPANS):
+                    await asyncio.to_thread(fold.add, key, calls)
+        activity = await asyncio.to_thread(fold.result, start, end)
+        return dataclasses.replace(activity, organization_id=scope.organization_id)
 
     async def count(self, scope: TraceScope, filters: TraceFilter) -> int:
         async with self._uow:
@@ -663,7 +668,9 @@ def _with_room(newest: list[ActivitySession], start: datetime) -> tuple[list[Act
     for number, session in enumerate(newest):
         room -= session.span_count
         if number and (room < 0 or number == MAX_ACTIVITY_SESSIONS):
-            start = session.last_activity_at + timedelta(microseconds=1)
+            # The answer gives its start in whole milliseconds.
+            left_out = session.last_activity_at
+            start = left_out.replace(microsecond=left_out.microsecond // 1000 * 1000) + timedelta(milliseconds=1)
             return [one for one in newest[:number] if one.last_activity_at >= start], start
     return newest, start
 

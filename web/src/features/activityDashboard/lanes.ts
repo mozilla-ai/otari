@@ -5,6 +5,9 @@ export interface Lane {
   id: string
 }
 
+/** What the page's address calls a lane. A model's name can get longer as more is read. */
+export const keyOf = ({ id, name }: Lane) => id || name
+
 const FILLS = ["bg-model-1", "bg-model-2", "bg-model-3", "bg-model-4"]
 const INKS = ["fill-model-1", "fill-model-2", "fill-model-3", "fill-model-4"]
 
@@ -21,7 +24,7 @@ const AGENTS: Record<string, string> = {
   opencode: "OpenCode",
 }
 export const agentName = (harness: string) =>
-  AGENTS[harness] ?? (harness || "Other clients")
+  Object.hasOwn(AGENTS, harness) ? AGENTS[harness] : harness || "Other clients"
 
 const lastPart = (id: string) => id.split("/").at(-1) || id
 

@@ -80,8 +80,21 @@ describe("mergeActivity", () => {
     expect([merged.start, merged.end]).toEqual([held.start, later.end])
   })
 
+  it("joins nothing over a gap", () => {
+    const start = held.end + 1
+    const beyond = testActivity({
+      start,
+      end: start + MIN,
+      sessions: [{ id: "new", calls: [{ at: start, cost: 1 }] }],
+    })
+    expect(mergeActivity(held, beyond)).toBe(beyond)
+  })
+
   it("changes nothing where nothing was read since", () => {
-    const merged = mergeActivity(held, testActivity({ end: T0 + 9 * MIN }))
+    const merged = mergeActivity(
+      held,
+      testActivity({ start: held.end, end: T0 + 9 * MIN }),
+    )
     expect(read(merged)).toEqual(read(held))
   })
 

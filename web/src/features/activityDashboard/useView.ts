@@ -4,7 +4,7 @@ import { type PeriodId, periodsOf } from "./period"
 
 export interface View {
   period: PeriodId
-  /** Names, or empty for all of them. */
+  /** Keys of lanes, or empty for all of them. */
   model: string
   agent: string
   /** When the one bin that is shown alone begins, or NaN. */

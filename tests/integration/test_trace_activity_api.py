@@ -182,6 +182,7 @@ def world(
             "owner": owner,
             "operator": operator,
             "colleague_id": colleague_id,
+            "organization_id": str(alpha.id),
             "two": str(two.id),
         }
 
@@ -215,6 +216,7 @@ def test_a_member_gets_nothing_of_a_session_the_list_hides_from_them(client: Tes
     activity = _activity(client, world["member"], **week)
 
     assert activity["sessions"]["id"] == _listed(client, world["member"], **week) == ["s-mine"]
+    assert activity["organization_id"] == world["organization_id"]
     assert activity["sessions"]["harness"] == ["harness-mine"]
     assert activity["models"] == [{"id": "model-mine", "provider": "openai"}]
     assert activity["tasks"] == [{"repo": "acme/repo-mine", "branch": "branch-mine"}]
@@ -314,5 +316,6 @@ def test_the_operator_route_serves_the_deployment_and_refuses_a_member(
 ) -> None:
     activity = _activity(client, world["operator"], f"{API_ROOT}/traces/activity")
 
+    assert activity["organization_id"] is None
     assert activity["sessions"]["id"] == ["s-mine", "s-colleague"]
     assert _get(client, world["member"], f"{API_ROOT}/traces/activity").status_code == status.HTTP_403_FORBIDDEN

@@ -89,8 +89,10 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         )
         return result.scalars().all()
 
-    async def model_calls(self, sessions: Select[uuid.UUID, str]) -> AsyncIterator[tuple[TraceKey, list[StoredCall]]]:
-        """The model calls of those sessions, one session at a time, without what they said."""
+    async def model_calls(
+        self, sessions: Select[uuid.UUID, str], *, limit: int
+    ) -> AsyncIterator[tuple[TraceKey, list[StoredCall]]]:
+        """The model calls of those sessions, one session at a time and newest first, without what they said."""
         matched = sessions.subquery()
         result = await self.db.stream(
             select(
@@ -119,7 +121,8 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
                 and_(TraceSpan.workspace_id == matched.c.workspace_id, TraceSpan.trace_id == matched.c.trace_id),
             )
             .where(TraceSpan.kind == "llm")
-            .order_by(TraceSpan.workspace_id, TraceSpan.trace_id)
+            .order_by(TraceSpan.workspace_id, TraceSpan.trace_id, TraceSpan.start_time.desc())
+            .limit(limit)
         )
         held: TraceKey | None = None
         calls: list[StoredCall] = []

@@ -31810,6 +31810,19 @@
             "title": "Models",
             "type": "array"
           },
+          "organization_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The organization this answers for, or null where it is the whole deployment.",
+            "title": "Organization Id"
+          },
           "sessions": {
             "$ref": "#/components/schemas/ActivitySessionsPublic"
           },
@@ -31830,6 +31843,7 @@
           }
         },
         "required": [
+          "organization_id",
           "start",
           "end",
           "models",

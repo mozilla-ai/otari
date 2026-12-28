@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { T0, testActivity } from "@/tests/traceActivity"
-import { shortNames } from "./lanes"
+import { agentName, shortNames } from "./lanes"
 import {
   aheadOf,
   binOf,
@@ -67,6 +67,28 @@ describe("the ledger", () => {
     const run = runningOf(ledger, picked(ledger, NOBODY))
     const points = aheadOf(run, T0, T0 + 4 * DAY, DAY)
     expect(points[points.length - 1].more).toBeCloseTo(4)
+  })
+
+  it.each([0, 14])(
+    "follows all of what a first call cost, %i minutes into its quarter",
+    (minutes) => {
+      const at = T0 + minutes * MINUTE
+      const ledger = ledgerOf(
+        testActivity({ sessions: [{ id: "a", calls: [{ at, cost: 90 }] }] }),
+      )
+      const run = runningOf(ledger, picked(ledger, NOBODY))
+      const now = T0 + DAY
+      expect(aheadOf(run, now, now + DAY, DAY).at(-1)?.more).toBeCloseTo(90)
+    },
+  )
+
+  it("ends the bin that is under way now", () => {
+    const calls = [T0 - 1, T0 + MINUTE].map((at) => ({ at, cost: 1 }))
+    const ledger = ledgerOf(testActivity({ sessions: [{ id: "a", calls }] }))
+    const rows = picked(ledger, NOBODY)
+    const period = periodOf("7d", T0, T0 - DAY)
+    const bins = binsOf(ledger, rows, runningOf(ledger, rows), period, T0)
+    expect(bins.at(-1)?.cost).toBe(1)
   })
 
   it("gives the bins, the shares and the days the same total", () => {
@@ -138,6 +160,18 @@ describe("the names", () => {
   it("leave out a model's path, except where two would read the same", () => {
     const names = shortNames(["lab/big", "lab/small", "other/small"])
     expect([...names.values()]).toEqual(["big", "lab/small", "other/small"])
+  })
+
+  it("leave an agent nobody has heard of as it calls itself", () => {
+    expect(
+      ["codex", "", "my-agent", "__proto__", "constructor"].map(agentName),
+    ).toEqual([
+      "Codex",
+      "Other clients",
+      "my-agent",
+      "__proto__",
+      "constructor",
+    ])
   })
 })
 

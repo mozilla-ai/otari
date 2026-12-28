@@ -532,6 +532,9 @@ class TraceScope:
 
     In the workspaces of ``own_only`` the read reaches only the reader's own
     sessions, as it does for a member who does not manage the workspace.
+
+    ``organization_id`` only says whose workspaces they are. It widens and
+    narrows nothing.
     """
 
     workspace_ids: frozenset[uuid.UUID]
@@ -539,6 +542,7 @@ class TraceScope:
     all_content: bool = False
     reader: ContentReader | None = None
     own_only: frozenset[uuid.UUID] = frozenset()
+    organization_id: uuid.UUID | None = None
 
     @classmethod
     def deployment(cls) -> "TraceScope":
@@ -552,12 +556,18 @@ class TraceScope:
         *,
         reader: ContentReader | None = None,
         own_only: frozenset[uuid.UUID] = frozenset(),
+        organization_id: uuid.UUID | None = None,
     ) -> "TraceScope":
         """Only these workspaces, read by ``reader``; without one, no session's content opens.
 
         In those of ``own_only`` only ``reader``'s sessions are reached, and without a reader none are.
         """
-        return cls(workspace_ids=workspace_ids, reader=reader, own_only=own_only & workspace_ids)
+        return cls(
+            workspace_ids=workspace_ids,
+            reader=reader,
+            own_only=own_only & workspace_ids,
+            organization_id=organization_id,
+        )
 
     @property
     def reach(self) -> TraceReach:
