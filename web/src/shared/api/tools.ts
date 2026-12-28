@@ -1,4 +1,5 @@
 import {
+  keepPreviousData,
   type QueryClient,
   useIsFetching,
   useIsMutating,
@@ -160,19 +161,58 @@ export function useClearSandboxCredential() {
   )
 }
 
-// Search tools served by POST /v1/search: the editable rows plus the read-only
-// config-file entries, so the page can show every tool a caller could name.
-// `fetch` lists the fetch instances instead, `builtin_fetch` among them.
+function fetchSearchTools(kind: "search" | "fetch", skip = 0, limit?: number) {
+  const params = new URLSearchParams()
+  if (kind === "fetch") params.set("kind", kind)
+  if (skip) params.set("skip", String(skip))
+  if (limit !== undefined) params.set("limit", String(limit))
+  return apiFetch<SearchToolsResponse>(
+    params.size ? `/search-tools?${params}` : "/search-tools",
+  )
+}
+
+export function useSearchToolsPage(
+  kind: "search" | "fetch",
+  { page, pageSize }: { page: number; pageSize: number },
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: [SEARCH_TOOLS, kind, page, pageSize],
+    queryFn: () => fetchSearchTools(kind, page * pageSize, pageSize),
+    staleTime: 60_000,
+    placeholderData: keepPreviousData,
+    enabled,
+  })
+}
+
+// The tool dialogs need the full inventory for name suggestions and provider warnings.
 export function useSearchTools(
   kind: "search" | "fetch" = "search",
   enabled = true,
 ) {
   return useQuery({
     queryKey: [SEARCH_TOOLS, kind],
-    queryFn: () =>
-      apiFetch<SearchToolsResponse>(
-        kind === "search" ? "/search-tools" : "/search-tools?kind=fetch",
-      ),
+    queryFn: async (): Promise<SearchToolsResponse> => {
+      let page = await fetchSearchTools(kind)
+      const stored = new Map(page.stored.map((tool) => [tool.name, tool]))
+      let skip = 0
+      while (page.has_more) {
+        if (page.stored.length === 0) {
+          throw new Error("The gateway returned an empty page of stored tools.")
+        }
+        skip += page.stored.length
+        page = await fetchSearchTools(kind, skip)
+        for (const tool of page.stored) stored.set(tool.name, tool)
+      }
+      return {
+        stored: [...stored.values()],
+        config: page.config.map((tool) =>
+          stored.has(tool.name) ? { ...tool, shadowed: true } : tool,
+        ),
+        stored_total: stored.size,
+        has_more: false,
+      }
+    },
     staleTime: 60_000,
     enabled,
   })

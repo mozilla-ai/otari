@@ -1,6 +1,7 @@
 import {
   Navigate,
   Outlet,
+  useChildMatches,
   useLocation,
   useSearch,
 } from "@tanstack/react-router"
@@ -9,6 +10,7 @@ import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { ObserveFilterBar } from "@/features/observe/ObserveFilterBar"
 import {
@@ -39,7 +41,12 @@ import { useDeployment, useSurfaces } from "@/shared/hooks/useDeployment"
  * scoped to anything for them.
  */
 export function OverviewIndex() {
-  const pathname = useLocation({ select: (location) => location.pathname })
+  const going = useLocation({ select: (location) => location.pathname })
+  // What the outlet holds, which is not yet the address while a navigation is
+  // pending: following the address would rebuild the page being left inside the
+  // other one's frame.
+  const shown = useChildMatches({ select: ([child]) => child?.pathname })
+  const pathname = shown ?? going
   const { answer, isSettled } = useDeploymentOperator()
   const hasNoOrganization = answer === "no-organization"
 
@@ -52,13 +59,10 @@ export function OverviewIndex() {
   return (
     <>
       <FirstRequestGuide isOperator={answer !== "not-operator"} />
-      {/* While a navigation away is pending this layout still renders, with
-          the destination's path. Redirecting it to a tab would cancel the
-          navigation. */}
       {pathname === "/" ? (
         <Outlet />
       ) : isSessionsPath(pathname) ? (
-        <SessionsLayout />
+        <SessionsLayout shown={pathname} />
       ) : null}
     </>
   )
@@ -78,7 +82,7 @@ function NoOrganizationOverview() {
   const [creatingCount, setCreatingCount] = useState(0)
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro title="Activity" />
       <EmptyState
         title="You're not a member of an organization yet"
@@ -100,7 +104,7 @@ function NoOrganizationOverview() {
           onClose={() => setCreating(false)}
         />
       ) : null}
-    </div>
+    </PageStack>
   )
 }
 
@@ -162,10 +166,13 @@ const isSessionsPath = (pathname: string) =>
   TABS.some((tab) => isUnder(pathname, tab.path))
 
 /** Sessions' title and tab row over its views, each its own route. */
-function SessionsLayout() {
+function SessionsLayout({ shown }: { shown: string }) {
   const hasSurface = useSurfaces()
   const isMobile = useIsMobile()
-  const pathname = useLocation({ select: (loc) => loc.pathname })
+  const going = useLocation({ select: (loc) => loc.pathname })
+  // Leaving Sessions, the address is no longer a tab. Redirecting it to one
+  // would cancel the navigation.
+  const pathname = isSessionsPath(going) ? going : shown
   const search = useSearch({ strict: false }) as DashboardSearch
   const workspaceFilter = useViewWorkspaceFilter()
   const tabs = TABS.filter((tab) => hasSurface(tab.surface))
@@ -208,7 +215,7 @@ function SessionsLayout() {
 
   return (
     <UserColumnProvider>
-      <div className="flex flex-col">
+      <PageStack>
         <PageIntro
           title="Traces"
           action={
@@ -219,29 +226,33 @@ function SessionsLayout() {
             ) : undefined
           }
         />
-        <div inert={isCovered}>
-          {tabs.length > 1 ? (
-            <div className="pb-5">
-              <ViewTabs
-                label="Traces views"
-                tabs={tabs.map((tab) => ({
-                  to: tab.path,
-                  label: tab.label,
-                  search: searchFor(tab),
-                }))}
-                current={current?.path ?? ""}
+        {/* One stack item, so no page air opens between the filters and their
+          view. */}
+        <div>
+          <div inert={isCovered}>
+            {tabs.length > 1 ? (
+              <div className="pb-5">
+                <ViewTabs
+                  label="Traces views"
+                  tabs={tabs.map((tab) => ({
+                    to: tab.path,
+                    label: tab.label,
+                    search: searchFor(tab),
+                  }))}
+                  current={current?.path ?? ""}
+                />
+              </div>
+            ) : null}
+            {current?.view ? (
+              <ObserveFilterBar
+                view={current.view}
+                usageAvailable={hasSurface("usage")}
               />
-            </div>
-          ) : null}
-          {current?.view ? (
-            <ObserveFilterBar
-              view={current.view}
-              usageAvailable={hasSurface("usage")}
-            />
-          ) : null}
+            ) : null}
+          </div>
+          <Outlet />
         </div>
-        <Outlet />
-      </div>
+      </PageStack>
     </UserColumnProvider>
   )
 }

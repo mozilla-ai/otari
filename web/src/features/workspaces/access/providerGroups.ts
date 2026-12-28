@@ -1,9 +1,13 @@
+import { matchesSearch } from "@/features/workspaces/access/providerFilters"
+
 /** What the list needs to know about one source to group, filter and count it. */
 export interface AccessEntry {
   /** Unique across the list: a key's id, or a hosted provider's name. */
   id: string
   /** The provider it serves, which is what the list groups on. */
   provider: string
+  /** How the provider reads on screen, which a search also matches. */
+  label: string
   /** What a search matches besides the provider. */
   name: string
   isCustomized: boolean
@@ -12,6 +16,7 @@ export interface AccessEntry {
 
 export interface ProviderGroup<T extends AccessEntry> {
   provider: string
+  label: string
   entries: T[]
 }
 
@@ -41,8 +46,12 @@ export function groupByProvider<T extends AccessEntry>(
     else groups.set(entry.provider, [entry])
   }
   return [...groups]
-    .map(([provider, members]) => ({ provider, entries: members }))
-    .sort((a, b) => a.provider.localeCompare(b.provider))
+    .map(([provider, members]) => ({
+      provider,
+      label: members[0].label,
+      entries: members,
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label))
 }
 
 /**
@@ -57,29 +66,35 @@ export function filterGroups<T extends AccessEntry>(
   query: string,
   filter: AccessFilter,
 ): ProviderGroup<T>[] {
-  const needle = query.trim().toLowerCase()
   const keep = (entry: T) =>
     filter === "all" ||
     (filter === "customized" ? entry.isCustomized : entry.isOff)
   return groups.flatMap((group) => {
-    const named = group.provider.toLowerCase().includes(needle)
+    const named = matchesSearch(query, group.label, group.provider)
     const entries = group.entries.filter(
-      (entry) =>
-        (named || entry.name.toLowerCase().includes(needle)) && keep(entry),
+      (entry) => (named || matchesSearch(query, entry.name)) && keep(entry),
     )
     return entries.length > 0 ? [{ ...group, entries }] : []
   })
 }
 
-/** "12 providers · 2 customized · 1 off", leaving out what is zero. */
+/**
+ * "12 providers · 2 customized · 1 off", leaving out what is zero, counted
+ * over the groups shown. Where a search or filter leaves fewer than `total`,
+ * it reads "3 of 12 providers".
+ */
 export function summarizeGroups(
   groups: readonly ProviderGroup<AccessEntry>[],
+  total = groups.length,
 ): string {
   const entries = groups.flatMap((group) => group.entries)
   const customized = entries.filter((entry) => entry.isCustomized).length
   const off = entries.filter((entry) => entry.isOff).length
+  const noun = total === 1 ? "provider" : "providers"
   return [
-    `${groups.length} ${groups.length === 1 ? "provider" : "providers"}`,
+    groups.length < total
+      ? `${groups.length} of ${total} ${noun}`
+      : `${groups.length} ${noun}`,
     customized > 0 ? `${customized} customized` : "",
     off > 0 ? `${off} off` : "",
   ]

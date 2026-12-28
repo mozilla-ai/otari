@@ -409,10 +409,11 @@ in order:
 
 1. `model_capabilities` **config override**: authoritative (see
   [Capabilities](models.md#capabilities) for its syntax).
-2. **Known model exceptions**: a hosted model its provider's flag over-reports
-  and that drops the file silently rather than refusing it. Today that is
-  DeepSeek's `deepseek-v4-pro`, which answers as if no image came, while its
-  provider takes images on `deepseek-flash`; its images are read as text.
+2. **Known model exceptions** apply where the provider's flag is wrong for one
+  of its models, in either direction. Otari forwards images to [Mistral 5 Flash and Nano](https://docs.mistral.ai/resources/release-notes/2026-12-17-mistral-5-nano-and-flash-public-preview)
+  under both the `mistral-5-` and `mistral-5-0-` names. It reads images as text
+  for `deepseek-v4-pro`, which silently ignores them, even though
+  `deepseek-flash` accepts images.
 3. **any-llm provider metadata**: trusted only for hosted providers.
 4. **Default: extract**, safe, since a needless extraction still yields a
   correct answer while a wrong passthrough silently drops the file.

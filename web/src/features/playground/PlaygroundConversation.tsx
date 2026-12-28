@@ -42,7 +42,7 @@ export function PlaygroundConversation({
     )
 
   return (
-    <div className="grid flex-1 grid-cols-1 gap-8 pt-8 pb-0 md:grid-cols-2 md:gap-0">
+    <div className="otari-bleed grid flex-1 grid-cols-1 border-t border-border md:grid-cols-2">
       {(
         [
           { name: "A", panel: panelA, setPanel: setPanelA, other: panelB },
@@ -60,8 +60,8 @@ export function PlaygroundConversation({
             aria-label={`Model ${name} response`}
             className={
               name === "B"
-                ? "flex min-w-0 flex-col gap-2 border-t border-border pt-8 md:border-t-0 md:border-l md:pt-0 md:pl-4"
-                : "flex min-w-0 flex-col gap-2 md:pr-4"
+                ? "otari-column otari-gutter flex min-w-0 flex-col gap-2 border-t border-border pt-(--air) md:border-t-0 md:border-l"
+                : "otari-column otari-gutter flex min-w-0 flex-col gap-2 pt-(--air)"
             }
           >
             <div className="flex items-center gap-2">

@@ -173,15 +173,19 @@ async def get_budget_state(
     caps: list[tuple[float, float]] = []
     row = (
         await db.execute(
-            select(User.spend, User.reserved, Budget.max_budget)
+            select(User.spend, User.reserved, User.next_budget_reset_at, Budget.max_budget)
             .outerjoin(Budget, User.budget_id == Budget.budget_id)
             .where(User.user_id == user_id, User.deleted_at.is_(None))
         )
     ).one_or_none()
     if row is not None:
-        spend, reserved, max_budget = row
+        spend, reserved, next_reset_at, max_budget = row
         if max_budget is not None:
-            caps.append((float(spend or 0) + float(reserved or 0), float(max_budget)))
+            # An ended window is rolled before the request reserves against it,
+            # which zeroes recorded spend and keeps the holds.
+            ended = next_reset_at is not None and datetime.now(UTC) >= next_reset_at
+            recorded = ZERO if ended else spend or ZERO
+            caps.append((float(recorded) + float(reserved or 0), float(max_budget)))
 
     if scope is not None:
         now = datetime.now(UTC)

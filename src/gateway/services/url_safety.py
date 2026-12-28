@@ -9,42 +9,13 @@ import ipaddress
 import socket
 from dataclasses import dataclass
 from functools import lru_cache
-from urllib.parse import ParseResult, parse_qsl, quote, urlencode, urlparse, urlsplit, urlunsplit
+from urllib.parse import ParseResult, urlparse, urlsplit
 
 from gateway.core.config import parse_bool_env
+from gateway.core.endpoint_urls import redact_url_secrets as redact_url_secrets
 from gateway.core.env import otari_env
 from gateway.core.settings.providers import https_or_loopback_problem
 from gateway.core.settings.tools import PrivateHostEntry, canonical_host, parse_mcp_private_hosts
-
-
-def redact_url_secrets(value: str) -> str:
-    """A lone userinfo component is masked whole as likely a bearer token; every query value is
-    masked, since no key denylist can be complete.
-    """
-    try:
-        parts = urlsplit(value)
-    except ValueError:
-        return "***"
-
-    netloc = parts.netloc
-    if parts.username is not None or parts.password is not None:
-        # Taken as written, not via SplitResult.port, which raises ValueError on a malformed port;
-        # this runs on stored URLs and must not raise.
-        host_and_port = parts.netloc.rpartition("@")[2]
-        if parts.password is not None:
-            netloc = f"{parts.username or ''}:***@{host_and_port}"
-        else:
-            netloc = f"***@{host_and_port}"
-
-    query = parts.query
-    if query:
-        pairs = parse_qsl(query, keep_blank_values=True)
-        # quote_via with '*' left safe keeps the mask readable ('***', not '%2A%2A%2A').
-        query = urlencode([(key, "***") for key, _ in pairs], quote_via=quote, safe="*")
-
-    if netloc == parts.netloc and query == parts.query:
-        return value
-    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
 
 
 def redact_chained_url_secrets(value: str) -> str:

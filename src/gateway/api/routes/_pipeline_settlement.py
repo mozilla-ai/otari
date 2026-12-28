@@ -101,9 +101,9 @@ from gateway.core.database import DATABASE_ERRORS, describe_database_error, rele
 from gateway.core.error_codes import (
     ErrorKind,
     error_code_of,
+    error_reason_of,
 )
 from gateway.core.metered_pricing import (
-    ChargeLine,
     billable_usage_of,
     priced_per_request,
     quantize_cost,
@@ -271,6 +271,7 @@ async def record_usage(
     error: str | None = None,
     status_code: int | None = None,
     error_code: str | None = None,
+    error_reason: str | None = None,
     cost_override: Decimal | float | None = None,
     latency_ms: int | None = None,
     ttft_ms: int | None = None,
@@ -317,6 +318,7 @@ async def record_usage(
         stream_cut_by=stream_cut_by,
         status_code=status_code,
         error_code=error_code,
+        error_reason=error_reason,
         latency_ms=latency_ms,
         ttft_ms=ttft_ms,
         dispatch_ms=dispatch_ms,
@@ -397,7 +399,7 @@ async def record_usage(
             if usage_data and provider and (resolved is None or is_estimated_rate(resolved))
             else None
         )
-        priced: tuple[Decimal, dict[str, int], list[ChargeLine]] | None = None
+        priced = None
         if reported is not None:
             pricing_source = REPORTED_SOURCE
             usage_log.cost = reported.cost
@@ -409,7 +411,7 @@ async def record_usage(
         elif usage_data:
             _warn_unpriced_model(f"{provider}:{model}" if provider else model)
         if resolved is not None and priced is not None:
-            cost, meters, breakdown = priced
+            cost, meters, breakdown, usage_log.token_rates = priced
             pricing_source = resolved.source
             usage_log.cost = cost
             usage_log.billing_meters = meters
@@ -421,6 +423,7 @@ async def record_usage(
     # No rate entry produced a fixed override amount, so the row names none; a rate no completion
     # meter reads held nothing, so the row keeps no cost.
     if cost_override is not None and estimate_settles(resolved.pricing if resolved is not None else None):
+        usage_log.token_rates = None
         usage_log.cost = to_usd(cost_override)
         usage_log.pricing_source = None
         usage_log.pricing_reference = None
@@ -431,6 +434,7 @@ async def record_usage(
     if at_least is not None and resolved is not None and estimate_settles(resolved.pricing):
         floor = to_usd(at_least.estimate(resolved.pricing))
         if usage_log.cost is None or usage_log.cost < floor:
+            usage_log.token_rates = None
             usage_log.cost = floor
             usage_log.pricing_breakdown = None
             usage_log.pricing_source = None
@@ -739,11 +743,13 @@ async def log_gateway_rejection(
     requested_model: str | None = None,
     source_label: str | None = None,
     error_code: str | None = None,
+    error_reason: str | None = None,
+    key_without_user: bool = False,
 ) -> None:
     """counts_toward_budget stays True: the dashboard treats False rows as imported usage and offers
     them for bulk delete and set-price.
     """
-    if user_id is None:
+    if user_id is None and not key_without_user:
         return
     try:
         await _facade_attr("log_usage", log_usage, _orig_log_usage)(
@@ -757,6 +763,7 @@ async def log_gateway_rejection(
             error=detail,
             status_code=status_code,
             error_code=error_code,
+            error_reason=error_reason,
             latency_ms=_elapsed_ms(started_at),
             counts_toward_budget=True,
             request_id=request_id,
@@ -784,6 +791,7 @@ async def _log_failure_and_refund(
     usage: CompletionUsage | None = None,
     charge_key: str | None = None,
     error_code: str | None = None,
+    error_reason: str | None = None,
     native_capture: NativeToolCapture | None = None,
 ) -> None:
     """Tool cost is reconciled rather than refunded, since a refund releases the hold without
@@ -807,6 +815,7 @@ async def _log_failure_and_refund(
             error=error,
             status_code=status_code,
             error_code=error_code,
+            error_reason=error_reason,
             latency_ms=_elapsed_ms(ctx.started_at),
             dispatch_ms=_dispatch_ms(ctx),
             counts_toward_budget=_handle_counts_toward_budget(ctx.reservation),
@@ -944,6 +953,7 @@ async def _release_after_failure(
         tool_tally=tool_tally,
         usage=usage,
         error_code=error_code_of(exc.headers) if isinstance(exc, HTTPException) else None,
+        error_reason=error_reason_of(exc.headers) if isinstance(exc, HTTPException) else None,
         native_capture=native_capture,
     )
 
@@ -1379,6 +1389,7 @@ def build_streaming_response(
             native_capture=native_capture,
             error=failure.logged_message,
             status_code=failure.logged_status,
+            error_code=failure.error_code,
             stream_cut_by="provider" if provider_cut else None,
             answered=isinstance(exc, AnswerRefused),
             latency_ms=_elapsed_ms(started_at),
@@ -1876,6 +1887,7 @@ async def run_single_attempt_stream(
             failure.logged_message,
             failure.logged_status,
             attribution=_failure_attribution(ctx),
+            error_code=failure.error_code,
             tool_tally=tool_ctx.tally,
             usage=_facade_attr("answered_rounds_usage", answered_rounds_usage, _orig_answered_rounds_usage)(
                 adapter, exc
@@ -1999,6 +2011,7 @@ async def log_exhausted_plan(
         error=str(exc.detail),
         status_code=exc.status_code,
         error_code=error_code_of(exc.headers),
+        error_reason=error_reason_of(exc.headers),
         latency_ms=_elapsed_ms(ctx.started_at),
         dispatch_ms=_dispatch_ms(ctx),
         counts_toward_budget=_handle_counts_toward_budget(ctx.reservation),
@@ -2043,7 +2056,13 @@ async def log_absorbed_attempt(
     )
     failure = UpstreamFailure(exc)
     await _log_absorbed_row(
-        ctx, adapter, attempt, failure.logged_message, failure.logged_status, native_capture=native_capture
+        ctx,
+        adapter,
+        attempt,
+        failure.logged_message,
+        failure.logged_status,
+        error_code=failure.error_code,
+        native_capture=native_capture,
     )
 
 
@@ -2054,7 +2073,14 @@ async def log_skipped_attempt(
     refusal: HTTPException,
 ) -> None:
     await _log_absorbed_row(
-        ctx, adapter, attempt, f"{SKIPPED_ATTEMPT_PREFIX}{refusal.detail}", refusal.status_code, dispatched=False
+        ctx,
+        adapter,
+        attempt,
+        f"{SKIPPED_ATTEMPT_PREFIX}{refusal.detail}",
+        refusal.status_code,
+        error_code=error_code_of(refusal.headers),
+        error_reason=error_reason_of(refusal.headers),
+        dispatched=False,
     )
 
 
@@ -2081,6 +2107,8 @@ async def _log_absorbed_row(
     error: str,
     status_code: int,
     *,
+    error_code: str | None = None,
+    error_reason: str | None = None,
     dispatched: bool = True,
     native_capture: NativeToolCapture | None = None,
 ) -> None:
@@ -2095,6 +2123,8 @@ async def _log_absorbed_row(
             user_id=ctx.user_id,
             error=error,
             status_code=status_code,
+            error_code=error_code,
+            error_reason=error_reason,
             native_capture=native_capture,
             latency_ms=_elapsed_ms(ctx.started_at),
             dispatch_ms=_dispatch_ms(ctx) if dispatched else None,
@@ -2466,6 +2496,7 @@ async def run_non_stream(
                 failure.logged_message,
                 failure.logged_status,
                 attribution=_failure_attribution(ctx),
+                error_code=failure.error_code,
                 # A settled request already paid for its tools and its answer.
                 tool_tally=None if settled else tool_ctx.tally,
                 usage=None if settled else usage,

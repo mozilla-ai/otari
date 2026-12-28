@@ -17,13 +17,18 @@ picked beside the window when there is more than one:
 
 - What the window cost, against the same span before it (**Today** against
   yesterday up to the same time of day), with spend per hour or per day.
-- How much of the organization's spend limit is used, and what the period is on
-  pace to cost. With no limit set, **Set a team budget** sets one.
-- **Failures**: the share of requests that failed.
+- **Failures**: the share of requests that failed. On otari.ai, your plan and
+  prepaid balance can take its place.
 - Billed tokens, and how much of the input was read from cache.
 - **People active**: how many members spent anything in the window, and how
   many sessions ran. **See the sessions** opens them, on the workspace Activity
   shows or on all of them.
+
+Owners and admins can [set or change a spending limit](set-a-budget-and-ceiling.md)
+from the account menu, then **Settings**, then **Organization** → **Spend &
+budgets**. If the organization has
+a USD limit across all providers, expand the sidebar and select **Team budget**
+to open the same page. Provider-specific limits alone don't show this shortcut.
 
 **Where it went** then breaks the window's spend down by **People**,
 **API keys**, **Models**, **Providers**, **Tasks** or **Workspaces** (offered when there is
@@ -84,6 +89,14 @@ The views follow the workspace selected in the dashboard. A link from Activity o
 them on the workspace Activity showed instead, or on all workspaces, and a
 **Workspace** control beside the title says which and changes it. Picking a
 workspace in the dashboard's switcher goes back to following it.
+
+## Investigate a fallback or error
+
+Open **Traces**, select a session, and look under **Where the gateway stepped in**. One request can include several attempts. A recovered failure means another provider attempt answered and Otari recorded the request as complete. A provider can answer before the Gateway fails. If the Gateway result is missing or your client did not receive a response, check the client and Gateway logs before retrying.
+
+Select a request to compare the first choice with the provider that answered. A grouped price can show both the cost per request and the total. If any requests are unpriced, the known costs cover only part of the group.
+
+Use **Copy for your agent** to copy the error and suggested next step. Review the text before sharing it. It can include the provider’s message and a link to the trace.
 
 ## Find one request
 

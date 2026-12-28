@@ -119,7 +119,7 @@ const WORKSPACE_ROUTES: ReadonlyArray<{
   { route: "/keys", name: "keys", heading: /keys/i },
   { route: "/budgets", name: "budgets", heading: /spend & budgets/i },
   // The member roster now carries what the users page used to: model access,
-  // blocking, and per-person spend. It is on the organization rail, which this
+  // blocking, and per-person spend. It is in the Organization group, which this
   // matrix reaches by URL like every other route here.
   {
     route: "/organization/members",
@@ -165,7 +165,7 @@ const WORKSPACE_ROUTES: ReadonlyArray<{
     name: "tools-mcp-servers",
     heading: /mcp servers/i,
   },
-  // The organization's own servers, on the organization rail. Captured at
+  // The organization's own servers, in the Organization group. Captured at
   // rest, an empty table on a fresh gateway; a server's own page and its
   // Workspaces table need a stored server, which the seed does not hold.
   {
@@ -178,7 +178,7 @@ const WORKSPACE_ROUTES: ReadonlyArray<{
   // is: this matrix is about how a page renders, not about which control opens
   // it. Accounts is not the members roster above, which stops at this
   // organization's boundary.
-  { route: "/settings", name: "settings", heading: /settings/i },
+  { route: "/settings", name: "settings", heading: /gateway/i },
   {
     route: "/admin/accounts",
     name: "admin-accounts",
@@ -284,19 +284,21 @@ test.describe("organization rail", () => {
   })
 
   test("workspace providers", async ({ page }) => {
-    // A workspace's own page on its Providers tab, reached from the list the
-    // way an admin reaches it, so the capture needs no workspace id up front.
+    // Reached through the rail, so the capture needs no workspace id up front.
     await login(page)
     await gotoRoute(page, "/workspaces")
-    // Scoped to the page body: the rail's own links name workspaces too.
-    await page
+    // By address: below `md` the rail's row is inside the closed drawer.
+    // Scoped to the page body, since the rail's own links name workspaces too.
+    const href = await page
       .getByRole("main")
       .getByRole("link")
       .filter({ hasText: /workspace/i })
       .first()
-      .click()
-    await page.getByRole("button", { name: "Providers" }).click()
-    await expect(page.getByRole("region", { name: "Providers" })).toBeVisible()
+      .getAttribute("href")
+    await gotoRoute(page, `${href}?tab=providers`)
+    await expect(
+      page.getByRole("region", { name: "Model & provider access" }),
+    ).toBeVisible()
     await captureScreenshot(page, "workspace-providers")
   })
 
@@ -361,6 +363,13 @@ test.describe("organization rail", () => {
       page.getByRole("heading", { name: /^Models on / }),
     ).toBeVisible()
     await captureScreenshot(page, "organization-provider-models")
+  })
+
+  test("organization provider access", async ({ page }) => {
+    await login(page)
+    await gotoRoute(page, "/organization/provider-access")
+    await expect(page.getByText("Restriction mode")).toBeVisible()
+    await captureScreenshot(page, "organization-provider-access")
   })
 
   test("organization guardrails", async ({ page }) => {

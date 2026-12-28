@@ -4,6 +4,7 @@ import type { OrganizationSpendCeiling } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
+import { Collection } from "@/design-system/layout/Collection"
 import { SpendMeter } from "@/design-system/metrics/SpendMeter"
 import { isInheritedMember } from "@/features/people/addPeople"
 import { runsOutAt } from "@/features/people/forecast"
@@ -67,7 +68,7 @@ export function PersonBudget({
     selected && isInheritedMember(person.member, selected.workspace_id)
       ? {
           as: `organization ${person.role}`,
-          note: `A limit for each person in ${selected.name} does not apply to them`,
+          note: `A limit for each person added to ${selected.name} does not apply to them`,
         }
       : undefined
 
@@ -105,25 +106,27 @@ export function PersonBudget({
     return (
       <Band
         title="Spend limit"
-        description="Each workspace’s limit for each person."
+        description="Each workspace’s limit for each person added to it."
       >
         {amounts.length > 0 ? (
-          <ul className="flex max-w-md flex-col border-t border-border">
+          <Collection as="ul">
             {amounts.map((one) => (
               <li
                 key={one.workspaceId}
-                className="flex min-h-11 items-center justify-between gap-4 border-b border-border-subtle py-2"
+                className="otari-gutter flex min-h-11 items-center gap-4 py-2"
               >
-                <span className="text-body">{one.team}</span>
+                <span className="w-64 min-w-0 wrap-anywhere text-body">
+                  {one.team}
+                </span>
                 <span className="text-mono-caption text-foreground">
                   {formatUsd(one.amount)}
                 </span>
               </li>
             ))}
-          </ul>
+          </Collection>
         ) : inherited ? null : (
           <p className="text-body text-muted">
-            No workspace sets a limit for each person.
+            No workspace sets a limit for each person added to it.
           </p>
         )}
         {inherited ? (
@@ -154,7 +157,7 @@ export function PersonBudget({
       title="Spend limit"
       description="The spend limit that applies to this person."
       action={
-        target && !person.isInvited && !isReadFailed ? (
+        target && !isReadFailed ? (
           <Button onPress={() => setEditing(target)}>
             {limits.own ? "Change spend limit" : "Set spend limit"}
           </Button>

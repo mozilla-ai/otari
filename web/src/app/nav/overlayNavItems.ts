@@ -18,7 +18,7 @@ import type { NavItemContribution } from "./types"
  * row where the navigation design draws it, and neither costs an edit to a base
  * source file (ARCHITECTURE.md, "cardinal rules for contributors", rule 6).
  *
- * One list for both rails, as `OVERLAY_NAV_LABEL_OVERRIDES` is: `sectionId` is
+ * One list for both contexts, as `OVERLAY_NAV_LABEL_OVERRIDES` is: `sectionId` is
  * unique across the two (`registry.test.ts` pins that), so an overlay has one
  * module to replace rather than one per rail.
  */

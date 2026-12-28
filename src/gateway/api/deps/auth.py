@@ -1,3 +1,4 @@
+import asyncio
 import secrets
 import time
 import uuid
@@ -19,6 +20,7 @@ from gateway.api.deps._base import (
 from gateway.api.deps._deployment_access import deployment_administration_access
 from gateway.api.key_scopes import UndeclaredKeyScope, declared_key_scope
 from gateway.auth.models import MCP_ACCESS_TOKEN_PREFIX, PERSONAL_ACCESS_TOKEN_PREFIX, hash_key
+from gateway.core.change_audit import ChangeActor, set_change_actor
 from gateway.core.config import (
     API_KEY_HEADER,
     X_API_KEY_HEADER,
@@ -36,6 +38,7 @@ from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Counter
 from gateway.models.api_keys import APIKey
+from gateway.models.audit import ACTOR_API_KEY, ACTOR_MASTER_KEY, ACTOR_SESSION
 from gateway.models.tenancy import User as TenancyUser
 from gateway.ports.api_key_format_port import ApiKeyFormatPort, Malformed, Misdirected
 from gateway.repositories.api_keys import ApiKeyRepository, FederationRuleRepository
@@ -87,7 +90,7 @@ def _invalid_api_key(reason: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
 
 
-def _authentication_unavailable(reason: str) -> HTTPException:
+def authentication_unavailable(reason: str) -> HTTPException:
     record_auth_failure(reason)
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -160,7 +163,7 @@ async def _verify_and_update_api_key(db: AsyncSession, token: str, key_format: A
     try:
         api_key = await ApiKeyRepository(db).get_by_hash(key_hash)
     except DATABASE_ERRORS as e:
-        raise _authentication_unavailable("db_error") from e
+        raise authentication_unavailable("db_error") from e
 
     if not api_key:
         raise _invalid_api_key("invalid_key")
@@ -181,7 +184,7 @@ async def _admit_api_key(db: AsyncSession, api_key: APIKey) -> APIKey:
     try:
         owner_blocked = await build_key_owner_blocklist(get_unit_of_work(db)).blocks(api_key.user_id)
     except DATABASE_ERRORS as exc:
-        raise _authentication_unavailable("db_error") from exc
+        raise authentication_unavailable("db_error") from exc
     if owner_blocked:
         record_auth_failure("blocked_owner")
         raise HTTPException(
@@ -195,7 +198,7 @@ async def _admit_api_key(db: AsyncSession, api_key: APIKey) -> APIKey:
     )
 
     if should_update_last_used:
-        await _bump_last_used_at(api_key.id, now)
+        _schedule_last_used_bump(api_key, now)
 
     return api_key
 
@@ -228,11 +231,11 @@ async def _verify_federated_token(request: Request, db: AsyncSession, token: str
         )
         api_key = await ApiKeyRepository(db).get(match.api_key_id)
     except FederationUnavailableError as exc:
-        raise _authentication_unavailable("federation_unavailable") from exc
+        raise authentication_unavailable("federation_unavailable") from exc
     except FederationRefusedError as exc:
         raise _invalid_api_key(exc.reason) from exc
     except DATABASE_ERRORS as exc:
-        raise _authentication_unavailable("db_error") from exc
+        raise authentication_unavailable("db_error") from exc
     if api_key is None:
         raise _invalid_api_key("federation_no_rule")
     logger.debug(
@@ -262,7 +265,7 @@ async def _verify_access_token(db: AsyncSession, token: str, config: GatewayConf
     except FederationRefusedError as exc:
         raise _invalid_api_key(exc.reason) from exc
     except DATABASE_ERRORS as exc:
-        raise _authentication_unavailable("db_error") from exc
+        raise authentication_unavailable("db_error") from exc
     if api_key is None:
         raise _invalid_api_key("federation_rule_gone")
     return await _admit_api_key(db, api_key)
@@ -276,6 +279,7 @@ async def _verify_credential(request: Request, db: AsyncSession, token: str, con
     else:
         api_key = await _verify_and_update_api_key(db, token, _api_key_format(request, db))
     _require_route_scope(request, api_key)
+    set_change_actor(ChangeActor(ACTOR_API_KEY, key_id=api_key.id))
     return api_key
 
 
@@ -298,16 +302,37 @@ def _require_route_scope(request: Request, api_key: APIKey) -> None:
             "Refused API key %s on %s: it lacks the %s scope", api_key.id, getattr(route, "path", "?"), required
         )
         missing = KeyScopeMissingError(required, "this endpoint")
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=missing.message, headers=missing.challenge)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=missing.message, headers=missing.headers)
 
 
-async def _bump_last_used_at(api_key_id: str, now: datetime) -> None:
-    """Runs outside the request's transaction so it never commits the caller's session; best-effort
-    and throttled.
+_bumps_in_flight: set[str] = set()
+_bump_tasks: set["asyncio.Task[None]"] = set()
+
+
+def _schedule_last_used_bump(api_key: APIKey, now: datetime) -> None:
+    """Never awaited: the request holds a pooled connection, so waiting on a second one here
+    deadlocks the pool once enough requests do it at once. A key already being bumped in this
+    process is skipped; a bump lost to shutdown or an error is retried by the next request.
     """
+    key_hash = api_key.key_hash
+    if key_hash in _bumps_in_flight:
+        return
+    _bumps_in_flight.add(key_hash)
+    task = asyncio.create_task(_bump_last_used_at(api_key.id, key_hash, now))
+    _bump_tasks.add(task)
+
+    def _done(finished: "asyncio.Task[None]") -> None:
+        _bump_tasks.discard(finished)
+        _bumps_in_flight.discard(key_hash)
+
+    task.add_done_callback(_done)
+
+
+async def _bump_last_used_at(api_key_id: str, key_hash: str, now: datetime) -> None:
+    """Runs on its own session so it never commits the caller's; best-effort and throttled."""
     try:
         async with create_session() as session:
-            await ApiKeyRepository(session).touch_last_used(api_key_id, now)
+            await ApiKeyRepository(session).touch_last_used(api_key_id, key_hash, now)
             await session.commit()
     except DATABASE_ERRORS as exc:
         # Widened past SQLAlchemyError because this promises never to fail the request and a connect
@@ -407,7 +432,7 @@ async def _resolve_personal_access_token(request: Request, uow: UnitOfWork, toke
     try:
         identity = await build_personal_access_token_service(uow).authenticate(token)
     except DATABASE_ERRORS as exc:
-        raise _authentication_unavailable("db_error") from exc
+        raise authentication_unavailable("db_error") from exc
     if identity is None:
         record_auth_failure("invalid_personal_access_token")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid access token")
@@ -439,9 +464,12 @@ async def get_session_identity(
         record_auth_failure("cross_site_cookie")
         return None
     try:
-        return await resolve_dashboard_session(db, token)
+        session_user = await resolve_dashboard_session(db, token)
     except DATABASE_ERRORS as exc:
-        raise _authentication_unavailable("db_error") from exc
+        raise authentication_unavailable("db_error") from exc
+    if session_user is not None:
+        set_change_actor(ChangeActor(ACTOR_SESSION, user_id=session_user.id))
+    return session_user
 
 
 def refuse_ended_session(request: Request, config: GatewayConfig) -> None:
@@ -476,7 +504,7 @@ async def _load_generated_master_key_hash(config: GatewayConfig, db: AsyncSessio
     try:
         stored_hash = await load_master_key_hash(db)
     except DATABASE_ERRORS as exc:
-        raise _authentication_unavailable("db_error") from exc
+        raise authentication_unavailable("db_error") from exc
     config._master_key_hash = stored_hash
     return stored_hash
 
@@ -531,8 +559,10 @@ async def verify_master_key(
                 detail="Master key not configured. Set OTARI_MASTER_KEY environment variable.",
             )
         if is_generated_master_key(token) and secrets.compare_digest(hash_master_key(token), stored_hash):
+            set_change_actor(ChangeActor(ACTOR_MASTER_KEY))
             return token
     elif config.is_master_key(token):
+        set_change_actor(ChangeActor(ACTOR_MASTER_KEY))
         return token
 
     raise HTTPException(
@@ -570,6 +600,7 @@ async def verify_api_key_or_master_key(
     token = extract_credential_token(request)
 
     if await is_valid_master_key(token, config, db):
+        set_change_actor(ChangeActor(ACTOR_MASTER_KEY))
         return None, True
 
     api_key = await _verify_credential(request, db, token, config)

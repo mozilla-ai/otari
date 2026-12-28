@@ -213,6 +213,31 @@ def test_a_hosted_tinfoil_key_serves_and_charges_the_organization_once(
     assert _reserved(db_session_factory) == 0
 
 
+def test_a_deployment_paid_search_is_charged_with_the_request(
+    client: TestClient,
+    relay: FakeRelay,
+    probe: ModuleType,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
+    priced = client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": "tinfoil:web_search", "input_price_per_million": 50_000.0, "output_price_per_million": 0.0},
+        headers=master_key_header,
+    )
+    assert priced.status_code == 200, priced.text
+    relay.usage_trailer = "prompt=1000,completion=2000,web_search_calls=1,cost_usd=9"
+
+    _send(client, api_key_header)
+
+    [row] = _rows(db_session_factory)
+    assert row.deployment_paid is True
+    assert row.tool_cost == Decimal("0.05")
+    assert row.cost == row.deployment_paid_cost == COST + Decimal("0.05")
+    assert _charges(probe) == [row.cost]
+
+
 def _budgeted_key(client: TestClient, master_key_header: dict[str, str]) -> dict[str, str]:
     """An Otari key whose user has a budget, so a request takes a hold that can be seen."""
     budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=master_key_header)

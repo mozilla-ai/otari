@@ -59,7 +59,7 @@ export function HostedVendorRow({
   const actions =
     vendor.delisted > 0 ? [...BULK_ACTIONS, REMOVE_DELISTED] : BULK_ACTIONS
   return (
-    <div className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 py-1 pr-2 pl-1">
+    <div className="otari-gutter flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 py-1">
       <Button
         isIconOnly
         size="sm"

@@ -23,7 +23,6 @@ import time
 import uuid
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,7 +36,7 @@ from any_llm.types.completion import CreateEmbeddingResponse, Embedding, Usage
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
 from sqlalchemy import text as sql
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 
@@ -50,6 +49,7 @@ from any_vector import (
     ProviderTimeoutError,
     WriteNotConfirmedError,
 )
+from any_vector import ProviderError as VectorDatabaseError
 from gateway import main
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps import build_vector_store_ingestion
@@ -58,7 +58,6 @@ from gateway.api.main import run_vector_store_ingestion
 from gateway.api.routes import _passthrough
 from gateway.api.routes._vector_store_ingestion import GatewayEmbedder
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
-from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.vector_stores_exceptions import VectorDatabaseUnavailableError
 from gateway.log_config import logger as gateway_logger
 from gateway.models.api_keys import APIKey
@@ -69,6 +68,7 @@ from gateway.models.vector_stores import (
     VectorStore,
     VectorStoreChunk,
     VectorStoreFile,
+    VectorStoreFilePublication,
     VectorStoreJob,
     VectorStoreJobStatus,
     VectorStoreLeftover,
@@ -86,9 +86,10 @@ from gateway.services.vector_stores import (
     _ingestion,
 )
 from gateway.services.vector_stores._database import OwnedDatabaseTransport
+from gateway.services.vector_stores._idle import work_queued
 from gateway.types.key_scope import KeyScopeSet
 
-from ._vector_database_fake import FakeDatabases
+from ._vector_database_fake import FakeDatabases, run_removals, run_removals_to_the_end
 from .conftest import ALL_KEY_SCOPES
 
 _STORES = f"{API_ROOT}/vector_stores"
@@ -235,6 +236,12 @@ def _run(client: TestClient, worker: VectorStoreIngestion) -> bool:
     portal = client.portal
     assert portal is not None
     return portal.call(worker.run_once)
+
+
+def _sweep(client: TestClient, worker: VectorStoreIngestion) -> bool:
+    portal = client.portal
+    assert portal is not None
+    return portal.call(worker.sweep_kept)
 
 
 class _Deadline:
@@ -815,6 +822,33 @@ def test_a_job_whose_worker_died_is_taken_over_after_its_lease(
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
 
 
+def test_a_delete_an_older_versions_dead_worker_sent_removes_nothing_the_takeover_publishes(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    clock = Clock()
+    worker = _retried_after_one_batch(client, fake_db, embeddings, clock)
+    sent = set(_points(fake_db, ready))
+    # The older version's claim counts the attempt and leaves the checkpoint as it found it.
+    test_db.execute(
+        update(VectorStoreJob)
+        .where(VectorStoreJob.file_id == file_id)
+        .values(status="running", attempts=2, claimed_by="older", claimed_at=clock.now, heartbeat_at=clock.now)
+    )
+    test_db.commit()
+    clock.now += timedelta(hours=1)
+
+    assert _run(client, worker) is True
+    for chunk_id in sent:
+        fake_db.state.collections[f"otari_{ready}_v1"].pop(chunk_id, None)
+    _assert_published_exactly(fake_db, test_db, ready, file_id)
+
+
 def _stop_once_reached(client: TestClient, worker: VectorStoreIngestion, reached: asyncio.Event, what: str) -> None:
     """Run one job and cancel it, as shutdown does, once ``reached`` is set. Fails at once, with how the worker
     ended, when it ends before."""
@@ -989,7 +1023,15 @@ def test_a_job_that_died_on_its_last_attempt_fails_and_keeps_what_it_wrote_until
     test_db.execute(
         update(VectorStoreJob)
         .where(VectorStoreJob.file_id == file_id)
-        .values(status="running", attempts=5, uncounted_attempts=0, claimed_by="dead", claimed_at=old, heartbeat_at=old)
+        .values(
+            status="running",
+            attempts=5,
+            uncounted_attempts=0,
+            claimed_by="dead",
+            claimed_at=old,
+            heartbeat_at=old,
+            checkpoint={**(_published(test_db, file_id)[1].checkpoint or {}), "claim": 5},
+        )
     )
     test_db.commit()
     embedded = len(embeddings.embedded)
@@ -999,14 +1041,14 @@ def test_a_job_that_died_on_its_last_attempt_fails_and_keeps_what_it_wrote_until
     failed = _file(client, api_key_header, ready, file_id)
     assert failed["status"] == "failed"
     assert failed["last_error"]["code"] == "server_error"
-    # Taken over, so under a new generation: the dead attempt may still land a write, and its checkpoint is gone.
-    assert "Attach the file again to try once more" in failed["last_error"]["message"]
+    assert "attach the file again to carry on" in failed["last_error"]["message"]
     assert len(embeddings.embedded) == embedded
     test_db.expire_all()
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
     # What the dead attempt wrote stays until the retention sweep, which its deadline lets find it.
     assert job.kept_until is not None and len(_points(fake_db, ready)) == 2
-    assert failed["usage_bytes"] == 0
+    assert job.checkpoint is not None and job.checkpoint["next_ordinal"] == 2
+    assert failed["usage_bytes"] > 0
     assert len(test_db.execute(select(VectorStoreChunk).where(VectorStoreChunk.file_id == file_id)).all()) == 2
 
 
@@ -1067,6 +1109,11 @@ def _tiles(parts: list[str]) -> bool:
     )
 
 
+def _recorded(test_db: Session, file_id: str) -> set[str]:
+    test_db.expire_all()
+    return set(test_db.execute(select(VectorStoreChunk.chunk_id).where(VectorStoreChunk.file_id == file_id)).scalars())
+
+
 def _published(test_db: Session, file_id: str) -> tuple[VectorStoreFile, VectorStoreJob]:
     test_db.expire_all()
     row = test_db.execute(select(VectorStoreFile).where(VectorStoreFile.file_id == file_id)).scalar_one()
@@ -1084,10 +1131,12 @@ def test_a_write_that_lands_after_a_takeover_completed_changes_nothing_it_publis
     test_db: Session,
     by_filter: bool,
 ) -> None:
-    """The old worker's write is on its way when its lease runs out; the new worker completes before it lands."""
+    """The old worker's write is on its way when its lease runs out; the new worker carries on from that batch and
+    completes before the write lands. It holds the same chunks under the same ids, so nothing published changes."""
     if not by_filter:
         fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
     file_id = _attach(client, api_key_header, ready)
+    first = _published(test_db, file_id)[1].generation
     old, new = _old_and_new_workers(client, fake_db)
     upserts = {"n": 0}
     ran: list[bool] = []
@@ -1106,14 +1155,13 @@ def test_a_write_that_lands_after_a_takeover_completed_changes_nothing_it_publis
 
     row, job = _published(test_db, file_id)
     assert row.status == "completed" and row.published_generation == job.generation
-    after = _points(fake_db, ready)
-    standing = {i: p for i, p in after.items() if p.metadata["ingestion_id"] == str(row.published_generation)}
-    # What the new worker published is untouched, and holds every chunk of the file.
-    assert standing == published and len(standing) == row.chunk_count
-    # The old write landed, under the old generation, which no search counts.
-    late = [p for p in after.values() if p.metadata["ingestion_id"] != str(row.published_generation)]
-    assert len(late) == 1
+    assert row.published_generation == first
+    assert _points(fake_db, ready) == published and len(published) == row.chunk_count
+    _assert_published_exactly(fake_db, test_db, ready, file_id)
+    # Only the batch whose write was on its way was embedded twice.
+    assert len(embeddings.embedded) == len(published) + 1
     assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    run_removals(client, fake_db)
     assert _points(fake_db, ready) == {}
 
 
@@ -1460,10 +1508,12 @@ def test_a_resumed_file_gets_its_tries_back_and_is_billed_to_the_key_that_resume
     calls = len(embeddings.inputs)
 
     key_id, second = _second_key(client, master_key_header)
+    raised = work_queued.raised
     resumed = client.post(
         f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=second | {"CF-IPCountry": "DE"}
     )
     assert resumed.status_code == 200, resumed.text
+    assert work_queued.raised > raised
     assert _run(client, worker) is True
 
     assert _file(client, second, ready, file_id)["status"] == "completed"
@@ -1473,6 +1523,36 @@ def test_a_resumed_file_gets_its_tries_back_and_is_billed_to_the_key_that_resume
     billed = [row.api_key_id for row in test_db.execute(select(UsageLog)).scalars()]
     assert billed.count(api_key_obj["id"]) == calls
     assert billed.count(key_id) == len(embeddings.inputs) - calls > 0
+
+
+def test_a_file_waiting_for_its_next_try_and_a_removal_not_yet_due_count_as_unfinished(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+) -> None:
+    clock = Clock()
+    worker = _worker(client, fake_db, clock=clock)
+    portal = client.portal
+    assert portal is not None
+    assert not portal.call(worker.any_unfinished)
+    file_id = _attach(client, api_key_header, ready)
+    clock.now = datetime.now(UTC)
+    fake_db.state.failing_upserts = len(_ingestion._WRITE_RETRY_WAITS) + 1
+    assert _run(client, worker) is True
+    assert _run(client, worker) is False
+    assert portal.call(worker.any_unfinished)
+    clock.now += timedelta(hours=1)
+    assert _run(client, worker) is True
+    assert not portal.call(worker.any_unfinished)
+
+    assert not portal.call(worker.any_unremoved)
+    assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    clock.now = datetime.now(UTC)
+    assert portal.call(worker.remove_once) is True
+    assert portal.call(worker.remove_once) is False
+    assert portal.call(worker.any_unremoved)
 
 
 def test_a_worker_reports_on_its_job_while_a_step_hangs(
@@ -1542,7 +1622,7 @@ def test_a_worker_whose_job_was_taken_embeds_no_further_batch(
     assert len(embeddings.inputs) == 1
 
 
-def test_a_write_cut_off_by_shutdown_hands_the_job_on_under_a_new_generation(
+def test_a_write_cut_off_by_shutdown_costs_the_next_attempt_only_that_batch(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -1565,13 +1645,14 @@ def test_a_write_cut_off_by_shutdown_hands_the_job_on_under_a_new_generation(
     worker = _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)
     _stop_once_reached(client, worker, reached, "the second write")
 
-    test_db.expire_all()
-    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
-    assert (job.status, job.uncounted_attempts) == ("queued", 1)
-    # The first batch was recorded as written, and still neither is trusted.
-    assert len(_points(fake_db, ready)) == 1
-    assert job.checkpoint is None
-    assert job.generation != first
+    job = _published(test_db, file_id)[1]
+    assert (job.status, job.uncounted_attempts, job.generation) == ("queued", 1, first)
+    assert job.checkpoint is not None and job.checkpoint["next_ordinal"] == 1
+
+    fake_db.state.before_upsert = None
+    assert _run(client, worker) is True
+    assert _assert_published_exactly(fake_db, test_db, ready, file_id) == first
+    assert len(embeddings.embedded) == len(_points(fake_db, ready)) + 1
 
 
 def test_a_forgotten_stores_collection_is_never_dropped_by_a_worker_that_also_created_it(
@@ -1744,6 +1825,47 @@ def test_a_large_batch_is_written_in_portions(
     assert len(embeddings.inputs) == 1
     assert len(points) == len(embeddings.embedded) > 2
     assert fake_db.state.upserts == -(-len(points) // 2)
+
+
+@pytest.mark.parametrize("ending", ["failed", "landed_late"])
+def test_a_batch_only_partly_written_in_portions_is_written_whole_by_the_next_attempt(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+) -> None:
+    monkeypatch.setattr(_ingestion, "_WRITE_VALUES", _DIMENSION)
+    file_id = _attach(client, api_key_header, ready)
+    clock = Clock()
+    worker = _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=2)
+    tries = len(_ingestion._WRITE_RETRY_WAITS) + 1
+
+    # The first batch is upserts 1 and 2, the second 3 and 4: the second's first portion lands, its other does not.
+    def fail_the_fourth() -> None:
+        if fake_db.state.upserts == 4:
+            setattr(fake_db.state, "failing_upserts" if ending == "failed" else "held_upserts", tries)
+
+    first = _published(test_db, file_id)[1].generation
+    fake_db.state.before_upsert = fail_the_fourth
+    assert _run(client, worker) is True
+    fake_db.state.before_upsert = None
+    handed_on = _published(test_db, file_id)[1]
+    assert (handed_on.status, handed_on.generation) == ("queued", first)
+    assert handed_on.checkpoint is not None and handed_on.checkpoint["next_ordinal"] == 2
+    assert len(_points(fake_db, ready)) == 3
+
+    clock.now += timedelta(minutes=1)
+    assert _run(client, worker) is True
+    published = _points(fake_db, ready)
+    fake_db.state.land_held()
+
+    assert _points(fake_db, ready) == published
+    assert _assert_published_exactly(fake_db, test_db, ready, file_id) == first
+    assert len(embeddings.embedded) == len(published) + 2
 
 
 def test_an_idle_worker_takes_no_lock_to_find_nothing(
@@ -2593,7 +2715,7 @@ def test_an_embedding_answer_whose_indexes_do_not_match_its_inputs_writes_nothin
     assert job.last_error is None
 
 
-def test_a_collection_gone_while_clearing_an_unchecked_batch_keeps_its_ids_and_embeds_nothing(
+def test_a_collection_gone_before_a_retry_keeps_its_ids_and_embeds_nothing(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -2602,25 +2724,19 @@ def test_a_collection_gone_while_clearing_an_unchecked_batch_keeps_its_ids_and_e
     test_db: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A batch landed without a checkpoint, and its collection is deleted before the next attempt clears it,
-    under a store that still exists. The attempt stops before embedding, and the ids stay recorded so that
-    removing the file later still finds them."""
+    """A batch landed without a checkpoint, and its collection is deleted before the next attempt, under a store
+    that still exists. The attempt stops before embedding, and the ids stay recorded so that removing the file
+    later still finds them."""
     file_id = _attach(client, api_key_header, ready)
     clock = Clock()
     with monkeypatch.context() as patched:
         _crash_before_checkpoint(patched, after_ordinal=3)
         assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=4)) is True
-    recorded = set(
-        test_db.execute(select(VectorStoreChunk.chunk_id).where(VectorStoreChunk.file_id == file_id)).scalars()
-    )
+    recorded = _recorded(test_db, file_id)
     assert len(recorded) == 4
     embedded = len(embeddings.embedded)
 
-    def collection_deleted() -> None:
-        fake_db.state.before_delete = None
-        fake_db.state.collections.clear()
-
-    fake_db.state.before_delete = collection_deleted
+    fake_db.state.collections.clear()
     clock.now += timedelta(minutes=1)
     assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=4)) is True
 
@@ -2628,9 +2744,100 @@ def test_a_collection_gone_while_clearing_an_unchecked_batch_keeps_its_ids_and_e
         "The store's collection is missing from its vector database."
     )
     assert len(embeddings.embedded) == embedded
-    test_db.expire_all()
-    kept = set(test_db.execute(select(VectorStoreChunk.chunk_id).where(VectorStoreChunk.file_id == file_id)).scalars())
-    assert kept == recorded
+    assert _recorded(test_db, file_id) == recorded
+
+
+def test_a_batch_cut_otherwise_after_kept_ones_starts_the_file_over(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second batch lands whole without a checkpoint, and the next attempt's model takes it only in parts. The
+    file is ingested again from its first chunk under a new generation, which holds each chunk once."""
+    file_id = _attach(client, api_key_header, ready)
+    first = _published(test_db, file_id)[1].generation
+    clock = Clock()
+    with monkeypatch.context() as patched:
+        _crash_before_checkpoint(patched, after_ordinal=1)
+        assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)) is True
+    assert len(_points(fake_db, ready)) == 2
+
+    embeddings.max_chars = 200
+    clock.now += timedelta(minutes=1)
+    assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)) is True
+
+    assert _assert_published_exactly(fake_db, test_db, ready, file_id) != first
+    row, job = _published(test_db, file_id)
+    assert job.checkpoint is not None and job.checkpoint["usage_bytes"] == row.usage_bytes
+
+
+def test_attributes_edited_before_any_checkpoint_are_never_published_beside_the_old_ones(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first batch is on its way when the attempt dies, and the file's attributes are edited before the next one.
+    That write lands once the file completed: under the first generation, not over the new chunks."""
+    file_id = _attach(client, api_key_header, ready, attributes={"team": "docs"})
+    fake_db.state.held_upserts = 1
+    clock = Clock()
+    with monkeypatch.context() as patched:
+        _crash_before_checkpoint(patched, after_ordinal=0)
+        assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)) is True
+    assert fake_db.state.held
+
+    test_db.execute(
+        update(VectorStoreFile).where(VectorStoreFile.file_id == file_id).values(attributes={"team": "search"})
+    )
+    test_db.commit()
+    clock.now += timedelta(minutes=1)
+    assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)) is True
+    fake_db.state.land_held()
+
+    published = _assert_published_exactly(fake_db, test_db, ready, file_id)
+    teams = {
+        point.metadata["team"]
+        for point in _points(fake_db, ready).values()
+        if point.metadata["ingestion_id"] == str(published)
+    }
+    assert teams == {"search"}
+
+
+def test_a_write_of_an_earlier_attempt_that_lands_after_the_file_failed_goes_with_the_file(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    """The second attempt fails for good and deletes the file's chunks, and only then does the first one's write
+    land. Its id is still on record, so removing the file deletes it."""
+    fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
+    file_id = _attach(client, api_key_header, ready)
+    fake_db.state.held_upserts = len(_ingestion._WRITE_RETRY_WAITS) + 1
+    clock = Clock()
+    worker = _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)
+    assert _run(client, worker) is True
+
+    embeddings.error = ProviderError("No such model", provider_name="openai", status_code=400)
+    clock.now += timedelta(minutes=1)
+    assert _run(client, worker) is True
+    assert _file(client, api_key_header, ready, file_id)["status"] == "failed"
+    fake_db.state.land_held()
+    assert len(_points(fake_db, ready)) == 1
+
+    assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    run_removals(client, fake_db)
+    assert _points(fake_db, ready) == {}
 
 
 def test_a_write_unconfirmed_before_a_confirmed_retry_still_moves_the_next_attempt_on(
@@ -2694,36 +2901,41 @@ def test_a_write_whose_outcome_is_unknown_is_never_published_beside_its_retry(
     assert any(point.metadata["ingestion_id"] != str(published) for point in _points(fake_db, ready).values())
 
 
-def test_a_job_whose_write_failed_for_good_starts_over_under_a_new_generation(
+@pytest.mark.parametrize("lands_late", [False, True], ids=["never-landed", "lands-once-published"])
+def test_a_write_that_failed_every_try_costs_the_next_attempt_only_that_batch(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
     embeddings: Embeddings,
     ready: str,
     test_db: Session,
+    lands_late: bool,
 ) -> None:
-    """A write that failed every try may still land, so the next attempt does not carry on in its generation."""
     file_id = _attach(client, api_key_header, ready)
     clock = Clock()
     worker = _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)
-    calls = {"n": 0}
+    tries = len(_ingestion._WRITE_RETRY_WAITS) + 1
 
     def fail_second_write() -> None:
-        calls["n"] += 1
-        if calls["n"] == 2:
-            fake_db.state.failing_upserts = len(_ingestion._WRITE_RETRY_WAITS) + 1
+        if len(embeddings.inputs) == 2:
+            setattr(fake_db.state, "held_upserts" if lands_late else "failing_upserts", tries)
 
     first = _published(test_db, file_id)[1].generation
     embeddings.before = fail_second_write
     assert _run(client, worker) is True
     embeddings.before = None
     handed_on = _published(test_db, file_id)[1]
-    assert handed_on.generation != first and handed_on.checkpoint is None
+    assert (handed_on.status, handed_on.generation) == ("queued", first)
+    assert handed_on.checkpoint is not None and handed_on.checkpoint["next_ordinal"] == 1
 
     clock.now += timedelta(minutes=1)
     assert _run(client, worker) is True
+    published = _points(fake_db, ready)
+    fake_db.state.land_held()
 
-    assert _assert_published_exactly(fake_db, test_db, ready, file_id) != first
+    assert _points(fake_db, ready) == published
+    assert _assert_published_exactly(fake_db, test_db, ready, file_id) == first
+    assert len(embeddings.embedded) == len(published) + 1
 
 
 def test_kept_chunks_nobody_resumes_are_deleted_after_the_retention(
@@ -2750,12 +2962,12 @@ def test_kept_chunks_nobody_resumes_are_deleted_after_the_retention(
     assert len(_points(fake_db, ready)) == 1
 
     clock.now += timedelta(days=6)
-    assert _run(client, worker) is False  # not due yet
+    assert _sweep(client, worker) is False  # not due yet
     assert len(_points(fake_db, ready)) == 1
     clock.now += timedelta(days=2)
     # A delete that fails leaves the file saying it can no longer resume, as it cannot, and is tried again a day later.
     fake_db.state.unreachable = True
-    assert _run(client, worker) is True
+    assert _sweep(client, worker) is True
     assert len(_points(fake_db, ready)) == 1
     refused = _file(client, api_key_header, ready, file_id)
     assert "attach the file again to carry on" not in refused["last_error"]["message"]
@@ -2764,13 +2976,13 @@ def test_kept_chunks_nobody_resumes_are_deleted_after_the_retention(
     resumed = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
     assert resumed.status_code == 409
     fake_db.state.unreachable = False
-    assert _run(client, worker) is False
+    assert _sweep(client, worker) is False
     clock.now += timedelta(hours=23)
-    assert _run(client, worker) is False
+    assert _sweep(client, worker) is False
     assert len(_points(fake_db, ready)) == 1
     clock.now += timedelta(hours=1, minutes=1)
-    assert _run(client, worker) is True
-    assert _run(client, worker) is False
+    assert _sweep(client, worker) is True
+    assert _sweep(client, worker) is False
 
     assert _points(fake_db, ready) == {}
     failed = _file(client, api_key_header, ready, file_id)
@@ -2782,6 +2994,82 @@ def test_kept_chunks_nobody_resumes_are_deleted_after_the_retention(
     # Nothing is left to resume from.
     again = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
     assert again.status_code == 409
+
+
+def test_a_database_that_fails_the_kept_chunk_cleanup_is_left_alone_for_a_while(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    clock = Clock()
+    _, _, lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, ready, test_db, clock
+    )
+    lift()
+    other = _store(client, api_key_header)
+    _, worker, _ = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, other, test_db, clock
+    )
+
+    def remaining() -> int:
+        return len(_points(fake_db, ready)) + len(_points(fake_db, other))
+
+    clock.now += timedelta(days=8)
+    fake_db.state.unreachable = True
+    assert _sweep(client, worker) is True
+    # Its other file is due, and is not tried while the database is left alone.
+    fake_db.state.unreachable = False
+    assert _sweep(client, worker) is False
+    assert remaining() == 2
+    clock.now += _ingestion._KEPT_SKIP
+    assert _sweep(client, worker) is True
+    assert remaining() == 1
+    assert _sweep(client, worker) is False
+
+
+@pytest.mark.parametrize("trouble", ["missing_collection", "changed_deployment_database"])
+def test_a_store_whose_own_cleanup_fails_does_not_pause_the_others_on_its_database(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    trouble: str,
+) -> None:
+    clock = Clock()
+    _, _, lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, ready, test_db, clock
+    )
+    lift()
+    other = _store(client, api_key_header)
+    _kept_after_a_budget_refusal(client, master_key_header, api_key_header, fake_db, embeddings, other, test_db, clock)
+    deployment: dict[str, Any] = {}
+    if trouble == "missing_collection":
+        del fake_db.state.collections[f"otari_{ready}_v1"]
+    else:
+        deployment = {
+            "vector_store_database_provider": "qdrant",
+            "vector_store_database_url": "https://8.8.8.8:6333",
+            "vector_store_database_name": "main",
+        }
+        for store_id, name in ((ready, "qdrant:name=earlier"), (other, "qdrant:name=main")):
+            test_db.execute(
+                update(VectorStore).where(VectorStore.id == store_id).values(connection_id=None, operator_database=name)
+            )
+        test_db.commit()
+    worker = _worker(client, fake_db, clock=clock, **deployment)
+    clock.now += timedelta(days=8)
+
+    assert _sweep(client, worker) is True
+    assert len(_points(fake_db, other)) == 1
+    assert _sweep(client, worker) is True
+    assert _points(fake_db, other) == {}
 
 
 def test_the_retention_sweep_deletes_only_what_the_failed_attachment_wrote(
@@ -2844,7 +3132,7 @@ def test_the_retention_sweep_deletes_only_what_the_failed_attachment_wrote(
 
     clock.now += timedelta(days=8)
     monkeypatch.setattr(VectorStoreIngestion, "_tx", after_the_pick)
-    assert _run(client, worker) is True
+    assert _sweep(client, worker) is True
 
     assert list(_points(fake_db, ready)) == [point_id]
 
@@ -3027,6 +3315,7 @@ def test_a_file_resumed_before_its_kept_chunks_are_due_is_not_swept(
     # Long past the retention, so a sweep that still took the job would delete what the resume writes.
     clock.now += timedelta(days=8)
 
+    assert _sweep(client, worker) is False
     assert _run(client, worker) is True
 
     attached = _file(client, api_key_header, ready, file_id)
@@ -3071,7 +3360,7 @@ def test_a_resume_racing_the_sweep_does_not_deadlock(
         """The resume holds the file's row and takes the job next: the sweep runs until it waits on the resume."""
         if not sweeps:
             pid = (await self.db.execute(sql("SELECT pg_backend_pid()"))).scalar_one()
-            sweeps.append(asyncio.create_task(worker.run_once()))
+            sweeps.append(asyncio.create_task(worker.sweep_kept()))
             async with asyncio.timeout(10):
                 while not await asyncio.to_thread(blocks_another, pid):
                     await asyncio.sleep(0.01)
@@ -3086,7 +3375,8 @@ def test_a_resume_racing_the_sweep_does_not_deadlock(
 
     portal = client.portal
     assert portal is not None
-    assert portal.call(finish) is True
+    portal.call(finish)
+    assert _run(client, worker) is True
 
     # The resume won, so the sweep left the kept chunk alone and the file carried on after it.
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
@@ -3132,7 +3422,7 @@ def test_a_sweep_already_deleting_kept_chunks_wins_over_a_resume(
 
     fake_db.state.before_delete = interleave
     clock.now += timedelta(days=8)
-    assert _run(client, worker) is True
+    assert _sweep(client, worker) is True
 
     assert _points(fake_db, ready) == {}
     attached = _file(client, api_key_header, ready, file_id)
@@ -3246,7 +3536,7 @@ def test_a_sweep_reaches_the_batch_a_kept_job_wrote_past_its_checkpoint(
     clock.now += timedelta(days=8)
     if sweep_fails_first:
         fake_db.state.unreachable = True
-        assert _run(client, worker) is True
+        assert _sweep(client, worker) is True
         fake_db.state.unreachable = False
         test_db.refresh(job)
         assert job.checkpoint is not None and job.checkpoint.get("resumable") is False
@@ -3255,7 +3545,7 @@ def test_a_sweep_reaches_the_batch_a_kept_job_wrote_past_its_checkpoint(
             == 409
         )
         clock.now += timedelta(days=1)
-    assert _run(client, worker) is True
+    assert _sweep(client, worker) is True
 
     assert _points(fake_db, store_id) == {}
 
@@ -3281,15 +3571,16 @@ def test_a_write_that_lands_after_the_sweep_goes_with_the_file(
     late = _points(fake_db, ready)
     assert late
     clock.now += timedelta(days=8)
-    assert _run(client, worker) is True
+    assert _sweep(client, worker) is True
     assert _points(fake_db, ready) == {}
 
     fake_db.state.collections[f"otari_{ready}_v1"].update(late)
     assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
-
-    assert _points(fake_db, ready) == {}
     (leftover,) = _leftovers(test_db, ready)
     assert {point.metadata["ingestion_id"] for point in late.values()} <= set(leftover.generations)
+
+    run_removals(client, fake_db)
+    assert _points(fake_db, ready) == {}
 
 
 def test_superseded_chunks_a_completed_file_could_not_delete_go_with_the_file(
@@ -3313,6 +3604,8 @@ def test_superseded_chunks_a_completed_file_could_not_delete_go_with_the_file(
         raise ProviderTimeoutError("fake")
 
     fake_db.state.before_delete = fail_the_cleanup
+    # Cut otherwise, so ingested again under a new generation.
+    embeddings.max_chars = 200
     clock.now += timedelta(hours=1)
     assert _run(client, worker) is True
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
@@ -3320,6 +3613,7 @@ def test_superseded_chunks_a_completed_file_could_not_delete_go_with_the_file(
 
     fake_db.state.before_delete = None
     assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    run_removals(client, fake_db)
     assert _points(fake_db, ready) == {}
 
 
@@ -3391,63 +3685,15 @@ def test_an_ending_cancelled_by_something_else_leaves_the_job_to_its_lease(
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
 
 
-@pytest.mark.parametrize(("seconds", "expected"), [(10.0, 10), (0.0, 1)], ids=["by-count", "by-time"])
-def test_a_busy_worker_sweeps_a_bounded_batch(
-    client: TestClient,
-    api_key_header: dict[str, str],
-    fake_db: FakeDatabases,
-    embeddings: Embeddings,
-    ready: str,
-    monkeypatch: pytest.MonkeyPatch,
-    seconds: float,
-    expected: int,
-) -> None:
-    file_id = _attach(client, api_key_header, ready)
-    worker = _worker(client, fake_db)
-    sweeps = {"n": 0}
-
-    async def always_due() -> bool:
-        sweeps["n"] += 1
-        return True
-
-    monkeypatch.setattr(worker, "_sweep_kept", always_due)
-    monkeypatch.setattr(_ingestion, "_SWEEP_SECONDS", seconds)
-    assert _run(client, worker) is True
-
-    assert sweeps["n"] == expected
-    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
-
-
-def test_an_idle_worker_looks_for_kept_chunks_once_a_minute_and_clears_a_backlog_at_once(
-    client: TestClient, fake_db: FakeDatabases, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    clock = Clock()
-    worker = _worker(client, fake_db, clock=clock)
-    looks = {"n": 0, "due": 0}
-
-    async def sweep() -> bool:
-        looks["n"] += 1
-        looks["due"] -= 1
-        return looks["due"] >= 0
-
-    monkeypatch.setattr(worker, "_sweep_kept", sweep)
-    assert [_run(client, worker) for _ in range(3)] == [False, False, False]
-    assert looks["n"] == 1
-
-    clock.now += timedelta(minutes=2)
-    looks.update(n=0, due=12)
-    # More than one batch was due: it answers that there is more to do, and the next look carries on at once.
-    assert [_run(client, worker) for _ in range(3)] == [True, True, False]
-    assert looks["n"] == 13
-
-
-def test_removing_what_no_worker_touched_leaves_no_record(
+def test_removing_what_no_worker_touched_records_only_the_stores_collection(
     client: TestClient, api_key_header: dict[str, str], fake_db: FakeDatabases, ready: str, test_db: Session
 ) -> None:
     file_id = _attach(client, api_key_header, ready)
     assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
-    assert client.delete(f"{_STORES}/{ready}", headers=api_key_header).status_code == 200
     assert _leftovers(test_db, ready) == []
+    assert client.delete(f"{_STORES}/{ready}", headers=api_key_header).status_code == 200
+    (leftover,) = _leftovers(test_db, ready)
+    assert leftover.file_id is None and leftover.collection_names == [f"otari_{ready}_v1"]
 
 
 def test_removing_what_a_worker_ingested_leaves_a_record_of_each(
@@ -3463,31 +3709,6 @@ def test_removing_what_a_worker_ingested_leaves_a_record_of_each(
     assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
     assert client.delete(f"{_STORES}/{ready}", headers=api_key_header).status_code == 200
     assert {leftover.file_id for leftover in _leftovers(test_db, ready)} == {file_id, None}
-
-
-def test_a_busy_queue_does_not_hold_back_the_retention_sweep(
-    client: TestClient,
-    master_key_header: dict[str, str],
-    api_key_header: dict[str, str],
-    fake_db: FakeDatabases,
-    embeddings: Embeddings,
-    ready: str,
-    test_db: Session,
-) -> None:
-    clock = Clock()
-    kept_id, worker, lift = _kept_after_a_budget_refusal(
-        client, master_key_header, api_key_header, fake_db, embeddings, ready, test_db, clock
-    )
-    lift()
-    clock.now += timedelta(days=8)
-    other_id = _attach(client, api_key_header, ready, name="other.txt")
-
-    # One call, with a file waiting: the due sweep runs as well as the file.
-    assert _run(client, worker) is True
-
-    assert _file(client, api_key_header, ready, other_id)["status"] == "completed"
-    assert all(point.metadata["file_id"] == other_id for point in _points(fake_db, ready).values())
-    assert "deleted after 7 days" in _file(client, api_key_header, ready, kept_id)["last_error"]["message"]
 
 
 def test_the_worker_does_not_run_without_its_app(client: TestClient) -> None:
@@ -3589,40 +3810,17 @@ def test_deleting_a_store_drops_a_collection_ingestion_made_but_never_recorded(
     _connect(client, master_key_header, workspace_id, None)
     store_id = _store(client, api_key_header)
     collection = f"otari_{store_id}_v1"
+    # A worker pins the model before it creates the collection.
+    test_db.execute(update(VectorStore).where(VectorStore.id == store_id).values(embedding_target=_SMALL))
+    test_db.commit()
     fake_db.state.collections[collection] = {}
     fake_db.state.dimensions[collection] = _DIMENSION
     fake_db.state.unreachable = not reachable
 
     assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
-
     assert test_db.get(VectorStore, store_id) is None
+    run_removals(client, fake_db)
     assert (collection in fake_db.state.collections) is not reachable
-
-
-def test_a_claim_after_a_slow_sweep_is_stamped_with_the_time_after_it(
-    client: TestClient,
-    api_key_header: dict[str, str],
-    fake_db: FakeDatabases,
-    embeddings: Embeddings,
-    ready: str,
-    test_db: Session,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Stamped before the sweep, the claim would start out past its lease, for another worker to take at once."""
-    file_id = _attach(client, api_key_header, ready)
-    clock = Clock()
-    worker = _worker(client, fake_db, clock=clock)
-
-    async def slow_sweep() -> bool:
-        clock.now += timedelta(hours=1)
-        return False
-
-    monkeypatch.setattr(worker, "_sweep_kept", slow_sweep)
-    assert _run(client, worker) is True
-
-    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
-    assert job.claimed_at is not None
-    assert job.claimed_at.replace(tzinfo=UTC) == clock.now
 
 
 def test_a_worker_holding_a_store_lets_it_be_updated_but_not_deleted(postgres_url: str, ready: str) -> None:
@@ -4080,8 +4278,8 @@ def test_a_removed_file_answers_at_once_and_lists_what_may_land_after(
     by_filter: bool,
 ) -> None:
     """The removal runs to its answer while the worker embeds a batch, writes one, or creates the store's
-    collection. When it answers, no point of the attachment is left and its rows are gone. A write sent before
-    it may land after; whatever does is named by the removal's leftovers record."""
+    collection. When it answers, the attachment's rows are gone. A write sent before it may land after; whatever
+    does is named by the removal's record, and the worker's deletes leave no point of the attachment."""
     if not by_filter:
         fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
     if stage == "creating":
@@ -4092,7 +4290,6 @@ def test_a_removed_file_answers_at_once_and_lists_what_may_land_after(
 
     def remove() -> None:
         removed["status"] = client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code
-        removed["left"] = [i for i, p in _points(fake_db, ready).items() if p.metadata.get("file_id") == file_id]
         answered.set()
 
     hook = _after_removal(remove, answered, call=1 if stage == "creating" else 2)
@@ -4115,7 +4312,6 @@ def test_a_removed_file_answers_at_once_and_lists_what_may_land_after(
         fake_db.state.collections[collection].update({point.id: point for point in points})
 
     assert removed["status"] == 200
-    assert removed["left"] == []
     test_db.expire_all()
     assert test_db.get(VectorStoreFile, (ready, file_id)) is None
     assert test_db.execute(select(VectorStoreChunk).where(VectorStoreChunk.file_id == file_id)).first() is None
@@ -4132,6 +4328,9 @@ def test_a_removed_file_answers_at_once_and_lists_what_may_land_after(
         # Created for a store that goes on, so recorded, though the file that created it was removed.
         store = test_db.get(VectorStore, ready)
         assert store is not None and store.collection_created
+    run_removals_to_the_end(client, fake_db)
+    assert [i for i, p in _points(fake_db, ready).items() if p.metadata.get("file_id") == file_id] == []
+    assert _leftovers(test_db, ready) == []
 
 
 @pytest.mark.parametrize("by_filter", [True, False], ids=["by-filter", "by-id"])
@@ -4192,7 +4391,6 @@ def test_a_deleted_store_answers_at_once_and_lists_its_collections(
 
     def delete_store() -> None:
         deleted["status"] = client.delete(f"{_STORES}/{ready}", headers=api_key_header).status_code
-        deleted["collection_left"] = collection in fake_db.state.collections
         answered.set()
 
     hook = _after_removal(delete_store, answered, call=1)
@@ -4204,15 +4402,17 @@ def test_a_deleted_store_answers_at_once_and_lists_its_collections(
     assert _run(client, _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)) is True
 
     assert deleted["status"] == 200
-    assert deleted["collection_left"] is False
     test_db.expire_all()
     assert test_db.get(VectorStore, ready) is None
     (leftover,) = _leftovers(test_db, ready)
     assert leftover.file_id is None and collection in leftover.collection_names
+    run_removals_to_the_end(client, fake_db)
+    assert collection not in fake_db.state.collections
+    assert _leftovers(test_db, ready) == []
 
 
 @pytest.mark.parametrize("by_filter", [True, False], ids=["by-filter", "by-id"])
-def test_a_removal_that_answers_late_leaves_the_files_new_attachment_alone(
+def test_a_removal_that_runs_late_leaves_the_files_new_attachment_alone(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -4221,90 +4421,31 @@ def test_a_removal_that_answers_late_leaves_the_files_new_attachment_alone(
     test_db: Session,
     by_filter: bool,
 ) -> None:
-    """Two removals of one attachment overlap: the first stalls in its delete, the second finishes, and the file
-    is attached and ingested again, at the same instant as far as its timestamp says. The first then deletes only
-    the old attachment's chunks, and none of the new one's rows."""
+    """The file is removed, attached and ingested again before a worker deletes the old attachment's chunks, at
+    the same instant as far as its timestamp says. The deletes then leave the new one's chunks and rows alone."""
     if not by_filter:
         fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
     file_id = _attach(client, api_key_header, ready)
     assert _run(client, _worker(client, fake_db)) is True
-    url = f"{_STORES}/{ready}/files/{file_id}"
-    stalled, release = threading.Event(), threading.Event()
-    deletes = {"n": 0}
-
-    async def first_delete_stalls() -> None:
-        deletes["n"] += 1
-        if deletes["n"] == 1:
-            stalled.set()
-            if not await asyncio.to_thread(release.wait, 30):
-                pytest.fail("the first delete went on before the test released it")
-
-    fake_db.state.before_delete = first_delete_stalls
     attached_at = _created_at(test_db, ready, file_id)
-    with ThreadPoolExecutor(1) as pool:
-        first = pool.submit(client.delete, url, headers=api_key_header)
-        try:
-            assert stalled.wait(30)
-            assert client.delete(url, headers=api_key_header).status_code == 200
-            again = client.post(
-                f"{_STORES}/{ready}/files",
-                json={"file_id": file_id, "chunking_strategy": _SMALL_CHUNKS},
-                headers=api_key_header,
-            )
-            assert again.status_code == 200, again.text
-            # The replacement bears the very timestamp of the attachment it replaces.
-            test_db.execute(
-                update(VectorStoreFile).where(VectorStoreFile.file_id == file_id).values(created_at=attached_at)
-            )
-            test_db.commit()
-            assert _run(client, _worker(client, fake_db)) is True
-            replacement = set(_points(fake_db, ready))
-            assert replacement
-        finally:
-            release.set()
-        assert first.result(30).status_code == 200
+    assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    again = client.post(
+        f"{_STORES}/{ready}/files",
+        json={"file_id": file_id, "chunking_strategy": _SMALL_CHUNKS},
+        headers=api_key_header,
+    )
+    assert again.status_code == 200, again.text
+    # The replacement bears the very timestamp of the attachment it replaces.
+    test_db.execute(update(VectorStoreFile).where(VectorStoreFile.file_id == file_id).values(created_at=attached_at))
+    test_db.commit()
+    assert _run(client, _worker(client, fake_db)) is True
+    generation = str(_published(test_db, file_id)[0].published_generation)
+    replacement = {i for i, p in _points(fake_db, ready).items() if p.metadata["ingestion_id"] == generation}
+    assert replacement
 
+    run_removals_to_the_end(client, fake_db)
     assert set(_points(fake_db, ready)) == replacement
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
-
-
-@pytest.mark.parametrize("removing", ["file", "store"])
-def test_a_removal_whose_store_goes_once_it_is_marked_answers_as_done(
-    client: TestClient,
-    api_key_header: dict[str, str],
-    fake_db: FakeDatabases,
-    embeddings: Embeddings,
-    ready: str,
-    test_db: Session,
-    monkeypatch: pytest.MonkeyPatch,
-    removing: str,
-) -> None:
-    """Another request finishes deleting the store between this one's mark and its next step."""
-    file_id = _attach(client, api_key_header, ready)
-    assert _run(client, _worker(client, fake_db)) is True
-    url = f"{_STORES}/{ready}/files/{file_id}" if removing == "file" else f"{_STORES}/{ready}"
-    marked = {
-        "file": select(VectorStoreFile.file_id).where(VectorStoreFile.removing_at.is_not(None)),
-        "store": select(VectorStore.id).where(VectorStore.removing_at.is_not(None)),
-    }[removing]
-    enter = UnitOfWork.__aenter__
-    gone: list[str] = []
-
-    async def store_goes_first(self: UnitOfWork) -> UnitOfWork:
-        if not gone and test_db.execute(marked).first() is not None:
-            test_db.execute(delete(VectorStore).where(VectorStore.id == ready))
-            gone.append(ready)
-        test_db.commit()
-        return await enter(self)
-
-    monkeypatch.setattr(UnitOfWork, "__aenter__", store_goes_first)
-    removed = client.delete(url, headers=api_key_header)
-
-    assert gone == [ready]
-    assert removed.status_code == 200, removed.text
-    assert removed.json()["deleted"] is True
-    # Not there when the request starts, it is still not found.
-    assert client.delete(url, headers=api_key_header).status_code == 404
 
 
 def test_chunks_are_indexed_by_generation_on_a_collection_made_without_it(
@@ -4326,6 +4467,7 @@ def test_chunks_are_indexed_by_generation_on_a_collection_made_without_it(
 
     fake_db.state.indexes[collection] = {"file_id"}
     assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    run_removals(client, fake_db)
     assert _points(fake_db, ready) == {}
 
 
@@ -4347,7 +4489,7 @@ def test_a_worker_cleans_up_by_generation_on_a_collection_that_does_not_index_it
 
 
 @pytest.mark.parametrize("by_filter", [True, False], ids=["by-filter", "by-id"])
-def test_a_removal_that_fails_keeps_every_row_and_the_same_request_finishes_it(
+def test_a_removal_the_database_cannot_take_yet_is_retried_until_it_does(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -4368,31 +4510,32 @@ def test_a_removal_that_fails_keeps_every_row_and_the_same_request_finishes_it(
     url = f"{_STORES}/{ready}/files/{file_id}"
 
     fake_db.state.unreachable = True
-    assert client.delete(url, headers=api_key_header).status_code == 502
-
-    test_db.expire_all()
-    row = test_db.get(VectorStoreFile, (ready, file_id))
-    assert row is not None and row.removing_at is not None
-    kept = set(test_db.execute(select(VectorStoreChunk.chunk_id).where(VectorStoreChunk.file_id == file_id)).scalars())
-    assert kept == recorded and set(_points(fake_db, ready)) == points
-    # Read as before, and not attached again over its chunks.
-    assert client.get(url, headers=api_key_header).json()["status"] == "completed"
-    again = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
-    assert again.status_code == 409
-
-    fake_db.state.unreachable = False
     assert client.delete(url, headers=api_key_header).status_code == 200
-    assert _points(fake_db, ready) == {}
     test_db.expire_all()
     assert test_db.get(VectorStoreFile, (ready, file_id)) is None
+    assert client.get(url, headers=api_key_header).status_code == 404
+    run_removals(client, fake_db)
+    assert set(_points(fake_db, ready)) == points
     (leftover,) = _leftovers(test_db, ready)
-    if by_filter:
-        assert leftover.chunk_ids is None
-    else:
-        assert set(leftover.chunk_ids or []) == recorded
+    assert set(leftover.chunk_ids or []) == recorded
+
+    # Attached again meanwhile: a new attachment, whose chunks the old one's removal never touches.
+    again = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
+    assert again.status_code == 200, again.text
+    fake_db.state.unreachable = False
+    run_removals(client, fake_db, later=timedelta(minutes=2))
+    assert _points(fake_db, ready) == {}
+    assert _run(client, _worker(client, fake_db)) is True
+    row, _job = _published(test_db, file_id)
+    standing = dict(_points(fake_db, ready))
+    assert standing and len(standing) == row.chunk_count
+    assert {p.metadata["ingestion_id"] for p in standing.values()} == {str(row.published_generation)}
+    run_removals(client, fake_db, later=timedelta(hours=2))
+    assert _points(fake_db, ready) == standing
+    assert _leftovers(test_db, ready) == []
 
 
-def test_a_store_delete_that_fails_keeps_the_store_and_the_same_request_finishes_it(
+def test_a_store_delete_the_database_cannot_take_yet_is_retried_until_it_does(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -4405,20 +4548,17 @@ def test_a_store_delete_that_fails_keeps_the_store_and_the_same_request_finishes
     collection = f"otari_{ready}_v1"
 
     fake_db.state.unreachable = True
-    assert client.delete(f"{_STORES}/{ready}", headers=api_key_header).status_code == 502
-
-    test_db.expire_all()
-    store = test_db.get(VectorStore, ready)
-    assert store is not None and store.removing_at is not None
-    assert collection in fake_db.state.collections
-    assert test_db.get(VectorStoreFile, (ready, file_id)) is not None
-    assert client.get(f"{_STORES}/{ready}", headers=api_key_header).status_code == 200
-
-    fake_db.state.unreachable = False
     assert client.delete(f"{_STORES}/{ready}", headers=api_key_header).status_code == 200
-    assert collection not in fake_db.state.collections
     test_db.expire_all()
     assert test_db.get(VectorStore, ready) is None
+    assert test_db.get(VectorStoreFile, (ready, file_id)) is None
+    assert client.get(f"{_STORES}/{ready}", headers=api_key_header).status_code == 404
+    run_removals(client, fake_db)
+    assert collection in fake_db.state.collections
+
+    fake_db.state.unreachable = False
+    run_removals(client, fake_db, later=timedelta(minutes=2))
+    assert collection not in fake_db.state.collections
 
 
 @pytest.mark.parametrize("moved", ["between-batches", "before-publishing"])
@@ -4513,6 +4653,14 @@ def test_a_job_that_does_not_say_whose_it_is_runs_and_a_resume_says(
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
 
 
+async def _set_before_the_end_of(task: asyncio.Task[Any], event: asyncio.Event) -> None:
+    """Wait for ``event``, and fail if ``task`` ends without setting it."""
+    waiting = asyncio.create_task(event.wait())
+    await asyncio.wait({waiting, task}, return_when=asyncio.FIRST_COMPLETED)
+    waiting.cancel()
+    assert event.is_set(), f"the pool ended first: {task}"
+
+
 @pytest.mark.parametrize("refund", ["late", "stuck"])
 def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     client: TestClient,
@@ -4529,17 +4677,21 @@ def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     pool stops. One that does not is left to finish on its own session, and counted: the job is handed back and the
     pool returns inside the app's bound either way."""
     file_id = _attach(client, api_key_header, ready)
-    # Long enough for the late refund's own database work on a slow machine; the stuck one never ends within it.
-    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 30 if refund == "late" else 0.5)
-    reached, refunding, unblocked = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    assert _ingestion._SETTLE_SECONDS < main._REFRESHER_STOP_TIMEOUT_SECONDS
+    # The late refund always lands within it, however slow the machine; the stuck one never does.
+    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 3600 if refund == "late" else 0.5)
+    reached, refunding, unblocked, refunded = asyncio.Event(), asyncio.Event(), asyncio.Event(), asyncio.Event()
     order: list[str] = []
     refund_reservation = cast(Any, _passthrough).refund_reservation
 
     async def held_up(*args: Any, **kwargs: Any) -> None:
         refunding.set()
         await unblocked.wait()
-        await refund_reservation(*args, **kwargs)
-        order.append("refunded")
+        try:
+            await refund_reservation(*args, **kwargs)
+            order.append("refunded")
+        finally:
+            refunded.set()
 
     async def wait_for_the_stop() -> None:
         reached.set()
@@ -4549,40 +4701,129 @@ def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     embeddings.before = wait_for_the_stop
     worker = _worker(client, fake_db)
 
-    async def stop() -> float:
+    async def stop() -> None:
         loop = asyncio.get_running_loop()
         pool = asyncio.create_task(VectorStoreIngestion.run_workers(lambda: worker, concurrency=1, poll_interval=0.001))
         try:
-            await asyncio.wait_for(reached.wait(), 10)
-            began = loop.time()
+            await _set_before_the_end_of(pool, reached)
             pool.cancel()
-            await asyncio.wait_for(refunding.wait(), 10)
+            await _set_before_the_end_of(pool, refunding)
             if refund == "late":
                 loop.call_later(0.1, unblocked.set)
-            await asyncio.wait({pool}, timeout=8)
+            await asyncio.wait({pool})
             order.append("stopped")
-            return loop.time() - began
         finally:
             unblocked.set()
-            await asyncio.wait({pool}, timeout=10)
-            async with asyncio.timeout(10):
-                while "refunded" not in order:
-                    await asyncio.sleep(0.01)
+            pool.cancel()
+            await asyncio.wait({pool})
+            if refunding.is_set():
+                await refunded.wait()
 
     portal = client.portal
     assert portal is not None
     gateway_logger.addHandler(caplog.handler)
     try:
-        took = portal.call(stop)
+        portal.call(stop)
     finally:
         gateway_logger.removeHandler(caplog.handler)
 
-    assert took < main._REFRESHER_STOP_TIMEOUT_SECONDS
     assert order == (["refunded", "stopped"] if refund == "late" else ["stopped", "refunded"])
     assert ("abandoned 1 vector store ingestion step(s)" in caplog.text) is (refund == "stuck")
     test_db.expire_all()
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
     assert (job.status, job.attempts, job.uncounted_attempts, job.claimed_by) == ("queued", 1, 1, None)
+
+
+def test_a_file_being_read_is_handed_back_when_the_loops_end_unexpectedly(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The job is queued again by the time the pool ends, with the reading thread still running."""
+
+    class Died(BaseException): ...
+
+    file_id = _attach(client, api_key_header, ready)
+    reading, release = threading.Event(), threading.Event()
+
+    def extract(*_args: Any, **_kwargs: Any) -> Any:
+        reading.set()
+        release.wait(60)
+        raise RuntimeError
+
+    async def die(_self: VectorStoreIngestion) -> bool:
+        await asyncio.to_thread(reading.wait, 30)
+        raise Died
+
+    monkeypatch.setattr(file_extractors, "extract_text_sync", extract)
+    monkeypatch.setattr(VectorStoreIngestion, "remove_once", die)
+    worker = _worker(client, fake_db)
+
+    async def run() -> None:
+        with pytest.raises(BaseExceptionGroup):
+            await VectorStoreIngestion.run_workers(lambda: worker, concurrency=1, poll_interval=0.001)
+
+    portal = client.portal
+    assert portal is not None
+    try:
+        portal.call(run)
+        assert not release.is_set()
+        test_db.expire_all()
+        job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+        assert (job.status, job.uncounted_attempts, job.claimed_by) == ("queued", 1, None)
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_stop_that_cannot_hand_a_file_back_says_so(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: bool,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    reached = asyncio.Event()
+
+    async def hang() -> None:
+        reached.set()
+        await asyncio.Event().wait()
+
+    async def refuse(*_args: Any) -> bool:
+        raise OperationalError("", {}, Exception())
+
+    embeddings.before = hang
+    if not answers:
+        monkeypatch.setattr(VectorStoreJobRepository, "release", refuse)
+    worker = _worker(client, fake_db)
+
+    async def run() -> None:
+        running = asyncio.create_task(
+            VectorStoreIngestion.run_workers(lambda: worker, concurrency=1, poll_interval=0.001)
+        )
+        async with asyncio.timeout(30):
+            await reached.wait()
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError if answers else _ingestion.FilesNotHandedBackError):
+            await running
+
+    portal = client.portal
+    assert portal is not None
+    try:
+        portal.call(run)
+    finally:
+        embeddings.before = None
+
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    assert (job.status, job.uncounted_attempts) == (("queued", 1) if answers else ("running", 0))
 
 
 @pytest.mark.parametrize("meanwhile", ["removed", "taken-over"])
@@ -4841,7 +5082,7 @@ def test_a_write_refused_before_it_is_sent_is_not_in_flight(
     assert test_db.execute(select(VectorStoreChunk)).scalars().all() == []
 
 
-def test_a_refused_delete_before_a_resume_keeps_what_was_paid_for(
+def test_a_resume_deletes_nothing_and_keeps_what_was_paid_for(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -4850,44 +5091,30 @@ def test_a_refused_delete_before_a_resume_keeps_what_was_paid_for(
     test_db: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A resume first deletes what was written past the checkpoint. A key refused there is an answer, so nothing is
-    in flight and the next resume still carries on after the kept batch."""
+    """A key refused half way through a batch leaves that batch past the checkpoint. The resume writes it again
+    under the same ids: a delete of them could land late, on top of the new write."""
     monkeypatch.setattr(_ingestion, "_WRITE_VALUES", _DIMENSION)
     file_id = _attach(client, api_key_header, ready)
     worker = _worker(client, fake_db, vector_store_ingestion_embedding_batch=2)
 
-    def refuse() -> None:
-        raise AuthenticationError("fake", 401)
-
     def refuse_half_way_through_the_second_batch() -> None:
         if fake_db.state.upserts == 4:
-            refuse()
-
-    def job() -> VectorStoreJob:
-        test_db.expire_all()
-        return test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
-
-    def resume() -> None:
-        resumed = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
-        assert resumed.status_code == 200, resumed.text
-        assert _run(client, worker) is True
+            raise AuthenticationError("fake", 401)
 
     fake_db.state.before_upsert = refuse_half_way_through_the_second_batch
     assert _run(client, worker) is True
     fake_db.state.before_upsert = None
-    generation = job().generation
-    assert (job().checkpoint or {}).get("next_ordinal") == 2
+    job = _published(test_db, file_id)[1]
+    generation = job.generation
+    assert (job.checkpoint or {}).get("next_ordinal") == 2
     first_batch = embeddings.inputs[0]
 
-    fake_db.state.before_delete = refuse
-    resume()
-    assert fake_db.state.deleted_by_id != []
-    assert (job().status, job().generation) == ("failed", generation)
-    assert (job().checkpoint or {}).get("next_ordinal") == 2
+    resumed = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
+    assert resumed.status_code == 200, resumed.text
+    assert _run(client, worker) is True
 
-    fake_db.state.before_delete = None
-    resume()
-    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
+    assert _assert_published_exactly(fake_db, test_db, ready, file_id) == generation
+    assert fake_db.state.deleted_by_id == [] and fake_db.state.filtered_deletes == []
     assert embeddings.inputs.count(first_batch) == 1
 
 
@@ -5019,7 +5246,7 @@ def test_a_private_stores_ingestion_is_out_of_a_colleagues_reach_at_every_stage(
     ]
 
 
-def test_a_store_cannot_turn_private_around_a_colleagues_queued_running_or_half_removed_file(
+def test_a_store_cannot_turn_private_around_a_colleagues_queued_running_or_completed_file(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -5042,12 +5269,11 @@ def test_a_store_cannot_turn_private_around_a_colleagues_queued_running_or_half_
     assert _run(client, worker) is True
     assert _file(client, colleague, ready, file_id)["status"] == "completed"
 
-    fake_db.state.unreachable = True
-    assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=colleague).status_code == 502
     switches.append(_share(client, api_key_header, ready, "private"))
     assert switches == [409, 409, 409]
 
-    fake_db.state.unreachable = False
+    # Removed, the file is gone from the store at once, whatever its chunks still wait for.
+    fake_db.state.unreachable = True
     assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=colleague).status_code == 200
     assert _share(client, api_key_header, ready, "private") == 200
     assert client.get(f"{_STORES}/{ready}", headers=colleague).status_code == 404
@@ -5120,34 +5346,326 @@ def test_a_managers_delete_of_a_private_store_stops_its_running_job(
     ready: str,
     test_db: Session,
 ) -> None:
-    """Serialized with the worker as a key's delete is: marked and cancelled first, whether or not it then finishes."""
-    file_id = _attach(client, api_key_header, ready)
+    """Serialized with the worker as a key's delete is, and answered before the database is reached."""
+    _attach(client, api_key_header, ready)
     url = f"{API_ROOT}/workspaces/{workspace_id}/vector-stores/{ready}"
     answers: list[int] = []
 
-    def refused() -> None:
+    def delete_store() -> None:
         fake_db.state.unreachable = True
         answers.append(client.delete(url, headers=master_key_header).status_code)
         fake_db.state.unreachable = False
 
     async def delete_meanwhile() -> None:
         if len(embeddings.inputs) == 2:
-            await asyncio.to_thread(refused)
+            await asyncio.to_thread(delete_store)
 
     embeddings.before = delete_meanwhile
     worker = _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)
     assert _run(client, worker) is True
 
-    assert answers == [502]
+    assert answers == [200]
     assert len(embeddings.inputs) == 2
     assert fake_db.state.upserts == 1
-    assert _job(test_db, file_id).status == "cancelled"
-    store = test_db.get(VectorStore, ready)
-    assert store is not None and store.removing_at is not None
-
-    assert client.delete(url, headers=master_key_header).status_code == 200
     test_db.expire_all()
     assert test_db.get(VectorStore, ready) is None
-    assert f"otari_{ready}_v1" not in fake_db.state.collections
     left = test_db.execute(select(VectorStoreLeftover)).scalar_one()
     assert (left.vector_store_id, left.collection_names) == (ready, [f"otari_{ready}_v1"])
+    run_removals(client, fake_db)
+    assert f"otari_{ready}_v1" not in fake_db.state.collections
+
+
+# A store with a second index: what is written to one is never cleaned up in the other.
+
+
+def _other_index(
+    test_db: Session, databases: FakeDatabases, store_id: str, file_id: str, *, version: int, points: int = 2
+) -> uuid.UUID:
+    """Chunks of the file in another of the store's indexes, recorded as ingestion records them."""
+    generation = uuid.uuid4()
+    name = f"otari_{store_id}_v{version}"
+    collection = databases.state.collections.setdefault(name, {})
+    databases.state.dimensions.setdefault(name, _DIMENSION)
+    for ordinal in range(points):
+        point_id = VectorStoreIngestion.chunk_id(store_id, file_id, generation, version, ordinal)
+        collection[point_id] = Point(
+            id=point_id,
+            vector=_vector_of(point_id),
+            text="other index",
+            metadata={"file_id": file_id, "ingestion_id": str(generation), "chunk_index": ordinal},
+        )
+        test_db.add(
+            VectorStoreChunk(
+                vector_store_id=store_id,
+                file_id=file_id,
+                index_version=version,
+                chunk_id=point_id,
+                ordinal=ordinal,
+                generation=generation,
+            )
+        )
+    test_db.commit()
+    return generation
+
+
+def _move_store(test_db: Session, databases: FakeDatabases, store_id: str, version: int) -> None:
+    """Make another index the store's current one, as a finished re-index would."""
+    name = f"otari_{store_id}_v{version}"
+    databases.state.collections.setdefault(name, {})
+    databases.state.dimensions.setdefault(name, _DIMENSION)
+    test_db.execute(
+        update(VectorStore)
+        .where(VectorStore.id == store_id)
+        .values(index_version=version, collection_name=name, collection_created=True)
+    )
+    test_db.commit()
+
+
+def _publications(test_db: Session, file_id: str) -> list[tuple[int, uuid.UUID, int, int]]:
+    test_db.expire_all()
+    rows = test_db.execute(
+        select(VectorStoreFilePublication)
+        .where(VectorStoreFilePublication.file_id == file_id)
+        .order_by(VectorStoreFilePublication.index_version)
+    ).scalars()
+    return [(row.index_version, row.generation, row.chunk_count, row.usage_bytes) for row in rows]
+
+
+def test_a_completed_file_is_recorded_for_the_index_it_was_written_to(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    assert _publications(test_db, file_id) == []
+    # Whatever this index was recorded as serving before is replaced.
+    test_db.add(
+        VectorStoreFilePublication(
+            vector_store_id=ready,
+            file_id=file_id,
+            index_version=1,
+            generation=uuid.uuid4(),
+            chunk_count=9,
+            usage_bytes=9,
+        )
+    )
+    test_db.commit()
+    assert _run(client, _worker(client, fake_db)) is True
+
+    row = test_db.get(VectorStoreFile, (ready, file_id))
+    assert row is not None and row.published_generation is not None
+    assert _publications(test_db, file_id) == [(1, row.published_generation, row.chunk_count, row.usage_bytes)]
+
+    assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    assert _publications(test_db, file_id) == []
+
+
+@pytest.mark.parametrize("by_filter", [True, False])
+def test_completing_a_file_leaves_its_chunks_in_the_stores_other_index_alone(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    by_filter: bool,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    other = _other_index(test_db, fake_db, ready, file_id, version=2)
+    test_db.add(
+        VectorStoreFilePublication(
+            vector_store_id=ready, file_id=file_id, index_version=2, generation=other, chunk_count=2, usage_bytes=20
+        )
+    )
+    test_db.commit()
+    superseded = _other_index(test_db, fake_db, ready, file_id, version=1)
+    if not by_filter:
+        fake_db.state.capabilities -= {Capability.DELETE_BY_FILTER}
+    # Read from the server, not from what the connection recorded when it was tested.
+    test_db.execute(sql("UPDATE vector_database_connections SET capabilities = NULL"))
+    test_db.commit()
+
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert len(fake_db.state.collections[f"otari_{ready}_v2"]) == 2
+    kept = {point.metadata["ingestion_id"] for point in _points(fake_db, ready).values()}
+    assert str(superseded) not in kept and len(kept) == 1
+    assert [version for version, *_ in _publications(test_db, file_id)] == [1, 2]
+
+
+@pytest.mark.parametrize("by_filter", [True, False])
+def test_a_failed_files_chunks_are_deleted_from_each_index_that_holds_them(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    by_filter: bool,
+) -> None:
+    """A file part way into one index when the store moved to the next, where it then fails for good."""
+    file_id = _attach(client, api_key_header, ready)
+    _other_index(test_db, fake_db, ready, file_id, version=1)
+    # Another index serves this one, so it stands.
+    served = _other_index(test_db, fake_db, ready, file_id, version=3)
+    test_db.add(
+        VectorStoreFilePublication(
+            vector_store_id=ready, file_id=file_id, index_version=3, generation=served, chunk_count=2, usage_bytes=20
+        )
+    )
+    _move_store(test_db, fake_db, ready, 2)
+    if not by_filter:
+        fake_db.state.capabilities -= {Capability.DELETE_BY_FILTER}
+    test_db.execute(sql("UPDATE vector_database_connections SET capabilities = NULL"))
+    test_db.commit()
+    embeddings.error = ProviderError("refused", provider_name="openai", status_code=400)
+
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert _file(client, api_key_header, ready, file_id)["status"] == "failed"
+    assert _points(fake_db, ready) == {}
+    assert len(fake_db.state.collections[f"otari_{ready}_v3"]) == 2
+
+
+def test_a_worker_that_loses_its_claim_while_failing_leaves_the_files_next_attachment_alone(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    drop_checkpoint = VectorStoreIngestion._drop_checkpoint
+    later: list[uuid.UUID] = []
+
+    def attach_again() -> None:
+        assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+        again = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
+        assert again.status_code == 200, again.text
+        later.append(_other_index(test_db, fake_db, ready, file_id, version=1))
+
+    async def then_attach_again(self: VectorStoreIngestion, claim: Any) -> uuid.UUID:
+        dropped = await drop_checkpoint(self, claim)
+        await asyncio.to_thread(attach_again)
+        return dropped
+
+    monkeypatch.setattr(VectorStoreIngestion, "_drop_checkpoint", then_attach_again)
+    embeddings.error = ProviderError("refused", provider_name="openai", status_code=400)
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert {point.metadata["ingestion_id"] for point in _points(fake_db, ready).values()} == {str(later[0])}
+
+
+@pytest.mark.parametrize("old_index_gone", [False, True])
+def test_kept_chunks_are_swept_from_the_index_they_were_written_to(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    old_index_gone: bool,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 0.0}, headers=master_key_header)
+    budget_id = budget.json()["budget_id"]
+
+    def refuse_from_now_on() -> None:
+        test_db.execute(update(_user_table()).where(_user_table().c.user_id == "default").values(budget_id=budget_id))
+        test_db.commit()
+
+    embeddings.before = refuse_from_now_on
+    clock = Clock()
+    worker = _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)
+    assert _run(client, worker) is True
+    assert len(_points(fake_db, ready)) == 1
+    _move_store(test_db, fake_db, ready, 2)
+    _other_index(test_db, fake_db, ready, file_id, version=2)
+    if old_index_gone:
+        del fake_db.state.collections[f"otari_{ready}_v1"]
+
+    clock.now += timedelta(days=8)
+    assert _sweep(client, worker) is True
+
+    assert _points(fake_db, ready) == {}
+    assert fake_db.state.collections[f"otari_{ready}_v2"] == {}
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    # A collection missing under a store that remains is not proof its chunks are gone, so the sweep comes back.
+    assert (job.kept_until is None) is not old_index_gone
+
+
+def test_a_database_that_stops_answering_after_a_missing_index_holds_back_the_other_kept_files(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    clock = Clock()
+    first, _worker_of_first, lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, ready, test_db, clock
+    )
+    lift()
+    other = _store(client, api_key_header)
+    second, _worker_of_second, _lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, other, test_db, clock
+    )
+    for store_id, file_id in ((ready, first), (other, second)):
+        _move_store(test_db, fake_db, store_id, 2)
+        _other_index(test_db, fake_db, store_id, file_id, version=2)
+        # Its chunks go first, by index version, and a missing collection is that index's own trouble.
+        del fake_db.state.collections[f"otari_{store_id}_v1"]
+
+    def unreachable() -> None:
+        raise VectorDatabaseError("fake", None, "network")
+
+    fake_db.state.before_delete = unreachable
+    worker = _worker(client, fake_db, clock=clock)
+    clock.now += timedelta(days=8)
+    assert _sweep(client, worker) is True
+    assert _sweep(client, worker) is False
+
+
+@pytest.mark.parametrize(("dropping", "dropped"), [(1, True), (3, False)])
+def test_a_forgotten_stores_collection_is_dropped_only_if_a_removal_names_that_one(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    test_db: Session,
+    dropping: int,
+    dropped: bool,
+) -> None:
+    """A store that has dropped one of its indexes and is then forgotten was not deleted: its other collection
+    stays, as forgetting promises."""
+    _connect(client, master_key_header, workspace_id, None)
+    store_id = _store(client, api_key_header)
+    _attach(client, api_key_header, store_id)
+
+    def forget_store() -> None:
+        test_db.execute(delete(VectorStore).where(VectorStore.id == store_id))
+        test_db.add(
+            VectorStoreLeftover(
+                workspace_id=uuid.UUID(workspace_id),
+                vector_store_id=store_id,
+                collection_names=[f"otari_{store_id}_v{dropping}"],
+                generations=[],
+            )
+        )
+        test_db.commit()
+
+    fake_db.state.after_create = forget_store
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert (f"otari_{store_id}_v1" not in fake_db.state.collections) is dropped

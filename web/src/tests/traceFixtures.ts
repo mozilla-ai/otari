@@ -25,6 +25,11 @@ export function traceSummary(
     output_tokens: 4,
     cost: 0.02,
     private: false,
+    fallback_count: 0,
+    pinned_count: 0,
+    routed_count: 0,
+    routing_extra_cost: 0,
+    unpriced_count: 0,
     models: [],
     ...overrides,
   }

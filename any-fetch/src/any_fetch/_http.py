@@ -1,5 +1,3 @@
-"""The HTTP client a provider sends through."""
-
 from typing import Any
 
 import httpx
@@ -10,29 +8,12 @@ from any_fetch._errors import ProviderError
 USER_AGENT = f"any-fetch/{__version__}"
 """Sent with every request, so a provider can tell the library's traffic apart and tie it to a release."""
 
-# What a client sends when its host set no ``User-Agent``. The library replaces it, and fills in
-# a client that carries none; any other value is the host's own and is kept.
 _HTTPX_USER_AGENT = f"python-httpx/{httpx.__version__}"
 
 
 class ProviderHttp:
-    """Send a provider's requests through the host's client, or through one of its own.
-
-    A host's client is used as it is: each request carries the provider's
-    timeout, and the client is never closed or reconfigured, so the host keeps
-    its pool and its proxy settings. Without one, a client with httpx's
-    defaults and the provider's timeout is opened on the first request and
-    closed by ``aclose``.
-
-    No request to the provider's API follows a redirect, whatever the client is
-    set to: httpx drops ``Authorization`` on a redirect to another host but
-    keeps every other header, so a key sent as ``X-API-Key`` would reach that
-    host. A page a provider fetches follows its own redirects on the
-    provider's side.
-
-    Each request names the library in its ``User-Agent``, so a provider can
-    tell whose traffic it is, unless the host's client carries one of its own:
-    httpx's default is replaced and a missing one filled in, any other kept.
+    """No request follows a redirect: httpx drops only ``Authorization`` cross-host, so a key sent
+    as ``X-API-Key`` would reach that host.
     """
 
     def __init__(self, provider: str, client: httpx.AsyncClient | None, timeout: float) -> None:
@@ -42,16 +23,8 @@ class ProviderHttp:
         self._timeout = timeout
 
     async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        """Send one request.
-
-        An answer that is neither a success nor an error, a redirect in
-        practice, raises a ``ProviderError`` tagged ``http_error``, since its
-        body is not the provider's answer. A 4xx or 5xx is returned, for the
-        adapter to tag from the provider's error body.
-
-        Transport failures become a ``ProviderError`` without the exception's
-        text, which can carry the URL and with it a query or a key. It is
-        raised after the handler, so the original is not even its context.
+        """A transport failure becomes a ``ProviderError`` without the exception's text, which can
+        carry the URL, and with it a query or a key.
         """
         client = self._client
         if client is None:
@@ -71,7 +44,6 @@ class ProviderHttp:
         except (httpx.HTTPError, httpx.InvalidURL):
             tag = "network"
         except UnicodeEncodeError:
-            # A header httpx cannot send, in practice a key pasted with a character that is not ASCII.
             tag = "invalid_header"
         else:
             if not response.is_success and response.status_code < httpx.codes.BAD_REQUEST:
@@ -80,7 +52,6 @@ class ProviderHttp:
         raise ProviderError(self._provider, None, tag)
 
     async def aclose(self) -> None:
-        """Close the client this object opened, if it opened one."""
         if self._own_client is not None:
             await self._own_client.aclose()
             self._own_client = None

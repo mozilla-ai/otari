@@ -4,14 +4,17 @@ from gateway.repositories.vector_stores.vector_database_connection_repository im
     VectorDatabaseConnectionRepository,
     WorkspaceGone,
 )
-from gateway.repositories.vector_stores.vector_store_chunk_repository import VectorStoreChunkRepository
+from gateway.repositories.vector_stores.vector_store_chunk_repository import VectorStoreChunkRepository, WrittenChunks
 from gateway.repositories.vector_stores.vector_store_file_repository import (
     FileAlreadyAttached,
     FileTally,
+    PublishedFile,
+    ServedFile,
     StoreGone,
     VectorStoreFileRepository,
 )
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
+from gateway.repositories.vector_stores.vector_store_leftover_repository import Finished, RemovalDatabase
 from gateway.repositories.vector_stores.vector_store_repository import (
     CallerGone,
     PageCut,
@@ -25,8 +28,12 @@ __all__ = [
     "ConnectionAlreadyStored",
     "FileAlreadyAttached",
     "FileTally",
+    "Finished",
     "ForgottenVectorStoreRepository",
     "PageCut",
+    "PublishedFile",
+    "RemovalDatabase",
+    "ServedFile",
     "StoreAudience",
     "StoreGone",
     "VectorDatabaseConnectionRepository",
@@ -36,4 +43,5 @@ __all__ = [
     "VectorStoreRepositories",
     "VectorStoreRepository",
     "WorkspaceGone",
+    "WrittenChunks",
 ]

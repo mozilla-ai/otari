@@ -11,6 +11,7 @@ import {
   formatCount,
   formatFileSize,
   formatLatency,
+  formatMoney,
   formatNumber,
   formatPct,
   formatRate,
@@ -380,5 +381,26 @@ describe("formatters are locale-pinned", () => {
       "features/keys/KeysPage.tsx",
       "shared/helpers/format.ts",
     ])
+  })
+})
+
+describe("formatMoney", () => {
+  it("shows two significant digits under a dollar", () => {
+    expect(formatMoney(0.0123)).toBe("$0.012")
+    expect(formatMoney(0.03)).toBe("$0.030")
+    expect(formatMoney(0.00043)).toBe("$0.00043")
+    expect(formatMoney(0.5)).toBe("$0.50")
+  })
+
+  it("shows cents from a dollar up, including a charge that rounds to one", () => {
+    expect(formatMoney(0.995)).toBe("$1.00")
+    expect(formatMoney(-0.995)).toBe("-$1.00")
+    expect(formatMoney(0.996)).toBe("$1.00")
+    expect(formatMoney(1.9711)).toBe("$1.97")
+  })
+
+  it("names a charge below the floor rather than rounding it to free", () => {
+    expect(formatMoney(0.000001)).toBe("under $0.0001")
+    expect(formatMoney(0)).toBe("$0.00")
   })
 })

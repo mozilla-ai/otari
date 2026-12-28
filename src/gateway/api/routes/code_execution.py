@@ -35,7 +35,7 @@ from gateway.api.routes._pipeline import (
 )
 from gateway.core.config import COST_USD_HEADER, END_USER_BUDGET_HEADER, PRICING_SOURCE_HEADER, GatewayConfig
 from gateway.core.database import release_session
-from gateway.core.error_codes import INSUFFICIENT_FUNDS, PRICING_REQUIRED, error_headers
+from gateway.core.error_codes import PRICING_REQUIRED, error_code_of, error_headers, error_reason_of
 from gateway.core.metered_pricing import quantize_cost
 from gateway.exceptions import TenancyError
 from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
@@ -185,6 +185,8 @@ async def execute_code(
             status_code=status_code,
             started_at=started_at,
             request_id=request_id,
+            error_code=error_code_of(headers),
+            error_reason=error_reason_of(headers),
         )
         return HTTPException(status_code=status_code, detail=detail, headers=headers)
 
@@ -214,7 +216,7 @@ async def execute_code(
     if request.file_ids:
         if api_key is not None and KeyScope.FILES_READ not in api_key.scopes:
             missing = KeyScopeMissingError(KeyScope.FILES_READ, "staging stored files")
-            raise await refuse(missing.message, status.HTTP_403_FORBIDDEN, missing.challenge)
+            raise await refuse(missing.message, status.HTTP_403_FORBIDDEN, missing.headers)
         if file_bridge is None or files is None:
             raise await refuse(FILES_NOT_ENABLED_DETAIL, status.HTTP_400_BAD_REQUEST)
         scope = FileScope(user_id, None if api_key is None else workspace_id)
@@ -243,8 +245,8 @@ async def execute_code(
         )
         admitted = await declared.admit(claimed=False, beside_sandbox=False, environment=request.environment)
     except TenancyError as exc:
-        challenge = exc.challenge if isinstance(exc, KeyScopeMissingError) else None
-        raise await refuse(exc.message, exc.status_code, challenge) from exc
+        headers = exc.headers if isinstance(exc, KeyScopeMissingError) else None
+        raise await refuse(exc.message, exc.status_code, headers) from exc
 
     claimed = admitted.container_lease
     containers = admitted.containers
@@ -317,7 +319,7 @@ async def execute_code(
         raise await refused_after_reservation(
             unfunded_tool_detail([Tool.CODE_EXECUTION], exc.public_message, declared=False),
             status.HTTP_402_PAYMENT_REQUIRED,
-            error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+            exc.refusal_headers(),
         ) from exc
     except Exception as exc:
         logger.error(

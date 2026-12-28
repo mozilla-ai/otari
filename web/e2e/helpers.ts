@@ -87,18 +87,27 @@ export async function login(page: Page): Promise<void> {
  */
 export async function openOrganization(page: Page): Promise<void> {
   const menu = await openAccountMenu(page)
-  await menu.getByRole("link", { name: "Organization settings" }).click()
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
   await expect(
     nav(page).getByRole("link", { name: "Members & roles" }),
   ).toBeVisible()
 }
 
 /**
- * Enter the deployment's own rail, from the account menu as an operator does.
+ * Enter Settings and open its Deployment group, as an operator does.
  */
 export async function openDeployment(page: Page): Promise<void> {
   const menu = await openAccountMenu(page)
-  await menu.getByRole("link", { name: "Deployment" }).click()
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  const toggle = nav(page).getByRole("button", {
+    name: "Deployment",
+    exact: true,
+  })
+  // Already open when Settings lands on one of its pages.
+  await expect(toggle).toBeVisible()
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+    await toggle.click()
+  }
   await expect(
     nav(page).getByRole("link", { name: "Deployment budgets" }),
   ).toBeVisible()
@@ -107,9 +116,8 @@ export async function openDeployment(page: Page): Promise<void> {
 /**
  * Open the account menu at the foot of the sidebar.
  *
- * The one way to the deployment's own pages: they are registry entries like any
- * other, but the shell draws them here rather than as rail rows, so a spec that
- * only walks the rails never reaches them.
+ * The one way into Settings, whose pages a spec that only walks the workspace
+ * rail never reaches.
  *
  * The trigger's accessible name carries whoever is signed in, so it is matched
  * on the prefix it always starts with rather than in full.
@@ -124,7 +132,7 @@ export async function openAccountMenu(page: Page): Promise<Locator> {
 /**
  * Expand a sidebar group and open one of the destinations nested under it.
  *
- * The organization rail's Providers nests its pages, so its row expands rather
+ * Settings' Providers nests its pages, so its row expands rather
  * than navigating; a spec reaching a child has to open the group first.
  * Idempotent on an already-open group, which is what arriving from a child
  * route leaves.
@@ -255,6 +263,12 @@ export async function gotoRoute(page: Page, route: string): Promise<void> {
   await page.goto(route)
 }
 
+/** Swaps Activity for its new page, once it is there to hear the key. */
+export async function openNewActivity(page: Page): Promise<void> {
+  await page.getByRole("heading", { name: "Activity" }).waitFor()
+  await page.keyboard.press("n")
+}
+
 // Fail with the server's own body rather than a bare status code: a 422 from the
 // content-free ingest schema names the offending field, and losing that turns a
 // seeding typo into an unexplained assertion failure three tests later.
@@ -270,9 +284,9 @@ export async function expectOk(
 
 // ---------- invitations ----------
 
-// Mailpit's API, on the port docker-compose.yml's `mail` profile maps and the
-// workflow's service container publishes.
-const INBOX = "http://127.0.0.1:8025/api/v1"
+// Mailpit's API, on the port docker-compose.yml's `mail` profile maps unless the
+// environment says where it is.
+const INBOX = `${process.env.E2E_MAILPIT_URL ?? "http://127.0.0.1:8025"}/api/v1`
 
 // The send is a background poll every 30 seconds that sleeps before its first
 // step (POLL_SECONDS in src/gateway/services/organizations/_delivery.py), so a
@@ -541,7 +555,7 @@ export function tableRows(page: Page, ariaLabel: string): Locator {
 
 // ---------- stat tiles ----------
 
-// A StatCard renders its label and its value as sibling spans with no
+// A stat tile renders its label and its value as sibling spans with no
 // programmatic association between them, so the value is reached through the
 // label. Scoped to `within` where a bare label would also match a table column
 // header of the same name (Usage has both a "Requests" tile and a "Requests"

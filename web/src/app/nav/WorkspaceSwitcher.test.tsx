@@ -195,6 +195,29 @@ describe("the workspace heading of the scope switcher", () => {
       within(menu).getByText("You do not belong to a workspace yet."),
     ).toBeVisible()
   })
+
+  it("keeps a long workspace name to one line, with the whole name in its title", async () => {
+    const longName =
+      "Platform engineering, inference and evaluation for the EMEA region"
+    mockApi({
+      context: {
+        workspace_memberships: [
+          {
+            workspace_id: "44444444-4444-4444-4444-444444444444",
+            name: longName,
+            role: "owner",
+          },
+        ],
+      },
+    })
+    await renderSwitcher()
+
+    const name = await within(
+      await screen.findByRole("button", { name: /^Switch workspace/ }),
+    ).findByText(longName)
+    expect(name).toHaveClass("truncate")
+    expect(name).toHaveAttribute("title", longName)
+  })
 })
 
 describe("the organization half of the scope switcher", () => {

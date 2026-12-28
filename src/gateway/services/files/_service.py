@@ -36,6 +36,7 @@ from gateway.services.files._attachment_uploads import upload_attachment, upload
 from gateway.services.files._file_ids import file_id_in, page_token
 from gateway.services.files._metadata import expiry_for
 from gateway.services.files._provider_uploads import ProviderCopies
+from gateway.services.files._removal_listener import FileRemovalListener
 from gateway.services.files._staging import CODE_EXECUTION_OUTPUT_PURPOSE, StagedFile
 from gateway.types.provider_account import ProviderAccount, ResolvedCredential
 
@@ -148,8 +149,10 @@ class FileService:
         backends: FileBackends,
         config: GatewayConfig,
         default_workspace: DefaultWorkspace,
+        removal_listener: FileRemovalListener,
     ) -> None:
         self._uow = uow
+        self._removal_listener = removal_listener
         self._files = repositories.files
         self._copies = repositories.provider_copies
         self._file_store = backends.storage
@@ -158,10 +161,19 @@ class FileService:
         self._default_workspace = default_workspace
         self._provider_copies = ProviderCopies(uow, repositories.provider_copies, backends, config)
 
+    async def lock_owned(self, user_ids: Collection[str]) -> list[str]:
+        """Lock the files these users own, deleted ones included, and return their ids.
+
+        A delete or the sweep locks a file before the vector stores holding it, so a caller that goes on to lock
+        those stores takes the files first too.
+        """
+        return await self._files.lock_owned(user_ids)
+
     async def release_owned(self, user_ids: Collection[str], to_user_id: str) -> None:
         """Their rows outlive the users, so the sweep still finds the bytes once the users are gone."""
         async with self._uow:
-            await self._files.release_owned(user_ids, to_user_id, datetime.now(UTC))
+            released = await self._files.release_owned(user_ids, to_user_id, datetime.now(UTC))
+            await self._removal_listener.files_gone(released)
 
     async def store(self, upload: NewFile) -> FileObject:
         # The workspace allowance leaves code-execution outputs out, so an upload claiming their
@@ -263,6 +275,7 @@ class FileService:
                     raise FileNotServedError
                 storage_ref = record.storage_ref
                 await self._files.soft_delete(record, datetime.now(UTC))
+                await self._removal_listener.files_gone([file_id])
         except DATABASE_ERRORS as exc:
             logger.error("Failed to delete file %s: %s", file_id, exc)
             raise FileStorageError(f"Could not discard the file {file_id}") from exc
@@ -369,6 +382,7 @@ class FileService:
             # refused rather than served bytes about to go.
             selected = [(record.id, record.pending_since, record.deleted_at) for record in records]
             claimed = await self._files.claim(selected, now, pending_before=pending_before)
+            await self._removal_listener.files_gone(claimed)
             # Read inside the block: after it commits, a row's attributes are
             # no longer loaded.
             candidates = [(record.id, record.storage_ref) for record in records if record.id in claimed]

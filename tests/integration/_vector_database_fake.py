@@ -9,6 +9,7 @@ import inspect
 import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 
 import pytest
@@ -313,3 +314,27 @@ class FakeDatabases:
         return FakeVectorDatabase(
             self.state, api_base=database.api_base, api_key=database.api_key, capabilities=capabilities
         )
+
+
+def run_removals(client: Any, databases: Any, *, later: timedelta = timedelta(0), since: datetime | None = None) -> int:
+    """Work through every removal due ``later`` from ``since`` (now by default), as the ingestion workers do; how many
+    records were worked."""
+    from gateway.core.unit_of_work import create_unit_of_work  # noqa: PLC0415
+    from gateway.services.vector_stores import VectorStoreRemovals  # noqa: PLC0415
+
+    at = (since or datetime.now(UTC)) + later
+    removals = VectorStoreRemovals(
+        units=create_unit_of_work, databases=databases, config=client.app.state.config, clock=lambda: at
+    )
+    portal = client.portal
+    assert portal is not None
+    worked = 0
+    while portal.call(removals.run_one):
+        worked += 1
+        assert worked < 1000
+    return worked
+
+
+def run_removals_to_the_end(client: Any, databases: Any) -> int:
+    """Both deletes of every removal: the one at once, and the one after the last late write could land."""
+    return run_removals(client, databases) + run_removals(client, databases, later=timedelta(hours=2))

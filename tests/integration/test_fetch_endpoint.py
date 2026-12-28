@@ -544,7 +544,7 @@ def _add_org_fetch_key(client: TestClient, headers: dict[str, str]) -> None:
 def test_an_unnamed_call_runs_on_the_organizations_fetch_key_priced_as_web_fetch(
     keyed_client: TestClient, master_key_header: dict[str, str]
 ) -> None:
-    """The key serves in the default tool's place, under the tool's names, priced at otari:web_fetch."""
+    """The key serves in the default tool's place, as web_fetch on its own provider at the otari:web_fetch rate."""
     client = keyed_client
     headers = _keyed(client, master_key_header, "org-fetch-user")
     _add_org_fetch_key(client, master_key_header)
@@ -555,7 +555,7 @@ def test_an_unnamed_call_runs_on_the_organizations_fetch_key_priced_as_web_fetch
 
     assert resp.status_code == 200, resp.text
     assert (resp.json()["fetch_tool"], resp.json()["title"], resp.json()["text"]) == (
-        "fake-fetch",
+        "web_fetch",
         "From Exa",
         "Exa's text.",
     )
@@ -566,9 +566,30 @@ def test_an_unnamed_call_runs_on_the_organizations_fetch_key_priced_as_web_fetch
         "exa-org-secret",
     )
     (row,) = _fetch_rows(client, master_key_header, "org-fetch-user")
-    assert (row["model"], row["provider"]) == ("fake-fetch", "fake")
+    assert (row["model"], row["provider"]) == ("web_fetch", "exa")
     # No cost reported, so the key's rate, otari:web_fetch, bills the page.
     assert row["cost"] == pytest.approx(0.004)
+
+
+def test_a_failure_on_the_organizations_fetch_key_names_the_keys_provider(
+    keyed_client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    client = keyed_client
+    headers = _keyed(client, master_key_header, "org-fetch-failure")
+    _add_org_fetch_key(client, master_key_header)
+
+    async def web_provider_client() -> AsyncIterator[httpx.AsyncClient]:
+        unavailable = httpx.MockTransport(lambda _: httpx.Response(503, json={"error": "Unavailable."}))
+        async with httpx.AsyncClient(transport=unavailable) as answering:
+            yield answering
+
+    client.app.dependency_overrides[get_web_provider_client] = web_provider_client  # type: ignore[attr-defined]
+    resp = client.post(f"{API_ROOT}/fetch", json=PAYLOAD, headers=headers)
+
+    assert resp.status_code == 502, resp.text
+    assert (resp.headers["Otari-Error-Provider"], resp.headers["Otari-Error-Status"]) == ("exa", "503")
+    (row,) = _fetch_rows(client, master_key_header, "org-fetch-failure")
+    assert (row["model"], row["provider"], row["status"], row["status_code"]) == ("web_fetch", "exa", "error", 503)
 
 
 def test_a_named_call_runs_on_the_tools_own_key_though_the_workspace_has_one(
@@ -582,8 +603,10 @@ def test_a_named_call_runs_on_the_tools_own_key_though_the_workspace_has_one(
     resp = client.post(f"{API_ROOT}/fetch/fake-fetch", json=PAYLOAD, headers=headers)
 
     assert resp.status_code == 200, resp.text
-    assert resp.json()["text"] == "The page's text."
+    assert (resp.json()["fetch_tool"], resp.json()["text"]) == ("fake-fetch", "The page's text.")
     assert seen == []
+    (row,) = _fetch_rows(client, master_key_header, "named-fetch-user")
+    assert (row["model"], row["provider"]) == ("fake-fetch", "fake")
 
 
 def test_a_service_key_bills_fetch_to_the_end_user_it_names(

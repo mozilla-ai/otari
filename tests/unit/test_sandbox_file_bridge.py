@@ -15,7 +15,7 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Collection
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from any_llm import LLMProvider
@@ -180,6 +180,7 @@ def _bridge(
             backends,
             settings,
             AsyncMock(side_effect=AssertionError("Workspace resolution is not expected")),
+            Mock(files_gone=AsyncMock()),
         ),
         user_id="u1",
         workspace_id=uuid.uuid4(),

@@ -12,11 +12,13 @@ import { Tooltip } from "@/design-system/overlays/Tooltip"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
 import { TeeMarker } from "@/features/activity/TeeMarker"
 import { memberLabel } from "@/features/organization/roles"
+import { ExtraCost } from "@/features/traces/ExtraCost"
 import {
   formatDuration,
   formatTraceTimestamp,
   plural,
 } from "@/features/traces/format"
+import { SessionErrors } from "@/features/traces/SessionErrors"
 import { SessionModels } from "@/features/traces/SessionModels"
 import {
   sessionDurationMs,
@@ -26,7 +28,7 @@ import {
 } from "@/features/traces/traceModel"
 import { useOrganizationMembers } from "@/shared/api/organizations"
 import { HarnessMark } from "@/shared/components/marks/BrandMark"
-import { formatCost, formatNumber } from "@/shared/helpers/format"
+import { formatMoney, formatNumber } from "@/shared/helpers/format"
 
 const EMPTY = <span className="text-subtle">—</span>
 
@@ -120,6 +122,65 @@ export function columns(
         </span>
       ),
     },
+    // Cost and errors come straight after the name, so a laptop shows them without scrolling.
+    {
+      id: "cost",
+      allowsSorting: true,
+      header: "Total cost",
+      align: "end",
+      cell: (session) =>
+        session.cost || session.unpriced_count ? (
+          <span className="flex items-baseline justify-end gap-1.5 whitespace-nowrap">
+            <span className="flex flex-col items-end text-mono-caption">
+              {session.cost ? formatMoney(session.cost) : null}
+              {session.unpriced_count ? (
+                <span className="text-subtle">
+                  {formatNumber(session.unpriced_count)} unpriced
+                </span>
+              ) : null}
+            </span>
+            {session.routing_extra_cost > 0 ? (
+              <ExtraCost
+                value={session.routing_extra_cost}
+                firstChoice={null}
+              />
+            ) : null}
+          </span>
+        ) : (
+          EMPTY
+        ),
+    },
+    {
+      // The id stays "levels": the sort and saved views name it.
+      id: "levels",
+      allowsSorting: true,
+      header: "Errors",
+      cell: (session) =>
+        session.error_count ||
+        session.errors?.length ||
+        session.fallback_count ||
+        session.pinned_count ||
+        session.routed_count ? (
+          <span className="flex flex-wrap gap-1">
+            {session.error_count || session.errors?.length ? (
+              <SessionErrors session={session} />
+            ) : null}
+            {session.fallback_count ? (
+              <Chip tone="warning">
+                {plural(session.fallback_count, "fallback")}
+              </Chip>
+            ) : null}
+            {session.pinned_count ? (
+              <Chip tone="info">{session.pinned_count} pinned</Chip>
+            ) : null}
+            {session.routed_count ? (
+              <Chip tone="info">{session.routed_count} routed</Chip>
+            ) : null}
+          </span>
+        ) : (
+          EMPTY
+        ),
+    },
     {
       id: "model",
       header: "Model",
@@ -139,17 +200,6 @@ export function columns(
           },
         ]
       : []),
-    {
-      id: "levels",
-      allowsSorting: true,
-      header: "Levels",
-      cell: (session) =>
-        session.error_count ? (
-          <Chip tone="danger">{plural(session.error_count, "error")}</Chip>
-        ) : (
-          EMPTY
-        ),
-    },
     {
       id: "latency",
       allowsSorting: true,
@@ -178,16 +228,16 @@ export function columns(
         ),
     },
     {
-      id: "cost",
+      id: "spans",
       allowsSorting: true,
-      header: "Total cost",
+      header: "Spans",
+      description: "Recorded spans in this session.",
       align: "end",
-      cell: (session) =>
-        session.cost ? (
-          <span className="text-mono-caption">{formatCost(session.cost)}</span>
-        ) : (
-          EMPTY
-        ),
+      cell: (session) => (
+        <span className="text-mono-caption">
+          {formatNumber(session.span_count)}
+        </span>
+      ),
     },
     {
       id: "tags",

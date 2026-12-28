@@ -255,16 +255,25 @@ def _prepare(
     return transcript, merged_tools, user_tools, base
 
 
-def _tool_name(entry: Any) -> str | None:
+def _tool_identity(entry: Any) -> tuple[str | None, str] | None:
     if not isinstance(entry, dict):
         return None
     nested = entry.get("function") or entry.get("custom")
-    name = nested.get("name") if isinstance(nested, dict) else entry.get("name")
-    return name if isinstance(name, str) else None
+    spec = nested if isinstance(nested, dict) else entry
+    name = spec.get("name")
+    namespace = entry.get("namespace", spec.get("namespace"))
+    if not isinstance(name, str) or (namespace is not None and not isinstance(namespace, str)):
+        return None
+    return namespace, name
+
+
+def _unqualified_tool_name(entry: Any) -> str | None:
+    identity = _tool_identity(entry)
+    return identity[1] if identity is not None and identity[0] is None else None
 
 
 def _pool_tool_names(pool: ToolBackend) -> frozenset[str]:
-    return frozenset(name for tool in pool.openai_tools if (name := _tool_name(tool)) is not None)
+    return frozenset(name for tool in pool.openai_tools if (name := _unqualified_tool_name(tool)) is not None)
 
 
 def _spent_tools(
@@ -290,10 +299,8 @@ def _with_allowed_tools(choice: dict[str, Any], **changes: Any) -> dict[str, Any
 
 
 def _without_withheld(choice: Any, withheld: Callable[[str], bool]) -> Any:
-    """A provider refuses an ``allowed_tools`` list naming an undeclared tool, so withheld entries
-    are dropped and an empty choice is removed.
-    """
-    name = _tool_name(choice)
+    """Providers refuse an ``allowed_tools`` list naming an undeclared tool."""
+    name = _unqualified_tool_name(choice)
     if name is not None:
         return _released_tool_choice(choice) if withheld(name) else choice
     if not isinstance(choice, dict) or choice.get("type") != "allowed_tools":
@@ -301,9 +308,11 @@ def _without_withheld(choice: Any, withheld: Callable[[str], bool]) -> Any:
     entries = _allowed_tools(choice).get("tools")
     if not isinstance(entries, list):
         return choice
-    kept = [entry for entry in entries if (entry_name := _tool_name(entry)) is None or not withheld(entry_name)]
+    kept = [
+        entry for entry in entries if (entry_name := _unqualified_tool_name(entry)) is None or not withheld(entry_name)
+    ]
     if not kept:
-        return None
+        return "none"
     if len(kept) == len(entries):
         return choice
     return _with_allowed_tools(choice, tools=kept)
@@ -506,21 +515,25 @@ def _forces_caller_tool(choice: Any, user_tools: list[dict[str, Any]], pool: Too
     """A force on the gateway's own tools or a provider's built-in tool is met by the round that ran
     it; the caller's function tools must be called.
     """
-    own = {
-        name
-        for tool in user_tools
-        if tool.get("type") in (None, "function", "custom")
-        and (name := _tool_name(tool)) is not None
-        and not pool.owns_tool(name)
-    }
+    own: set[tuple[str | None, str]] = set()
+    for tool in user_tools:
+        if tool.get("type") == "namespace" and isinstance(namespace := tool.get("name"), str):
+            for child in tool.get("tools") or []:
+                if (name := _unqualified_tool_name(child)) is not None:
+                    own.add((namespace, name))
+                    if not pool.owns_tool(name):
+                        own.add((None, name))
+        elif tool.get("type") in (None, "function", "custom"):
+            if (identity := _tool_identity(tool)) is not None and not pool.owns_tool(identity[1]):
+                own.add(identity)
     if not own:
         return False
     if choice == "required" or (isinstance(choice, dict) and choice.get("type") == "any"):
         return True
     if isinstance(choice, dict) and choice.get("type") == "allowed_tools":
         spec = _allowed_tools(choice)
-        return spec.get("mode") == "required" and any(_tool_name(tool) in own for tool in spec.get("tools") or [])
-    return _tool_name(choice) in own
+        return spec.get("mode") == "required" and any(_tool_identity(tool) in own for tool in spec.get("tools") or [])
+    return _tool_identity(choice) in own
 
 
 def _round_kwargs(
@@ -540,7 +553,7 @@ def _round_kwargs(
         tools = user_tools
     else:
         gateway_tools = merged_tools[len(user_tools) :]
-        tools = user_tools + [tool for tool in gateway_tools if _tool_name(tool) not in spent]
+        tools = user_tools + [tool for tool in gateway_tools if _unqualified_tool_name(tool) not in spent]
     kwargs = dict(base)
     if tools:
         kwargs["tools"] = tools

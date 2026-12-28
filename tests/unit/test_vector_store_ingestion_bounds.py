@@ -6,9 +6,10 @@ import logging
 import math
 import threading
 import time
+import uuid
 import weakref
-from collections.abc import Iterator
-from contextlib import suppress
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -82,11 +83,11 @@ def test_non_finite_floats_are_not_stored_as_chunk_metadata() -> None:
 
 
 def test_a_stopped_worker_settles_and_hands_back_within_the_apps_shutdown_bound() -> None:
-    """A write let finish and then the hand-back, one after the other, fit inside what shutdown waits for."""
+    """A write let finish, the hand-back and the heartbeat, one after the other, fit inside what shutdown waits for."""
     total = (
         _ingestion._SETTLE_SECONDS
         + _ingestion._RELEASE_SECONDS
-        + 2 * _ingestion._UNWIND_SECONDS
+        + 3 * _ingestion._UNWIND_SECONDS
         + _ingestion._DRAIN_SECONDS
     )
     assert total < main._REFRESHER_STOP_TIMEOUT_SECONDS
@@ -107,6 +108,114 @@ def test_every_allowed_attempt_count_waits_a_bounded_time_between_tries() -> Non
     assert datetime(2026, 1, 1, tzinfo=UTC) + waits[-1] > datetime(2026, 1, 1, tzinfo=UTC)
 
 
+class _NothingToCleanUp:
+    async def remove_once(self) -> bool:
+        return False
+
+    async def sweep_kept(self) -> bool:
+        return False
+
+    async def any_unfinished(self) -> bool:
+        return False
+
+    async def any_unremoved(self) -> bool:
+        return False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hangs", ["remove_once", "sweep_kept"])
+async def test_a_cleanup_that_never_returns_holds_up_no_file(hangs: str) -> None:
+    hanging, ingested = asyncio.Event(), asyncio.Event()
+
+    class Loop(_NothingToCleanUp):
+        async def run_once(self) -> bool:
+            await hanging.wait()
+            ingested.set()
+            return False
+
+    async def hang() -> bool:
+        hanging.set()
+        await asyncio.sleep(3600)
+        return True
+
+    worker = Loop()
+    setattr(worker, hangs, hang)
+    workers = asyncio.create_task(
+        _ingestion.VectorStoreIngestion.run_workers(
+            lambda: cast(_ingestion.VectorStoreIngestion, worker), concurrency=1, poll_interval=0.001
+        )
+    )
+    try:
+        await asyncio.wait_for(ingested.wait(), timeout=10)
+    finally:
+        workers.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(workers, timeout=10)
+
+
+@pytest.mark.asyncio
+async def test_two_removals_run_at_once_on_one_worker_that_knows_what_both_work_on() -> None:
+    removing: list[object] = []
+    both = asyncio.Event()
+
+    class Loop(_NothingToCleanUp):
+        async def run_once(self) -> bool:
+            return False
+
+        async def remove_once(self) -> bool:
+            removing.append(self)
+            if len(removing) == 2:
+                both.set()
+            await asyncio.Event().wait()
+            return True
+
+    workers = asyncio.create_task(
+        _ingestion.VectorStoreIngestion.run_workers(
+            lambda: cast(_ingestion.VectorStoreIngestion, Loop()), concurrency=1, poll_interval=0.001
+        )
+    )
+    try:
+        await asyncio.wait_for(both.wait(), timeout=10)
+    finally:
+        workers.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(workers, timeout=10)
+
+    assert len(removing) == 2
+    assert removing[0] is removing[1]
+
+
+@pytest.mark.asyncio
+async def test_kept_chunks_are_looked_for_seldom_and_a_backlog_is_cleared_at_once() -> None:
+    looks = {"ingestion": 0, "kept": 0}
+    polled = asyncio.Event()
+
+    class Loop(_NothingToCleanUp):
+        async def run_once(self) -> bool:
+            looks["ingestion"] += 1
+            if looks["ingestion"] == 50:
+                polled.set()
+            return False
+
+        async def sweep_kept(self) -> bool:
+            looks["kept"] += 1
+            return looks["kept"] < 4
+
+    workers = asyncio.create_task(
+        _ingestion.VectorStoreIngestion.run_workers(
+            lambda: cast(_ingestion.VectorStoreIngestion, Loop()), concurrency=1, poll_interval=0.001
+        )
+    )
+    try:
+        await asyncio.wait_for(polled.wait(), timeout=10)
+    finally:
+        workers.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(workers, timeout=10)
+
+    assert looks["kept"] == 4
+
+
 @pytest.mark.asyncio
 async def test_stopping_the_workers_waits_for_every_loop_to_unwind() -> None:
     """Shutdown goes on to close the engine once this returns, so no loop may still be inside a transaction then.
@@ -119,7 +228,7 @@ async def test_stopping_the_workers_waits_for_every_loop_to_unwind() -> None:
     unwound: list[str] = []
     all_in = asyncio.Event()
 
-    class Loop:
+    class Loop(_NothingToCleanUp):
         def __init__(self, name: str, unwinding: float) -> None:
             self.name, self.unwinding = name, unwinding
 
@@ -135,7 +244,7 @@ async def test_stopping_the_workers_waits_for_every_loop_to_unwind() -> None:
                 raise
             return True
 
-    loops = iter([Loop("slow", 0.2), Loop("fast", 0)])
+    loops = iter([Loop("slow", 0.2), Loop("fast", 0), Loop("cleanup", 0)])
     workers = asyncio.create_task(
         _ingestion.VectorStoreIngestion.run_workers(
             lambda: cast(_ingestion.VectorStoreIngestion, next(loops)), concurrency=2, poll_interval=0.001
@@ -200,7 +309,7 @@ async def test_a_step_left_unwinding_finishes_before_the_workers_stop(monkeypatc
             finished.append("ending")
             raise
 
-    class Loop:
+    class Loop(_NothingToCleanUp):
         async def run_once(self) -> bool:
             await _ingestion._settled(ending())
             return True
@@ -243,7 +352,7 @@ def _blocked_pool(unblock: asyncio.Event, started: asyncio.Event) -> "asyncio.Ta
             await unblock.wait()
             raise
 
-    class Loop:
+    class Loop(_NothingToCleanUp):
         async def run_once(self) -> bool:
             await _ingestion._settled(ending())
             return True
@@ -490,7 +599,7 @@ async def test_a_cancelled_step_does_not_end_the_worker_that_awaited_it(
     went_on = asyncio.Event()
     runs = {"n": 0}
 
-    class Loop:
+    class Loop(_NothingToCleanUp):
         async def run_once(self) -> bool:
             runs["n"] += 1
             if runs["n"] == 1:
@@ -521,7 +630,7 @@ async def test_a_worker_whose_stop_was_swallowed_takes_no_other_job(ends: str) -
     started = asyncio.Event()
     runs = {"n": 0}
 
-    class Loop:
+    class Loop(_NothingToCleanUp):
         async def run_once(self) -> bool:
             runs["n"] += 1
             if runs["n"] == 1:
@@ -572,3 +681,74 @@ async def test_a_stop_that_lands_while_the_heartbeat_unwinds_is_not_lost() -> No
     finally:
         unwound.set()
         await _let_others_run()
+
+
+@pytest.mark.asyncio
+async def test_a_heartbeat_that_does_not_stop_holds_up_no_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As one whose rollback waits on a database that stopped answering."""
+    monkeypatch.setattr(_ingestion, "_UNWIND_SECONDS", 0.01)
+    working, answered = asyncio.Event(), asyncio.Event()
+    released: list[object] = []
+
+    class Worker:
+        async def _heartbeat(self, *_args: object) -> None:
+            while not answered.is_set():
+                try:
+                    await answered.wait()
+                except asyncio.CancelledError:
+                    continue
+
+        async def _target(self, _claim: object) -> None:
+            await asyncio.sleep(0)  # the heartbeat starts
+            working.set()
+            await asyncio.Event().wait()
+
+        async def _release(self, claim: object) -> None:
+            released.append(claim)
+
+    claim, stragglers = object(), set[asyncio.Future[Any]]()
+    token = _ingestion._STRAGGLERS.set(stragglers)
+    run = asyncio.create_task(_ingestion.VectorStoreIngestion._run(cast(Any, Worker()), cast(Any, claim)))
+    _ingestion._STRAGGLERS.reset(token)
+    try:
+        await asyncio.wait_for(working.wait(), timeout=10)
+        run.cancel()
+        await asyncio.wait({run}, timeout=10)
+        assert run.cancelled()
+        assert (released, len(stragglers)) == ([claim], 1)
+    finally:
+        answered.set()
+        await _let_others_run()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [True, False])
+async def test_a_hand_back_a_stop_overtakes_counts_as_failed_only_if_it_did_not_finish(
+    monkeypatch: pytest.MonkeyPatch, committed: bool
+) -> None:
+    ingestion = _ingestion.VectorStoreIngestion.__new__(_ingestion.VectorStoreIngestion)
+    ingestion._clock = _ingestion._now
+    claim = cast(_ingestion._Claim, SimpleNamespace(job_id=uuid.uuid4(), attempt=1))
+
+    async def release(*_args: Any) -> bool:
+        return True
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[Any]:
+        yield SimpleNamespace(jobs=SimpleNamespace(release=release))
+        # The commit: the stop lands on it, and it either ends in that same step or is still going.
+        releasing.cancel()
+        if not committed:
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(ingestion, "_tx", transaction)
+    not_handed_back: list[uuid.UUID] = []
+    token = _ingestion._NOT_HANDED_BACK.set(not_handed_back)
+    try:
+        releasing = asyncio.create_task(ingestion._release(claim))
+        async with asyncio.timeout(10):
+            await releasing
+    finally:
+        _ingestion._NOT_HANDED_BACK.reset(token)
+
+    assert not_handed_back == ([] if committed else [claim.job_id])

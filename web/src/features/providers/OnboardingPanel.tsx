@@ -72,10 +72,7 @@ export function OnboardingPanel({
     </Button>
   )
   return (
-    <Section
-      className="border-y border-border py-5"
-      contentClassName="flex flex-col gap-4"
-    >
+    <Section>
       <div className="flex items-start gap-3">
         <Dot className="mt-2.5 bg-accent" />
         <div>
@@ -136,7 +133,7 @@ export function OnboardingPanel({
         // Two ways to the first model, side by side and neither ahead of the
         // other: the same button, and nothing chosen for the operator.
         <div className="grid gap-4 md:grid-cols-2">
-          <div className="border border-border p-4">
+          <div className="otari-frame otari-gutter py-4">
             {secretKeyConfigured ? (
               <PlatformConnect onConnected={onConnected} />
             ) : (
@@ -146,7 +143,7 @@ export function OnboardingPanel({
               </p>
             )}
           </div>
-          <div className="flex flex-col gap-3 border border-border p-4">
+          <div className="otari-frame otari-gutter flex flex-col gap-3 py-4">
             <div>
               <h3 className="text-title">Bring your own provider</h3>
               <p className="mt-1 text-sm text-muted">

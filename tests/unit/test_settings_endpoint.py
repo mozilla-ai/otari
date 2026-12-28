@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 
+from _two_client_support import another_replica
 from gateway.api.routes import settings as settings_route
 from gateway.api.routes.settings import _CONFIG_VIEW, _DELIBERATELY_OMITTED, _config_fields
 from gateway.core.config import API_ROOT, GatewayConfig
@@ -91,7 +92,7 @@ def test_rotation_invalidates_the_old_generated_key_on_another_replica(
     second = GatewayConfig(database_url=database_url, require_pricing=False)
 
     with TestClient(create_app(first)) as first_client:
-        with TestClient(create_app(second)) as second_client:
+        with another_replica(first_client, create_app(second)) as second_client:
             old_auth = {"Authorization": "Bearer otari-mk-old"}
             rotated = first_client.post(f"{API_ROOT}/settings/master-key/rotate", headers=old_auth)
             assert rotated.status_code == 200, rotated.text

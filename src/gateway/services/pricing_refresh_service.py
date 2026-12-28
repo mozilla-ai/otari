@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, create_session, describe_database_error
+from gateway.core.heap import settle_heap
 from gateway.log_config import logger
 from gateway.models.pricing import PricingSnapshot, PricingSnapshotHistory
 from gateway.services.model_catalog_service import (
@@ -24,6 +25,7 @@ from gateway.services.model_catalog_service import (
     ModelsDevRefusedError,
     background_catalog_enabled,
     catalog_refresh_interval,
+    catalog_replacements,
     catalog_source_changed,
     clear_catalog_cache,
     fetch_models_dev_document,
@@ -690,6 +692,7 @@ async def run_catalog_refresher(config: GatewayConfig, interval: float = PRICE_S
     """Re-checks background_catalog_enabled every tick because models_dev_metadata and
     models_dev_cache_ttl_seconds are runtime-settable.
     """
+    settled = catalog_replacements()
     while True:
         try:
             async with create_session() as session:
@@ -704,4 +707,8 @@ async def run_catalog_refresher(config: GatewayConfig, interval: float = PRICE_S
             )
         except Exception:
             logger.warning("models.dev catalog refresh failed; retrying in %ss", interval, exc_info=True)
+        # With no caching every read replaces the catalog, so this would be a full pass at every tick.
+        if config.models_dev_cache_ttl_seconds > 0 and (replaced := catalog_replacements()) != settled:
+            settled = replaced
+            settle_heap()
         await asyncio.sleep(interval)

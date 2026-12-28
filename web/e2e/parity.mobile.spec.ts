@@ -53,7 +53,7 @@ const PAGES = [
   },
   {
     route: "/settings",
-    heading: "Settings",
+    heading: "Gateway",
     ready: (page: Page) =>
       expect(page.getByRole("textbox").first()).toBeVisible(),
   },

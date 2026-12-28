@@ -26,7 +26,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.schemas.inference import EmbeddingResponse
 from gateway.services.budgets import estimate_cost
-from gateway.services.catalog import not_embedding_detail
+from gateway.services.catalog import EMBEDDING, not_embedding_detail
 from gateway.services.inference import EMBEDDINGS_BILLING, InferenceService
 from gateway.services.log_writer import LogWriter
 from gateway.services.provider_kwargs import ResolvedProvider
@@ -147,6 +147,7 @@ async def create_embedding(
         estimate=embedding_estimate(request.input),
         enforce_require_pricing=True,
         billing=EMBEDDINGS_BILLING,
+        capability=EMBEDDING,
     )
     body = InferenceService.embeddings_response(outcome.result, pricing=outcome.pricing, cost=outcome.cost)
     if outcome.cost is not None and outcome.pricing is not None:

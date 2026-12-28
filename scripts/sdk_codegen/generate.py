@@ -1,26 +1,4 @@
 #!/usr/bin/env python3
-"""Generate language SDK clients from the otari OpenAPI spec via OpenAPI Generator.
-
-Two modes:
-
-- ``control-plane`` (default): typed clients for the management endpoints only
-  (keys, users, budgets, pricing, usage). Inference and batch endpoints are
-  excluded from this mode.
-
-- ``full``: enriches the spec's inference surface with the real typed
-  completion schemas (from ``any-llm``), then generates a typed core covering
-  *every* endpoint. The SDK hand-writes a thin shell over this core for the
-  three things generation can't do: streaming (SSE), typed error mapping, and
-  ergonomic method names / auth modes.
-
-Usage:
-    python scripts/sdk_codegen/generate.py --language python --out-dir dist
-    python scripts/sdk_codegen/generate.py --language all --mode full
-
-The OpenAPI Generator CLI must be on PATH (or set OPENAPI_GENERATOR_CLI). It
-requires a JRE. Install with:
-    npm install -g @openapitools/openapi-generator-cli
-"""
 
 from __future__ import annotations
 
@@ -42,48 +20,33 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_SPEC = REPO_ROOT / "docs" / "public" / "openapi.json"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist" / "sdk-codegen"
 
-# Placeholder stamped into the spec's ``info.version`` until a real gateway
-# release supplies one (see gateway.version.__version__). Mirrors that default so
-# a marker is always written even outside a release build.
 DEFAULT_SPEC_VERSION = "0.0.0-dev"
 
-# Management tags included in control-plane mode. Full mode also types
-# inference and batch responses through enrich_spec.
 CONTROL_PLANE_TAGS: frozenset[str] = frozenset({"keys", "users", "budgets", "pricing", "usage"})
 
 
 @dataclass(frozen=True)
 class LanguageTarget:
-    """How to generate a given language and where the result is published."""
-
     generator: str
     additional_properties: str
     sdk_repo: str
     target_path: str
-    # When true, the generated output is reduced from a standalone crate to a
-    # single module tree (lib.rs -> mod.rs, crate scaffolding dropped) so the SDK
-    # publishes as one crate with no path dependency. Rust full mode only; see
-    # _rust_inline_module.
     inline_module: bool = False
 
 
-# target_path is where the generated client is dropped inside the SDK repo by
-# the codegen workflow (1:1 copy of the normalized per-language output). These
-# match the layout each SDK's hand-written wiring imports from.
+# ``target_path`` is where the codegen workflow drops the client in the SDK repo, matching what each
+# SDK's hand-written wiring imports.
 TARGETS: dict[str, LanguageTarget] = {
     "python": LanguageTarget(
         generator="python",
-        # Dotted package so internal imports are ``otari._control_plane.*`` and
-        # the client is importable as a subpackage of the SDK's ``otari`` package.
         additional_properties="packageName=otari._control_plane",
         sdk_repo="mozilla-ai/otari-sdk-python",
         target_path="src/otari/_control_plane",
     ),
     "typescript": LanguageTarget(
         generator="typescript-fetch",
-        # No npmName: that makes typescript-fetch emit a full npm project (sources
-        # under src/). Without it the output is flat (runtime.ts, apis/, models/),
-        # which is what the SDK imports from under src/_control_plane.
+        # No ``npmName``: that makes typescript-fetch emit a full npm project under ``src/``, but
+        # the SDK imports the flat output.
         additional_properties="supportsES6=true,importFileExtension=.js",
         sdk_repo="mozilla-ai/otari-sdk-ts",
         target_path="src/_control_plane",
@@ -102,8 +65,6 @@ TARGETS: dict[str, LanguageTarget] = {
     ),
 }
 
-# The FULL client (every endpoint, typed core). The SDK hand-writes a
-# thin shell over this for streaming, error mapping, and ergonomic method names.
 FULL_TARGETS: dict[str, LanguageTarget] = {
     "python": LanguageTarget(
         generator="python",
@@ -119,9 +80,8 @@ FULL_TARGETS: dict[str, LanguageTarget] = {
     ),
     "go": LanguageTarget(
         generator="go",
-        # enumClassPrefix: Go enum constants share the package namespace, so two
-        # enums with a common value (MailedLinkStatus and EndpointAuthState both
-        # have VALID and EXPIRED) redeclare the same constant without a prefix.
+        # Go enum constants share the package namespace, so enums with a common value (VALID,
+        # EXPIRED) redeclare it without ``enumClassPrefix``.
         additional_properties="packageName=client,withGoMod=false,enumClassPrefix=true",
         sdk_repo="mozilla-ai/otari-sdk-go",
         target_path="otari/client",
@@ -130,20 +90,14 @@ FULL_TARGETS: dict[str, LanguageTarget] = {
         generator="rust",
         additional_properties="packageName=otari-client,library=reqwest",
         sdk_repo="mozilla-ai/otari-sdk-rust",
-        # Inlined as a private module of the SDK crate (not a separate crate), so
-        # the crate publishes to crates.io as a single unit with no path
-        # dependency. The SDK's src/lib.rs declares `mod _client` and re-exports
-        # `apis` / `models` at the crate root for the generated code's
-        # `crate::models` / `crate::apis` paths.
+        # The SDK's ``src/lib.rs`` declares ``mod _client`` and re-exports ``apis`` and ``models``
+        # at the crate root for the generated ``crate::`` paths.
         target_path="src/_client",
         inline_module=True,
     ),
 }
 
 
-# Header prepended to the inlined Rust core's mod.rs (replacing the generator's
-# own crate-root attributes). Exempts the generated code from the SDK crate's
-# strict lints, the way it had its own relaxed lints as a separate crate.
 _RUST_MODULE_HEADER = """\
 //! OpenAPI-generated typed core. This module is produced by the otari codegen
 //! pipeline (scripts/sdk_codegen) and is not hand-edited; the lint allowances
@@ -163,9 +117,8 @@ _RUST_MODULE_HEADER = """\
 """
 
 
-# Helper that this generator version's typescript-fetch models import from
-# ``runtime`` but the runtime template omits. Injected post-generation so the
-# generated TypeScript compiles without a hand-edit.
+# This typescript-fetch version's models import ``mapValues`` from ``runtime`` but its runtime
+# template omits it.
 _TS_MAPVALUES = """
 // Added by sdk_codegen post-processing: the generated models import `mapValues`
 // from runtime, but this generator version omits it.
@@ -179,7 +132,6 @@ export function mapValues(data: any, fn: (item: any) => any) {
 
 
 def _collect_schema_refs(node: Any, acc: set[str]) -> None:
-    """Recursively collect every ``#/components/schemas/NAME`` reference."""
     if isinstance(node, dict):
         ref = node.get("$ref")
         if isinstance(ref, str) and ref.startswith("#/components/schemas/"):
@@ -192,12 +144,6 @@ def _collect_schema_refs(node: Any, acc: set[str]) -> None:
 
 
 def filter_spec(spec: dict[str, Any], tags: frozenset[str]) -> dict[str, Any]:
-    """Return a copy of ``spec`` with only control-plane operations and schemas.
-
-    Keeps operations whose ``tags`` intersect ``tags`` and the transitive closure
-    of component schemas they reference, so the result is a self-contained,
-    valid OpenAPI document.
-    """
     paths: dict[str, Any] = spec.get("paths", {})
     kept_paths: dict[str, Any] = {}
     for path, methods in paths.items():
@@ -238,14 +184,8 @@ def filter_spec(spec: dict[str, Any], tags: frozenset[str]) -> dict[str, Any]:
 
 
 def _flatten_content_part_unions(schemas: dict[str, Any]) -> None:
-    """Send multi-part message content through as plain objects.
-
-    A message's ``content`` array nests a union of part types (text, image,
-    audio, file) inside the union of ``content`` shapes. The generated Python
-    models build the nested wrapper without choosing a member, so every part
-    serializes as ``null`` and an ``input_audio`` or image part never reaches
-    the gateway. Pointing the array items at the shared free-form object
-    keeps the parts as the caller wrote them. The gateway validates them.
+    """The generated Python models build a content part's nested union wrapper without choosing a
+    member, so every part serializes as null.
     """
     free_form = {"$ref": f"#/components/schemas/{_FREE_FORM_OBJECT}"}
     flattened = False
@@ -263,17 +203,8 @@ def _flatten_content_part_unions(schemas: dict[str, Any]) -> None:
 
 
 def _flatten_message_content_blocks(schemas: dict[str, Any]) -> None:
-    """Return ``/messages`` response content blocks as plain objects.
-
-    ``MessageResponse.content`` is an array of a 30-plus member union of block
-    types (text, thinking, tool use, the beta MCP blocks, ...) with no usable
-    discriminator. typescript-fetch and the rust generator fold an ``anyOf`` into
-    one model carrying every member's properties, required where any member
-    requires them, so deserializing any block fails: TypeScript maps over the
-    ``tools`` array only ``mcp_tool_listing`` carries, and Rust demands ``text``,
-    ``signature`` and ``data`` at once. The generators that keep the union (Python,
-    Go) reject a block type the schema does not know yet, which a provider can
-    send before any-llm types it. A free-form object accepts every block.
+    """``MessageResponse.content`` is a large union with no discriminator that typescript-fetch and
+    rust fold into one model, so any block fails.
     """
     content = schemas.get("MessageResponse", {}).get("properties", {}).get("content")
     if isinstance(content, dict) and content.get("type") == "array":
@@ -284,17 +215,6 @@ def _flatten_message_content_blocks(schemas: dict[str, Any]) -> None:
 
 
 def enrich_spec(spec: dict[str, Any]) -> dict[str, Any]:
-    """Type the inference surface so the FULL client generates typed methods.
-
-    The gateway spec leaves chat loosely typed (``messages`` are untyped dicts,
-    the chat ``200`` response has no schema). For the full client (a generated core that
-    covers every endpoint) we inject the real, typed completion schemas from
-    ``any-llm`` (which the gateway already depends on) so the generated chat
-    method returns a typed ``ChatCompletion`` and accepts typed messages.
-
-    Streaming still cannot be generated (OpenAPI Generator emits no SSE); the SDK
-    shell hand-writes the stream iterator over the generated client.
-    """
     from any_llm.types.batch import Batch
     from any_llm.types.completion import (
         ChatCompletion,
@@ -310,20 +230,12 @@ def enrich_spec(spec: dict[str, Any]) -> dict[str, Any]:
     schemas: dict[str, Any] = spec.setdefault("components", {}).setdefault("schemas", {})
 
     def absorb(js: dict[str, Any], prefix: str) -> dict[str, Any]:
-        # Pydantic emits nested models under ``$defs``; lift them into the spec's
-        # shared schema map under a unique prefix so distinct models can't collide
-        # on a common nested name (e.g. two responses both referencing Usage).
         for name, body in js.pop("$defs", {}).items():
             schemas[f"{prefix}_{name}"] = body
         return js
 
-    # These are response shapes, so generate the JSON Schema in ``serialization``
-    # mode: it reflects the bytes the gateway actually puts on the wire, not the
-    # (looser) validation shape. The any-llm ``Reasoning`` type is the motivating
-    # case: it accepts ``{"content": str}`` on input but a ``model_serializer``
-    # emits a plain string, so ``message.reasoning`` is a string in responses.
-    # Validation-mode schema typed it as an object, and the generated client then
-    # rejected the string the server sends. See mozilla-ai/otari#143.
+    # Serialization mode reflects what the gateway emits: any-llm's ``Reasoning`` accepts an object
+    # on input but serializes as a string.
     schemas["ChatCompletion"] = absorb(
         ChatCompletion.model_json_schema(mode="serialization", ref_template="#/components/schemas/CC_{model}"),
         "CC",
@@ -339,16 +251,8 @@ def enrich_spec(spec: dict[str, Any]) -> dict[str, Any]:
     schemas["ChatMessageInput"] = msgs.get("items", {})
     _flatten_content_part_unions(schemas)
 
-    # otari-owned inference endpoints the gateway leaves ``response_model=None``.
-    # Their real response shapes live in any-llm (which the gateway depends on);
-    # inject them so the generated core returns typed models instead of ``object``.
-    # Audio stays opaque here. Speech returns binary audio, which has no JSON
-    # response schema. Transcription's response is JSON, but each SDK hand-writes
-    # it over a raw multipart upload (a request-side concern the generated core
-    # can't carry) and its shape varies by response_format, so there is no single
-    # response model to inject. Image generation is plain JSON, so it is typed.
-    # Response shapes too: serialization mode keeps the schema aligned with the
-    # serialized wire format (see the ChatCompletion note above).
+    # Speech returns binary audio and transcription's shape varies by response_format with a hand-
+    # written upload, so audio stays opaque.
     schemas["MessageResponse"] = absorb(
         MessageResponse.model_json_schema(mode="serialization", ref_template="#/components/schemas/MR_{model}"),
         "MR",
@@ -436,22 +340,10 @@ def enrich_spec(spec: dict[str, Any]) -> dict[str, Any]:
     return spec
 
 
-# Shared schema name for an arbitrary JSON object (``{"type": "object"}`` with
-# free-form values). Injected by ``sanitize_freeform_object_arrays`` so union
-# members that are arrays of such objects reference a named type instead of an
-# inline one.
 _FREE_FORM_OBJECT = "FreeFormObject"
 
 
 def _is_free_form_object(node: Any) -> bool:
-    """True for a bare ``{"type": "object"}`` schema that accepts arbitrary values.
-
-    Matches an object with no declared ``properties`` whose only other key may be
-    ``additionalProperties``, and only when that is omitted or literally ``true``.
-    A closed object (``additionalProperties: false``) or a typed map
-    (``additionalProperties: {schema}``) is not free-form and must not be
-    collapsed to the shared open ``FreeFormObject``.
-    """
     if not (
         isinstance(node, dict)
         and node.get("type") == "object"
@@ -463,44 +355,15 @@ def _is_free_form_object(node: Any) -> bool:
 
 
 def _is_empty_schema(node: Any) -> bool:
-    """True for an always-matching schema used as a direct union member.
-
-    An empty ``{}`` (or one carrying only annotation keys such as ``title`` /
-    ``description``) accepts any JSON value. As a direct ``anyOf`` / ``oneOf``
-    member it gives the generator no name to bind to, so the statically typed
-    SDKs emit a dangling placeholder type for it (Rust
-    ``models::AnyOfLessThanGreaterThan``, Go ``AnyOf`` / ``NullableAnyOf``,
-    TypeScript an empty ``| null`` union with bare ``FromJSON`` / ``ToJSON``
-    calls). any-llm produces these for loosely typed passthrough fields such as
-    ``ResponsesRequest.text`` (``anyOf: [{}, {"type": "null"}]``). Point the
-    member at the shared ``FreeFormObject`` so it is a named, generatable type.
+    """A direct empty ``{}`` union member gives the generator no name to bind to, so static SDKs
+    emit a dangling placeholder type.
     """
     return isinstance(node, dict) and not (set(node) - {"title", "description"})
 
 
 def sanitize_freeform_object_arrays(spec: dict[str, Any]) -> dict[str, Any]:
-    """Give free-form-object union members a named, generatable type.
-
-    Two inline free-form shapes break the statically typed generators when they
-    appear in an ``anyOf`` / ``oneOf`` union, so both are pointed at a shared
-    named ``FreeFormObject`` schema:
-
-    - **array-of-free-form-object members.** any-llm's Anthropic params type
-      fields like ``system`` as ``str | list[dict] | None``, whose array variant
-      has inline free-form-object ``items``
-      (``{"type": "object", "additionalProperties": true}``). When such a union
-      has two or more non-null variants the Go generator synthesizes a wrapper
-      struct and names the array field from that inline item type, emitting an
-      invalid identifier (``ArrayOf*mapmapOfStringAny``, where the ``*`` comes from
-      the pointer-typed item). That fails ``gofmt`` and breaks the Go SDK build.
-    - **bare empty-schema members.** A direct ``{}`` member (see
-      :func:`_is_empty_schema`) has no name for the generator to bind to, so the
-      static SDKs emit a dangling placeholder type that never gets generated and
-      fails to compile (e.g. ``ResponsesRequest.text``).
-
-    The generator-internal naming is inconsistent, so rather than depend on it,
-    rewrite every such member to reference the shared schema; the member name is
-    then deterministic across all SDK languages.
+    """An array-of-free-form-object union member makes the Go generator emit an invalid identifier
+    like ``ArrayOf*mapmapOfStringAny``, which fails gofmt.
     """
     schemas = spec.get("components", {}).get("schemas")
     if not isinstance(schemas, dict):
@@ -545,14 +408,8 @@ def sanitize_freeform_object_arrays(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def drop_union_defaults(spec: dict[str, Any]) -> dict[str, Any]:
-    """Drop ``default`` from a union schema with more than one non-null member.
-
-    mcp's ``CallToolResult.resultType`` is ``anyOf: [enum, string]`` with
-    ``default: "complete"``. The Go generator renders that default as a bare
-    ``complete`` identifier, which does not compile, and a default on a union has
-    no single member type to attach to in any static SDK. The server still
-    applies the default, so the client loses nothing by not knowing it. A
-    nullable single type (``anyOf: [X, null]``) keeps its default.
+    """The Go generator renders a union ``default`` like ``complete`` as a bare identifier that does
+    not compile.
     """
 
     def walk(node: Any) -> None:
@@ -577,21 +434,14 @@ def _generator_cli() -> str:
 
 
 def _patch_rust_cargo_toml(dest: Path) -> None:
-    """Correct the generated Rust ``Cargo.toml`` so the crate builds as the SDK needs.
-
-    The rust generator emits a truncated ``version`` (``0.0.0-de`` from "dev") and a
-    ``reqwest`` dependency pinned to ``^0.13`` with a feature set that does not build
-    against the SDK's pinned ``reqwest 0.12``; it also names the wrong rustls feature
-    (``reqwest/rustls`` rather than ``reqwest/rustls-tls``). The Rust SDK port fixed
-    these by hand; do them here so regenerations are clean. Replacements are tolerant
-    of formatting so they survive generator-version churn.
+    """The rust generator emits a truncated ``version``, a ``reqwest ^0.13`` pin the SDK's 0.12
+    cannot build against, and the wrong rustls feature.
     """
     cargo = dest / "Cargo.toml"
     if not cargo.exists():
         return
     text = cargo.read_text()
 
-    # version under [package]: any "0.0.0-*" placeholder -> 0.1.0.
     text = re.sub(
         r'^(version\s*=\s*)"0\.0\.0[^"]*"',
         r'\1"0.1.0"',
@@ -600,7 +450,6 @@ def _patch_rust_cargo_toml(dest: Path) -> None:
         flags=re.MULTILINE,
     )
 
-    # reqwest dependency: pin to 0.12 and keep only the features the SDK builds with.
     text = re.sub(
         r"^reqwest\s*=\s*\{[^}]*\}",
         'reqwest = { version = "0.12", default-features = false, features = ["json", "multipart"] }',
@@ -616,19 +465,8 @@ def _patch_rust_cargo_toml(dest: Path) -> None:
 
 
 def postprocess(language: str, dest: Path) -> None:
-    """Apply language-specific fix-ups so the raw generator output is usable.
-
-    Keeps each SDK repo's CI green without per-repo hand-edits to generated code:
-    - rust: exempt the crate from rustfmt (``cargo fmt --all -- --check`` reaches
-      it; ``disable_all_formatting`` is the only stable-channel option), and patch
-      the emitted ``Cargo.toml`` (placeholder version + a ``reqwest`` pin/feature
-      set that does not build against the SDK's pinned ``reqwest 0.12``).
-    - typescript: inject the ``mapValues`` helper the models import but this
-      generator version omits.
-    - go: drop the generated ``test/`` dir, whose unfilled
-      ``GIT_USER_ID/GIT_REPO_ID`` import placeholders break ``go vet``/``go test``,
-      then ``gofmt -w`` the payload (the generator emits un-gofmt'd Go, which fails
-      the SDK repo's ``gofmt -l`` check).
+    """The generated Go ``test/`` dir has unfilled ``GIT_USER_ID/GIT_REPO_ID`` placeholders that
+    break ``go vet``, and its Go is not gofmt'd.
     """
     if language == "rust":
         (dest / "rustfmt.toml").write_text("disable_all_formatting = true\n")
@@ -654,12 +492,8 @@ def postprocess(language: str, dest: Path) -> None:
 
 
 def normalize(language: str, dest: Path, python_package: str) -> None:
-    """Reduce the generator output to exactly what gets copied into the SDK repo.
-
-    The python generator emits a full project (an ``otari/<package>/`` package
-    plus ``setup.py`` etc.); collapse ``dest`` to the package directory so the
-    workflow's ``dest -> target_path`` copy lands ``otari.<package>`` directly.
-    Other languages already emit a flat payload.
+    """The python generator emits a full project; ``dest`` collapses to the package directory so the
+    workflow's copy lands ``otari.<package>`` directly.
     """
     if language == "python":
         package = dest / "otari" / python_package
@@ -671,12 +505,7 @@ def normalize(language: str, dest: Path, python_package: str) -> None:
 
 
 def _go_package_name(target: LanguageTarget) -> str:
-    """Read ``packageName=`` out of a go target's additional properties.
-
-    The marker file must declare the same ``package`` as the rest of the generated
-    Go core (``generated`` for control-plane, ``client`` for full); fall back to the
-    target path's last segment if the property is absent.
-    """
+    """The marker file must declare the same ``package`` as the rest of the generated Go core."""
     for prop in target.additional_properties.split(","):
         key, _, value = prop.partition("=")
         if key.strip() == "packageName" and value.strip():
@@ -685,18 +514,8 @@ def _go_package_name(target: LanguageTarget) -> str:
 
 
 def write_spec_version(language: str, dest: Path, version: str, target: LanguageTarget) -> None:
-    """Stamp ``version`` into the generated core as a language-native marker file.
-
-    Compatibility between an SDK and the gateway is expressed through the spec
-    version, not matching package numbers, so each generated core carries the
-    gateway/spec version it was generated from. The SDK's hand-written shell reads
-    this marker to surface it (``__spec_version__`` / ``SPEC_VERSION`` / equivalent).
-
-    Each file is self-contained so no SDK-side wiring beyond an import is needed:
-    Python and TypeScript are imported by path; Go shares the core's package and so
-    the const is in scope automatically; for Rust the marker is declared as a
-    submodule of the inlined core's ``mod.rs`` (created by ``_rust_inline_module``).
-    Runs last in ``generate_language`` so ``dest`` is already in its final layout.
+    """Compatibility between an SDK and the gateway is expressed through the spec version, so each
+    generated core carries the version it came from.
     """
     if language == "python":
         (dest / "_spec_version.py").write_text(f'__spec_version__ = "{version}"\n')
@@ -706,11 +525,8 @@ def write_spec_version(language: str, dest: Path, version: str, target: Language
         package = _go_package_name(target)
         (dest / "spec_version.go").write_text(f'package {package}\n\nconst SpecVersion = "{version}"\n')
     elif language == "rust":
-        # The crate root is ``dest/mod.rs`` for the inlined full core, or
-        # ``dest/src/lib.rs`` for the standalone crate the rust generator emits in
-        # control-plane mode. Place the marker beside whichever root exists and
-        # declare the module there, so it is compiled and importable in both
-        # layouts (the bare ``dest/mod.rs`` fallback covers a partial payload).
+        # The crate root is ``dest/mod.rs`` for the inlined full core, or ``dest/src/lib.rs`` for
+        # the standalone crate in control-plane mode.
         root = dest / "mod.rs"
         if not root.exists() and (dest / "src" / "lib.rs").exists():
             root = dest / "src" / "lib.rs"
@@ -725,13 +541,8 @@ def write_spec_version(language: str, dest: Path, version: str, target: Language
 
 
 def _rustfmt_tree(dest: Path) -> None:
-    """Format the inlined Rust module in place with rustfmt.
-
-    The inlined core becomes part of the SDK crate, so it is reached by the SDK
-    repo's ``cargo fmt --all -- --check``; the old separate crate was exempted
-    via ``rustfmt.toml``. rustfmt recurses into child ``mod`` declarations by
-    default, so formatting the module root (``mod.rs``) formats the whole tree.
-    Missing rustfmt warns and skips rather than failing, mirroring the go path.
+    """rustfmt recurses into child ``mod`` declarations, so formatting ``mod.rs`` formats the whole
+    tree.
     """
     rustfmt = shutil.which("rustfmt")
     if rustfmt is None:
@@ -747,20 +558,8 @@ def _rustfmt_tree(dest: Path) -> None:
 
 
 def _rust_inline_module(dest: Path) -> None:
-    """Reduce the generated Rust crate at ``dest`` to a single module tree.
-
-    The crate split (`otari` shell + generated `otari-client` core wired as a
-    path dependency) made the SDK unpublishable: ``cargo publish`` rejects a path
-    dependency with no version. Inlining the core as a private module of the SDK
-    crate fixes that (see mozilla-ai/otari-sdk-rust#37). This rewrites the
-    generator's crate output so it drops cleanly into the SDK's ``src/_client``:
-
-    - ``src/lib.rs`` -> ``mod.rs`` with the crate-root attributes replaced by the
-      SDK lint-exemption header (the module declarations are preserved);
-    - the rest of ``src/`` (``apis/``, ``models/``) is hoisted to ``dest``;
-    - crate scaffolding (``Cargo.toml``, docs, generator metadata, etc.) is
-      dropped, since the core's dependencies live in the SDK crate's Cargo.toml;
-    - every ``.rs`` file is formatted (the old separate crate was rustfmt-exempt).
+    """A path dependency with no version made the SDK unpublishable, since ``cargo publish`` rejects
+    it, so the core is inlined as a private module.
     """
     src = dest / "src"
     lib = src / "lib.rs"
@@ -776,8 +575,6 @@ def _rust_inline_module(dest: Path) -> None:
         body = "pub mod apis;\npub mod models;"
 
     for child in sorted(src.iterdir()):
-        # Clear any same-named entry first so re-running into a non-empty
-        # out-dir overwrites rather than nesting (e.g. apis/ into apis/apis/).
         target = dest / child.name
         if target.is_dir():
             shutil.rmtree(target)
@@ -804,7 +601,6 @@ def _rust_inline_module(dest: Path) -> None:
 
 
 def generate_language(language: str, spec_path: Path, out_dir: Path, target: LanguageTarget, spec_version: str) -> Path:
-    """Run OpenAPI Generator for ``language`` and return the output directory."""
     dest = out_dir / language
     cmd = [
         _generator_cli(),

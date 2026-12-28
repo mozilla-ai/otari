@@ -213,7 +213,7 @@ test.describe("activity log", () => {
     // rather than the em-dash an unmetered row shows.
     await expect(detail.getByText("Billed tokens")).toBeVisible()
     await expect(detail.getByText("Cost", { exact: true })).toBeVisible()
-    await expect(detail).not.toContainText("This request carries no cost.")
+    await expect(detail).not.toContainText("Otari has no price for")
 
     // Input counts the cache it was billed on and names that share in its title.
     await expect(
@@ -246,7 +246,7 @@ test.describe("activity log", () => {
     await openDetail(page, rows(page).first())
 
     const detail = detailPanel(page)
-    await expect(detail).toContainText("This request carries no cost.")
+    await expect(detail).toContainText("Otari has no price for")
     // The offer names the pricing key the row bills against, which is
     // `provider:model` and not the bare model the row displays: a price stored
     // under the bare name would never be read.

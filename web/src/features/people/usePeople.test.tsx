@@ -603,7 +603,9 @@ describe("A person's page, read by a member", () => {
       { role: "member" },
     )
     expect(
-      await screen.findByText("Each workspace’s limit for each person."),
+      await screen.findByText(
+        "Each workspace’s limit for each person added to it.",
+      ),
     ).toBeVisible()
     expect(screen.getByText("$40.00")).toBeVisible()
     expect(

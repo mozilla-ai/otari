@@ -390,7 +390,6 @@ describe("useSpend", () => {
     const [person] = result.spend.people
     expect(person?.limits.isUnknown).toBe(true)
     expect(person?.target).toBeNull()
-    expect(result.spend.organization.target).toBeNull()
   })
 
   it("reads the providers in the summary it already asks for", async () => {

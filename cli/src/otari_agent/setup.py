@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 from urllib.parse import urlsplit, urlunsplit
 
 import click
@@ -157,7 +157,6 @@ _state_dir = state_dir
 _manifest_path = manifest_path
 _pending_path = pending_path
 _write_private = write_private
-_read_state = read_state
 _read_manifest = read_manifest
 _claude_settings = claude_settings_path
 _codex_profile = codex_profile_path
@@ -788,6 +787,7 @@ def _write_manifest(
     selection: list[str] | None = None,
     profiles: dict[Path, str] | None = None,
     checked_hermes: bool = False,
+    model_picked: bool = False,
 ) -> None:
     """`files` keeps what earlier runs wrote too, so `otari logout` removes the tools a narrower
     rerun skipped.
@@ -799,6 +799,8 @@ def _write_manifest(
     document["picker_generation"] = secrets.token_hex(16)
     if model_preferences or model:
         document["model_preferences"] = model_preferences or {}
+    if model_picked:
+        document["model_picked"] = True
     if key and selection:
         document["environment_picker"] = _environment_picker(url, key, selection)
     if any(item.tool == "hermes" for item in configured) or (
@@ -899,7 +901,10 @@ def _read_adopted_key() -> str:
     type=click.Choice(EXPIRATIONS),
     help="Key lifetime to suggest. You can change both on the approval page.",
 )
-@click.option("--model", help="The model the tools start on. Default: the first coding model your workspace serves.")
+@click.option(
+    "--model",
+    help="The model the tools start on. Default: one your own provider key serves, else the newest DeepSeek V4 Flash.",
+)
 @click.option("--new-key", is_flag=True, help="Ask for a new key even if a working one is stored.")
 @click.option(
     "--key",
@@ -1269,6 +1274,20 @@ def _start_waiter(
     )
 
 
+class _SettingsChanged(SetupError):
+    pass
+
+
+class _Refused(NamedTuple):
+    """What a first pass did before its model was refused for funds, for the pass on the own-key model."""
+
+    reused: bool
+    manage_url: str
+    key: str
+    manifest: dict[str, Any]
+    error: SetupError
+
+
 def _connect(
     *,
     url: str | None,
@@ -1284,6 +1303,7 @@ def _connect(
     verbose: bool = False,
     record_link: Any = None,
     choose_tools: Callable[[], tuple[str, ...]] | None = None,
+    refused: _Refused | None = None,
 ) -> str:
     adopted = _read_adopted_key() if adopt else None
     base = _resolve_url(url)
@@ -1304,9 +1324,14 @@ def _connect(
         with _state_lock():
             previous = _read_manifest()
             stored = store.load()
+            if refused is not None:
+                try:
+                    _current_settings(refused.manifest, refused.key, store=store)
+                except _SettingsChanged:
+                    raise refused.error from None
         key: str | None
         expires_at: str | None = None
-        manage_url = ""
+        manage_url = refused.manage_url if refused is not None else ""
         reused = replaced = False
         served_to_stored: list[dict[str, Any]] | None = None
         if adopted is not None:
@@ -1328,6 +1353,8 @@ def _connect(
                 if served_to_stored is None and previous.get("url") == base:
                     previous = _forget_snapshots(previous, stored)
             working = served_to_stored is not None
+            if refused is not None and not working:
+                raise refused.error
             if stored is not None and not working:
                 if _expired(previous.get("expires_at")):
                     say(
@@ -1346,7 +1373,7 @@ def _connect(
             replaced = working and new_key
             if reused and key is not None:
                 unset = click.core.ParameterSource.DEFAULT
-                mismatch = _asks_for_other_key(
+                mismatch = refused is None and _asks_for_other_key(
                     client,
                     base,
                     key,
@@ -1410,16 +1437,30 @@ def _connect(
                 _forget_snapshots(previous, key)
             raise SetupError("Otari no longer accepts this key. Run otari setup.", reason="refused")
         chat = picker.chat_models(rows)
+        if refused is not None and (model is None or not picker.starts_on_own_key(chat.get(model, {}))):
+            raise refused.error
         same_gateway = previous.get("url") == base
         preferences = _preferences(previous) if same_gateway else {}
         if model and model in chat and not picker.is_coding(model):
             preferences["added"] = list(dict.fromkeys([*preferences.get("added", []), model]))
-        wanted = model or (previous.get("model") if same_gateway else None)
+        wanted = model or (picker.saved_start(previous) if same_gateway else None)
+        own = picker.own_key_start(chat)
+        if own is not None and wanted not in chat:
+            wanted = own
+            if not picker.is_coding(own):
+                preferences["added"] = list(dict.fromkeys([*preferences.get("added", []), own]))
         chosen = picker.selection(chat, wanted, preferences)
         opencode_snapshot = None
         offered = list(chosen)
         if model and offered and offered[0] != model:
             say(ui.warn(f"Your workspace does not serve {model}, so the tools start on {offered[0]}."))
+        elif not model and offered and same_gateway and previous.get("moved_notice") != offered[0]:
+            if moved := _moved_start(previous, offered[0], chat):
+                say(ui.warn(moved))
+        picked = bool(offered) and (
+            (refused is None and offered[0] == model)
+            or (same_gateway and bool(previous.get("model_picked")) and offered[0] == previous.get("model"))
+        )
         configured: list[Configured] = []
         pending: dict[Path, str] = {}
         skills: list[dict[str, Any]] = []
@@ -1474,7 +1515,10 @@ def _connect(
         otari = _invocation()
         messages: list[str] = []
         with _state_lock():
-            current = _current_settings(previous, stored, store=store)
+            try:
+                current = _current_settings(previous, stored, store=store)
+            except _SettingsChanged as error:
+                raise (refused.error if refused is not None else error) from None
             if not offered and current.get("picker_refresh") != previous.get("picker_refresh"):
                 raise SetupError("Otari settings changed during discovery. Run otari setup again.")
             with publish_profiles(pending) as rollback:
@@ -1507,7 +1551,9 @@ def _connect(
                     selection=offered,
                     profiles=pending,
                     checked_hermes=not tools or "hermes" in tools,
+                    model_picked=picked,
                 )
+            written_manifest = _read_manifest()
         # A package update cannot be rolled back with the profiles.
         if pi_record is not None:
             _update_pi_picker(say)
@@ -1545,6 +1591,8 @@ def _connect(
                 say(ui.dim(f"  {_tilde(path) if polished else path}"))
             say()
 
+        if refused is not None:
+            reused = refused.reused
         result: TestResult | None = None
         hosted = _is_hosted(base)
         billing = _billing_page(manage_url or str(_read_manifest().get("manage_url") or "")) if hosted else None
@@ -1583,12 +1631,34 @@ def _connect(
     if result is not None and not result.ok:
         if result.no_funds:
             message = result.error
-            if result.funding_url is None:
+            funding_url = result.funding_url or (refused.error.next if refused is not None else None)
+            if funding_url is None:
                 message = f"{result.error} {NO_FUNDS_NEXT}"
-            raise SetupError(message, reason="no_funds", next=result.funding_url or NO_FUNDS_NEXT)
+            unfunded = SetupError(message, reason="no_funds", next=funding_url or NO_FUNDS_NEXT)
+            if model is not None or own is None or own == offered[0]:
+                raise unfunded
+            say(ui.warn(f"Your balance cannot pay for {offered[0]}, so your tools start on {own} instead."))
+            say("  It runs on your own provider key.")
+            say()
+            return _connect(
+                url=base,
+                tools=tools,
+                limit=limit,
+                expiration=expiration,
+                model=own,
+                new_key=False,
+                adopt=False,
+                no_browser=no_browser,
+                no_test=no_test,
+                as_json=as_json,
+                verbose=verbose,
+                refused=_Refused(reused, manage_url, key, written_manifest, unfunded),
+            )
         said = (
             _unavailable_message(result.error, tools_in_place=bool(configured)) if result.unavailable else result.error
         )
+        if refused is not None and (refused.error.next or "").startswith(("http://", "https://")):
+            said = f"{said.rstrip('.')}. To use models your balance pays for, add funds at {refused.error.next}"
         raise SetupError(f"The test request failed: {said}", reason="test_failed")
     if as_json:
         click.echo(
@@ -1759,7 +1829,8 @@ def models(action: str | None, value: str | None, use_all: bool, coding: bool, b
     elif use_all or coding:
         preferences["all"] = use_all
     preferences["added"] = added
-    chosen = picker.selection(chat, manifest.get("model"), preferences)
+    upcoming = {**manifest, "model_preferences": preferences}
+    chosen = picker.selection(chat, picker.saved_start(upcoming), picker.with_own_start(chat, upcoming, preferences))
     if use_all or coding or action in ("add", "remove"):
         with _state_lock():
             _current_settings(manifest, key)
@@ -1823,14 +1894,39 @@ def _require_selection(chosen: picker.Catalog, manifest: dict[str, Any], key: st
 def _current_settings(manifest: dict[str, Any], key: str | None, *, store: KeyStore | None = None) -> dict[str, Any]:
     # Two tools can finish refreshing at once. Keep the other tool's new fingerprint.
     current = _read_manifest()
-    cache = {"opencode_snapshot", "picker_snapshots", "environment_picker", "picker_refresh"}
+    cache = {"opencode_snapshot", "picker_snapshots", "environment_picker", "picker_refresh", "moved_notice"}
     if (
         (store or KeyStore(manifest["url"])).load() != key
         or any(current.get(k) != manifest.get(k) for k in (current.keys() | manifest.keys()) - cache)
         or any(k in manifest and k not in current for k in cache)
     ):
-        raise SetupError("Otari settings changed during discovery. Launch again.")
+        raise _SettingsChanged("Otari settings changed during discovery. Launch again.")
     return current
+
+
+def _moved_start(manifest: dict[str, Any], start: str, chat: picker.Catalog) -> str | None:
+    retired = manifest.get("model") == picker.RETIRED_START and picker.saved_start(manifest) is None
+    if not retired or start == picker.RETIRED_START:
+        return None
+    back = f" To go back, run otari setup --model {picker.RETIRED_START}." if picker.RETIRED_START in chat else ""
+    return (
+        f"Your tools now start on {start} instead of {picker.RETIRED_START}, which does not support everything "
+        f"they send.{back}"
+    )
+
+
+def _start_selection(chat: picker.Catalog, manifest: dict[str, Any], key: str) -> picker.Catalog:
+    preferences = picker.with_own_start(chat, manifest, _preferences(manifest))
+    chosen = picker.selection(chat, picker.saved_start(manifest), preferences)
+    start = next(iter(chosen), None)
+    if start is not None and (moved := _moved_start(manifest, start, chat)):
+        with _state_lock():
+            seen = _current_settings(manifest, key).get("moved_notice") == start
+            if not seen:
+                update_manifest(moved_notice=start)
+        if not seen:
+            click.echo(ui.warn(moved), err=True)
+    return chosen
 
 
 def _launch_selection(manifest: dict[str, Any], key: str) -> list[str]:
@@ -1852,7 +1948,7 @@ def _launch_selection(manifest: dict[str, Any], key: str) -> list[str]:
             raise
         click.echo(ui.warn("Could not refresh models. Using the last saved selection."), err=True)
         return ids
-    chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
+    chosen = _start_selection(chat, manifest, key)
     names = list(_require_selection(chosen, manifest, key))
     snapshot = _environment_picker(base, key, names)
     with _state_lock():
@@ -1915,7 +2011,7 @@ def _refresh_opencode(
             click.echo(ui.warn("Could not refresh OpenCode models. Using the last saved catalog."), err=True)
             return _launch_config(_opencode.for_launch(old, major))
 
-    chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
+    chosen = _start_selection(chat, manifest, key)
     saved = _opencode.configuration(base, chosen, list(chosen), major=major) if chosen else None
     for i, arg in enumerate(arguments):
         if arg == "--":
@@ -1984,7 +2080,7 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
         chosen: picker.Catalog = {}
         try:
             chat = _launch_catalog(manifest, key)
-            chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
+            chosen = _start_selection(chat, manifest, key)
             _require_selection(chosen, manifest, key)
             catalog = _launch_codex_catalog(binary, chosen, manifest, key, config) if tool.id == "codex" else None
         except SetupError as error:
@@ -2105,7 +2201,7 @@ def pi(arguments: tuple[str, ...]) -> None:
         if receipts_on():
             env.setdefault(RECEIPTS_ENV, RECEIPTS_MANAGED)
         pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent")
-        login = _read_state(pi_dir / "auth.json")
+        login = read_state(pi_dir / "auth.json")
         if login and login.get("otari"):
             click.echo(
                 "pi has its own saved Otari login, which it uses instead of this machine's key. "

@@ -70,6 +70,7 @@ const GLM_DETAIL: CatalogModelDetail = {
       provider_type: "nebius",
       credential: "deployment",
       discovered: true,
+      provider_filtered: false,
       zero_data_retention: false,
       context_window: 200_000,
       max_output_tokens: 128_000,
@@ -92,6 +93,7 @@ const GLM_DETAIL: CatalogModelDetail = {
       provider_type: "fireworks",
       credential: "deployment",
       discovered: true,
+      provider_filtered: false,
       zero_data_retention: false,
       context_window: 131_072,
       max_output_tokens: 16_384,
@@ -101,6 +103,7 @@ const GLM_DETAIL: CatalogModelDetail = {
       price_reference: null,
     },
   ],
+  hidden_by_provider_filters: false,
   also_available_from: [],
 }
 
@@ -108,6 +111,7 @@ const CATALOG: CatalogResponse = {
   default_pricing: true,
   defaults_as_of: null,
   metadata_available: true,
+  hidden_by_provider_filters: 0,
   count: 1,
   models: [GLM],
 }

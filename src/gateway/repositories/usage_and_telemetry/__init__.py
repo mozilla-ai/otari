@@ -5,6 +5,7 @@ from gateway.repositories.usage_and_telemetry.task_context_repository import (
     TaskContextRepository,
 )
 from gateway.repositories.usage_and_telemetry.usage_log_repository import (
+    HOUR_S,
     RequestRows,
     ServedTraffic,
     SpeedSample,
@@ -12,11 +13,26 @@ from gateway.repositories.usage_and_telemetry.usage_log_repository import (
     UsageFilters,
     UsageLogRepository,
     UsageScope,
+    group_hours,
+    hour_of,
     new_usage_row,
     settled_job_row,
 )
+from gateway.repositories.usage_and_telemetry.usage_rollup_repository import (
+    CELL_DIMENSIONS,
+    FOLD_GROUP_CAP,
+    CellWindow,
+    Coverage,
+    UsageRollupRepository,
+    reads_cells,
+)
 
 __all__ = [
+    "CELL_DIMENSIONS",
+    "FOLD_GROUP_CAP",
+    "HOUR_S",
+    "CellWindow",
+    "Coverage",
     "ReceiptRow",
     "ReceiptSessionRow",
     "RequestRows",
@@ -27,7 +43,11 @@ __all__ = [
     "TaskContextRepository",
     "UsageFilters",
     "UsageLogRepository",
+    "UsageRollupRepository",
     "UsageScope",
+    "group_hours",
+    "hour_of",
     "new_usage_row",
+    "reads_cells",
     "settled_job_row",
 ]

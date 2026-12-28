@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import API_ROOT, GatewayConfig
-from gateway.log_config import logger
+from gateway.log_config import format_tool_names_for_log, logger
 from gateway.models.money import to_usd
 from gateway.models.pricing import MODEL_KIND, ModelPricing, PricingKind
 from gateway.repositories.pricing import OrganizationModelPricingRepository
@@ -80,7 +80,7 @@ async def warn_about_unpriced_web_tools(config: GatewayConfig, db: AsyncSession)
     if config.require_pricing:
         consequence = (
             "require_pricing is on, so a request that would run one is refused with HTTP 402, except on keys "
-            "exempt from budgets. Set a rate, 0 included"
+            "exempt from budgets. Set a rate (including 0)"
         )
     else:
         consequence = (
@@ -88,10 +88,12 @@ async def warn_about_unpriced_web_tools(config: GatewayConfig, db: AsyncSession)
             "against a caller's budget before they run. Set a rate"
         )
     logger.warning(
-        "No price is set for search or fetch tool(s): %s. %s: on the dashboard's Web search page, with POST "
+        "No price is set for %d search or fetch %s (%s). %s on the dashboard's Web search page, with POST "
         "%s/pricing and kind 'search' or 'fetch' with the tool's name as model_key, or with price_per_call "
         "(USD per call) on its entry if it is declared in config.yml.",
-        ", ".join(sorted(unpriced)),
+        len(unpriced),
+        "tool" if len(unpriced) == 1 else "tools",
+        format_tool_names_for_log(unpriced),
         consequence,
         API_ROOT,
     )

@@ -20,6 +20,8 @@ import { Checkbox } from "@/design-system/forms/Checkbox"
 import { Toggle } from "@/design-system/forms/Toggle"
 import { Badge } from "@/design-system/indicators/Badge"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { HealthPill } from "@/features/providers/HealthPill"
 import { HealthSummary } from "@/features/providers/HealthSummary"
@@ -343,10 +345,10 @@ export function HostedProvidersPage() {
   // A gate that failed to answer is not a gate that said no.
   if (access.isError) {
     return (
-      <div className="flex flex-col">
+      <PageStack>
         <PageIntro title="Hosted providers" />
         <ErrorBanner error={access.error} />
-      </div>
+      </PageStack>
     )
   }
 
@@ -356,13 +358,13 @@ export function HostedProvidersPage() {
     providers.error instanceof ApiError && providers.error.status === 404
   if (!isGranted || isListRefused) {
     return (
-      <div className="flex flex-col">
+      <PageStack>
         <PageIntro title="Hosted providers" />
         <EmptyState
           title="Hosted providers is not available to you"
           description="Managing the keys this deployment serves inference on is for its operators. Ask one of them if you need access here."
         />
-      </div>
+      </PageStack>
     )
   }
 
@@ -497,7 +499,7 @@ export function HostedProvidersPage() {
   )
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro
         title="Hosted providers"
         action={
@@ -558,15 +560,12 @@ export function HostedProvidersPage() {
       {isConnectInHeader &&
       !isKeyEncryptionMissing &&
       (isConnectOpen || connectStatus.data?.status === "pending") ? (
-        <section
-          aria-label="Connect otari.ai"
-          className="mb-4 border border-border p-4"
-        >
+        <Section aria-label="Connect otari.ai">
           <PlatformConnect
             // The empty page's own route to the first request, as the panel's.
             onConnected={isEmpty ? () => void navigate({ to: "/" }) : undefined}
           />
-        </section>
+        </Section>
       ) : null}
       {isEmpty ? (
         <OnboardingPanel
@@ -699,6 +698,6 @@ export function HostedProvidersPage() {
           })
         }}
       />
-    </div>
+    </PageStack>
   )
 }

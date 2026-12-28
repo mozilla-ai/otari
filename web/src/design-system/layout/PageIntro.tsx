@@ -16,10 +16,6 @@ import type { ReactNode } from "react"
  * this file, comments included: `foundation.test.ts` matches that spelling
  * against raw file contents without stripping comments first, so a quoted
  * example keeps the file on the offender list with nothing wrong to find.
- *
- * `pb-5` rather than a gap on the parent, because a page is a stack of bands
- * that set their own rules and spacing, and a column gap would add air above
- * the first rule as well.
  */
 export function PageIntro({
   title,
@@ -35,7 +31,7 @@ export function PageIntro({
   detail?: ReactNode
 }) {
   return (
-    <header className="flex flex-col gap-4 pb-5 sm:flex-row sm:items-start sm:justify-between">
+    <header className="otari-page-intro flex flex-col gap-4 pb-4 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between md:pb-6">
       <div className="max-w-[38.75rem]">
         {leading ? (
           <div className="flex items-center gap-3">
@@ -47,7 +43,7 @@ export function PageIntro({
         )}
         {detail ? <p className="mt-1 text-sm text-muted">{detail}</p> : null}
       </div>
-      {action ? <div className="shrink-0">{action}</div> : null}
+      {action ? <div className="max-w-full shrink-0">{action}</div> : null}
     </header>
   )
 }

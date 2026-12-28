@@ -1,6 +1,6 @@
 import type { Observation } from "./types"
 
-export function compareObservations(a: Observation, b: Observation): number {
+function compareObservations(a: Observation, b: Observation): number {
   if (a.timing === "unavailable" || b.timing === "unavailable") {
     if (a.timing !== b.timing) return a.timing === "unavailable" ? 1 : -1
     return (a.ordinal ?? 0) - (b.ordinal ?? 0) || a.id.localeCompare(b.id)

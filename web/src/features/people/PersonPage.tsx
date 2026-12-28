@@ -1,4 +1,4 @@
-import { Link, useNavigate } from "@tanstack/react-router"
+import { Link } from "@tanstack/react-router"
 import { Button } from "@/design-system/actions/Button"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -13,11 +13,12 @@ import {
   membershipLabel,
 } from "@/features/organization/roles"
 import {
+  INHERITED_ACCESS,
+  isInheritedMember,
   organizationManagerLabel,
   orgRoleNote,
   workspaceRoleOf,
 } from "@/features/people/addPeople"
-import { InvitationChip } from "@/features/people/InvitationChip"
 import { PersonBudget } from "@/features/people/PersonBudget"
 import { PersonModels } from "@/features/people/PersonModels"
 import { PersonSessions } from "@/features/people/PersonSessions"
@@ -38,7 +39,6 @@ import {
 } from "@/shared/helpers/format"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
-import { useToast } from "@/shared/hooks/useToast"
 
 /**
  * One person: their month as Home reads it (spend, tokens, sessions,
@@ -47,8 +47,6 @@ import { useToast } from "@/shared/hooks/useToast"
  * records no sessions shows none of them.
  */
 export function PersonPage({ personId }: { personId: string }) {
-  const navigate = useNavigate()
-  const toast = useToast()
   const hasSessions = useSurfaces()("traces")
   const { window, now } = useMonth()
   const people = usePeople(window, now, { personId })
@@ -84,28 +82,23 @@ export function PersonPage({ personId }: { personId: string }) {
     member: person.member,
     workspaceId: selected?.workspace_id,
     canManageWorkspace: canManageWorkspace(context, selected?.role),
-    callerOrgRole: context?.role,
     callerMemberId: context?.organization_member_id,
   })
   const workspaceRole = selected
     ? workspaceRoleOf(person.member, selected.workspace_id)
     : undefined
-  const viewerLimit = person.isInvited
-    ? undefined
-    : orgRoleNote(person.role, workspaceRole)
+  const viewerLimit = orgRoleNote(person.role, workspaceRole)
   const managedUsageOnly =
     !person.isOutsideView &&
-    !person.isInvited &&
     !isManagementRole(context?.role) &&
     person.member.organization_member_id !== context?.organization_member_id
   const hidden = person.isOutsideView ? "—" : undefined
   const hiddenWhy = person.isOutsideView ? "Private" : undefined
-  const teams =
-    !person.isInvited && isManagementRole(person.role)
-      ? "Every workspace"
-      : person.teams.length > 0
-        ? `${person.teams.join(", ")} ${person.teams.length > 1 ? "workspaces" : "workspace"}`
-        : ""
+  const teams = isManagementRole(person.role)
+    ? "Every workspace"
+    : person.teams.length > 0
+      ? `${person.teams.join(", ")} ${person.teams.length > 1 ? "workspaces" : "workspace"}`
+      : ""
   const lastUsed = activeKeysOf(keys.data ?? [], person.member, now)
     .map((key) => key.last_used_at)
     .filter((at): at is string => typeof at === "string")
@@ -118,7 +111,7 @@ export function PersonPage({ personId }: { personId: string }) {
       <PageIntro
         title={person.name}
         action={
-          actions.changeRole || actions.remove || actions.revoke ? (
+          actions.changeRole || actions.remove ? (
             <span className="flex flex-wrap gap-2">
               {actions.changeRole && selected && person.member.user_id ? (
                 <WorkspaceRoleSelect
@@ -135,11 +128,6 @@ export function PersonPage({ personId }: { personId: string }) {
               {actions.remove ? (
                 <Button variant="danger" onPress={() => openRemove(true)}>
                   Remove from workspace
-                </Button>
-              ) : null}
-              {actions.revoke ? (
-                <Button variant="danger" onPress={() => openRemove(true)}>
-                  Revoke invitation
                 </Button>
               ) : null}
             </span>
@@ -161,8 +149,11 @@ export function PersonPage({ personId }: { personId: string }) {
             ]
               .filter(Boolean)
               .join(" · ")}
-            {person.isInvited ? (
-              <InvitationChip isExpired={person.isInvitationExpired} />
+            {selected &&
+            isInheritedMember(person.member, selected.workspace_id) ? (
+              <span className="basis-full text-caption">
+                {INHERITED_ACCESS} in {selected.name}
+              </span>
             ) : null}
             {viewerLimit ? (
               <span className="basis-full text-caption">
@@ -293,18 +284,6 @@ export function PersonPage({ personId }: { personId: string }) {
           onOpenChange={(open) => {
             if (!open) closeRemove()
           }}
-          // An invitation revoked leaves nobody at this link.
-          onDone={
-            person.isInvited
-              ? () => {
-                  void navigate({ to: "/people" })
-                  toast.show({
-                    title: "Invitation revoked",
-                    description: person.name,
-                  })
-                }
-              : undefined
-          }
         />
       ) : null}
     </>

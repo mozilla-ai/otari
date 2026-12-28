@@ -8,6 +8,7 @@ never a bare 500, so callers can distinguish "key not found" (401) from
 "could not check the key right now" (503).
 """
 
+import asyncio
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -18,7 +19,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.exc import OperationalError
 
 from gateway.adapters.api_key_format_adapter import DefaultApiKeyFormatAdapter
-from gateway.api.deps.auth import _admit_api_key, _verify_and_update_api_key, is_valid_master_key
+from gateway.api.deps.auth import _admit_api_key, _bump_tasks, _verify_and_update_api_key, is_valid_master_key
 from gateway.auth.models import hash_key
 from gateway.core.config import GatewayConfig
 from gateway.services.master_key_service import generate_master_key
@@ -115,6 +116,7 @@ async def test_failed_last_used_bump_logs_warning_and_does_not_poison_request_se
         patch("gateway.api.deps.auth.logger.warning") as mock_warning,
     ):
         result = await _verify_and_update_api_key(db, token, KEY_FORMAT)
+        await asyncio.gather(*_bump_tasks)
 
     assert result is api_key
     mock_warning.assert_called_once()

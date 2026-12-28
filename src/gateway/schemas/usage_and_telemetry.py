@@ -22,7 +22,9 @@ way out.
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal, TypedDict, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
@@ -212,12 +214,46 @@ class DroppedCandidateRecord(BaseModel):
     detail: str
 
 
+class OfferingRatesRecord(BaseModel):
+    """An offering's list rates in USD per million tokens when the request was routed."""
+
+    input_per_million: float
+    output_per_million: float
+    cache_read_per_million: float | None = None
+    cache_write_per_million: float | None = None
+
+
+class PlanAttemptRecord(BaseModel):
+    """One attempt of the plan, in the order the plan walked them."""
+
+    selector: str = Field(description="The offering, as `instance:model`.")
+    reason: str | None = Field(
+        default=None,
+        description="Why it sits where it does: `first_choice`, `pinned`, `behind_pin`, `behind_own_key`, "
+        "`cooling`, `refused`, `unpriced`, `own_key`, `region` or `ranked`. An open set; null on a policy plan.",
+    )
+    rates: OfferingRatesRecord | None = Field(default=None, description="Null where no price is on file.")
+
+
 class RoutingPlanRecord(BaseModel):
     """Why a request's plan looked the way it did, as its row recorded it.
 
-    Written only when there is something to say, so a routed request whose plan
-    dropped nothing and whose router did not decline carries null instead.
+    Written only when there is something to say: candidates dropped, a router's decline, or a ranked
+    plan's first choice. A plain policy plan that dropped nothing carries null instead.
     """
+
+    first_choice: str | None = Field(
+        default=None,
+        description="The offering the request would have gone to before health or a session pin reordered "
+        "the plan, as `instance:model`: the catalog's own first offering, or a policy's first target.",
+    )
+    first_choice_rates: OfferingRatesRecord | None = None
+    same_model: bool = Field(
+        default=False,
+        description="Every offering serves the same model, so served tokens can be priced at the first choice's rates.",
+    )
+    pinned: bool = Field(default=False, description="The session's pin put the head ahead of the first choice.")
+    attempts: list[PlanAttemptRecord] = Field(default_factory=list)
 
     declined: str | None = Field(
         default=None,
@@ -227,6 +263,22 @@ class RoutingPlanRecord(BaseModel):
         default_factory=list,
         description="The candidates that never became attempts, each with the reason it was left out.",
     )
+
+
+RoutingMove = Literal["fallback", "pinned", "routed"]
+
+
+@dataclass(frozen=True)
+class RoutingOutcome:
+    """How a served request relates to its first choice.
+
+    ``move`` is set only when leaving the first choice cost more, or when nobody can say it did not: across
+    models, or with either side unpriced. ``first_choice_cost`` is the served tokens at the first choice's
+    rates plus the same tool charges, for one model only.
+    """
+
+    move: RoutingMove | None = None
+    first_choice_cost: Decimal | None = None
 
 
 def read_routing_plan(stored: dict[str, Any] | None) -> RoutingPlanRecord | None:
@@ -359,19 +411,30 @@ class UsageEntry(BaseModel):
     attempt_position: int | None = None
     attempt_count: int | None = None
     request_group_id: str | None = None
-    # Why the plan looked the way it did. Null on an unrouted row, and on a routed
-    # one whose plan dropped nothing, which is the common case.
+    # Why the plan looked the way it did. Null on an unrouted row, and on a policy-routed
+    # one whose plan dropped nothing.
     routing_plan: RoutingPlanRecord | None = None
+    # On a served row: how leaving the first choice is shown, set only when it cost more or nobody can tell;
+    # see ``RoutingOutcome``.
+    routing_move: RoutingMove | None = None
+    # Reprice only the model tokens. Tool charges stay fixed.
+    first_choice_cost: float | None = None
     # The verified enclave a private request was relayed to; null on every other row.
     enclave_attestation: EnclaveAttestationRecord | None = None
     # Who ended a stream before it completed, "provider" or "client"; null for any other row.
     stream_cut_by: StreamCutBy | None = None
+    # The ``Otari-Error-Code`` the request failed with, and the ``Otari-Error-Reason`` narrowing it;
+    # null where none was recorded.
+    error_code: str | None = None
+    error_reason: str | None = None
 
     @classmethod
     def from_model(
         cls,
         log: UsageLog,
         *,
+        plan: RoutingPlanRecord | None,
+        outcome: RoutingOutcome,
         user_alias: str | None = None,
         api_key_name: str | None = None,
     ) -> "UsageEntry":
@@ -419,9 +482,13 @@ class UsageEntry(BaseModel):
             attempt_position=log.attempt_position,
             attempt_count=log.attempt_count,
             request_group_id=log.request_group_id,
-            routing_plan=read_routing_plan(log.routing_plan),
+            routing_plan=plan,
+            routing_move=outcome.move,
+            first_choice_cost=as_float(outcome.first_choice_cost),
             enclave_attestation=read_enclave_attestation(log.enclave_attestation),
             stream_cut_by=log.stream_cut_by,
+            error_code=log.error_code,
+            error_reason=log.error_reason,
         )
 
 
@@ -441,14 +508,17 @@ class RequestSettlement(BaseModel):
     A routed request writes a row per attempt and a vision-normalized one a row for
     the describe call, all sharing the ``Otari-Request-ID`` the caller was sent as
     their ``request_group_id``, so this is the request's whole bill rather than one
-    attempt's. ``cost_usd`` uses the inline ``usage.cost_usd`` format and is null
+    attempt's. A Responses request's file search embeddings write rows of their
+    own in the group too; their cost is added in, and their status is not read.
+    ``cost_usd`` uses the inline ``usage.cost_usd`` format and is null
     when no row was priced. ``tool_cost_usd`` is the part of it that is per-call
     tool charges, in the same format, for a completion (Chat Completions,
     Messages, Responses); it is null where ``cost_usd`` is, for any other kind
     of request, and where a priced row does not record it (written before the
     gateway did, or where looking up its tools' prices failed). ``status`` is
-    ``error`` if any row is an error, and ``incomplete`` for a stream the client
-    abandoned before the provider reported any usage.
+    ``error`` if any of the request's own rows is an error (a failed file search
+    embedding does not make a successful request read as one), and ``incomplete``
+    for a stream the client abandoned before the provider reported any usage.
     """
 
     request_id: str
@@ -482,7 +552,7 @@ class UsageTotals(BaseModel):
     # allow-list incident read as a pricing misconfiguration.
     unpriced_requests: int = 0
     # Billed input tokens (fresh input plus both cache buckets), normalized via
-    # each row's billing meters where present (see ``_billed_expr``). Unlike
+    # each row's billing meters where present (see ``billed_expr``). Unlike
     # ``prompt_tokens`` this is convention-independent, so cache hit rate
     # (cache_read_tokens / billed_input_tokens) is meaningful across providers.
     billed_input_tokens: int = 0
@@ -549,7 +619,7 @@ class UsageSeriesPoint(BaseModel):
 
     ``tokens`` stays the raw provider-reported total (the field predates the
     composition split and external consumers may read it). The billed
-    composition fields are normalized via billing meters (see ``_billed_expr``):
+    composition fields are normalized via billing meters (see ``billed_expr``):
     ``input_tokens`` includes both cache buckets, so a chart derives fresh input
     as ``max(0, input_tokens - cache_read_tokens - cache_write_tokens)`` and the
     billed total as ``fresh + cache_read + cache_write + output``.

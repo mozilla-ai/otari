@@ -109,7 +109,8 @@ A launcher refuses to start when the key's limit is used up, exiting with 7 and
 
 Each launch through Otari refreshes the coding models your key can use.
 The picker includes every matching release and variant in catalog order.
-Your saved starting model stays first while it is selected and available.
+Your saved starting model stays first while it is selected and available, with
+one exception under [Choose the model](#choose-the-model).
 A running session keeps its list.
 
 Otari recognizes DeepSeek V4, GLM 5, Kimi K3 and MiniMax M3, plus model
@@ -135,7 +136,7 @@ If you upgrade from a version without picker preferences, your previous
 starting model stays selected as a personal addition if it needs one.
 A key restriction always wins.
 
-If your key serves only other chat models, run `otari models --browse` after
+If your key serves only other chat models, none of them on your own provider key, run `otari models --browse` after
 connecting, then `otari setup --model <id>` to finish configuring your tools.
 Choosing a model this way also adds it to your picker.
 
@@ -188,12 +189,23 @@ link and wait until `otari status` says connected.
 otari setup --model z-ai/glm-5.3
 ```
 
-sets the model the tools start on. To change it later, pass `--model` to a
+sets the model the tools start on. Without it, a first setup starts them on a
+model your organization's [own provider key](model-providers.md) serves, when it
+has one, so they work without funds or a plan. If the test request is refused for
+insufficient funds and you did not pass `--model`, setup switches the tools to
+such a model and tests again. Without a provider key of your own, the tools
+start on the newest DeepSeek V4 Flash your workspace serves, a low-cost open-weight
+model, or else on another coding model. To change the starting model later, pass `--model` to a
 launcher, or run `otari setup --model <id>` again. The dashboard's Models page
 lists every model your workspace serves. `otari opencode models` refreshes the
 catalog for your key and lists the selected models. Look for the `otari/`
 prefix. [OpenCode](opencode.md#how-new-models-appear) also picks up changes
 to prices, token limits and capabilities each time you start it through Otari.
+
+If an earlier setup started your tools on `alibaba/qwen3-coder-30b-a3b-instruct`
+and you did not choose it, the next launch or setup moves them to the default
+above and says so once. To stay on it, run
+`otari setup --model alibaba/qwen3-coder-30b-a3b-instruct`.
 
 ## Check the connection
 
@@ -213,13 +225,15 @@ raise that ended badly also makes it fail, with that run's code (3 when the
 approval was denied, 4 when it timed out), until the next setup or limit change
 succeeds.
 
-A new account without credit or a plan gets one free request. Otari answers it
+A new account without credit or a plan gets a
+[free first turn](billing.md#your-free-first-turn): one request, and up to 2
+follow-ups that send back a tool's result within 5 minutes. Otari answers it
 with a model of its own choosing, so the test request can be answered by a
 different model than the one your tools start on. The gateway marks that answer
 with an `Otari-Sponsored: true` response header, and when setup sees it, it says
 so and that your account needs funds or a plan before your tools' own model
 works. A gateway that does not send the header gets no such notice. Setup still
-succeeds. An account that already used its free request connects, then
+succeeds. An account that already used its free first turn connects, then
 fails its test request for insufficient funds: `otari status` still says
 Connected and shows where to add funds, and its next step is to add funds and
 run `otari setup` again.
@@ -416,7 +430,7 @@ failure, and a raise adds 3 and 4.
 | `--url` | The gateway's API address. Defaults to the last one used, else otari.ai in the US; pass the EU region's address for an EU account (see [Base URL](api-reference.md#base-url)), or your own gateway's address. Also read from `OTARI_URL`. |
 | `--limit` | Suggest a spending limit in USD for the new key. You can change it on the approval page. |
 | `--expiration` | Suggest the key's lifetime, from `1-hour` to `never`. Defaults to `30-days`. You can change it on the approval page. |
-| `--model` | The model the tools start on. Defaults to the first coding model your workspace serves. |
+| `--model` | The model the tools start on. Defaults to one your organization's own provider key serves, or else the newest DeepSeek V4 Flash your workspace serves, or another coding model. |
 | `--tool` | Configure only this tool: `claude-code`, `codex`, `opencode`, `pi` or `hermes`. Repeat for several. |
 | `--key` | Adopt an existing key from standard input. |
 | `--new-key` | Ask for a new key even when a working one is stored. |

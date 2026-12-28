@@ -117,6 +117,40 @@ models and supplies Otari IDs, context windows, input types and reasoning
 levels. For a CLI without a readable bundled catalog the launcher keeps the
 native picker. Use `otari models` and pass `-m <id>` to select a model.
 
+## Web search
+
+Codex sends a search tool even for a prompt that needs no search. When Otari
+has a [search backend](tools.md#web-search), it defaults to automatic routing
+for Codex on the Responses API. This works with a hand-written profile and
+with `otari codex`.
+
+- With `web_search = "cached"`, a provider that supports the tool receives
+  the cached-only request. When Otari would handle it, Otari omits the
+  optional tool because its backends run live searches. A required cached
+  search fails on that attempt.
+- With `web_search = "live"`, each attempt uses native search where supported
+  and Otari search otherwise. If `tool_choice` excludes search, Otari skips
+  its search backend. If the workspace blocks Otari search, attempts that
+  need it are refused even when the prompt could be answered without search.
+- With no search backend, Otari forwards the declaration unchanged. If the
+  provider rejects it, set `web_search = "disabled"`.
+
+Set `web_search` above the first table in your Codex profile. To enable
+live search for a single session, run `codex --profile otari -c 'web_search="live"'`.
+
+Otari recognizes Codex from its `originator` or `User-Agent` header. If a
+wrapper replaces both, request automatic routing explicitly inside the existing
+`[model_providers.otari]` table. Use this with live search, since Otari cannot
+omit a cached-only tool for an unidentified client.
+
+```toml
+http_headers = { "Otari-Web-Search" = "auto" }
+```
+
+Use `"provider"` to keep search with the upstream provider or `"otari"` to
+run it on Otari. [Workspace pins and deployment interception](tools.md#web-search-interception)
+still apply.
+
 ## Troubleshooting
 
 - Start Codex with `--profile otari`, or set `model_provider = "otari"` in your
@@ -128,8 +162,27 @@ native picker. Use `otari models` and pass `-m <id>` to select a model.
 - Include `/api/v1` in `base_url`.
 - Start a new Codex session after changing the provider.
 - Set provider credentials and pricing in Otari, not in Codex.
-- A `400` naming a Responses field means the provider is served through Chat
-  Completions. Choose a provider with its own Responses API.
+- If the provider rejects hosted `web_search`, freeform `apply_patch`, or
+  `reasoning_effort`, try `OTARI_CODEX_CHAT_ONLY=1 otari codex`. This disables
+  hosted search and removes freeform tools and reasoning presets from the
+  launch profile, including hidden models selected with `-m`. Codex can
+  still edit files through shell commands. This requires a Codex version with
+  a readable model catalog. For search alone, use
+  `otari codex -c 'web_search="disabled"'`.
+- Codex Plan mode sets its own reasoning effort. In chat-only mode the launcher
+  sends `Otari-Omit-Reasoning-Effort: true`, so Otari removes the effort before
+  calling the provider, including any effort set explicitly in Codex. For a
+  manual profile, add `http_headers = { "Otari-Omit-Reasoning-Effort" = "true" }`
+  under `[model_providers.otari]` or add that key to the existing headers.
+  If you run multiple gateway instances with shared idempotency records,
+  upgrade them all before enabling the header. A retry sent to a different
+  version can return HTTP 422 because older versions ignore the header.
+  During a rollback, keep an upgraded gateway available for retries with
+  the original header and key until those records expire. A new key can
+  cause another provider call and charge.
+- Otari translates namespaced functions for Chat Completions providers.
+  For custom tools or other unsupported Responses features, choose a provider
+  with native support.
 
 ## Import Codex usage without routing
 

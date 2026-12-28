@@ -134,7 +134,6 @@ export function usePeople(
       },
       keys: keys.data ?? [],
       now,
-      rosterReadAt: members.dataUpdatedAt || now,
       keyReaderMemberIds: keysScope.isDeploymentWide
         ? undefined
         : new Set(ownMembership ? [ownMembership] : []),

@@ -157,6 +157,10 @@ def read_context(root: Path) -> TaskContext | None:
     return TaskContext(repo=repo[:MAX_REPO_LENGTH], branch=branch[:MAX_BRANCH_LENGTH])
 
 
+def repository_root(start: Path) -> Path | None:
+    return next((path for path in (start, *start.parents) if (path / ".git").exists()), None)
+
+
 def _otari_dir(home: Path | None) -> Path:
     return (home or Path.home()) / ".otari"
 

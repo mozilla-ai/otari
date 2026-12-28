@@ -29,6 +29,7 @@ from gateway.services.api_keys._federation import (
     unverified_issuer,
 )
 from gateway.services.api_keys._membership import ApiKeyDeactivationListener, ApiKeyMembershipListener
+from gateway.services.api_keys._scope_refusals import scope_refusal_row_due
 from gateway.services.api_keys._secrets import declared_secret_problem, refuse_unusable_declared_secrets
 from gateway.services.api_keys._service import ApiKeyService, KeySummary
 from gateway.services.api_keys._service_keys import (
@@ -42,6 +43,7 @@ from gateway.services.api_keys._service_keys import (
 from gateway.services.api_keys._token_exchange import FederationTokenExchange, OrganizationOfWorkspace
 
 __all__ = [
+    "scope_refusal_row_due",
     "API_KEY_NO_USER_DETAIL",
     "API_KEY_VALIDATION_FAILED_DETAIL",
     "MASTER_KEY_USER_REQUIRED_DETAIL",

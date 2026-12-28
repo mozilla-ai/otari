@@ -110,6 +110,7 @@ export type TraceCount = Schemas["TraceCountPublic"]
 export type TraceCountsByUser = Schemas["TraceCountsByUserPublic"]
 export type TraceSeries = Schemas["TraceSeriesPublic"]
 export type TraceDetail = Schemas["TraceDetailPublic"]
+export type TraceActivity = Schemas["TraceActivityPublic"]
 export type TraceContentPolicy = Schemas["TraceContentPolicyPublic"]
 export type TraceContentShare = Schemas["ContentSharePublic"]
 export type TraceContentShareList = Schemas["ContentShareListPublic"]
@@ -118,6 +119,7 @@ export type TraceContentReadList = Schemas["ContentReadListPublic"]
 export type TraceShareAudience = Schemas["ContentSharePublic"]["audience"]
 export type TraceBreakGlassReadList = Schemas["BreakGlassReadListPublic"]
 export type TraceSpan = Schemas["SpanPublic"]
+export type TraceSessionErrors = Schemas["SessionErrorsPublic"]
 export type TraceTurn = Schemas["TurnPublic"]
 export type TraceGateSummary = Schemas["GateSummaryPublic"]
 export type TraceToolCost = Schemas["ToolCostPublic"]
@@ -129,7 +131,6 @@ export type UsageTotals = Schemas["UsageTotals"]
 export type UsageSummary = Schemas["UsageSummary"]
 export type UsageGroupRow = Schemas["UsageGroupRow"]
 export type UsageSeriesPoint = Schemas["UsageSeriesPoint"]
-export type UsageGroupedSeries = Schemas["UsageGroupedSeries"]
 export type InFlightRequest = Schemas["InFlightEntry"]
 export type InFlightResponse = Schemas["InFlightResponse"]
 
@@ -673,7 +674,6 @@ export type BulkInviteOrganizationMembersRequest = Defaulted<
 export type BulkInvitations = Schemas["BulkInvitationsPublic"]
 export type OrganizationInvitation = Schemas["OrganizationInvitationPublic"]
 export type OrganizationInvitations = Schemas["OrganizationInvitationsPublic"]
-export type InvitationResend = Schemas["InvitationResendPublic"]
 export type ResendRefusal = Schemas["ResendRefusal"]
 
 // The invitee's side. The token is the whole of what each call takes.
@@ -714,6 +714,23 @@ export type SetWorkspaceHostedProviderRequest =
 export type WorkspaceProviderPolicy = Schemas["WorkspaceProviderPolicyPublic"]
 export type SetWorkspaceProviderPolicyRequest =
   Schemas["WorkspaceProviderPolicyRequest"]
+// The provider and model maker lists that apply across the organization.
+export type OrganizationProviderFiltersPublic =
+  Schemas["OrganizationProviderFiltersPublic"]
+export type OrganizationProviderFiltersRequest =
+  Schemas["OrganizationProviderFiltersRequest"]
+export type ProviderFilterLists = Schemas["ProviderFilterLists"]
+export type WorkspaceProviderFiltersPublic =
+  Schemas["WorkspaceProviderFiltersPublic"]
+export type WorkspaceProviderFiltersRequest =
+  Schemas["WorkspaceProviderFiltersRequest"]
+// What unsaved provider and model maker filters would keep, and every name a
+// filter list can hold, counted with the saved filters lifted.
+export type ProviderFilterPreview = Schemas["ProviderFilterPreview"]
+export type ProviderFilterPreviewRequest =
+  Schemas["ProviderFilterPreviewRequest"]
+export type ProviderFilterOption = Schemas["ProviderFilterOption"]
+export type ProviderFilterSource = Schemas["ProviderFilterSource"]
 
 // The first-request setup guide's state, and the API key it issues. The wire
 // names carry the platform's "activation" vocabulary (see
@@ -722,7 +739,6 @@ export type SetWorkspaceProviderPolicyRequest =
 export type WorkspaceActivation = Schemas["WorkspaceActivationPublic"]
 export type ActivationAttempt = Schemas["ActivationAttemptPublic"]
 export type ActivationApiKey = Schemas["ActivationApiKeyPublic"]
-export type ActivationIssuedKey = Schemas["ActivationIssuedKeyPublic"]
 /** The failure classes the guide's copy is written for. */
 export type ActivationErrorCategory = NonNullable<
   ActivationAttempt["error_category"]
@@ -800,7 +816,6 @@ export type WorkspaceMcpServerAccessCheck =
 export type WorkspaceMcpServerKeyAccess = Schemas["WorkspaceMcpServerKeyAccess"]
 // The tools the caller may use on one server, under their own access rule.
 export type WorkspaceMcpServerMyTools = Schemas["WorkspaceMcpServerMyTools"]
-export type McpToolSummary = Schemas["McpToolSummary"]
 export type McpServerCheckFailure = Schemas["CheckFailure"]
 export type CheckWorkspaceMcpServerRequest =
   Schemas["WorkspaceMcpServerCheckRequest"]
@@ -907,7 +922,6 @@ export type OAuthSessionResponse = Schemas["OAuthSessionResponse"]
 
 // Signing in through an organization's own connection: a lookup by address,
 // an authorization redirect, and the callback that exchanges the code.
-export type SsoLookupRequest = Schemas["SsoLookupRequest"]
 export type SsoLookupResponse = Schemas["SsoLookupResponse"]
 export type SsoAuthorizeResponse = Schemas["SsoAuthorizeResponse"]
 export type SsoCallbackRequest = Defaulted<

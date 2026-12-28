@@ -234,6 +234,54 @@ describe("toTrace", () => {
       return trace.observations.find((o) => o.id === id)
     }
 
+    it("leaves a missing successor unresolved", () => {
+      const row = read([failedAttempt("a", 1, true)], "a")
+      expect(row?.chip).toEqual({ label: "Retry", tone: "warning" })
+      expect(row?.failure?.retryOutcome).toBe("unknown")
+    })
+
+    it("distinguishes a cancelled retry from a missing successor", () => {
+      const spans = [
+        failedAttempt("a", 1, true),
+        failedAttempt("b", 2, true),
+        attempt("c", 3, { outcome: "cancelled" }),
+      ]
+      for (const id of ["a", "b"]) {
+        const row = read(spans, id)
+        expect(row?.failure).toMatchObject({
+          retryOutcome: "cancelled",
+          isCancelled: false,
+        })
+        expect(row?.statusMessage).toContain(
+          "client disconnected during the retry",
+        )
+        expect(row?.chip?.tone).toBe("warning")
+      }
+      expect(read(spans, "c")?.chip?.label).toBe("Disconnected")
+    })
+
+    it("does not hide a failed turn behind an answered fallback", () => {
+      const base = traceDetail()
+      const trace = toTrace(
+        traceSummary(),
+        traceDetail({
+          turns: [
+            { ...base.turns[0], state: "failed", step_ids: ["req-1"] },
+            { ...base.turns[0], index: 1, step_ids: ["req-2"] },
+          ],
+          spans: [
+            traceSpan({ span_id: "req-1" }),
+            failedAttempt("a", 1, true),
+            attempt("b", 2),
+            traceSpan({ span_id: "req-2" }),
+          ],
+        }),
+      )
+      const turn = trace.observations.find((row) => row.id === "turn-0")
+      expect(turn?.level).toBe("ERROR")
+      expect(turn?.chip).toBeUndefined()
+    })
+
     it("is a warning, recovered by a fallback, when a later call answered", () => {
       const recovered = read(
         [failedAttempt("a", 1, true), attempt("b", 2)],
@@ -1161,4 +1209,20 @@ describe("toTrace", () => {
       gateway: undefined,
     })
   })
+})
+
+it("marks an unpriced first choice without requiring a routing move", () => {
+  const call = traceSpan({
+    kind: "llm",
+    origin: "gateway",
+    outcome: "ok",
+    cost: null,
+    attributes: {},
+    span_id: "first",
+  })
+  expect(
+    toTrace(traceSummary(), traceDetail({ spans: [call] })).observations.find(
+      (o) => o.id === "first",
+    )?.noPrice,
+  ).toBe(true)
 })

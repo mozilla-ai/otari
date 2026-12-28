@@ -1,9 +1,11 @@
 import { Spinner, Table } from "@heroui/react"
 import type {
+  HTMLAttributes,
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
   ReactNode,
   PointerEvent as ReactPointerEvent,
+  Ref,
 } from "react"
 import {
   useCallback,
@@ -20,6 +22,7 @@ import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { Skeleton } from "@/design-system/feedback/Skeleton"
 import { Checkbox, CheckboxVisual } from "@/design-system/forms/Checkbox"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
+import { Tooltip } from "@/design-system/overlays/Tooltip"
 
 // react-aria's own Checkbox drives table row/all selection through
 // `slot="selection"`. HeroUI's Checkbox splits the control across subcomponents
@@ -65,6 +68,8 @@ export interface DataTableColumn<Row> {
   /** Stable column id; also the `SortDescriptor.column` value when sortable. */
   id: string
   header: ReactNode
+  /** A phrase the header shows on hover or keyboard focus, and reads to assistive tech. A phone's card shows the header alone. */
+  description?: string
   cell: (row: Row) => ReactNode
   /** Right-align numeric columns (header and cells). */
   align?: "start" | "end"
@@ -160,6 +165,46 @@ export function CellPlaceholder({
       {"\u200b"}
       <Skeleton className={`h-2.5 max-w-full ${barClassName}`} />
     </span>
+  )
+}
+
+/**
+ * A header label with its description. The tooltip is held open from the
+ * column's own focus ring because grid navigation focuses the `th`, never the
+ * label, so the label drops the trigger's role and tab stop. React Aria's
+ * Column drops `aria-describedby`, so the description is also in the header's
+ * text for assistive tech.
+ */
+function DescribedHeader({
+  label,
+  description,
+  isFocusVisible,
+}: {
+  label: ReactNode
+  description: string
+  isFocusVisible: boolean
+}) {
+  const [isOpen, setOpen] = useState(false)
+  // Sync only on focus transitions so Escape can close the tooltip without blur.
+  useEffect(() => setOpen(isFocusVisible), [isFocusVisible])
+
+  return (
+    <Tooltip
+      content={description}
+      delay={0}
+      isOpen={isOpen}
+      onOpenChange={setOpen}
+    >
+      {({ ref, role: _role, tabIndex: _tabIndex, ...trigger }) => (
+        <span
+          {...(trigger as HTMLAttributes<HTMLSpanElement>)}
+          ref={ref as Ref<HTMLSpanElement>}
+        >
+          {label}
+          <span className="sr-only">, {description}</span>
+        </span>
+      )}
+    </Tooltip>
   )
 }
 
@@ -350,12 +395,12 @@ function DataCardList<Row extends object>({
   const placeholders = placeholderRows(isLoading, rows, loadingRows)
   if (placeholders.length > 0) {
     return (
-      <section aria-label={ariaLabel}>
+      <section aria-label={ariaLabel} className="otari-collection otari-bleed">
         {LOADING_STATUS}
         {showSelection ? (
           <div
             aria-hidden
-            className="flex min-h-11 items-center border-b border-border-subtle"
+            className="otari-gutter flex min-h-11 items-center border-b border-border-subtle"
           >
             {PLACEHOLDER_CHECKBOX}
           </div>
@@ -364,7 +409,7 @@ function DataCardList<Row extends object>({
           {placeholders.map(({ placeholderKey }) => (
             <li
               key={placeholderKey}
-              className="flex flex-col gap-2 border-b border-border-subtle py-3"
+              className="otari-gutter flex flex-col gap-2 border-b border-border-subtle py-3 last:border-b-0"
             >
               <div className="flex items-start gap-2">
                 {showSelection ? (
@@ -414,7 +459,7 @@ function DataCardList<Row extends object>({
 
   if (rows.length === 0) {
     return (
-      <section aria-label={ariaLabel}>
+      <section aria-label={ariaLabel} className="otari-collection otari-bleed">
         <EmptyMessage>
           {isLoading ? (
             <LoadingMessage emptyContent={emptyContent} />
@@ -427,9 +472,9 @@ function DataCardList<Row extends object>({
   }
 
   return (
-    <section aria-label={ariaLabel}>
+    <section aria-label={ariaLabel} className="otari-collection otari-bleed">
       {showSelection ? (
-        <div className="flex min-h-11 items-center border-b border-border-subtle">
+        <div className="otari-gutter flex min-h-11 items-center border-b border-border-subtle">
           <Checkbox
             hasTouchTarget
             ariaLabel="Select all rows"
@@ -478,7 +523,7 @@ function DataCardList<Row extends object>({
                   : undefined
               }
               className={[
-                "flex flex-col gap-2 border-b border-border-subtle py-3",
+                "otari-gutter flex flex-col gap-2 border-b border-border-subtle py-3 last:border-b-0",
                 onRowAction ? "cursor-pointer" : null,
                 picked ? "bg-primary-subtle" : null,
                 rowClassName?.(row),
@@ -883,7 +928,10 @@ function DataTableGrid<Row extends object>({
   )
 
   return (
-    <Table.Root ref={rootRef} className="otari-table">
+    <Table.Root
+      ref={rootRef}
+      className="otari-table otari-collection otari-bleed"
+    >
       {placeholders.length > 0 ? LOADING_STATUS : null}
       <Container
         className="overflow-x-auto overscroll-x-contain"
@@ -969,22 +1017,35 @@ function DataTableGrid<Row extends object>({
                 minWidth={col.minWidth}
                 className={col.align === "end" ? "text-right" : undefined}
               >
-                {({ sortDirection }) => (
-                  <div
-                    className={`flex items-center gap-1 ${col.align === "end" ? "justify-end" : ""}`}
-                  >
-                    {col.allowsSorting ? (
-                      <Table.SortableColumnHeader sortDirection={sortDirection}>
-                        {col.header}
-                      </Table.SortableColumnHeader>
-                    ) : (
-                      <span>{col.header}</span>
-                    )}
-                    {isResizable ? (
-                      <Table.ColumnResizer className="ml-auto cursor-col-resize px-1" />
-                    ) : null}
-                  </div>
-                )}
+                {({ sortDirection, isFocusVisible }) => {
+                  const label = col.description ? (
+                    <DescribedHeader
+                      label={col.header}
+                      description={col.description}
+                      isFocusVisible={isFocusVisible}
+                    />
+                  ) : (
+                    col.header
+                  )
+                  return (
+                    <div
+                      className={`flex items-center gap-1 ${col.align === "end" ? "justify-end" : ""}`}
+                    >
+                      {col.allowsSorting ? (
+                        <Table.SortableColumnHeader
+                          sortDirection={sortDirection}
+                        >
+                          {label}
+                        </Table.SortableColumnHeader>
+                      ) : (
+                        <span>{label}</span>
+                      )}
+                      {isResizable ? (
+                        <Table.ColumnResizer className="ml-auto cursor-col-resize px-1" />
+                      ) : null}
+                    </div>
+                  )
+                }}
               </Table.Column>
             ))}
           </Table.Header>

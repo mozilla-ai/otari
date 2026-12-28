@@ -1,10 +1,3 @@
-"""The fake provider: a canned page, with its behavior taken from native options.
-
-It is a provider like any other, in the ``test`` tier, so the library's own
-tests and a host's can drive every path a real provider takes without a
-network or a monkeypatch.
-"""
-
 import asyncio
 from decimal import Decimal
 from typing import Any, Literal
@@ -43,8 +36,6 @@ class FakeOptions(BaseModel):
 
 
 class FakeProvider(AnyFetch):
-    """Answers with a canned page; see the option descriptions for what each one does."""
-
     METADATA = ProviderMetadata(
         name="fake",
         doc_url="https://github.com/mozilla-ai/otari/tree/main/any-fetch#the-fake-provider",
@@ -56,7 +47,6 @@ class FakeProvider(AnyFetch):
         tier="test",
         max_urls_per_call=1,
         renders_javascript=False,
-        # Its final_url option stands in for a redirect.
         reports_final_url=True,
         formats=["text"],
         options=[
@@ -106,8 +96,7 @@ class FakeProvider(AnyFetch):
     )
 
     async def _fetch(self, url: str, *, max_chars: int | None, options: dict[str, Any]) -> FetchedPage:
-        # A known option with a value of the wrong type, such as delay=abc from the command line, is refused
-        # the way a provider refuses a bad value: as a library error, never pydantic's, which quotes the value.
+        # A bad value must raise a library error, never pydantic's, which quotes the value.
         try:
             parsed = FakeOptions.model_validate(options)
         except ValidationError:
@@ -118,7 +107,6 @@ class FakeProvider(AnyFetch):
             raise RuntimeError(f"fake fetch failed for {url!r}")
         if parsed.error is not None:
             raise ProviderError(self.METADATA.name, parsed.error_status, parsed.error)
-        # The request is echoed, minus the URL, so a host's test can see what reached the provider.
         raw: dict[str, Any] = {"request": {"max_chars": max_chars, "options": options}}
         if parsed.in_body_error is not None:
             return FetchedPage(

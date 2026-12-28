@@ -19,8 +19,8 @@ The domain lists apply to the search and fetch Otari runs, not to direct searche
 
 ## The organization's search and fetch keys
 
-Open the account menu and choose **Organization settings** → **Providers** →
-**Web search** to see the organization's search keys and fetch keys, one table
+Open the account menu and choose **Settings**, then **Organization** →
+**Providers** → **Web search** to see the organization's search keys and fetch keys, one table
 each. Only owners and admins manage them.
 
 - **Add a key**: pick the provider, then enter a name and the API key. **More

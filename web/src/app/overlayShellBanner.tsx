@@ -17,6 +17,10 @@ import type { ReactNode } from "react"
  * header instead of covering the control that closes it. `PostSignInGate`
  * cannot host this: it renders outside that layout.
  *
+ * **An `InfoBanner` and nothing around it.** The wrapper gives it the window's
+ * gutter and one line below; padding or a width cap here would cut that line
+ * short.
+ *
  * **Render nothing while resolving.** A band that paints and then vanishes on
  * every load is worse than one that arrives a moment late.
  *

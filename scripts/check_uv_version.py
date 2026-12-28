@@ -1,9 +1,5 @@
-"""Fail when the installed uv is not the release this repository pins.
-
-The pin is the floor of ``[tool.uv] required-version`` in ``pyproject.toml``. uv
-itself refuses a version outside that range, but any release inside it can still
-rewrite the lock, so this holds a contributor to the floor exactly, as CI and the
-Docker images are. Standard library only.
+"""uv refuses a version outside ``required-version``, but any release inside it can still rewrite
+the lock, so this holds to the floor exactly.
 """
 
 import os
@@ -20,7 +16,6 @@ _INSTALLED = re.compile(r"^uv (\d+\.\d+\.\d+)\b")
 
 
 def pinned_release(pyproject: Path = REPO_ROOT / "pyproject.toml") -> str:
-    """The floor of ``required-version``, which is the release CI and the images install."""
     spec = tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["uv"]["required-version"]
     match = _FLOOR.search(spec)
     if not match:

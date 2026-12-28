@@ -8,12 +8,10 @@ import {
   formatTokenCount,
   formatTokenLane,
   formatToolUsage,
-  formatUSD,
-  formatUSDLane,
   isCompactCount,
-  isCompactUSD,
   listToolUsage,
 } from "./activityModel"
+import { CostCell } from "./CostCell"
 import { InputTokens } from "./InputTokens"
 import { LaneValue } from "./LaneValue"
 import { StatusMark } from "./StatusMark"
@@ -155,15 +153,7 @@ export const COST_COLUMN: RequestColumn = {
   id: "cost",
   header: "Cost",
   align: "end",
-  cell: (entry) =>
-    entry.cost !== null && isCompactUSD(entry.cost) ? (
-      <LaneValue
-        display={formatUSDLane(entry.cost)}
-        exact={formatUSD(entry.cost)}
-      />
-    ) : (
-      formatUSD(entry.cost)
-    ),
+  cell: (entry) => <CostCell entry={entry} />,
 }
 
 export const STATUS_COLUMN: RequestColumn = {

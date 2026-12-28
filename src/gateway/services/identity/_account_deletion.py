@@ -1,14 +1,3 @@
-"""Deleting an account at its owner's request.
-
-What names the person goes: the sign-in identity with its passwords, passkeys,
-links and sessions, its Playground conversations, its agent traces and
-telemetry, its files and its keys. What the deployment still needs to count
-stays, under a new id that nothing links back to them: usage rows move onto a
-nameless deleted user, so spend and token totals still add up and still count
-one person, and an organization nobody else is active in keeps its rows under a
-placeholder name and none of the secrets it held.
-"""
-
 import uuid
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -35,55 +24,37 @@ from gateway.services.password_service import verify_password_async
 from gateway.services.traces import TraceService, TraceWriter
 from gateway.services.usage_and_telemetry import UsageService
 
-# Bound retries when end users, organization memberships or created records appear during deletion.
 _ERASURE_ATTEMPTS = 3
 
 
 class _LateEndUsersError(Exception):
-    """The account has end users its records were not erased for, so the deletion was rolled back."""
-
     def __init__(self, user_ids: list[str]) -> None:
         super().__init__()
         self.user_ids = user_ids
 
 
-class _LateRecordsError(Exception):
-    """The account created a record after its records were cleared, so the deletion was rolled back."""
+class _LateRecordsError(Exception): ...
 
 
 class OrganizationSecrets(Protocol):
-    """A store of credentials an organization or its workspaces hold."""
-
     async def forget_secrets(
         self, organization_ids: Collection[uuid.UUID], workspace_ids: Collection[uuid.UUID]
-    ) -> None:
-        """Stage clearing the credentials these organizations and workspaces hold."""
-        ...
+    ) -> None: ...
 
 
 class CreatedRecords(Protocol):
-    """Records that name the user who created them and outlive that user."""
+    async def forget_creators(self, user_ids: Collection[str], file_ids: Collection[str]) -> None: ...
 
-    async def forget_creators(self, user_ids: Collection[str]) -> None:
-        """Stage clearing these users from the records they created."""
-        ...
-
-    async def has_creator(self, user_ids: Collection[str]) -> bool:
-        """Whether a record names one of these users as its creator. Takes no lock."""
-        ...
+    async def has_creator(self, user_ids: Collection[str]) -> bool: ...
 
 
 @dataclass(frozen=True)
 class DeletedAccount:
-    """The account that was deleted, as it was, for whoever must be told."""
-
     id: uuid.UUID
     email: str | None
 
 
 class AccountDeletionService:
-    """Delete an account at its owner's request. Each write runs in a Unit of Work block."""
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -101,11 +72,6 @@ class AccountDeletionService:
         secrets: Sequence[OrganizationSecrets],
         created: CreatedRecords,
     ) -> None:
-        """``files`` is ``None`` where the deployment stores no files, ``trace_writer`` where it writes no traces.
-
-        ``secrets`` are cleared in every organization the account leaves nobody active in, and ``created``
-        holds what the account created and others go on using.
-        """
         self._uow = uow
         self._identities = repositories.users
         self._erased = repositories.erased_accounts
@@ -122,19 +88,6 @@ class AccountDeletionService:
         self._created = created
 
     async def delete(self, account: User, *, confirm_email: str, current_password: str | None) -> DeletedAccount:
-        """Delete ``account`` and everything that names its owner.
-
-        Raises:
-            BootstrapOperatorProtectedError: The account is the deployment's bootstrap operator.
-            AccountDeletionUnconfirmedError: ``confirm_email`` is not the account's address.
-            AccountDeletionPasswordRequiredError: The account has a password and none was given.
-            CurrentPasswordIncorrectError: The given password is not the account's.
-            AccountDeletionLastOwnerError: The account is the last active owner of an organization others use.
-            AccountStillCreatingError: The account went on creating vector stores or attaching files meanwhile.
-            AccountErasureFailedError: Telemetry or traces could not be erased. Some may already be, but the
-                account is not deleted, and a retry finishes the erasure.
-
-        """
         if self._bootstrap_operator_id == account.id:
             raise BootstrapOperatorProtectedError("The deployment's bootstrap operator cannot delete its account")
         if account.email is None or confirm_email.strip().lower() != account.email.strip().lower():
@@ -153,10 +106,8 @@ class AccountDeletionService:
             pending = await self._users.lock_with_end_users(str(account_id))
         erased: set[str] = set()
         for attempt in range(_ERASURE_ATTEMPTS):
-            # Erased first and outside the transaction, as an operator's deletion of a user does: telemetry
-            # may be stored out of process, so the two cannot be atomic. Failing this way, or being refused
-            # by a change to an organization meanwhile, leaves the account to retry on, where the other order
-            # would leave records nobody could reach to erase.
+            # Erased before the transaction because telemetry may live out of process and cannot be
+            # atomic; a failure leaves the account to retry on.
             await self._erase_records(sorted(set(pending) - erased))
             erased.update(pending)
             try:
@@ -183,10 +134,6 @@ class AccountDeletionService:
         return DeletedAccount(id=account_id, email=email)
 
     async def _delete_rows(self, identity_id: uuid.UUID, email: str, erased: set[str]) -> ReleasedOrganizations:
-        """Delete the rows, rolling back if the account gained organizations, end users or created records.
-
-        Holding the account's billing user locked keeps its service keys from adding an end user meanwhile.
-        """
         async with self._uow:
             organization_ids = await self._organizations.lock_memberships(identity_id)
             # Organization writers take identity before workspace; issuance takes both before billing and keys.
@@ -198,13 +145,13 @@ class AccountDeletionService:
             for store in self._secrets:
                 await store.forget_secrets(released.organization_ids, released.workspace_ids)
             await self._organizations.withdraw_invitations(email)
-            # Before the user is locked: a write that holds one of these records may go on to lock its user, so
-            # leaving them to be cleared as the user is deleted would take the two in the other order.
-            await self._created.forget_creators(erased)
+            # Before the user is locked, so a write holding one of these records cannot take the two
+            # locks in the other order.
+            owned = await self._files.lock_owned(erased) if self._files is not None else []
+            await self._created.forget_creators(erased, owned)
             locked_ids = await self._users.lock_with_end_users(str(identity_id))
             if not erased.issuperset(locked_ids):
                 raise _LateEndUsersError(locked_ids)
-            # The user's lock keeps out any more, but one committed just before it can only be cleared from the start.
             if await self._created.has_creator(locked_ids):
                 raise _LateRecordsError
             if locked_ids:
@@ -223,9 +170,7 @@ class AccountDeletionService:
             raise BootstrapOperatorProtectedError("The deployment's bootstrap operator cannot delete its account")
 
     async def _erase_records(self, user_ids: list[str]) -> None:
-        """Erase these users' telemetry and agent traces, raising ``AccountErasureFailedError`` if a store refuses."""
         for user_id in user_ids:
-            # Broad on purpose: what this raises depends on the store this build bound.
             try:
                 await self._telemetry.purge_user(user_id=user_id)
             except Exception as exc:

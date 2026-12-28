@@ -136,6 +136,8 @@ def test_the_listing_describes_a_model_the_organizations_key_serves(
     assert row["name"] == "DeepSeek V4.1 Flash 1017"
     assert row["type"] == "chat"
     assert row["context_window"] is not None
+    assert row["endpoints"] == ["/chat/completions", "/messages"]
+    assert row["own_key"] is True
 
 
 def test_every_listed_id_is_served_on_the_organizations_key(client: TestClient, api_key_header: dict[str, str]) -> None:

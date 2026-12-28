@@ -359,12 +359,12 @@ def test_the_membership_list_names_the_organizations_the_caller_is_in(
     assert by_id[active]["is_active_organization"] is True
 
 
-def test_the_membership_list_omits_an_organization_the_caller_is_only_invited_to(
+def test_the_membership_list_omits_an_organization_the_caller_was_removed_from(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
 ) -> None:
-    """An invited or suspended membership is not a destination, so it is not offered."""
+    """A suspended membership is not a destination, so it is not offered."""
     # First, so the deployment provisions its own tenancy before a second
     # organization exists: ``_refuse_to_shadow_existing_tenancy`` refuses to
     # provision beside organizations it did not create.
@@ -379,7 +379,7 @@ def test_the_membership_list_omits_an_organization_the_caller_is_only_invited_to
                 organization_id=elsewhere_id,
                 user_id=uuid.UUID(marker.value),
                 role="member",
-                status="invited",
+                status="suspended",
             )
         )
         session.commit()

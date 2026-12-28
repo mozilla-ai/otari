@@ -61,6 +61,7 @@ from gateway.api.routes._pipeline import (
     build_streaming_response,
     log_absorbed_attempt,
     log_exhausted_plan,
+    log_skipped_attempt,
     log_usage,
     prepare_gateway_tools,
     release_reservation,
@@ -83,6 +84,7 @@ from gateway.models.mcp import McpServerConfig, ResolvedMcpServer
 from gateway.models.pricing import ModelPricing, PriceSource
 from gateway.models.tools import ResolvedCodeExecutionPolicy, ResolvedWebSearchConfig, WebTool
 from gateway.models.usage import PRICING_REFERENCE_MAX_LENGTH
+from gateway.ports.billing_port import InsufficientFundsError
 from gateway.rate_limit import RateLimitInfo
 from gateway.services._tool_loop import _carry_answered_stream
 from gateway.services.budgets import (
@@ -108,6 +110,7 @@ from gateway.services.inference import (
     aresponses_via_chat_completions,
 )
 from gateway.services.inference._messages_responses_bridge import ResponsesStreamFailedError
+from gateway.services.log_writer import _llm_call
 from gateway.services.mcp_loop import AnsweredRounds, LoopRounds
 from gateway.services.pricing import NO_FACTS
 from gateway.services.pricing_service import ResolvedPricing
@@ -121,7 +124,7 @@ from gateway.services.tools._mcp_admission import (
     duplicate_mcp_server_name_detail,
 )
 from gateway.services.tools._web_admission import WEB_FETCH_NOT_ENABLED_DETAIL, WorkspaceWebExecutors
-from gateway.services.traces import SessionRef
+from gateway.services.traces import RequestTrace, SessionRef
 from gateway.types.attempt import Attempt
 
 ADAPTERS = [
@@ -2226,6 +2229,33 @@ async def _settle_openrouter(
     return writer.put_rows[0], logged
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [0, 48])
+async def test_gateway_span_includes_rates_even_for_unused_cache_meters(
+    monkeypatch: pytest.MonkeyPatch, cached: int
+) -> None:
+    _stub_pricing(monkeypatch, _openrouter_rate(origin=None))
+    row, _ = await _settle_openrouter({**_OPENROUTER_USAGE, "prompt_tokens_details": {"cached_tokens": cached}})
+    trace = RequestTrace(
+        request_id="req-1",
+        workspace_id=uuid.uuid4(),
+        user_id=None,
+        api_key_id=None,
+        endpoint=row.endpoint,
+        started_at=row.timestamp,
+        max_spans=10,
+    )
+    trace.record_llm_call(_llm_call(row))
+
+    [span] = trace.spans
+    assert {key: value for key, value in span.attributes.items() if key.startswith("otari.llm.rate.")} == {
+        "otari.llm.rate.input": "0.15",
+        "otari.llm.rate.output": "0.6",
+        "otari.llm.rate.cache_read": "0.075",
+        "otari.llm.rate.cache_write": "0.15",
+    }
+
+
 # 10,000 prompt tokens and 1,000 output: $0.0015 + $0.0006 at the seeded OpenRouter rate.
 _LEFT_HOLD = EstimateInputs(prompt_chars=40_000, max_output_tokens=1_000, default_output_tokens=10)
 
@@ -2289,6 +2319,7 @@ async def test_a_charge_openrouter_states_settles_in_place_of_a_rate_nobody_chos
     assert logged == LoggedUsage(Decimal("0.000010"), "reported", None, tool_cost=Decimal(0))
     assert (row.pricing_source, row.pricing_reference, row.pricing_effective_at) == ("reported", None, None)
     assert (row.billing_meters, row.pricing_breakdown) == (None, None)
+    assert not _llm_call(row).token_rates
     assert row.calculated_at == row.timestamp
     assert pipeline.inline_settlement(logged) is not None
 
@@ -5443,3 +5474,31 @@ async def test_run_non_stream_records_resolved_serving_provider_type(monkeypatch
     (logged,) = settlement.logged
     assert logged["provider"] == "org-openai-eu"
     assert logged["provider_type"] == "openai"
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_attempt_records_the_refusals_code_and_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    refused = InsufficientFundsError(Decimal(0), action_url="https://example.test/billing", reason="wallet_empty")
+    refusal = HTTPException(status_code=402, detail=refused.public_message, headers=refused.refusal_headers())
+
+    await log_skipped_attempt(_reporting_ctx(RecordingListener()), chat._ADAPTER, _refused_attempt(), refusal)
+
+    [row] = settlement.logged
+    assert (row["status_code"], row["error_code"], row["error_reason"]) == (402, "insufficient_funds", "wallet_empty")
+
+
+@pytest.mark.asyncio
+async def test_an_absorbed_attempt_records_the_code_its_failure_was_classified_under(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    failure = HTTPException(status_code=429, detail="slow down", headers={"Otari-Error-Code": "rate_limited"})
+
+    await log_absorbed_attempt(_reporting_ctx(RecordingListener()), chat._ADAPTER, _refused_attempt(), failure)
+    await background_tasks_done()
+
+    [row] = settlement.logged
+    assert (row["error_code"], row["error_reason"]) == ("rate_limited", None)

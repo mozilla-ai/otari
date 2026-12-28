@@ -10,9 +10,10 @@ from gateway.services.traces._reading import (
     _fill_client_tool_starts,
     _gate_summaries,
     _nearest_tool,
-    _price_requests,
     _settle_tools,
     _turns,
+    counted_errors,
+    price_requests,
     trace_view,
 )
 from gateway.types.traces import SpanRecord, TraceDetail, TraceSummary
@@ -303,7 +304,7 @@ def test_a_gate_hangs_under_the_call_it_checked_when_a_client_reuses_call_ids() 
 
 def test_a_judge_gates_cost_is_read_on_the_gate_and_not_counted_as_a_turns_request() -> None:
     usage = _span("usage-1", "llm", operation="usage", request_id="00000000000000b2", cost_snapshot=Decimal("0.02"))
-    spans = _price_requests(
+    spans = price_requests(
         [
             _span("turn", "step", opens_turn=True),
             _span("gate-1", "guardrail", "turn", request_id="00000000000000b2"),
@@ -321,14 +322,14 @@ def test_a_judges_further_model_is_added_to_its_gates_cost() -> None:
     side = replace(
         main, span_id="usage-2", request_id="00000000000000b2:00000000000000c3", cost_snapshot=Decimal("0.005")
     )
-    spans = _price_requests([_span("gate-1", "guardrail", request_id="00000000000000b2"), main, side])
+    spans = price_requests([_span("gate-1", "guardrail", request_id="00000000000000b2"), main, side])
 
     assert [(span.span_id, span.cost_snapshot) for span in spans] == [("gate-1", Decimal("0.025"))]
 
 
 def test_a_requests_cost_the_ledger_priced_later_is_read_on_the_request_and_counted_in_its_turn() -> None:
     usage = _span("usage-1", "llm", operation="usage", request_id="req_1", cost_snapshot=Decimal("0.25"))
-    spans = _price_requests(
+    spans = price_requests(
         [
             _span("turn", "step", opens_turn=True),
             _span("llm-1", "llm", "turn", request_id="req_1", input_tokens=10, output_tokens=2),
@@ -345,7 +346,7 @@ def test_a_requests_cost_the_ledger_priced_later_is_read_on_the_request_and_coun
 
 def test_a_call_two_instrumentations_both_exported_is_priced_on_one_of_its_spans() -> None:
     usage = _span("usage-1", "llm", operation="usage", request_id="msg_1", cost_snapshot=Decimal("0.25"))
-    spans = _price_requests(
+    spans = price_requests(
         [
             replace(_span("sdk", "llm", request_id="msg_1"), origin="otlp"),
             replace(_span("openllmetry", "llm", request_id="msg_1"), origin="otlp"),
@@ -438,3 +439,31 @@ def test_a_call_reported_twice_keeps_the_rounds_its_uncounted_copy_holds() -> No
     [turn] = _turns(spans, now=_T0 + timedelta(hours=1), last_activity=_T0)
 
     assert (turn.llm_calls, turn.input_tokens) == (2, 900)
+
+
+def test_a_failed_request_counts_once_though_its_step_and_its_call_both_failed() -> None:
+    step = replace(_span("req-1", "step", error_class="status_402", request_id="req-1"), outcome="error")
+    call = replace(_span("call-1", "llm", "req-1", error_class="status_402", request_id="req-1"), outcome="error")
+    lone = replace(_span("req-2", "step", error_class="status_403", request_id="req-2"), outcome="error")
+
+    assert counted_errors([step, call, lone]) == [call, lone]
+
+
+def test_a_recovered_or_cancelled_call_counts_no_error_and_leaves_its_failed_step_to_count() -> None:
+    step = replace(_span("req-1", "step", error_class="status_502", request_id="req-1"), outcome="error")
+    absorbed = replace(_span("call-1", "llm", "req-1", recovered=True, request_id="req-1"), outcome="error")
+    cancelled = replace(_span("call-2", "llm", "req-1", request_id="req-1"), outcome="cancelled")
+
+    assert counted_errors([step, absorbed, cancelled]) == [step]
+
+
+def test_a_recent_turn_ends_when_the_last_step_fails_or_is_interrupted() -> None:
+    step = _span("turn", "step", opens_turn=True)
+    for outcome, error_class, state, errors in (
+        ("cancelled", "client_disconnected", "incomplete", 0),
+        ("error", "incomplete", "incomplete", 1),
+        ("error", "rate_limit", "failed", 1),
+    ):
+        last = replace(step, outcome=outcome, error_class=error_class)
+        [turn] = _turns([last], now=_T0 + timedelta(seconds=2), last_activity=_T0)
+        assert (turn.state, turn.errors) == (state, errors)

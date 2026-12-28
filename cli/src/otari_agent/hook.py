@@ -124,8 +124,8 @@ def _hook_evidence_paths(target: str, repo: Path, root: Path) -> list[str]:
     lexical = Path(os.path.normpath(requested if requested.is_absolute() else repo / requested))
     candidates = [
         relative
-        for candidate in (lexical, lexical.resolve())
-        if (relative := _guardrails_relative_to(candidate, root)) is not None
+        for candidate, base in ((lexical, root), (lexical.resolve(), root.resolve()))
+        if (relative := _guardrails_relative_to(candidate, base)) is not None
     ]
     return list(dict.fromkeys(candidates))
 
@@ -223,12 +223,55 @@ def _prepare_hook_commands(
     return _bound_commands_for_submission(stripped, _hook_command_phrases(spec), report_notice)
 
 
+def _hook_is_repo_root(path: Path) -> bool:
+    try:
+        return (path / ".git").exists()
+    except OSError:
+        # Python 3.13 raises for a directory this user cannot search.
+        return False
+
+
 def _hook_find_repo_root(start: Path) -> Path | None:
     current = start.resolve()
-    for candidate in (current, *current.parents):
-        if (candidate / ".git").exists():
-            return candidate
-    return None
+    return next((path for path in (current, *current.parents) if _hook_is_repo_root(path)), None)
+
+
+def _hook_has_guardrail(root: Path) -> bool:
+    try:
+        return bool(_hook_discover_guardrail_files(root))
+    except OSError:
+        return False
+
+
+def _hook_target_repo_root(payload: dict[str, Any], harness: str, repo: Path, root: Path | None) -> Path | None:
+    """The repository whose gates cover an edit or read call's target: `root` whenever it can name the
+    target by either spelling (CWE-59), else the first repository holding the target that has a guardrail.
+    """
+    if payload.get("hook_event_name") != "PreToolUse":
+        return root
+    tool_name = payload.get("tool_name", "")
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return root
+    edit_fields = _PI_EDIT_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_EDIT_TOOL_PATH_FIELDS
+    read_fields = _PI_READ_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_READ_TOOL_PATH_FIELDS
+    field = edit_fields.get(tool_name) or read_fields.get(tool_name)
+    if field is None:
+        return root
+    target = _hook_pi_normalize_path(tool_input.get(field), harness)
+    if not isinstance(target, str) or not target:
+        return root
+    if root is not None and _hook_evidence_paths(target, repo, root):
+        return root
+    requested = Path(target)
+    lexical = Path(os.path.normpath(requested if requested.is_absolute() else repo / requested))
+    named = [path for path in lexical.parents if _hook_is_repo_root(path)]
+    # A directory link to a repository belongs to the repository holding the link, so that one goes first.
+    holding = next((path for path in named if not path.is_symlink()), None)
+    resolved = _hook_find_repo_root(lexical.resolve().parent)
+    candidates = [path for path in (holding, *named[:1], resolved) if path is not None]
+    guarded = (path for path in candidates if _hook_has_guardrail(path))
+    return next(guarded, candidates[0] if candidates else root)
 
 
 # `guardrails.yml` and `guardrails/` can coexist and the file composes first; `verifiers/` is a
@@ -1795,18 +1838,25 @@ def hook(
 
     event = payload.get("hook_event_name")
     repo = Path(payload.get("cwd") or Path.cwd())
-    root = _hook_find_repo_root(repo)
-    if root is None:
-        return
-    report_task(payload, harness, root, os.environ)
+    session_root = _hook_find_repo_root(repo)
+    # The task and its budget stay with the session's repository; only the gates follow the target.
+    if session_root is not None:
+        report_task(payload, harness, session_root, os.environ)
     if task_only:
         # Only this entry tells the agent its task's budget, so a repository with a guardrail does not say it twice.
-        answer = hook_answer(payload, root, os.environ)
+        answer = hook_answer(payload, session_root, os.environ) if session_root is not None else None
         if answer is not None:
             click.echo(json.dumps(answer))
         return
+    root = _hook_target_repo_root(payload, harness, repo, session_root)
+    if root is None:
+        return
 
-    guardrail_files = _hook_guardrail_files(root, repo_only=repo_only)
+    try:
+        guardrail_files = _hook_guardrail_files(root, repo_only=repo_only)
+    except OSError as exc:
+        _hook_not_enforcing(f"could not read the guardrails of {root} ({exc}); no gate is being enforced.")
+        return
     if not guardrail_files:
         moved = _guardrail_moved_notice(root)
         if moved is not None:

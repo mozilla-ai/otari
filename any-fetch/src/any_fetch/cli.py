@@ -1,10 +1,3 @@
-"""``any-fetch``: fetch one page from the command line, keys from the environment.
-
-any-fetch fake https://www.python.org/downloads/
-any-fetch fake https://www.python.org/downloads/ --max-chars 2000 --json
-any-fetch --describe exa
-"""
-
 import argparse
 import asyncio
 import json
@@ -92,8 +85,6 @@ def _describe(metadata: ProviderMetadata) -> str:
 
 
 class _Describe(argparse.Action):
-    """Print a provider's metadata and exit while parsing, as --help does, so no URL is needed."""
-
     def __call__(
         self,
         parser: argparse.ArgumentParser,
@@ -145,7 +136,6 @@ def _render(page: FetchedPage, *, as_json: bool, raw: bool) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the command; return its exit status."""
     install_log_filter()
     parser = _parser()
     args = parser.parse_args(argv)

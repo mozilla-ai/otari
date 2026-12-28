@@ -86,7 +86,13 @@ def _invitations(
         mailer=Mailer(_config()),
         policy=policy,
         store=store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
+
+
+class _ManagesNoWorkspace:
+    async def manages_workspace(self, *, user_id: uuid.UUID, workspace_id: uuid.UUID) -> bool:
+        return False
 
 
 def _available_at(error: InvitationResendTooSoonError) -> datetime:
@@ -712,6 +718,7 @@ def _resend_service(session: AsyncSession, *, store: InMemoryRateLimitStore) -> 
         mailer=Mailer(_config()),
         policy=_RESEND_POLICY,
         store=store,
+        workspace_managers=_ManagesNoWorkspace(),
     )
 
 
@@ -870,6 +877,7 @@ async def test_two_resends_at_once(postgres_url: str, monkeypatch: pytest.Monkey
             mailer=Mailer(_config()),
             policy=_RESEND_POLICY,
             store=store,
+            workspace_managers=_ManagesNoWorkspace(),
         )
 
     async def attempt(
@@ -990,6 +998,7 @@ async def test_two_resends_at_once_when_the_winner_crosses_the_limit(
             mailer=Mailer(_config()),
             policy=_LIMIT_CROSSING_POLICY,
             store=store,
+            workspace_managers=_ManagesNoWorkspace(),
         )
 
     async def attempt(
@@ -1212,6 +1221,7 @@ async def test_a_resend_races_the_delivery_workers_claim(postgres_url: str, monk
                 ),
                 policy=_POLICY,
                 store=store,
+                workspace_managers=_ManagesNoWorkspace(),
             )
             by = ActingMember(organization_id=organization.id, user_id=owner.id)
             issued = await service.invite(by, "shared@example.com", InvitationOffer(role="member", workspaces=()))

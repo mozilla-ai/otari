@@ -13,15 +13,11 @@ import {
   memberLabel,
   memberRowKey,
 } from "@/features/organization/roles"
-import {
-  invitationExpired,
-  isInWorkspace,
-  workspaceRoleOf,
-} from "@/features/people/addPeople"
+import { isInWorkspace, workspaceRoleOf } from "@/features/people/addPeople"
 import type { SpendRow } from "@/features/spend/useSpend"
 
 export interface PersonRow {
-  /** The person's page: their membership id, or their invitation's. */
+  /** The person's page: their membership id. */
   id: string
   member: OrganizationMember
   /** The id their requests, sessions and keys are recorded under. */
@@ -33,14 +29,10 @@ export interface PersonRow {
   /** Their organization role. */
   role: string
   /**
-   * Their role in the list's workspace, or the one their invitation grants
-   * there; undefined where the list is not one workspace's, and for an
-   * organization owner or admin who was not added to it.
+   * Their role in the list's workspace; undefined where the list is not one
+   * workspace's, and for an organization owner or admin who was not added to it.
    */
   workspaceRole: string | undefined
-  isInvited: boolean
-  /** Invited, and the invitation has passed its expiry. */
-  isInvitationExpired: boolean
   spend: number
   /** Billed tokens, cache reads included, as Home counts them. */
   tokens: number
@@ -80,12 +72,6 @@ export const ALL_READ: UnreadReads = {
 export interface MonthRecord {
   /** The month's clock: a key past its expiry is not active at it. */
   now: number
-  /**
-   * When the roster was read, which an invitation's expiry is judged against.
-   * Unlike `now`, it moves with every read, so a roster read after an
-   * invitation lapses shows it as expired. Defaults to `now`.
-   */
-  rosterReadAt?: number
   /** The reads that failed; anything absent was read. */
   unread?: Partial<UnreadReads>
   /** Home's People cut: `useSpend(month).people`. */
@@ -166,9 +152,7 @@ export function personRows(
     record.refusalsByUser.map((row) => [row.key, row.requests]),
   )
   return members
-    .filter(
-      (member) => member.status === "active" || member.status === "invited",
-    )
+    .filter((member) => member.status === "active")
     .filter(
       (member) =>
         record.workspaceId === undefined ||
@@ -177,13 +161,8 @@ export function personRows(
     .map((member) => {
       const userId = attributionId(member)
       const managed = record.managedWorkspaceIds
-      // Someone invited has no placement until they accept, only the offer.
-      const places =
-        member.status === "invited"
-          ? (member.pending_workspaces ?? [])
-          : (member.workspaces ?? [])
-      const isEverywhere =
-        member.status === "active" && isManagementRole(member.role)
+      const places = member.workspaces ?? []
+      const isEverywhere = isManagementRole(member.role)
       const usage =
         userId !== null && member.organization_member_id
           ? spendRows.get(`person:${member.organization_member_id}`)
@@ -220,11 +199,6 @@ export function personRows(
           record.workspaceId === undefined
             ? undefined
             : workspaceRoleOf(member, record.workspaceId),
-        isInvited: member.status === "invited",
-        isInvitationExpired: invitationExpired(
-          member,
-          record.rosterReadAt ?? record.now,
-        ),
         spend: spendRow?.cost ?? 0,
         tokens: spendRow?.tokens ?? 0,
         spendRow,
@@ -243,7 +217,6 @@ export function personRows(
     })
     .sort(
       (a, b) =>
-        Number(a.isInvited) - Number(b.isInvited) ||
         Number(a.isOutsideView) - Number(b.isOutsideView) ||
         b.spend - a.spend ||
         a.name.localeCompare(b.name),

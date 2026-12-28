@@ -4,7 +4,7 @@ from fastapi import Depends
 
 from gateway.api.deps._base import ContainerDep, UnitOfWorkDep, get_config
 from gateway.api.deps.identity import CurrentIdentity, OIDCConnectionServiceDep
-from gateway.api.deps.organizations import MembershipOrganizationServiceDep, invitation_policy_of
+from gateway.api.deps.organizations import MembershipOrganizationServiceDep, WorkspaceAccessDep, invitation_policy_of
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import NoActiveOrganizationError
@@ -65,7 +65,10 @@ InvitationLinkDep = Annotated[InvitationLink, Depends(get_invitation_link)]
 
 
 def get_invitations(
-    uow: UnitOfWorkDep, config: Annotated[GatewayConfig, Depends(get_config)], container: ContainerDep
+    uow: UnitOfWorkDep,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    container: ContainerDep,
+    workspace_access: WorkspaceAccessDep,
 ) -> Invitations:
     return Invitations(
         uow,
@@ -75,6 +78,7 @@ def get_invitations(
         mailer=Mailer(config),
         policy=invitation_policy_of(config),
         store=container.resolve(RateLimitStorePort, None),
+        workspace_managers=workspace_access,
     )
 
 

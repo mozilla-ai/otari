@@ -11,7 +11,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -42,14 +41,13 @@ _MIN_USD = Decimal("0.01")
 
 def _checkout() -> TaskContext:
     """The repository and branch checked out in the working directory."""
-    here = Path.cwd().resolve()
-    for directory in (here, *here.parents):
-        if (directory / ".git").exists():
-            context = task_context.read_context(directory)
-            if context is None:
-                raise SetupError("No branch is checked out here, so there is no task to budget.")
-            return context
-    raise SetupError("This directory is not in a Git repository. A task is one Git branch.")
+    root = task_context.repository_root(Path.cwd().resolve())
+    if root is None:
+        raise SetupError("This directory is not in a Git repository. A task is one Git branch.")
+    context = task_context.read_context(root)
+    if context is None:
+        raise SetupError("No branch is checked out here, so there is no task to budget.")
+    return context
 
 
 def _connection() -> tuple[str, str]:
@@ -94,10 +92,12 @@ def _readable(body: dict[str, Any]) -> bool:
     )
 
 
-def _remember(server: str, context: TaskContext, body: dict[str, Any], *, read_at: float | None = None) -> None:
+def _remember(
+    server: str, context: TaskContext, body: dict[str, Any], *, replaces: tuple[int, int] | None = None
+) -> None:
     """Hand the answer to the hook, so a running agent sees it at its next prompt."""
     try:
-        task_budget.write_state(server, context, task_budget.shown(body, auto_off=not _auto_on()), read_at=read_at)
+        task_budget.write_state(server, context, task_budget.shown(body, auto_off=not _auto_on()), replaces=replaces)
     except OSError:
         click.echo(
             ui.warn("Otari has the budget, but it could not be saved on this machine. The agent may show an old one."),
@@ -158,10 +158,10 @@ def task(ctx: click.Context, as_json: bool) -> None:
         return
     context = _checkout()
     server, key = _connection()
-    asked_at = time.time()
+    seen = task_budget.state_version(server, context)
     body = _call("GET", server, key, params={"repo": context.repo, "branch": context.branch})
     # A budget saved while this read was on its way is newer than the read.
-    _remember(server, context, body, read_at=asked_at)
+    _remember(server, context, body, replaces=seen)
     if as_json:
         click.echo(json.dumps(body))
         return

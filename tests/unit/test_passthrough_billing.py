@@ -205,6 +205,7 @@ def _patch_scaffold(monkeypatch: pytest.MonkeyPatch, refund: Callable[..., Await
         "resolve_workspace_id": workspace,
         "organization_for_workspace_id": organization,
         "check_rate_limit": _nothing,
+        "load_request_provider_filter": _nothing,
         "country_gate_for": _nothing,
         "resolve_request_allowlist": _nothing,
         "organization_key_refusal": lambda *_a, **_k: None,
@@ -260,7 +261,7 @@ def _request_args(
 
 
 def _priced(monkeypatch: pytest.MonkeyPatch) -> None:
-    charged = SimpleNamespace(cost=_SETTLED, meters={}, lines=[])
+    charged = SimpleNamespace(cost=_SETTLED, meters={}, lines=[], token_rates={})
     monkeypatch.setattr(_passthrough_module, "price_usage", lambda *_args, **_kwargs: charged)
 
 

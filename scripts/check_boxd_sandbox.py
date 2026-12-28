@@ -225,7 +225,6 @@ async def _held_across_requests(run: _Run, adapter: BoxdCodeExecutionAdapter, cl
 
 
 async def _delete_left_behind(client: Any, run: _Run) -> None:
-    """Delete any machine this run made that a failed check left in place."""
     from boxd.errors import NotFoundError
 
     for machine_id in dict.fromkeys(run.machines):
@@ -234,8 +233,7 @@ async def _delete_left_behind(client: Any, run: _Run) -> None:
         except NotFoundError:
             continue
         except Exception as exc:  # noqa: BLE001 - reported, never in place of the run's own error
-            # A machine left behind is billable, so it fails the run rather than
-            # letting the last line say every check passed.
+            # A machine left behind is billable.
             run.failed += 1
             print(f"FAIL cleanup {machine_id}: {type(exc).__name__}: {exc}", file=sys.stderr)
             continue

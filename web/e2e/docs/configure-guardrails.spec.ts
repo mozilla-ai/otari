@@ -13,8 +13,11 @@ async function pickFirst(page: Page, dialog: Locator, label: RegExp) {
 test("configure and mandate a guardrail", async ({ page }) => {
   await login(page)
   const menu = await openAccountMenu(page)
-  await menu.getByRole("link", { name: "Organization settings" }).click()
-  await nav(page).getByRole("link", { name: "Guardrails" }).click()
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("link", { name: "Guardrails" })
+    .click()
 
   await page.getByRole("button", { name: "Configure guardrail" }).click()
   const definition = page.getByRole("dialog")

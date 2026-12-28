@@ -92,6 +92,14 @@ SESSION_BOUNDARIES = frozenset({"begin", "begin_nested", "close", "commit", "rol
 # Each entry says why the lock holds nothing on SQLite and what therefore decides from a read
 # no hold covers. A bare list cannot be ranked, so it cannot say which entry matters most.
 HOLDS_NOTHING_ON_SQLITE = {
+    "core/change_audit.py::_bulk": (
+        "Locks on PostgreSQL alone inside a synchronous SQLAlchemy hook before the bulk write runs, so on SQLite "
+        "the pre-read is not covered by a write lock."
+    ),
+    "core/change_audit.py::_snapshot_before_flush": (
+        "Locks on PostgreSQL alone inside a synchronous SQLAlchemy before_flush hook, so on SQLite the pre-read is "
+        "not covered by a write lock."
+    ),
     "repositories/api_keys/api_key_repository.py::ApiKeyRepository.reload_locked": (
         "Re-reads the key and hands the hold to a caller that writes it. Asks for the lock by keyword on "
         "refresh, so a scan for the method call alone misses it."
@@ -141,9 +149,6 @@ HOLDS_NOTHING_ON_SQLITE = {
     "repositories/routing/subagent_decision_repository.py::SubagentDecisionRepository.get_for_caller": (
         "Reads one decision for its caller, which is the module that writes it."
     ),
-    "repositories/tenancy/invitation_repository.py::InvitationRepository.lock_live_pending_for_user": (
-        "Reads whether a live invitation exists and leaves the membership write to its caller."
-    ),
     "repositories/tenancy/organization_guardrail_definition_repository.py"
     "::OrganizationGuardrailDefinitionRepository.get_in_organization": (
         "Reads one definition for a caller that updates or deletes it."
@@ -163,10 +168,6 @@ HOLDS_NOTHING_ON_SQLITE = {
     ),
     "repositories/tenancy/organization_repository.py::OrganizationRepository.lock": (
         "Reads the organization row to serialize its invariant checks, and the checks and their write are the caller's."
-    ),
-    "repositories/tenancy/organization_repository.py::OrganizationRepository.lock_settings": (
-        "Reads the settings row to serialize a read-then-write that happens in the caller, so two callers can "
-        "both read the same settings."
     ),
     "repositories/tenancy/user_repository.py::UserRepository.get_locked": (
         "Reads the identity fresh and hands the hold to a caller that decides from is_active. A deactivation "

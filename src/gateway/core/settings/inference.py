@@ -183,7 +183,7 @@ class InferenceSettings(BaseModel):
             "The ISO country codes each provider type serves, such as openai: [US, DE]. A request from "
             "another country, or from one no source knows, skips that provider's candidates. A provider "
             "type with no entry serves every country. Needs client_country_header, "
-            "client_country_database or a country file stored from the Settings page."
+            "client_country_database or a country file stored from the Gateway settings page."
         ),
     )
 
@@ -212,7 +212,7 @@ class InferenceSettings(BaseModel):
         description=(
             "Path to a MaxMind DB country file (GeoLite2 Country, DB-IP Lite Country) in which the "
             "client address is looked up. A replaced file is read again without a restart. When set, "
-            "a country file stored from the Settings page is not read."
+            "a country file stored from the Gateway settings page is not read."
         ),
     )
 

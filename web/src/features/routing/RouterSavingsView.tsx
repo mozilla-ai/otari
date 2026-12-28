@@ -1,6 +1,6 @@
 import { Navigate } from "@tanstack/react-router"
-
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { useViewWorkspaceFilter } from "@/features/observe/viewWorkspace"
 import { RouterSavingsPage } from "@/features/routerSavings/RouterSavingsPage"
@@ -13,7 +13,7 @@ export function RouterSavingsView() {
   const workspaceFilter = useViewWorkspaceFilter()
   if (!hasSurface("subagent_savings")) return <Navigate to="/routing" replace />
   return (
-    <div className="flex min-w-0 flex-col gap-6">
+    <PageStack>
       <PageIntro
         title="Routing"
         action={
@@ -24,6 +24,6 @@ export function RouterSavingsView() {
       />
       <RoutingTabs current={SAVINGS_PATH} />
       <RouterSavingsPage />
-    </div>
+    </PageStack>
   )
 }

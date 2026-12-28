@@ -14,7 +14,8 @@ stores and how its models are priced, see
 
 ## Connect
 
-1. Open the dashboard and go to **Hosted providers** in the deployment view.
+1. Open the dashboard and go to **Settings**, then **Deployment** →
+   **Hosted providers**.
 2. Choose **Connect otari.ai**. Otari opens otari.ai's approval page in a new
    tab and shows the code it is waiting on.
 3. Sign in to otari.ai, or create an account; the approval page keeps the code

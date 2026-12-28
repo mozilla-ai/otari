@@ -24,6 +24,8 @@ from gateway.types.tool_charges import (
 
 # Anthropic and OpenAI list $10 per 1,000 searches, used when the operator set no rate, as
 # models.dev prices a model.
+# Tinfoil lists $0.05 per request that searched, once however many searches it ran
+# (https://docs.tinfoil.sh/guides/web-search), read 2026-12-11.
 # Code a provider runs in its own container is billed by container time, which no
 # provider reports, so its list price is the least one session can cost: an
 # estimate. OpenAI: $0.03 per 20-minute session of a 1 GB container, billed by the
@@ -34,6 +36,7 @@ from gateway.types.tool_charges import (
 PROVIDER_TOOL_LIST_PRICES: Mapping[str, Decimal] = {
     "anthropic:web_search": Decimal("0.01"),
     "openai:web_search": Decimal("0.01"),
+    "tinfoil:web_search": Decimal("0.05"),
     "openai:code_execution": Decimal("0.03") * 5 / 20,
 }
 

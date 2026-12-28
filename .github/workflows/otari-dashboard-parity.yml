@@ -44,11 +44,41 @@ on:
       - '.github/workflows/otari-dashboard-parity.yml'
   workflow_dispatch:
 
+# A new push to a pull request supersedes its older run. Every other run gets a group of its own, so it always finishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  # Two jobs over a gateway each, run side by side: the docs flows take as long
-  # as every other flow together, and need only the seed, not the parity specs.
+  # The image has to carry the browser builds of the Playwright the lockfile installs, or every test fails at launch.
+  playwright:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Read the Playwright version from the lockfile
+      id: version
+      run: |
+        version=$(sed -n "s/^  '@playwright\/test@\([^']*\)':\$/\1/p" web/pnpm-lock.yaml | sort -u)
+        if [ "$(printf '%s' "$version" | grep -c .)" -ne 1 ]; then
+          echo "::error::Expected one resolved @playwright/test version, found: ${version:-none}"
+          exit 1
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # A job over a gateway each, run side by side: the docs flows take as long as
+  # every other flow together, and need only the seed, not the parity specs. The
+  # line check (web/design/lines.md) measures every route and needs its own rows.
   e2e:
     name: e2e (${{ matrix.suite }})
+    needs: playwright
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -56,11 +86,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - suite: flows
-            browsers: chromium webkit
-          - suite: docs
-            browsers: chromium
+        suite: [flows, lines, docs]
+
+    # Browsers and their system libraries come with the image.
+    container:
+      image: mcr.microsoft.com/playwright:v${{ needs.playwright.outputs.version }}-noble
+      options: --user 1001
+
+    env:
+      # Beside a job container, a service answers to its name rather than on localhost.
+      OTARI_SMTP_HOST: mailpit
+      E2E_MAILPIT_URL: http://mailpit:8025
 
     # The deployment the suite boots sends invitation mail, because an invitation
     # proves its address by reaching that mailbox and invitations are the only way
@@ -71,9 +107,6 @@ jobs:
     services:
       mailpit:
         image: docker.io/axllent/mailpit:v1.34.0
-        ports:
-          - 1025:1025
-          - 8025:8025
         env:
           MP_SMTP_AUTH_ACCEPT_ANY: "true"
           MP_SMTP_AUTH_ALLOW_INSECURE: "true"
@@ -111,22 +144,13 @@ jobs:
       working-directory: web
       run: pnpm install --frozen-lockfile
 
-    # The flows need WebKit as well, because whether focus scrolls a clipped
-    # ancestor is engine behavior (see the `parity-webkit` project in
-    # web/playwright.config.ts). The limit is for a stalled apt mirror, which
-    # otherwise holds the job until GitHub's six-hour default.
-    - name: Install Playwright browsers
-      working-directory: web
-      timeout-minutes: 5
-      run: pnpm exec playwright install --with-deps ${{ matrix.browsers }}
-
     # `vite build` without `pnpm run build`'s `tsc -b`, which only type-checks
     # and is otari-dashboard.yml's job.
     - name: Build the dashboard
       working-directory: web
       run: pnpm exec vite build
 
-    # `pnpm run e2e` runs both suites in turn; web/src/e2eProjects.test.ts
+    # `pnpm run e2e` runs the suites in turn; web/src/e2eProjects.test.ts
     # checks that between them they name every project.
     - name: Run end-to-end tests
       working-directory: web

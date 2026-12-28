@@ -58,6 +58,9 @@ class ProviderErrorMapping(NamedTuple):
     detail: str
 
 
+_MISTRAL_TEMPERATURE_ERROR = "temperature is controlled by reasoning_effort for this model; omit it or use 1.0."
+
+
 _UNEXPECTED_KWARG = re.compile(r"unexpected keyword argument '([^']+)'")
 
 # Derived from any-llm's *Params minus SENSITIVE_PARAM_FIELDS, so a name the request schema refuses
@@ -412,6 +415,10 @@ class UpstreamFailure:
         """
         if _is_image_input_rejection(self.exc):
             return _unsupported_image_detail()
+        # Workspace members can read usage rows. Only lift fixed diagnostics out of SDK bodies,
+        # since provider prose can include unmarked excerpts from the caller's prompt.
+        if self.logged_status == 400 and _MISTRAL_TEMPERATURE_ERROR in (upstream_body_messages(self.exc) or ()):
+            return _MISTRAL_TEMPERATURE_ERROR
         return str(self.exc)
 
     @property

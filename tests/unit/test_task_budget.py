@@ -1450,14 +1450,20 @@ def test_an_answer_that_cannot_be_read_is_not_handed_to_the_hook(
 
 
 @pytest.mark.usefixtures("connected", "checkout")
+@pytest.mark.parametrize("kept_before", [False, True])
 def test_a_read_that_began_before_a_budget_was_saved_does_not_replace_it(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, kept_before: bool
 ) -> None:
     context = TaskContext(repo="mozilla-ai/otari", branch="fix/login")
     saved = {**_BODY, "limit_usd": 10.0}
+    if kept_before:
+        write_state(_SERVER, context, {**_BODY, "limit_usd": 5.0}, home=isolated_home)
 
     def slow(*_args: Any, **_kwargs: Any) -> httpx.Response:
         write_state(_SERVER, context, saved, home=isolated_home)
+        # A file's time can read earlier than the wall clock did when the read began.
+        (state,) = budget_dir(_SERVER, isolated_home).glob("*.state")
+        os.utime(state, ns=(0, state.stat().st_mtime_ns - 4_000_000))
         return _ok(limit_usd=3.0)
 
     monkeypatch.setattr(httpx, "request", slow)
@@ -1467,6 +1473,27 @@ def test_a_read_that_began_before_a_budget_was_saved_does_not_replace_it(
     assert result.exit_code == 0, result.output
     (state,) = budget_dir(_SERVER, isolated_home).glob("*.state")
     assert json.loads(state.read_text(encoding="utf-8")) == saved
+
+
+@pytest.mark.usefixtures("connected", "checkout")
+def test_a_state_pruned_during_a_read_does_not_drop_the_answer(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = TaskContext(repo="mozilla-ai/otari", branch="fix/login")
+    write_state(_SERVER, context, {**_BODY, "limit_usd": 5.0}, home=isolated_home)
+
+    def slow(*_args: Any, **_kwargs: Any) -> httpx.Response:
+        (state,) = budget_dir(_SERVER, isolated_home).glob("*.state")
+        state.unlink()
+        return _ok(limit_usd=3.0)
+
+    monkeypatch.setattr(httpx, "request", slow)
+
+    result = _run()
+
+    assert result.exit_code == 0, result.output
+    (state,) = budget_dir(_SERVER, isolated_home).glob("*.state")
+    assert json.loads(state.read_text(encoding="utf-8"))["limit_usd"] == 3.0
 
 
 @pytest.mark.usefixtures("connected", "checkout")

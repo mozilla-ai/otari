@@ -3,7 +3,7 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Never
 
-from sqlalchemy import Update, case, select, update
+from sqlalchemy import Update, case, inspect, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +13,12 @@ from gateway.repositories.base_repository import BaseRepository
 from gateway.types.key_scope import KeyScopeSet
 
 _NAMES_BATCH = 10_000
+
+
+def detached_copy(api_key: APIKey, *, allowed_models: list[str] | None) -> APIKey:
+    """A copy no session tracks, so a rollback of the session that loaded the key cannot expire it."""
+    values = {column.key: getattr(api_key, column.key) for column in inspect(APIKey).mapper.column_attrs}
+    return APIKey(**{**values, "allowed_models": allowed_models})
 
 
 class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
@@ -198,8 +204,11 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         result = await self.db.execute(select(APIKey).where(APIKey.key_hash == key_hash))
         return result.scalar_one_or_none()
 
-    async def touch_last_used(self, key_id: str, when: datetime) -> None:
-        await self.db.execute(update(APIKey).where(APIKey.id == key_id).values(last_used_at=when))
+    async def touch_last_used(self, key_id: str, key_hash: str, when: datetime) -> None:
+        """Matching the hash keeps a bump that lands after a rotation from marking the new secret used."""
+        await self.db.execute(
+            update(APIKey).where(APIKey.id == key_id, APIKey.key_hash == key_hash).values(last_used_at=when)
+        )
 
     async def add_declared_if_absent(
         self,

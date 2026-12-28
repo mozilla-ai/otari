@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import math
 import uuid
@@ -9,11 +10,14 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from gateway.core.sql import utc_bound
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.traces_exceptions import (
     GuardrailDigestMismatchError,
     GuardrailVersionLimitError,
     RequestTraceNotFoundError,
+    TraceActivityWindowError,
+    TraceActivityWindowFullError,
     TraceAmbiguousError,
     TraceContentShareForbiddenError,
     TraceContentShareNotFoundError,
@@ -29,12 +33,15 @@ from gateway.models.traces import (
     TraceSpan,
 )
 from gateway.repositories.traces import TraceGrowth, TraceKey, TracesRepositories
+from gateway.services.traces._activity import ActivityFold
 from gateway.services.traces._collector import CALL_ID_DIGEST, call_id_digest
 from gateway.services.traces._content import SealItem, SpanContent
 from gateway.services.traces._native_tools import is_native_tool
-from gateway.services.traces._reading import MAX_SPANS_PER_READ, counted_once, trace_view
+from gateway.services.traces._reading import MAX_SPANS_PER_READ, counted_errors, counted_once, trace_view
+from gateway.types.trace_activity import ActivitySession, SessionTask, SessionTasksOf, TraceActivity
 from gateway.types.trace_views import TraceView
 from gateway.types.traces import (
+    MAX_SESSION_ERROR_GROUPS,
     TRACE_BUCKET_DURATION,
     USAGE_OPERATION,
     BreakGlass,
@@ -48,6 +55,7 @@ from gateway.types.traces import (
     GuardrailDefinition,
     ModelLabel,
     SearchChargeLine,
+    SessionErrors,
     SessionModel,
     SessionOwners,
     SettledCharges,
@@ -84,6 +92,13 @@ SHARE_LATEST_READS = 10
 # and its "All" keeps two years.
 MAX_SERIES_BUCKETS = 720
 MAX_GUARDRAIL_VERSIONS_PER_WORKSPACE = 1_000
+ACTIVITY_DEFAULT_WINDOW = timedelta(hours=24)
+# A quarter of a year of heavy use is about half of either. A session past the first on its own
+# is read that far, newest calls first.
+MAX_ACTIVITY_SPANS = 500_000
+MAX_ACTIVITY_SESSIONS = 5_000
+# Keeps the arithmetic on a caller's bound inside what a datetime can hold.
+_EARLIEST_ACTIVITY_END = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 OrganizationContextWindowOf = Callable[[str | None, str, uuid.UUID | None], int | None]
@@ -105,9 +120,11 @@ class TraceService:
         context_window_of: OrganizationContextWindowOf,
         name_models: ModelNamer,
         charges: SettledCharges | None = None,
+        session_tasks: SessionTasksOf | None = None,
     ) -> None:
         self._uow = uow
         self._charges = charges
+        self._session_tasks = session_tasks
         self._content = content
         self._owners = owners
         self._context_window_of = context_window_of
@@ -254,8 +271,12 @@ class TraceService:
         async with self._uow:
             rows = await self._traces.page(scope.reach, filters, limit=limit + 1, offset=offset, sort=sort)
             items = await self._summaries(rows[:limit])
-            used = await self._spans.models_of([(item.workspace_id, item.trace_id) for item in items])
-        return TracePage(items=items, has_more=len(rows) > limit, models=self._session_models(used))
+            keys = [(item.workspace_id, item.trace_id) for item in items]
+            used = await self._spans.models_of(keys)
+            failed = await self._spans.errors_of(keys)
+        return TracePage(
+            items=items, has_more=len(rows) > limit, models=self._session_models(used), errors=_session_errors(failed)
+        )
 
     def _session_models(
         self, used: Sequence[tuple[uuid.UUID, str, str, int, datetime | None]]
@@ -276,6 +297,38 @@ class TraceService:
             )
             for key, groups in folded.items()
         }
+
+    async def activity(self, scope: TraceScope, filters: TraceFilter, *, retention_days: int) -> TraceActivity:
+        """What the model calls of every session the list would give for the window came to.
+
+        ``end`` defaults to now and never passes it, ``start`` defaults to a day before ``end``, and the
+        window is at most ``retention_days`` long. One that holds too much starts later, with what is newest.
+        """
+        now = datetime.now(UTC)
+        end = max(min(utc_bound(filters.end) or now, now), _EARLIEST_ACTIVITY_END)
+        start = utc_bound(filters.start) or end - ACTIVITY_DEFAULT_WINDOW
+        if start > end:
+            raise TraceActivityWindowError
+        start = max(start, end - timedelta(days=retention_days))
+        window = dataclasses.replace(filters, start=start, end=end)
+        async with self._uow:
+            newest = await self._traces.active(scope.reach, window, limit=MAX_ACTIVITY_SESSIONS + 1)
+            sessions, start = _with_room(newest, start)
+            if start > end:
+                raise TraceActivityWindowFullError
+            tasks: Sequence[SessionTask] = ()
+            if sessions and self._session_tasks is not None:
+                tasks = await self._session_tasks(
+                    {session.workspace_id for session in sessions}, {session.trace_id for session in sessions}
+                )
+            # Folded off the loop: the process serving this also serves inference.
+            fold = ActivityFold(sessions, tasks)
+            if sessions:
+                matching = self._traces.matching(scope.reach, dataclasses.replace(window, start=start))
+                async for key, calls in self._spans.model_calls(matching, limit=MAX_ACTIVITY_SPANS):
+                    await asyncio.to_thread(fold.add, key, calls)
+        activity = await asyncio.to_thread(fold.result, start, end)
+        return dataclasses.replace(activity, organization_id=scope.organization_id)
 
     async def count(self, scope: TraceScope, filters: TraceFilter) -> int:
         async with self._uow:
@@ -576,9 +629,24 @@ class TraceService:
 
     async def _summaries(self, rows: Sequence[Trace]) -> tuple[TraceSummary, ...]:
         """One lookup for all, so the list, a session's detail and a request's lookup agree."""
-        private = await self._spans.private_traces([(row.workspace_id, row.trace_id) for row in rows])
+        keys = [(row.workspace_id, row.trace_id) for row in rows]
+        flags = await self._spans.session_flags(keys)
+        moves: dict[TraceKey, dict[str, int]] = defaultdict(dict)
+        extra: dict[TraceKey, Decimal] = defaultdict(Decimal)
+        for workspace_id, trace_id, move, count, over in await self._spans.routing_of(keys):
+            moves[(workspace_id, trace_id)][move] = count
+            extra[(workspace_id, trace_id)] += over
         return tuple(
-            dataclasses.replace(_summary(row), private=(row.workspace_id, row.trace_id) in private) for row in rows
+            dataclasses.replace(
+                _summary(row),
+                private=flags.get((row.workspace_id, row.trace_id), (False, 0))[0],
+                unpriced_count=flags.get((row.workspace_id, row.trace_id), (False, 0))[1],
+                fallback_count=moves[(row.workspace_id, row.trace_id)].get("fallback", 0),
+                pinned_count=moves[(row.workspace_id, row.trace_id)].get("pinned", 0),
+                routed_count=moves[(row.workspace_id, row.trace_id)].get("routed", 0),
+                routing_extra_cost=extra[(row.workspace_id, row.trace_id)],
+            )
+            for row in rows
         )
 
     async def purge_user(self, user_id: str) -> int:
@@ -592,6 +660,19 @@ class TraceService:
         """The second bound ends a session a client keeps alive: its id then starts a new trace."""
         async with self._uow:
             return await self._traces.delete_expired(idle_before=idle_before, started_before=started_before)
+
+
+def _with_room(newest: list[ActivitySession], start: datetime) -> tuple[list[ActivitySession], datetime]:
+    """The sessions one answer has room for, and when it starts so that none active after that is left out."""
+    room = MAX_ACTIVITY_SPANS
+    for number, session in enumerate(newest):
+        room -= session.span_count
+        if number and (room < 0 or number == MAX_ACTIVITY_SESSIONS):
+            # The answer gives its start in whole milliseconds.
+            left_out = session.last_activity_at
+            start = left_out.replace(microsecond=left_out.microsecond // 1000 * 1000) + timedelta(milliseconds=1)
+            return [one for one in newest[:number] if one.last_activity_at >= start], start
+    return newest, start
 
 
 def _bucket_starts(lower: datetime, upper: datetime, grain: timedelta, limit: int) -> list[datetime]:
@@ -659,7 +740,7 @@ def _growth(key: TraceKey, spans: list[SpanRecord], written_at: datetime) -> Tra
     moments = [_span_moment(span, written_at) for span in spans if not is_native_tool(span)]
     llm = [span for span in spans if span.kind == "llm"]
     calls = counted_once(llm)
-    errors = [span for span in spans if span.outcome == "error" and not span.recovered]
+    errors = counted_errors(spans)
     return TraceGrowth(
         workspace_id=key[0],
         trace_id=key[1],
@@ -668,7 +749,7 @@ def _growth(key: TraceKey, spans: list[SpanRecord], written_at: datetime) -> Tra
         errors=len(errors),
         # A tool's error goes back to the model, which usually carries on; a failed MCP connection
         # is not a tool's and does fail the session.
-        failing_errors=sum(1 for span in errors if span.kind != "tool"),
+        failing_errors=len(counted_errors([span for span in spans if span.kind != "tool"])),
         input_tokens=sum(span.input_tokens or 0 for span in calls),
         output_tokens=sum(span.output_tokens or 0 for span in calls),
         cost=sum((span.cost_snapshot or Decimal(0) for span in llm), Decimal(0)),
@@ -678,6 +759,20 @@ def _growth(key: TraceKey, spans: list[SpanRecord], written_at: datetime) -> Tra
 
 
 def _span_values(trace: TraceWrite, span: SpanRecord, sealed: dict[str, str]) -> dict[str, Any]:
+    # Older readers reject unfamiliar outcomes and attribute keys during a rolling upgrade.
+    extra = {
+        key: value
+        for key, value in span.attributes.items()
+        if key.startswith(
+            (
+                "otari.routing.first_choice",
+                "otari.routing.rate.",
+                "otari.routing.move",
+                "otari.routing.reason",
+                "otari.stream.cut_by",
+            )
+        )
+    }
     return {
         "workspace_id": trace.workspace_id,
         "trace_id": trace.trace_id,
@@ -690,9 +785,12 @@ def _span_values(trace: TraceWrite, span: SpanRecord, sealed: dict[str, str]) ->
         "start_time": span.start_time,
         "end_time": span.end_time,
         "duration_ms": span.duration_ms,
-        "outcome": span.outcome,
+        "outcome": "unknown" if span.outcome == "cancelled" else span.outcome,
+        "cancelled": span.outcome == "cancelled",
         "recovered": span.recovered,
         "error_class": span.error_class,
+        "error_code": span.error_code,
+        "error_reason": span.error_reason,
         "opens_turn": span.opens_turn,
         "model": span.model,
         "provider": span.provider,
@@ -708,7 +806,8 @@ def _span_values(trace: TraceWrite, span: SpanRecord, sealed: dict[str, str]) ->
         "request_id": span.request_id,
         "otel_trace_id": span.otel_trace_id,
         "otel_span_id": span.otel_span_id,
-        "attributes": dict(span.attributes) or None,
+        "attributes": {k: v for k, v in span.attributes.items() if k not in extra} or None,
+        "routing_attributes": extra or None,
         "content_sealed": sealed.get(span.span_id),
     }
 
@@ -725,7 +824,7 @@ def _span_record(row: TraceSpan) -> SpanRecord:
         kind=row.kind,
         origin=row.origin,
         name=row.name,
-        outcome=row.outcome,
+        outcome="cancelled" if row.cancelled else row.outcome,
         parent_span_id=row.parent_span_id,
         operation=row.operation,
         start_time=row.start_time,
@@ -733,6 +832,8 @@ def _span_record(row: TraceSpan) -> SpanRecord:
         duration_ms=row.duration_ms,
         recovered=row.recovered,
         error_class=row.error_class,
+        error_code=row.error_code,
+        error_reason=row.error_reason,
         opens_turn=row.opens_turn,
         model=row.model,
         provider=row.provider,
@@ -748,7 +849,7 @@ def _span_record(row: TraceSpan) -> SpanRecord:
         request_id=row.request_id,
         otel_trace_id=row.otel_trace_id,
         otel_span_id=row.otel_span_id,
-        attributes=row.attributes or {},
+        attributes={**(row.attributes or {}), **(row.routing_attributes or {})},
     )
 
 
@@ -833,3 +934,29 @@ def _summary(row: Trace) -> TraceSummary:
         output_tokens=row.output_tokens,
         cost_snapshot=row.cost_snapshot,
     )
+
+
+def _session_errors(
+    failed: Sequence[tuple[uuid.UUID, str, str, str | None, str | None, str | None, bool, int]],
+) -> dict[TraceKey, tuple[SessionErrors, ...]]:
+    grouped: dict[TraceKey, list[SessionErrors]] = {}
+    for workspace_id, trace_id, kind, error_class, error_code, error_reason, recovered, count in failed:
+        grouped.setdefault((workspace_id, trace_id), []).append(
+            SessionErrors(
+                kind=kind,
+                error_class=error_class,
+                error_code=error_code,
+                error_reason=error_reason,
+                count=count,
+                recovered=recovered,
+            )
+        )
+    # A tool's error goes back to the model, and a recovered failure was answered, so what failed the session leads.
+    return {
+        key: tuple(
+            sorted(groups, key=lambda group: (group.recovered, group.kind == "tool", -group.count))[
+                :MAX_SESSION_ERROR_GROUPS
+            ]
+        )
+        for key, groups in grouped.items()
+    }

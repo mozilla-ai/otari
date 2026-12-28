@@ -94,6 +94,17 @@ export const TELEMETRY_EVENTS = {
   CREATE_API_KEY_OPENED: "Create API Key Opened",
 
   /**
+   * An organization's or a workspace's provider or model maker filter list
+   * saved, from its dialog or a chip's remove.
+   *
+   * Carries `list` (`allowed_providers`, `blocked_providers`,
+   * `allowed_vendors` or `blocked_vendors`), `count`, the names it now holds,
+   * and, where the dialog counted them, `kept_models` and `total_models`.
+   * Never the names themselves or which workspace.
+   */
+  PROVIDER_FILTERS_SAVED: "Provider Filters Saved",
+
+  /**
    * A wallet top-up abandoned at the payment provider.
    *
    * Named here and fired by nobody in this build: billing is ARCHITECTURE.md's

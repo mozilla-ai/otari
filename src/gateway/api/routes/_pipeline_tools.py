@@ -41,6 +41,7 @@ from gateway.api.routes._pipeline_admission import (
     _hosted_candidate,
     _serve_from_hosted_credential,
     _walks_candidates,
+    log_missing_scope_rejection,
     refuse_stored_state_on_hosted_credential,
 )
 from gateway.api.routes._pipeline_types import (
@@ -79,6 +80,7 @@ from gateway.core.error_codes import (
 )
 from gateway.core.settings.tools import effective_web_search_max_calls
 from gateway.exceptions import TenancyError
+from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
 from gateway.exceptions.inference_exceptions import StoredStateOnManagedCredentialError
 from gateway.exceptions.tools_exceptions import (
     CodeExecutionContainerBusyError,
@@ -178,6 +180,7 @@ from gateway.services.tools import (
     CombinedToolBackend,
     DeclaredCodeExecution,
     DeclaredWebTools,
+    FileSearchAdmission,
     McpConnectionService,
     McpSignInBackend,
     McpSignInNeeded,
@@ -284,6 +287,7 @@ async def resolve_dispatch_provider(
             request_id=ctx.request_id,
             tags=ctx.tags,
             safety_identifier=ctx.upstream_user,
+            error_code=INVALID_MODEL,
         )
         _raise_for_unresolvable_model(model_selector, exc)
     return await _prepare_for_dispatch(
@@ -499,6 +503,10 @@ async def prepare_gateway_tools(
     web_policy = _RequestWebPolicy(backends.ports.web_search_policy, ctx.workspace_id)
     unpriced_tool: PricedTool | None = None
     try:
+        file_search, tools = await FileSearchAdmission.admit(
+            declared.tools, api_key=ctx.api_key, source=backends.file_search, config=ctx.config
+        )
+        declared = replace(declared, tools=tools)
         web_candidates = await _admit_web_declarations(adapter, ctx, declared, web_policy)
         guardrails = await _facade_attr("_admit_guardrails", _admit_guardrails, _orig__admit_guardrails)(
             adapter, ctx, response, declared
@@ -506,7 +514,14 @@ async def prepare_gateway_tools(
         mcp = await _admit_mcp_servers(adapter, ctx, declared, backends.ports.mcp_server)
         code = await _declare_code_execution(adapter, ctx, declared, backends)
         candidates = _combined(web_candidates, _decide_for_candidates(adapter, ctx, [code.provider_declaration()]))
-        answers = await _admit_candidates(adapter, ctx, code, candidates, web_policy=web_policy)
+        answers = await _admit_candidates(
+            adapter,
+            ctx,
+            code,
+            candidates,
+            web_policy=web_policy,
+            omit_claimed_search=declared.search_defaults.omit_if_claimed,
+        )
         if not any(isinstance(answer, _AdmittedTools) for answer in answers.values()):
             refusal = answers[candidates[0].claimed]
             assert isinstance(refusal, _ToolRefusal)
@@ -514,6 +529,22 @@ async def prepare_gateway_tools(
             raise refusal.error
     except TenancyError as exc:
         await release_reservation(ctx)
+        if isinstance(exc, KeyScopeMissingError):
+            resolved = ctx.resolved_provider
+            await log_missing_scope_rejection(
+                db=ctx.db,
+                log_writer=ctx.log_writer,
+                api_key_id=ctx.api_key_id,
+                user_id=ctx.user_id,
+                model=resolved.model if resolved else ctx.requested_model or "",
+                requested_model=ctx.requested_model,
+                provider=resolved.instance if resolved else None,
+                endpoint=adapter.endpoint,
+                missing=exc,
+                started_at=ctx.started_at,
+                request_id=ctx.request_id,
+                tags=ctx.tags,
+            )
         raise domain_error(adapter, exc) from exc
     except HTTPException:
         await release_reservation(ctx)
@@ -528,9 +559,9 @@ async def prepare_gateway_tools(
         with contextlib.suppress(*DATABASE_ERRORS):
             await release_reservation(ctx)
         raise
-    except asyncio.CancelledError:
-        # A cancelled admission step leaves the session unusable, so it is rolled back before the
-        # release, as for a database failure.
+    except (asyncio.CancelledError, Exception):
+        # A cancelled admission step, or a fault no step expected, may leave the session unusable,
+        # so it is rolled back before the release, as for a database failure.
         await ctx.uow.abandon()
         with contextlib.suppress(*DATABASE_ERRORS):
             await release_reservation(ctx)
@@ -556,7 +587,7 @@ async def prepare_gateway_tools(
         )
     )
     shared = SharedToolUse(
-        use_budget=_request_use_budget(caps, web_tools=web_tools, web_call_cap=web_call_cap),
+        use_budget=_request_use_budget(caps, web_tools=web_tools, web_call_cap=web_call_cap, file_search=file_search),
         web_call_cap=web_call_cap,
     )
     shared.tally.spend_gate = ReservationToolGate(ctx)
@@ -579,6 +610,7 @@ async def prepare_gateway_tools(
             sandbox_containers=code.containers,
             web=web_access,
             remaining_user_tools=web.remaining_user_tools,
+            omitted_search=web.omitted_search,
             max_tool_iterations=min(
                 declared.max_tool_iterations or DEFAULT_MAX_TOOL_ITERATIONS,
                 MAX_TOOL_ITERATIONS_CAP,
@@ -590,6 +622,7 @@ async def prepare_gateway_tools(
             shared=shared,
             web_provider_client=backends.ports.web_provider_client,
             guardrails=guardrails,
+            file_search=file_search,
             output_cap=terms.max_output_tokens if (terms := _terms_of(ctx)) is not None else None,
         )
 
@@ -652,13 +685,19 @@ async def _admit_candidates(
     candidates: Sequence[CandidateTools],
     *,
     web_policy: _RequestWebPolicy,
+    omit_claimed_search: bool = False,
 ) -> dict[frozenset[str], _AdmittedTools | _ToolRefusal]:
     beside_sandbox = any(CODE_EXECUTION_TOOL_NAME in candidate.claimed for candidate in candidates)
     claims: dict[frozenset[str], _DeclaredClaims | _ToolRefusal] = {}
     for candidate in candidates:
         if candidate.claimed not in claims:
             claims[candidate.claimed] = await _declare_claims(
-                adapter, ctx, code, candidate.claimed, beside_sandbox=beside_sandbox
+                adapter,
+                ctx,
+                code,
+                candidate.claimed,
+                beside_sandbox=beside_sandbox,
+                omit_claimed_search=omit_claimed_search,
             )
     await _release_unused_claims(claims.values())
     requested = [
@@ -683,6 +722,7 @@ async def _declare_claims(
     claimed: frozenset[str],
     *,
     beside_sandbox: bool,
+    omit_claimed_search: bool,
 ) -> _DeclaredClaims | _ToolRefusal:
     try:
         admitted = await code.admit(claimed=CODE_EXECUTION_TOOL_NAME in claimed, beside_sandbox=beside_sandbox)
@@ -690,7 +730,9 @@ async def _declare_claims(
         return _ToolRefusal(domain_error(adapter, exc))
     web_claims = WebClaims(search=WEB_SEARCH_TOOL_NAME in claimed, fetch=WEB_FETCH_TOOL_NAME in claimed)
     try:
-        web = extract_web_tools(admitted.tools_after_sandbox, config=ctx.config, claims=web_claims)
+        web = extract_web_tools(
+            admitted.tools_after_sandbox, config=ctx.config, claims=web_claims, omit_claimed_search=omit_claimed_search
+        )
     except WebToolDeclarationError as exc:
         return _refuse_after_admission(adapter, admitted, exc)
     return _DeclaredClaims(code=admitted, web=web)
@@ -835,7 +877,7 @@ async def _admit_tool_funding(
                 list(dict.fromkeys(tool.type for tool in paid)), refusal.public_message, declared=True
             )
             last_refusal = (gateway_tool_pricing_key(paid[0].name), refusal, detail)
-            headers = error_headers(INSUFFICIENT_FUNDS, billing_url=refusal.action_url)
+            headers = refusal.refusal_headers()
             unfunded[claimed] = _ToolRefusal(adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers))
     if last_refusal is not None and len(unfunded) == len(admitted):
         tool_key, refused, detail = last_refusal
@@ -846,13 +888,19 @@ async def _admit_tool_funding(
         )
         await _release_dropped_admissions(admitted, unfunded)
         await _facade_attr("_refuse_tool_funding", _refuse_tool_funding, _orig__refuse_tool_funding)(
-            ctx, adapter, tool_key, detail, status.HTTP_402_PAYMENT_REQUIRED, error_code=INSUFFICIENT_FUNDS
+            ctx,
+            adapter,
+            tool_key,
+            detail,
+            status.HTTP_402_PAYMENT_REQUIRED,
+            error_code=INSUFFICIENT_FUNDS,
+            error_reason=refused.reason,
         )
         raise adapter.error(
             402,
             detail,
             ErrorKind.INVALID_REQUEST,
-            headers=error_headers(INSUFFICIENT_FUNDS, billing_url=refused.action_url),
+            headers=refused.refusal_headers(),
         ) from refused
     # The commit also lands any credit admission granted, so a request whose admission did not
     # commit is not served on it.
@@ -886,6 +934,7 @@ async def _refuse_tool_funding(
     detail: str,
     status_code: int,
     error_code: str | None = None,
+    error_reason: str | None = None,
 ) -> None:
     await release_reservation(ctx)
     await log_gateway_rejection(
@@ -904,6 +953,7 @@ async def _refuse_tool_funding(
         tags=ctx.tags,
         safety_identifier=ctx.upstream_user,
         error_code=error_code,
+        error_reason=error_reason,
     )
 
 
@@ -1036,6 +1086,7 @@ async def _web_declarations(
     return await read_web_declarations(
         declared.tools,
         web_search_header=declared.web_search_header,
+        default_search_auto=declared.search_defaults.auto,
         web_fetch_header=declared.web_fetch_header,
         config=ctx.config,
         uniform=False,
@@ -1212,6 +1263,7 @@ async def _log_unpriced_tool_rejection(adapter: FormatAdapter[Any, Any], ctx: Re
         endpoint=adapter.endpoint,
         detail=unpriced_tool_detail(tool.name, rate_key, enrichment=tool.enrichment),
         status_code=status.HTTP_402_PAYMENT_REQUIRED,
+        error_code=GatewayToolPricingRequiredError.error_code,
         started_at=ctx.started_at,
         request_id=ctx.request_id,
         tags=ctx.tags,
@@ -1307,6 +1359,8 @@ async def _open_tool_backends(
     if tool_ctx.use_sandbox:
         sandbox = await stack.enter_async_context(tool_ctx.build_sandbox_backend())
         backends.append(sandbox)
+    if tool_ctx.file_search is not None:
+        backends.append(tool_ctx.file_search.backend(tally=tool_ctx.tally, trace=tool_ctx.trace))
     if mcp is not None:
         backends.append(mcp)
     signed_out = [

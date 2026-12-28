@@ -1,11 +1,12 @@
 """Every write flushes and never commits; the commit boundary stays with the service."""
 
+from collections.abc import Callable
 from typing import Any, Generic, TypeVar
 
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import class_mapper
+from sqlalchemy.orm import Session, SessionTransaction, class_mapper
 
 from gateway.core.unit_of_work import UnitOfWork, session_for
 
@@ -64,6 +65,33 @@ class BaseRepository(Generic[ModelType, CreateSchemaType, UpdateSchemaType]):
     async def count(self) -> int:
         result = await self.db.execute(select(func.count()).select_from(self.model_class))
         return result.scalar_one()
+
+    def after_commit(self, callback: Callable[[], None]) -> None:
+        """SQLAlchemy fires commit and rollback events for savepoints too, so each is narrowed to
+        the outermost transaction the callback was registered in.
+        """
+        session = self.db.sync_session
+        scope = session.get_nested_transaction() or session.get_transaction()
+        settled = False
+
+        def committed(committing: Session) -> None:
+            nonlocal settled
+            if settled or committing.get_nested_transaction() is not None:
+                return
+            settled = True
+            callback()
+
+        def rolled_back(_session: Session, previous: SessionTransaction) -> None:
+            nonlocal settled
+            transaction = scope
+            while transaction is not None:
+                if transaction is previous:
+                    settled = True
+                    return
+                transaction = transaction.parent
+
+        event.listen(session, "after_commit", committed)
+        event.listen(session, "after_soft_rollback", rolled_back)
 
 
 __all__ = ["BaseRepository"]

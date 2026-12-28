@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest"
-import type { OrganizationMember } from "@/client"
 import { personActions } from "@/features/people/personActions"
 import { organizationMember } from "@/tests/fixtures"
 
@@ -20,20 +19,6 @@ const placed = organizationMember({
   ],
 })
 
-function invited(
-  overrides: Partial<OrganizationMember> = {},
-): OrganizationMember {
-  return organizationMember({
-    organization_member_id: "om-ana",
-    user_id: "user-ana",
-    role: "member",
-    status: "invited",
-    invitation_id: "inv-ana",
-    pending_workspaces: [{ workspace_id: WS, role: "admin" }],
-    ...overrides,
-  })
-}
-
 describe("personActions", () => {
   it("lets a workspace manager change the role of and remove a member", () => {
     expect(
@@ -41,10 +26,9 @@ describe("personActions", () => {
         member: placed,
         workspaceId: WS,
         canManageWorkspace: true,
-        callerOrgRole: "member",
         callerMemberId: "someone-else",
       }),
-    ).toEqual({ changeRole: true, remove: true, revoke: false })
+    ).toEqual({ changeRole: true, remove: true })
   })
 
   it("offers nothing on the caller's own row, so they cannot lock themselves out", () => {
@@ -53,31 +37,23 @@ describe("personActions", () => {
         member: placed,
         workspaceId: WS,
         canManageWorkspace: true,
-        callerOrgRole: "owner",
         callerMemberId: placed.organization_member_id,
       }),
-    ).toEqual({ changeRole: false, remove: false, revoke: false })
+    ).toEqual({ changeRole: false, remove: false })
   })
 
   describe("on an organization owner's or admin's row", () => {
-    const as = (role: string, callerOrgRole: string) =>
+    const as = (role: string) =>
       personActions({
         member: { ...placed, role },
         workspaceId: WS,
         canManageWorkspace: true,
-        callerOrgRole,
         callerMemberId: "someone-else",
       })
 
     it("offers neither, since they are in the workspace by that role", () => {
       for (const target of ["owner", "admin"]) {
-        for (const caller of ["owner", "admin", "member"]) {
-          expect(as(target, caller)).toEqual({
-            changeRole: false,
-            remove: false,
-            revoke: false,
-          })
-        }
+        expect(as(target)).toEqual({ changeRole: false, remove: false })
       }
     })
   })
@@ -88,10 +64,9 @@ describe("personActions", () => {
         member: placed,
         workspaceId: WS,
         canManageWorkspace: false,
-        callerOrgRole: "member",
         callerMemberId: "someone-else",
       }),
-    ).toEqual({ changeRole: false, remove: false, revoke: false })
+    ).toEqual({ changeRole: false, remove: false })
   })
 
   it("offers nothing for a workspace the member is not in", () => {
@@ -100,10 +75,9 @@ describe("personActions", () => {
         member: placed,
         workspaceId: "ws-other",
         canManageWorkspace: true,
-        callerOrgRole: "admin",
         callerMemberId: "someone-else",
       }),
-    ).toEqual({ changeRole: false, remove: false, revoke: false })
+    ).toEqual({ changeRole: false, remove: false })
   })
 
   it("offers nothing with no workspace selected", () => {
@@ -112,68 +86,8 @@ describe("personActions", () => {
         member: placed,
         workspaceId: undefined,
         canManageWorkspace: true,
-        callerOrgRole: "admin",
         callerMemberId: "someone-else",
       }),
-    ).toEqual({ changeRole: false, remove: false, revoke: false })
-  })
-
-  it("lets only an organization manager revoke an invitation to this workspace", () => {
-    expect(
-      personActions({
-        member: invited(),
-        workspaceId: WS,
-        canManageWorkspace: true,
-        callerOrgRole: "admin",
-        callerMemberId: "someone-else",
-      }),
-    ).toEqual({ changeRole: false, remove: false, revoke: true })
-    expect(
-      personActions({
-        member: invited(),
-        workspaceId: WS,
-        canManageWorkspace: true,
-        callerOrgRole: "member",
-        callerMemberId: "someone-else",
-      }).revoke,
-    ).toBe(false)
-  })
-
-  it("does not revoke an invitation that names another workspace", () => {
-    expect(
-      personActions({
-        member: invited({
-          pending_workspaces: [{ workspace_id: "ws-other", role: "member" }],
-        }),
-        workspaceId: WS,
-        canManageWorkspace: true,
-        callerOrgRole: "admin",
-        callerMemberId: "someone-else",
-      }).revoke,
-    ).toBe(false)
-  })
-
-  it("leaves an invitation that grants organization Owner to an owner", () => {
-    const ownerInvite = invited({ role: "owner" })
-    const revokeBy = (callerOrgRole: string) =>
-      personActions({
-        member: ownerInvite,
-        workspaceId: WS,
-        canManageWorkspace: true,
-        callerOrgRole,
-        callerMemberId: "someone-else",
-      }).revoke
-    expect(revokeBy("owner")).toBe(true)
-    expect(revokeBy("admin")).toBe(false)
-    // Below organization Owner, an admin still may.
-    expect(
-      personActions({
-        member: invited({ role: "member" }),
-        workspaceId: WS,
-        canManageWorkspace: true,
-        callerOrgRole: "admin",
-        callerMemberId: "someone-else",
-      }).revoke,
-    ).toBe(true)
+    ).toEqual({ changeRole: false, remove: false })
   })
 })

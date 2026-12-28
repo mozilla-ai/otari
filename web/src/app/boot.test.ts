@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ApiError, RedirectedError } from "@/shared/api/client"
 import type { WireBootstrap } from "@/shared/helpers/bootstrap"

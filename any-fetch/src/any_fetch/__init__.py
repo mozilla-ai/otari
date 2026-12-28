@@ -1,14 +1,4 @@
-"""One interface to web fetch providers.
-
-from any_fetch import AnyFetch, afetch
-
-page = await afetch("fake", "https://www.python.org/downloads/")
-async with AnyFetch.create("builtin") as fetcher:  # once the host has registered it
-    page = await fetcher.fetch("https://www.python.org/downloads/", max_chars=20_000)
-"""
-
-# The library's own version, bumped in the PR that changes the library. Set
-# before the imports: ``_http`` reads it while this package is still importing.
+# Set before the imports: ``_http`` reads it while this package is still importing.
 __version__ = "0.5.1"
 
 from any_fetch._api import DEFAULT_TIMEOUT, SHARED_PARAMETERS, AnyFetch, afetch, shared_parameter_problems

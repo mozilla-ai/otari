@@ -170,7 +170,7 @@ describe("buildRules, as an owner or admin reads it", () => {
     expect(rule).toMatchObject({
       id: "spend-each-each",
       name: "Each Platform member, weekly",
-      scope: { kind: "each", teams: ["Platform"], count: 2 },
+      scope: { kind: "each", teams: ["Platform"], count: 2, isDefault: false },
       subject: { userIds: ["login-wei", "login-zainab"] },
       spend: { max: 40, per: "a week", isEach: true, spent: 27 },
       formerCount: 1,
@@ -277,6 +277,7 @@ describe("buildRules, as an owner or admin reads it", () => {
         }),
       ],
     })
+    expect(rule?.scope).toMatchObject({ isDefault: true })
     expect(rule?.teamDefault).toEqual({
       workspaceId: "ws-platform",
       team: "Platform",
@@ -597,7 +598,7 @@ describe("buildMemberRules, as a member or viewer reads it", () => {
     })
     expect(rules.get("spend-each-each-data")).toMatchObject({
       name: "Per person in Data, $25.00",
-      scope: { kind: "each", count: 1, includesYou: false },
+      scope: { kind: "each", count: 1, includesYou: false, isDefault: false },
     })
     for (const rule of rules.values()) {
       expect(rule.spend?.spent).toBeUndefined()

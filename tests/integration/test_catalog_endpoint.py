@@ -1044,13 +1044,14 @@ def test_a_visitor_reads_the_public_providers(public_client: TestClient, master_
 def linked_hosted_client(postgres_url: str, clean_database: None) -> Generator[TestClient]:
     mcs.clear_catalog_cache()
     hosted = {
+        "tinfoil": {"provider": "tinfoil", "api_key": "sk-fake", "models": ["gpt-oss-120b"]},
         "groq-eu": {
             "provider": "groq",
             "api_key": "sk-fake",
             "models": ["glm-5.3"],
             "terms_url": "https://groq.com/terms",
             "privacy_url": "https://groq.com/privacy",
-        }
+        },
     }
     try:
         yield from build_test_client(_config(postgres_url, public_catalog=True, hosted_providers=hosted))
@@ -1077,3 +1078,15 @@ def test_a_hosted_provider_carries_its_policy_links_to_a_visitor(
     detail = _get(linked_hosted_client, f"{API_ROOT}/catalog/providers/groq-eu")
     assert detail["terms_url"] == "https://groq.com/terms"
     assert [(model["id"], model["input_price"]) for model in detail["models"]] == [("z-ai/glm-5.3", 0.4)]
+
+
+def test_a_visitor_sees_tinfoil_without_its_private_models(
+    linked_hosted_client: TestClient, master_header: dict[str, str]
+) -> None:
+    bind_model_provider(linked_hosted_client, HostedModelProvider("tinfoil", models={"tinfoil": ["gpt-oss-120b"]}))
+    _price(linked_hosted_client, master_header, "tinfoil:gpt-oss-120b", 0.4, 1.6)
+    listed = _get(linked_hosted_client, f"{API_ROOT}/catalog/providers")
+    assert {row["name"]: row["model_count"] for row in listed["providers"]} == {"groq-eu": 0, "tinfoil": 0}
+    detail = _get(linked_hosted_client, f"{API_ROOT}/catalog/providers/tinfoil")
+    assert detail["models"] == []
+    assert detail["model_count"] == 0

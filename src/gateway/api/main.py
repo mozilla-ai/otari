@@ -54,6 +54,7 @@ from gateway.api.routes import (
     organization_guardrails,
     organization_keys,
     organization_pricing,
+    organization_provider_filters,
     organization_routing,
     organization_usage,
     organizations,
@@ -82,6 +83,7 @@ from gateway.api.routes import (
     vector_stores,
     videos,
     web_search_keys,
+    worker_health,
     workspace_activation,
     workspace_code_execution_policy,
     workspace_hosted_providers,
@@ -108,6 +110,13 @@ def register_routers(app: FastAPI, config: GatewayConfig) -> None:
     # pointed at {origin}/otlp appends it unaided.
     app.include_router(otlp.router, prefix=OTLP_ROOT)
     app.include_router(retired_root.router)
+    if config.enable_metrics:
+        app.include_router(metrics.router)
+
+
+def register_worker_routers(app: FastAPI, config: GatewayConfig) -> None:
+    """Probes and metrics alone: no API route, an overlay's included."""
+    app.include_router(worker_health.router, prefix=API_ROOT)
     if config.enable_metrics:
         app.include_router(metrics.router)
 
@@ -182,6 +191,7 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     organization_pricing.router,
     organization_guardrail_definitions.router,
     organization_guardrails.router,
+    organization_provider_filters.router,
     organization_usage.router,
     subagent_savings.router,
     receipts.router,
@@ -213,6 +223,7 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     model_overrides.org_router,
     workspace_hosted_providers.router,
     workspace_hosted_providers.policy_router,
+    workspace_hosted_providers.filters_router,
     budgets.router,
     scoped_budgets.router,
     overview.router,
@@ -252,4 +263,4 @@ def _register_core_routers(api: APIRouter, config: GatewayConfig, enabled_featur
             api.include_router(feature_router)
 
 
-__all__ = ["register_routers", "run_job_settlement_sweeper", "run_vector_store_ingestion"]
+__all__ = ["register_routers", "register_worker_routers", "run_job_settlement_sweeper", "run_vector_store_ingestion"]

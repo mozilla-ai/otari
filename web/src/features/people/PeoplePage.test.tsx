@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type {
   MailReadiness,
+  OrganizationInvitation,
   OrganizationMember,
   OrganizationSpendCeiling,
   TraceSummary,
@@ -20,6 +21,7 @@ import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import {
   bootstrap,
   organizationContext,
+  organizationInvitation,
   organizationMember,
   organizationSpendCeiling,
   SURFACES,
@@ -90,11 +92,24 @@ async function renderPeople(
       person("Wei", [["ws-platform", "member"]]),
       person("Hana", [["ws-mobile", "member"]]),
     ],
+    invitations = [] as OrganizationInvitation[],
+    // Addresses someone else invites between the dialog's lookup and submit.
+    invitedMeanwhile = [] as string[],
+    // "held" answers once the test calls `releaseResend`.
+    resend = "answers" as "answers" | "hangs" | "fails" | "held",
+    // "held-fails" refuses once the test calls `releaseCancel`.
+    cancel = "answers" as "answers" | "held-fails",
+    // Invite answers once the test calls `releaseInvite`.
+    isInviteHeld = false,
   } = {},
 ) {
   window.localStorage.setItem("otari.dashboard.selectedWorkspace", selected)
   const roster = [...members]
+  const held = [...invitations]
   const calls: Call[] = []
+  let releaseResend = () => {}
+  let releaseCancel = () => {}
+  let releaseInvite = () => {}
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(String(input), "http://localhost")
     const path = url.pathname.slice(
@@ -148,6 +163,67 @@ async function renderPeople(
         { status: method === "POST" ? 201 : 200 },
       )
     }
+    const invitationAt = path.match(
+      /^\/organizations\/me\/member-invitations\/([^/]+)(\/resend)?$/,
+    )
+    if (invitationAt && invitationAt[1] !== "bulk") {
+      const index = held.findIndex((one) => one.id === invitationAt[1])
+      if (method === "DELETE" && cancel === "held-fails") {
+        return new Promise<Response>((resolve) => {
+          releaseCancel = () =>
+            resolve(
+              Response.json(
+                { detail: "This invitation was already answered." },
+                { status: 409 },
+              ),
+            )
+        })
+      }
+      if (method === "DELETE") {
+        held.splice(index, 1)
+        return new Response(null, { status: 204 })
+      }
+      if (resend === "hangs") return new Promise<Response>(() => {})
+      if (resend === "held") {
+        const answer = {
+          accept_link: `/accept-invitation#token=${index}`,
+          email: held[index].email,
+          invitation: held[index],
+        }
+        return new Promise<Response>((resolve) => {
+          releaseResend = () => resolve(Response.json(answer))
+        })
+      }
+      if (resend === "fails") {
+        return Response.json(
+          { detail: "This invitation cannot be sent again yet." },
+          { status: 409 },
+        )
+      }
+      return Response.json({
+        accept_link:
+          mail === "delivers" ? null : `/accept-invitation#token=${index}`,
+        email: held[index].email,
+        invitation: held[index],
+      })
+    }
+    if (path === "/organizations/me/member-invitations") {
+      // The server's own filter: invitations that bring someone into the
+      // workspace, and those to the addresses asked about.
+      const workspaceId = url.searchParams.get("workspace_id")
+      const emails = url.searchParams.getAll("email")
+      const found = held.filter(
+        (one) =>
+          (workspaceId === null ||
+            one.role === "owner" ||
+            one.role === "admin" ||
+            one.workspaces.some(
+              (place) => place.workspace_id === workspaceId,
+            )) &&
+          (emails.length === 0 || emails.includes(one.email)),
+      )
+      return paged(found)
+    }
     if (contextFails && path === "/organizations/me") {
       return Response.json({ detail: "Context is down" }, { status: 500 })
     }
@@ -194,24 +270,48 @@ async function renderPeople(
         )
       case "/organizations/me/members":
         return paged(roster)
-      case "/organizations/me/member-invitations/bulk":
-        return Response.json({
-          issued: body.emails.map((email: string) => ({
-            accept_link: null,
-            email,
-            invitation: {
+      case "/organizations/me/member-invitations/bulk": {
+        const raced = body.emails.filter((email: string) =>
+          invitedMeanwhile.includes(email),
+        )
+        for (const email of raced) {
+          held.push(
+            organizationInvitation({
               id: `inv-${email}`,
               email,
-              role: body.role,
-              state: "pending",
-              created_at: "2026-12-15T00:00:00Z",
-              expires_at: "2026-12-22T00:00:00Z",
-              resend: { available_at: null, refusal: null },
-              workspaces: [],
-            },
-          })),
-          refused: [],
+              role: "member",
+            }),
+          )
+        }
+        const answer = () =>
+          Response.json({
+            issued: body.emails
+              .filter((email: string) => !raced.includes(email))
+              .map((email: string) => ({
+                accept_link: null,
+                email,
+                invitation: {
+                  id: `inv-${email}`,
+                  email,
+                  role: body.role,
+                  state: "pending",
+                  created_at: "2026-12-15T00:00:00Z",
+                  expires_at: "2026-12-22T00:00:00Z",
+                  resend: { available_at: null, refusal: null },
+                  workspaces: [],
+                },
+              })),
+            refused: raced.map((email: string) => ({
+              email,
+              code: null,
+              detail: `${email} already has an invitation to this organization. Resend it, or cancel it to invite with other terms.`,
+            })),
+          })
+        if (!isInviteHeld) return answer()
+        return new Promise<Response>((resolve) => {
+          releaseInvite = () => resolve(answer())
         })
+      }
       case "/organizations/me/traces":
         if (sessionsRead === "hangs") return new Promise<Response>(() => {})
         if (sessionsRead === "fails") {
@@ -255,7 +355,12 @@ async function renderPeople(
       ),
     },
   )
-  return { calls }
+  return {
+    calls,
+    releaseResend: () => releaseResend(),
+    releaseCancel: () => releaseCancel(),
+    releaseInvite: () => releaseInvite(),
+  }
 }
 
 // The switcher lives in the shell, not on this page; this hands a test its
@@ -455,28 +560,6 @@ describe("People", () => {
     expect(within(await openDialog()).queryByText("Not allowed")).toBeNull()
   })
 
-  it("says so with a toast when a revoked invitation sends the page back to the list", async () => {
-    const user = userEvent.setup()
-    const li = person("Li", [], {
-      status: "invited",
-      invitation_id: "inv-li",
-      pending_workspaces: [{ workspace_id: "ws-platform", role: "member" }],
-    })
-    await renderPeople("owner", "ws-platform", {
-      members: [li],
-      personId: memberRowKey(li),
-    })
-    await user.click(
-      await screen.findByRole("button", { name: "Revoke invitation" }),
-    )
-    await user.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "Revoke invitation",
-      }),
-    )
-    expect(await screen.findByText("Invitation revoked")).toBeVisible()
-  })
-
   it("shows the workspace role as text to someone who cannot change it", async () => {
     await renderPeople("member", "ws-platform", {
       members: [person("Ana", [["ws-platform", "admin"]])],
@@ -566,6 +649,13 @@ describe("People", () => {
     await within(table).findByText("Ada")
     expect(within(table).getByText("Organization admin")).toBeVisible()
     expect(within(table).getByText("Organization owner")).toBeVisible()
+    // Olu was added by name, so only Ada is here through the role alone.
+    expect(
+      within(within(table).getAllByRole("row")[1]).getByText(
+        "Via organization role",
+      ),
+    ).toBeVisible()
+    expect(within(table).getAllByText("Via organization role")).toHaveLength(1)
     expect(
       within(table).queryByRole("button", { name: /^Workspace role for/ }),
     ).toBeNull()
@@ -586,7 +676,7 @@ describe("People", () => {
     await addEntry(user, dialog, "ada@mozilla.ai")
 
     expect(
-      within(dialog).getByRole("list", { name: "Will not be added" }),
+      within(dialog).getByRole("list", { name: "Before you add" }),
     ).toHaveTextContent(
       "Already in this workspace: an organization admin is a member of every one.",
     )
@@ -601,51 +691,132 @@ describe("People", () => {
     expect(
       await screen.findByText(/^No personal limit: organization admin\./),
     ).toHaveTextContent(
-      "A limit for each person in Platform does not apply to them.",
+      "A limit for each person added to Platform does not apply to them.",
     )
     expect(screen.getByText(/Every workspace/)).toBeVisible()
+    expect(screen.getByText("Via organization role in Platform")).toBeVisible()
   })
 
-  it("lists someone invited to the workspace with the role they will get", async () => {
+  it("does not mark an organization owner who was added to the workspace", async () => {
     await renderPeople("owner", "ws-platform", {
-      members: [
-        person("Li", [], {
-          status: "invited",
-          invitation_id: "inv-li",
-          pending_workspaces: [{ workspace_id: "ws-platform", role: "admin" }],
-        }),
-      ],
+      personId: "om-Olu",
+      members: [person("Olu", [["ws-platform", "member"]], { role: "owner" })],
     })
-    const table = await screen.findByRole("grid", { name: "People" })
-    const row = (await within(table).findByText("Li")).closest("[role=row]")
-    expect(within(row as HTMLElement).getByText("Admin")).toBeVisible()
-    expect(within(row as HTMLElement).getByText("Invited")).toBeVisible()
+    expect(await screen.findByText(/Organization owner/)).toBeVisible()
+    expect(screen.queryByText(/Via organization role/)).toBeNull()
   })
 
-  it("shows an expired invitation as such, still revocable", async () => {
+  it("lists the workspace's invitations under Invited, with a count beside the people", async () => {
     const user = userEvent.setup()
-    await renderPeople("owner", "ws-platform", {
-      members: [
-        person("Li", [], {
-          status: "invited",
-          invitation_id: "inv-li",
-          invitation_expires_at: "2020-01-01T00:00:00Z",
-          pending_workspaces: [{ workspace_id: "ws-platform", role: "admin" }],
+    const { calls } = await renderPeople("owner", "ws-platform", {
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          workspaces: [{ workspace_id: "ws-platform", role: "admin" }],
+        }),
+        organizationInvitation({
+          id: "inv-mo",
+          email: "mo@example.com",
+          workspaces: [{ workspace_id: "ws-mobile", role: "member" }],
         }),
       ],
     })
-    const table = await screen.findByRole("grid", { name: "People" })
-    const row = (await within(table).findByText("Li")).closest("[role=row]")
+    await screen.findByRole("grid", { name: "People" })
+    const invited = await screen.findByRole("button", { name: "Invited 1" })
+    expect(screen.getByRole("button", { name: "Members 1" })).toBeVisible()
+    // An invitee is not a person yet, so they are not a row among the people.
+    expect(screen.queryByText("li@example.com")).toBeNull()
+
+    await user.click(invited)
+    const table = await screen.findByRole("grid", { name: "Invitations" })
+    const row = (await within(table).findByText("li@example.com")).closest(
+      "[role=row]",
+    ) as HTMLElement
+    expect(within(row).getByText("Admin")).toBeVisible()
+    expect(within(table).queryByText("mo@example.com")).toBeNull()
     expect(
-      within(row as HTMLElement).getByText("Invitation expired"),
+      within(table).getByRole("button", {
+        name: /^Actions for li@example.com/,
+      }),
     ).toBeVisible()
-    expect(within(row as HTMLElement).queryByText("Invited")).toBeNull()
+    expect(
+      calls.some(
+        (call) =>
+          call.path === "/organizations/me/member-invitations" &&
+          new URLSearchParams(call.search).get("workspace_id") ===
+            "ws-platform",
+      ),
+    ).toBe(true)
+  })
+
+  it("lets an organization owner cancel an expired invitation from Invited", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner", "ws-platform", {
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          state: "expired",
+          workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+        }),
+      ],
+    })
+    await user.click(await screen.findByRole("button", { name: "Invited 1" }))
+    const table = await screen.findByRole("grid", { name: "Invitations" })
+    expect(await within(table).findByText("EXPIRED")).toBeVisible()
     await user.click(
-      within(table).getByRole("button", { name: "Actions for Li" }),
+      within(table).getByRole("button", {
+        name: /^Actions for li@example.com/,
+      }),
     )
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Cancel invitation/ }),
+    )
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Cancel invitation",
+      }),
+    )
+    await waitFor(() =>
+      expect(writes(calls)).toContainEqual(
+        expect.objectContaining({
+          method: "DELETE",
+          path: "/organizations/me/member-invitations/inv-li",
+        }),
+      ),
+    )
+  })
+
+  it("shows a workspace admin the invitations to their workspace, read only", async () => {
+    const user = userEvent.setup()
+    await renderPeople("member", "ws-platform", {
+      workspaceRole: "admin",
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+        }),
+      ],
+    })
+    await user.click(await screen.findByRole("button", { name: "Invited 1" }))
+    const table = await screen.findByRole("grid", { name: "Invitations" })
+    expect(await within(table).findByText("li@example.com")).toBeVisible()
     expect(
-      await screen.findByRole("menuitem", { name: /Revoke invitation/ }),
+      within(table).queryByRole("button", { name: /^Actions for/ }),
+    ).toBeNull()
+    expect(
+      screen.getByText(
+        /An organization owner or admin can send one again or cancel it\./,
+      ),
     ).toBeVisible()
+  })
+
+  it("shows no Invited view to someone who does not manage the workspace", async () => {
+    await renderPeople("member", "ws-platform")
+    await screen.findByRole("grid", { name: "People" })
+    expect(screen.queryByRole("button", { name: /^Invited/ })).toBeNull()
   })
 
   it("refuses an address pasted alone but not yet added, and sends it once it is", async () => {
@@ -738,17 +909,15 @@ describe("People", () => {
     expect(writes(calls)).toEqual([])
   })
 
-  it("sends only what the dialog showed, even if an invitation expires while it is open", async () => {
+  it("says an address is already invited here before anything is sent, and offers its actions", async () => {
     const user = userEvent.setup()
-    const opened = Date.now()
     const { calls } = await renderPeople("owner", "ws-platform", {
-      members: [
-        person("Wei", [["ws-platform", "member"]]),
-        person("Li", [], {
-          status: "invited",
-          invitation_id: "inv-li",
-          invitation_expires_at: new Date(opened + 60_000).toISOString(),
-          pending_workspaces: [{ workspace_id: "ws-mobile", role: "member" }],
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          role: "member",
+          workspaces: [{ workspace_id: "ws-platform", role: "admin" }],
         }),
       ],
     })
@@ -757,29 +926,109 @@ describe("People", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "Add people to Platform",
     })
-    await addEntry(user, dialog, "li@mozilla.ai")
-    expect(within(dialog).queryByText(/is not in .* yet/)).toBeNull()
+    await addEntry(user, dialog, "li@example.com")
 
-    vi.spyOn(Date, "now").mockReturnValue(opened + 120_000)
-    await user.click(within(dialog).getByRole("button", { name: /^Add/ }))
-
-    await screen.findByRole("dialog", { name: /Platform/ })
     expect(
-      writes(calls).filter((call) => call.path.includes("member-invitations")),
-    ).toEqual([])
+      await within(dialog).findByText(
+        /Already invited, as a Member of the organization, with Platform as an Admin\./,
+      ),
+    ).toBeVisible()
+    expect(
+      within(dialog).getByRole("list", { name: "People, selected" }),
+    ).toHaveTextContent("li@example.com· Already invited")
+    expect(
+      within(dialog).getByRole("button", {
+        name: "Send again for li@example.com",
+      }),
+    ).toBeVisible()
+    await user.click(
+      within(dialog).getByRole("button", {
+        name: "Cancel invitation for li@example.com",
+      }),
+    )
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Cancel invitation",
+      }),
+    )
+    await waitFor(() =>
+      expect(writes(calls)).toEqual([
+        expect.objectContaining({
+          method: "DELETE",
+          path: "/organizations/me/member-invitations/inv-li",
+        }),
+      ]),
+    )
   })
 
-  it("names a pending invitation's workspace to an owner who was not added to it", async () => {
+  it("does not submit Add people when the link from Send again is acknowledged", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner", "ws-platform", {
+      mail: "none" as MailReadiness,
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "li@example.com")
+    await addEntry(user, dialog, "bob@example.com")
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Send again for li@example.com",
+      }),
+    )
+    const link = await screen.findByRole("dialog", {
+      name: "Share the new link",
+    })
+    await user.click(within(link).getByRole("button", { name: "Done" }))
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Share the new link" }),
+      ).toBeNull(),
+    )
+
+    expect(
+      screen.getByRole("dialog", { name: "Add people to Platform" }),
+    ).toBeVisible()
+    expect(writes(calls).filter((call) => call.path.endsWith("/bulk"))).toEqual(
+      [],
+    )
+  })
+
+  it("says at once that more addresses than one request takes cannot be checked", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner")
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await user.click(within(dialog).getByRole("combobox", { name: "People" }))
+    await user.paste(
+      Array.from({ length: 101 }, (_, at) => `p${at}@example.com`).join(", "),
+    )
+    expect(
+      await within(dialog).findByText("Enter at most 100 addresses at once."),
+    ).toBeVisible()
+  })
+
+  it("names the workspace an address is invited to instead, to an owner who was not added to it", async () => {
     const user = userEvent.setup()
     await renderPeople("owner", "ws-platform", {
       isInMobile: false,
-      members: [
-        person("Wei", [["ws-platform", "member"]]),
-        person("Li", [], {
-          status: "invited",
-          invitation_id: "inv-li",
-          invitation_expires_at: new Date(Date.now() + 60_000).toISOString(),
-          pending_workspaces: [{ workspace_id: "ws-mobile", role: "member" }],
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          workspaces: [{ workspace_id: "ws-mobile", role: "member" }],
         }),
       ],
     })
@@ -788,11 +1037,374 @@ describe("People", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "Add people to Platform",
     })
-    await addEntry(user, dialog, "li@mozilla.ai")
+    await addEntry(user, dialog, "li@example.com")
 
     expect(
-      await within(dialog).findByText(/Has a pending invitation to Mobile/),
+      await within(dialog).findByText(
+        /Already invited, as a Member of the organization, with Mobile as a Member\. Add them here once they accept/,
+      ),
     ).toBeVisible()
+    expect(
+      within(dialog).getByRole("list", { name: "People, selected" }),
+    ).toHaveTextContent("li@example.com· Invited elsewhere")
+  })
+
+  it("states an expired admin invitation's role before replacing it with a member one", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner", "ws-platform", {
+      invitations: [
+        organizationInvitation({
+          id: "inv-kim",
+          email: "kim@example.com",
+          role: "admin",
+          state: "expired",
+          workspaces: [{ workspace_id: "ws-mobile", role: "admin" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "kim@example.com")
+
+    expect(
+      await within(dialog).findByText(
+        /Their invitation expired\. It offered an Admin of the organization, which is in every workspace\. Inviting them replaces it with a Member of the organization, with Platform as a Member only\./,
+      ),
+    ).toBeVisible()
+    expect(
+      within(dialog).getByRole("list", { name: "People, selected" }),
+    ).toHaveTextContent("kim@example.com· Invitation expired")
+
+    await user.click(within(dialog).getByRole("button", { name: "Invite" }))
+    expect(
+      await screen.findByText(
+        /Their expired invitation offered an Admin of the organization, which is in every workspace\. This one offers a Member of the organization, with Platform as a Member only\./,
+      ),
+    ).toBeVisible()
+    expect(writes(calls)).toEqual([
+      expect.objectContaining({
+        path: "/organizations/me/member-invitations/bulk",
+        body: expect.objectContaining({
+          emails: ["kim@example.com"],
+          role: "member",
+        }),
+      }),
+    ])
+  })
+
+  it("tells a workspace admin who can act on an invitation already here", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("member", "ws-platform", {
+      workspaceRole: "admin",
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "li@example.com")
+
+    expect(
+      await within(dialog).findByText(
+        /Already invited, as a Member of the organization, with Platform as a Member\. An organization owner or admin can send it again or cancel it\./,
+      ),
+    ).toBeVisible()
+    expect(
+      within(dialog).queryByRole("button", { name: /^Send again/ }),
+    ).toBeNull()
+    const lookups = calls.filter(
+      (call) =>
+        call.path === "/organizations/me/member-invitations" &&
+        new URLSearchParams(call.search).has("email"),
+    )
+    expect(lookups.length).toBeGreaterThan(0)
+    for (const call of lookups) {
+      expect(new URLSearchParams(call.search).get("workspace_id")).toBe(
+        "ws-platform",
+      )
+    }
+  })
+
+  it("offers the invitation's actions where the server refused an address invited meanwhile", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      invitedMeanwhile: ["lee@example.com"],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "lee@example.com")
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("list", { name: "People, selected" }),
+      ).toHaveTextContent("lee@example.com· To be invited"),
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Invite" }))
+
+    const result = await screen.findByRole("dialog", {
+      name: "0 of 1 added to Platform",
+    })
+    expect(within(result).getByText(/already has an invitation/)).toBeVisible()
+    expect(
+      await within(result).findByRole("button", {
+        name: "Cancel invitation for lee@example.com",
+      }),
+    ).toBeVisible()
+  })
+
+  it.each([
+    ["fails", "says why Send again failed on the result"],
+    ["hangs", "stays open while Send again from the result is on its way"],
+  ] as const)("%s: %s", async (resend, _title) => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      mail: "none" as MailReadiness,
+      invitedMeanwhile: ["lee@example.com"],
+      resend,
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "lee@example.com")
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("list", { name: "People, selected" }),
+      ).toHaveTextContent("lee@example.com· To be invited"),
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Invite" }))
+    const result = await screen.findByRole("dialog", {
+      name: "0 of 1 added to Platform",
+    })
+    await user.click(
+      await within(result).findByRole("button", {
+        name: "Send again for lee@example.com",
+      }),
+    )
+
+    if (resend === "fails") {
+      expect(
+        await within(result).findByText(
+          "lee@example.com was not sent again. This invitation cannot be sent again yet.",
+        ),
+      ).toBeVisible()
+      return
+    }
+    await user.click(within(result).getByRole("button", { name: "Done" }))
+    expect(
+      screen.getByRole("dialog", { name: "0 of 1 added to Platform" }),
+    ).toBeVisible()
+  })
+
+  it("locks the addresses while Invite is on its way", async () => {
+    const user = userEvent.setup()
+    const mock = await renderPeople("owner", "ws-platform", {
+      invitedMeanwhile: ["lee@example.com"],
+      isInviteHeld: true,
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "lee@example.com")
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("list", { name: "People, selected" }),
+      ).toHaveTextContent("lee@example.com· To be invited"),
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Invite" }))
+    expect(
+      within(dialog).getByRole("button", { name: "Remove lee@example.com" }),
+    ).toBeDisabled()
+
+    await act(async () => mock.releaseInvite())
+    const result = await screen.findByRole("dialog", {
+      name: "0 of 1 added to Platform",
+    })
+    expect(
+      await within(result).findByRole("button", {
+        name: "Cancel invitation for lee@example.com",
+      }),
+    ).toBeVisible()
+  })
+
+  it("shows the link from a Send again pressed under Invited after the view changed", async () => {
+    const user = userEvent.setup()
+    const mock = await renderPeople("owner", "ws-platform", {
+      mail: "none" as MailReadiness,
+      resend: "held",
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Invited 1" }))
+    const table = await screen.findByRole("grid", { name: "Invitations" })
+    await user.click(
+      await within(table).findByRole("button", {
+        name: /^Actions for li@example.com/,
+      }),
+    )
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Send again/ }),
+    )
+    await user.click(screen.getByRole("button", { name: /^Members/ }))
+    await screen.findByRole("grid", { name: "People" })
+
+    await act(async () => mock.releaseResend())
+    expect(
+      await screen.findByRole("dialog", { name: "Share the new link" }),
+    ).toHaveTextContent("/accept-invitation#token=0")
+  })
+
+  it("keeps a cancel's confirmation open until it answers, and shows its failure there", async () => {
+    const user = userEvent.setup()
+    const mock = await renderPeople("owner", "ws-platform", {
+      cancel: "held-fails",
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Invited 1" }))
+    const table = await screen.findByRole("grid", { name: "Invitations" })
+    await user.click(
+      await within(table).findByRole("button", {
+        name: /^Actions for li@example.com/,
+      }),
+    )
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Cancel invitation/ }),
+    )
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "Cancel this invitation?",
+    })
+    await user.click(
+      within(confirm).getByRole("button", { name: "Cancel invitation" }),
+    )
+    await user.keyboard("{Escape}")
+    expect(confirm).toBeVisible()
+
+    await act(async () => mock.releaseCancel())
+    expect(
+      await within(confirm).findByText("This invitation was already answered."),
+    ).toBeVisible()
+  })
+
+  it("locks the addresses while a Send again is on its way, then shows its link", async () => {
+    const user = userEvent.setup()
+    const mock = await renderPeople("owner", "ws-platform", {
+      mail: "none" as MailReadiness,
+      resend: "held",
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "li@example.com")
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Send again for li@example.com",
+      }),
+    )
+
+    expect(
+      within(dialog).getByRole("button", { name: "Remove li@example.com" }),
+    ).toBeDisabled()
+    expect(
+      within(dialog).getByRole("combobox", { name: "People" }),
+    ).toBeDisabled()
+    await user.keyboard("{Escape}")
+    expect(
+      screen.getByRole("dialog", { name: "Add people to Platform" }),
+    ).toBeVisible()
+    expect(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    ).toBeDisabled()
+
+    await act(async () => mock.releaseResend())
+    expect(
+      await screen.findByRole("dialog", { name: "Share the new link" }),
+    ).toHaveTextContent("/accept-invitation#token=0")
+  })
+
+  it("forgets a failed Send again once the addresses change, and on a new submit", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      mail: "none" as MailReadiness,
+      resend: "fails",
+      invitations: [
+        organizationInvitation({
+          id: "inv-li",
+          email: "li@example.com",
+          workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    const failure =
+      "li@example.com was not sent again. This invitation cannot be sent again yet."
+    await addEntry(user, dialog, "li@example.com")
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Send again for li@example.com",
+      }),
+    )
+    expect(await within(dialog).findByText(failure)).toBeVisible()
+
+    await addEntry(user, dialog, "bob@example.com")
+    expect(within(dialog).queryByText(failure)).toBeNull()
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("list", { name: "People, selected" }),
+      ).toHaveTextContent("bob@example.com· To be invited"),
+    )
+
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Send again for li@example.com",
+      }),
+    )
+    expect(await within(dialog).findByText(failure)).toBeVisible()
+    await user.click(within(dialog).getByRole("button", { name: /^Invite/ }))
+    const result = await screen.findByRole("dialog", {
+      name: "Added to Platform",
+    })
+    expect(within(result).queryByText(failure)).toBeNull()
   })
 
   it("opens a person's sessions in their workspace, for an owner who was not added to it", async () => {
@@ -905,7 +1517,7 @@ describe("People", () => {
     expect(await screen.findByText(/Ada, monthly/)).toBeVisible()
     expect(
       screen.getByText(
-        "A limit for each person in Platform does not apply to them: organization admin.",
+        "A limit for each person added to Platform does not apply to them: organization admin.",
       ),
     ).toBeVisible()
     expect(screen.queryByText(/No personal limit/)).toBeNull()
@@ -926,7 +1538,9 @@ describe("People", () => {
     })
 
     expect(
-      await screen.findByText(/A limit for each person in Platform does not/),
+      await screen.findByText(
+        /A limit for each person added to Platform does not/,
+      ),
     ).toBeVisible()
     expect(screen.queryByText(/No personal limit/)).toBeNull()
   })
@@ -957,7 +1571,7 @@ describe("People", () => {
 
     expect(
       await screen.findByText(
-        "A limit for each person in Platform does not apply to them: organization admin.",
+        "A limit for each person added to Platform does not apply to them: organization admin.",
       ),
     ).toBeVisible()
   })
@@ -1033,10 +1647,10 @@ describe("People", () => {
     expect(chips).toHaveTextContent("wei@mozilla.ai· Already here")
     expect(chips).toHaveTextContent("Toto· In the organization")
     expect(
-      within(dialog).getByRole("list", { name: "Will not be added" }),
+      within(dialog).getByRole("list", { name: "Before you add" }),
     ).toHaveTextContent("wei@mozilla.ai: Already in this workspace.")
     expect(
-      within(dialog).getByText(
+      await within(dialog).findByText(
         "new@example.com is not in Default Organization yet. They will be invited to the organization as a Member, with access to Platform only. They get an email to accept.",
       ),
     ).toBeVisible()
@@ -1138,9 +1752,11 @@ describe("People", () => {
     const dialog = await screen.findByRole("dialog")
     await addEntry(user, dialog, "new@example.com")
     // Said on the chip before anything is sent.
-    expect(
-      within(dialog).getByRole("list", { name: "Will not be added" }),
-    ).toHaveTextContent(/An organization owner or admin has to invite them/)
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("list", { name: "Before you add" }),
+      ).toHaveTextContent(/An organization owner or admin has to invite them/),
+    )
     await user.click(within(dialog).getByRole("button", { name: "Add" }))
 
     const result = await screen.findByRole("dialog", {

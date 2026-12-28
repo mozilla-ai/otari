@@ -14,6 +14,8 @@ from gateway.models.pricing import ModelPricing
 from gateway.models.users import User
 from gateway.services.budgets._reservations import _cas_reset_user_budget, _is_model_free
 
+from .conftest import drain_last_used_bumps
+
 
 def test_create_user_rollback_on_commit_failure(
     client: TestClient,
@@ -258,3 +260,4 @@ def test_auth_commit_failure_does_not_break_verification(
         # The /api/v1/users endpoint requires master key, so we may get 401
         # (API key not accepted as master key), but crucially not 500.
         assert resp.status_code != 500
+        drain_last_used_bumps(client)

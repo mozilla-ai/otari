@@ -7,7 +7,6 @@
 // the part under test, so a test states what it is about and nothing else.
 
 import type {
-  ActivationAttempt,
   ApiKey,
   Budget,
   CallerOrganizationMembership,
@@ -100,6 +99,7 @@ export function catalogResponse(
     default_pricing: false,
     defaults_as_of: null,
     metadata_available: false,
+    hidden_by_provider_filters: 0,
     // The route's own answer: the matches before the window, which with no
     // window is however many the fixture carries.
     count: models.length,
@@ -330,6 +330,7 @@ export function organizationInvitation(
     state: "pending",
     created_at: "2026-01-01T00:00:00Z",
     expires_at: "2026-01-08T00:00:00Z",
+    invited_by: null,
     resend: { available_at: null, refusal: null },
     workspaces: [],
     ...overrides,
@@ -347,7 +348,6 @@ export function organizationMember(
     // member who can hold a key is the ordinary case; a test that is about the
     // other one passes null.
     attribution_user_id: "33333333-3333-3333-3333-333333333333",
-    invitation_id: null,
     // The local operator identity has no sign-in address; a member who signed
     // up does. Both shapes have to render, so the builder ships neither and a
     // test names the one it is about.
@@ -646,23 +646,6 @@ export function workspaceBudgetDefault(
     reset_alignment: null,
     created_at: "2026-01-01T00:00:00+00:00",
     updated_at: "2026-01-01T00:00:00+00:00",
-    ...overrides,
-  }
-}
-
-/** A request the setup guide reports, successful by default. */
-export function activationAttempt(
-  overrides: Partial<ActivationAttempt> = {},
-): ActivationAttempt {
-  return {
-    occurred_at: "2026-01-01T00:00:00+00:00",
-    request_id: "77777777-7777-7777-7777-777777777777",
-    status: "success",
-    provider: "openai",
-    model: "openai:gpt-4o-mini",
-    error_category: null,
-    cost_usd: 0.000123,
-    latency_ms: 412,
     ...overrides,
   }
 }

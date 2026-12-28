@@ -1,41 +1,5 @@
-"""Mojeek: ``GET /search``, with the key and the query in the URL.
-
-Mojeek's Web Search API takes everything as query parameters, the key
-included, so the request URL is a secret. The adapter passes them to
-``self._http``, which turns a transport failure into a ``ProviderError``
-without its text, and never hands the URL to a logger. httpx logs it at INFO,
-and over HTTP/2 hpack logs the path with its query at DEBUG; the log filter
-(``install_log_filter``) redacts both during a provider call. httpcore, between
-the two, logs at DEBUG only the method, the host and the response headers.
-
-It always sends ``fmt=json``, since Mojeek answers in XML otherwise; ``t``,
-from ``max_results`` and at most 10, the most Mojeek's entry plan returns; and
-``date=1``, unless the caller turns it off, so each hit carries the page's
-last-modified time as its date.
-
-Mojeek signals a refused key, or a spent daily quota, inside a 200, in
-``response.status``: any status but ``OK`` is the result's ``error``, with a
-tag of the adapter's own, never Mojeek's text, and no HTTP status. Other
-failures are HTTP statuses with a plain body, such as a 503 for a malformed
-parameter.
-
-Every field read from a successful answer is checked, so a change on Mojeek's
-side fails the call rather than degrading it: ``response`` and its ``status``
-must be there and, when the status is ``OK``, ``results`` and each item's
-``url``, ``title`` and ``desc``, which Mojeek documents on every result and
-sends on every one. ``pdate`` and ``timestamp`` are documented on every result
-too, but sent only on request, so neither is required. The date is read from
-``pdate`` when it is present and not 0, else from ``timestamp``, and the field
-read must be a Unix time, 0 meaning none; a ``timestamp`` behind a usable
-``pdate`` is not read. Anything else raises ``unexpected_response``.
-Fields the adapter does not read are ignored, so a field Mojeek adds breaks
-nothing. Mojeek reports no cost.
-
-API: https://www.mojeek.com/support/api/search/request_parameters.html and
-https://www.mojeek.com/support/api/search/json_response.html. Pricing, read
-2026-10-13, https://www.mojeek.com/services/search/web-search-api/: per query,
-before taxes, £2 per 1,000 on the Startup plan, which returns up to 10 results
-a query; £3 on Business, up to 40; Enterprise by arrangement, up to 100.
+"""The key is in the request URL, so the URL is a secret; Mojeek answers in XML unless ``fmt=json``
+is sent.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -51,7 +15,6 @@ from any_search._types import OptionSpec, ProviderMetadata, SearchError, SearchH
 MAX_RESULTS = 10
 """The most results Mojeek's entry plan returns for one search. Higher plans return more, but ask for at most this."""
 
-# The statuses Mojeek documents or was seen to send, by how they start, as tags; any other is "error".
 _STATUS_TAGS = (
     ("access denied", "access_denied"),
     ("error: daily limit reached", "daily_limit_reached"),
@@ -59,8 +22,6 @@ _STATUS_TAGS = (
 
 
 class MojeekProvider(AnySearch):
-    """Mojeek's Web Search API."""
-
     METADATA = ProviderMetadata(
         name="mojeek",
         doc_url="https://www.mojeek.com/support/api/search/request_parameters.html",
@@ -216,26 +177,22 @@ class MojeekProvider(AnySearch):
             raise _unexpected(response)
         status = answer["status"].strip()
         if status.upper() != "OK":
-            # Inside a 200, so the error has no HTTP status of its own.
             error = SearchError(tag=_status_tag(status))
             return SearchResult(provider=self.METADATA.name, hits=[], cost_source="none", error=error, raw=body)
         results = answer.get("results")
         if not isinstance(results, list):
             raise _unexpected(response)
-        # Only the items the caller gets are read, so only they are checked.
         hits = [_hit(item, response) for item in results[:count]]
         return SearchResult(provider=self.METADATA.name, hits=hits, cost_source="none", raw=body)
 
 
 def _since(time_range: TimeRange) -> str:
-    """Mojeek's own word for a day, a month or a year; a week, which it has none for, is the date it starts on."""
     if time_range == "week":
         return (datetime.now(UTC) - timedelta(weeks=1)).strftime("%Y%m%d")
     return time_range
 
 
 def _status_tag(status: str) -> str:
-    """The tag for a status other than ``OK``, from how it starts, so none of Mojeek's text reaches an error."""
     lowered = status.lower()
     return next((tag for start, tag in _STATUS_TAGS if lowered.startswith(start)), "error")
 
@@ -244,7 +201,6 @@ _unexpected = partial(unexpected_response, MojeekProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit:
-    """One result as a hit: ``url``, ``title`` and ``desc``, which every result carries, and its date when sent."""
     if not isinstance(item, dict):
         raise _unexpected(response)
     url, title, desc = item.get("url"), item.get("title"), item.get("desc")
@@ -254,10 +210,7 @@ def _hit(item: Any, response: httpx.Response) -> SearchHit:
 
 
 def _published(item: dict[str, Any], response: httpx.Response) -> datetime | None:
-    """``pdate``, the publication time, else ``timestamp``, the last-modified one; ``None`` when neither came.
-
-    Mojeek sends 0 for a page whose time it does not know, so 0 counts as none.
-    """
+    """Mojeek sends 0 for a page whose time it does not know, so 0 counts as none."""
     for name in ("pdate", "timestamp"):
         if name not in item:
             continue

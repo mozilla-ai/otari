@@ -11,7 +11,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated
@@ -50,12 +50,13 @@ from gateway.api.trace_capture import begin_request_trace, mark_answer_delivered
 from gateway.core.config import REQUEST_ID_HEADER, GatewayConfig
 from gateway.core.database import release_session
 from gateway.core.error_codes import (
-    INSUFFICIENT_FUNDS,
     MODEL_NOT_ALLOWED,
     PRICING_REQUIRED,
     PRIVATE_INFERENCE_NOT_ALLOWED,
     PROVIDER_CREDENTIAL_REJECTED,
+    error_code_of,
     error_headers,
+    error_reason_of,
 )
 from gateway.core.error_details import ProviderDetail
 from gateway.core.retry_after import bounded_retry_after
@@ -88,8 +89,10 @@ from gateway.services.model_access import (
     organization_key_refusal,
     resolve_request_allowlist,
 )
+from gateway.services.pricing import ModelSearchRate, ToolCharges
 from gateway.services.pricing_service import (
     no_pricing_error_detail,
+    price_tool_calls,
     resolve_model_pricing,
 )
 from gateway.services.provider_kwargs import MissingCredential, require_declared_credential, resolve_provider_selector
@@ -103,11 +106,16 @@ from gateway.services.providers import (
     TinfoilRelay,
     TinfoilRelayError,
     ensure_provider_country,
+    load_request_provider_filter,
     serve_on_hosted_provider,
 )
 from gateway.services.traces import RequestClient, RequestTrace, is_subagent, resolve_session
-from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
+from gateway.services.workspace_scope import (
+    organization_for_workspace_id,
+    resolve_workspace_id,
+)
 from gateway.types.key_scope import KeyScope
+from gateway.types.tool_charges import LabelCalls
 
 router = APIRouter(prefix="/tinfoil", tags=["tinfoil"])
 
@@ -232,6 +240,7 @@ async def tinfoil_relay(
     budget_exempt = api_key is not None and api_key.exclude_from_budget
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
+    await load_request_provider_filter(db, organization_id, workspace_id)
     user_id = resolve_passthrough_user_id(auth_result, None, reject_mismatch=config.reject_user_mismatch)
     # The session travels in plaintext headers beside the model, so a sealed request groups with its
     # session.
@@ -259,6 +268,8 @@ async def tinfoil_relay(
             started_at=started_at,
             request_id=request_id,
             source_label=source_label,
+            error_code=error_code_of(headers),
+            error_reason=error_reason_of(headers),
         )
         return HTTPException(status_code=status_code, detail=detail, headers=headers)
 
@@ -425,7 +436,7 @@ async def tinfoil_relay(
                 exc.public_message,
                 status.HTTP_402_PAYMENT_REQUIRED,
                 provider=resolved.instance,
-                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                headers=exc.refusal_headers(),
             ) from exc
         except Exception as exc:
             logger.error(
@@ -451,12 +462,20 @@ async def tinfoil_relay(
     async def refund() -> None:
         await refund_reservation(db, reservation)
 
+    async def price_tools(
+        calls: Sequence[LabelCalls], as_of: datetime, search_rate: ModelSearchRate | None
+    ) -> ToolCharges:
+        return await price_tool_calls(
+            db, calls, as_of=as_of, organization_id=organization_id, model_search_rate=search_rate
+        )
+
     settlement = TinfoilSettlement(
         deployment_charge,
         reconcile=reconcile,
         refund=refund,
         savepoint=db.begin_nested,
         discard=functools.partial(_discard_failed_funding_check, db),
+        price_tools=price_tools,
         label=label,
         hold=estimate,
         hold_tokens=held_tokens,

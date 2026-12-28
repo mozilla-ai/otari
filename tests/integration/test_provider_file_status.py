@@ -35,6 +35,7 @@ from gateway.models.files import FileObject
 from gateway.models.tenancy import Workspace
 from gateway.repositories.files.file_repository import FileRepository
 from gateway.services.files import FileService
+from gateway.services.files import _service as _files_service
 from gateway.services.secret_box import generate_secret_key
 from gateway.types.provider_file import ProviderFile
 
@@ -64,6 +65,12 @@ def client(test_config: GatewayConfig, clean_database: None, tmp_path: Path) -> 
 @pytest.fixture(autouse=True)
 def secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+
+
+@pytest.fixture(autouse=True)
+def lookup_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lift the availability lookup's one second limit: past it the reply carries no warning, by design."""
+    monkeypatch.setattr(_files_service, "_OUTPUT_AVAILABILITY_TIMEOUT_SECONDS", None)
 
 
 @pytest.fixture
@@ -484,6 +491,7 @@ def test_an_inconclusive_lookup_omits_the_warning_and_delivers_the_reply(
         await asyncio.sleep(3)
         pytest.fail("The availability deadline did not interrupt the lookup")
 
+    monkeypatch.setattr(_files_service, "_OUTPUT_AVAILABILITY_TIMEOUT_SECONDS", 1.0)
     lookup = AsyncMock(side_effect=lookup_availability)
     monkeypatch.setattr(FileRepository, "available_ids", lookup)
     _stub_reply(monkeypatch, "messages", _SAVED, stream=stream)

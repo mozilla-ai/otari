@@ -14,6 +14,7 @@ import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { Field } from "@/design-system/forms/Field"
 import { Select } from "@/design-system/forms/Select"
+import { Collection } from "@/design-system/layout/Collection"
 import { Section } from "@/design-system/layout/Section"
 import {
   useAccessTokens,
@@ -45,7 +46,7 @@ function TokenRow({
   isBusy: boolean
 }) {
   return (
-    <li className="flex flex-col gap-3 border-b border-border py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between">
+    <li className="otari-gutter flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0">
         <p className="truncate text-body">
           {token.name}{" "}
@@ -172,10 +173,7 @@ export function AccessTokensCard() {
 
   return (
     <>
-      <Section
-        className="border-t border-border pt-6 pb-5"
-        contentClassName="flex flex-col gap-4"
-      >
+      <Section>
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-title">Access tokens</h2>
           <Button
@@ -206,7 +204,7 @@ export function AccessTokensCard() {
             Loading access tokens…
           </p>
         ) : rows.length > 0 ? (
-          <ul className="flex flex-col">
+          <Collection as="ul">
             {rows.map((token) => (
               <TokenRow
                 key={token.id}
@@ -218,7 +216,7 @@ export function AccessTokensCard() {
                 }}
               />
             ))}
-          </ul>
+          </Collection>
         ) : tokens.isSuccess ? (
           <p className="text-sm text-muted">You have no access tokens.</p>
         ) : null}

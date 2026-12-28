@@ -28,17 +28,25 @@ _DOT_DIRECTORIES = frozenset({".", ".."})
 _DURATION = re.compile(r"^(\d+)([hdw])$")
 _DURATION_UNITS = {"h": "hours", "d": "days", "w": "weeks"}
 
+UNKNOWN_PROVIDER = "unknown"
+
 # Only identifiable families map to a provider, else "unknown": an unpriced row is visibly unpriced,
 # one priced as Anthropic is silently wrong.
 _PROVIDER_BY_PREFIX: tuple[tuple[str, str], ...] = (
     ("claude", "anthropic"),
+    # Open-weight and hosted by many providers, so no single provider owns the name.
+    ("gpt-oss", UNKNOWN_PROVIDER),
     ("gpt", "openai"),
     ("o1", "openai"),
     ("o3", "openai"),
     ("gemini", "google"),
     ("kimi", "moonshot"),
+    ("deepseek", "deepseek"),
+    ("glm", "zai"),
+    ("grok", "xai"),
+    ("qwen", "alibaba"),
+    ("mistral", "mistral"),
 )
-UNKNOWN_PROVIDER = "unknown"
 
 
 @dataclass(frozen=True)
