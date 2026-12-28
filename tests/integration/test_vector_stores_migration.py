@@ -31,7 +31,6 @@ _BEFORE_VISIBILITY = "d4f7a2c9e1b5"
 _RETRY_REVISION = "f2b6d8a4c0e1"
 _BEFORE_RETRY = "d3a7c9e1f5b2"
 _CERTIFICATE_REVISION = "a9c1e3f5b7d2"
-_BEFORE_CERTIFICATE = "b4d6f8a0c2e3"
 _PUBLICATIONS_REVISION = "a8c3e5f7b1d4"
 _KEY_FK = "fk_vector_store_jobs_api_key"
 _USER_FK = "fk_vector_store_jobs_user"
@@ -541,9 +540,10 @@ def test_the_ca_certificate_columns_come_and_go_with_their_revision_on_postgresq
     engine = cast(Engine, test_db.get_bind())
     test_db.close()
     config = _alembic_config(postgres_url)
+    before = cast(str, ScriptDirectory.from_config(config).get_revision(_CERTIFICATE_REVISION).down_revision)
     tables = ("vector_database_connections", "vector_store_removal_databases")
     try:
-        command.downgrade(config, _BEFORE_CERTIFICATE)
+        command.downgrade(config, before)
         for table in tables:
             assert "ca_certificate" not in {c["name"] for c in inspect(engine).get_columns(table)}
         command.upgrade(config, _CERTIFICATE_REVISION)
@@ -559,7 +559,7 @@ def test_the_ca_certificate_columns_come_and_go_with_their_revision_on_postgresq
                     "'database_not_allowed')"
                 )
             )
-        command.downgrade(config, _BEFORE_CERTIFICATE)
+        command.downgrade(config, before)
         with engine.begin() as connection:
             reasons = connection.execute(text("SELECT reason FROM forgotten_vector_stores")).scalars().all()
             connection.execute(text("DELETE FROM forgotten_vector_stores WHERE vector_store_id = 'vs_x'"))
