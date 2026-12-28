@@ -91,8 +91,12 @@ By default a session keeps no prompt, command, file path, or search query. A wor
 admin, or an organization owner or admin, can turn that on where the deployment
 allows it:
 
-1. Open **Workspaces** and click the workspace.
-2. On its **General** tab, turn on **Keep what agent sessions were about**.
+1. Open the account menu and choose **Settings**, then **Workspace** →
+   **General**, for the workspace selected in the switcher. For another
+   workspace, select it in the switcher before opening **Settings**. An
+   organization owner or admin can also choose **Organization** → **Workspaces**
+   and click it.
+2. Turn on **Keep what agent sessions were about**.
 
 Where the deployment also keeps tool output, a second switch, **Keep what tools
 returned**, is shown, on by default. The client has to send content too: a routed

@@ -1,5 +1,3 @@
-"""Normalization contracts shared by native capture and provider extractors."""
-
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
@@ -11,8 +9,6 @@ def is_gateway_minted(identity: object) -> bool:
 
 @dataclass(frozen=True)
 class NativeToolObservation:
-    """One finalized invocation, with content only where capture permits it."""
-
     identity: str
     provider: str
     tool_name: str
@@ -25,16 +21,12 @@ class NativeToolObservation:
 
 
 class NativeToolAccumulator(Protocol):
-    """Attempt-local normalization of parsed events, never an inference consumer."""
-
     def feed(self, event: object) -> None: ...
 
     def finalize(self) -> Sequence[NativeToolObservation]: ...
 
 
 class NativeToolExtractor(Protocol):
-    """Normalize identified invocations without settlement or pricing data."""
-
     provider: str
 
     def extract(self, response: object) -> Sequence[NativeToolObservation]: ...
@@ -44,8 +36,6 @@ class NativeToolExtractor(Protocol):
 
 @dataclass(frozen=True)
 class NativeToolLimits:
-    """Capture-time retention and invocation capacity, shared with factories."""
-
     max_observations: int
     keep_input: bool = False
     keep_output: bool = False

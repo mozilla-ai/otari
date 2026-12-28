@@ -102,6 +102,7 @@ def _ctx(
         config=GatewayConfig(require_pricing=require_pricing),
         workspace_id=None,
         tool_hold=tool_hold,
+        stored_state_refusal=None,
     )
 
 

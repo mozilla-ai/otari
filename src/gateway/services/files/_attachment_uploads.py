@@ -1,11 +1,5 @@
-"""Moving an attachment into a provider's own file storage, for a provider that limits inline data.
-
-Gemini refuses a request past about 20 MB, so a larger attachment is uploaded
-through its Files API and referenced by URI. An agent resends its whole
-conversation every turn, so an upload is remembered for the life of the
-provider's copy rather than repeated per request. Nothing is recorded in the
-database: the provider expires the copy on its own, and a forgotten URI only
-costs one more upload.
+"""Gemini refuses a request past about 20 MB, so a larger attachment is uploaded through its Files
+API; a forgotten URI only costs one more upload.
 """
 
 from __future__ import annotations
@@ -25,28 +19,24 @@ from gateway.log_config import logger
 from gateway.ports.provider_file_port import ProviderFilePort
 from gateway.types.provider_account import ResolvedCredential
 
-# The providers whose file storage an attachment can be moved into. Vertex AI
-# shares the Gemini request format but has no Files API in any-llm.
+# Vertex AI shares the Gemini request format but has no Files API in any-llm.
 _UPLOAD_PROVIDERS = frozenset({LLMProvider.GEMINI})
 
-# Gemini keeps an uploaded file for 48 hours; an hour's margin keeps a
-# remembered URI from expiring between the lookup and the provider call.
+# Gemini keeps an uploaded file for 48 hours; an hour's margin keeps a remembered URI from expiring
+# between lookup and provider call.
 _REMEMBER_SECONDS = 47 * 3600
 _REMEMBERED_MAX = 512
 
-# The longest one attachment may take to reach the provider and become usable.
-# The request waits on it before dispatch, so it is bounded as a whole.
+# The request waits on the upload before dispatch, so it is bounded as a whole.
 _UPLOAD_SECONDS = 300.0
 
-# Keys the remembered URIs on the account a credential reaches without keeping
-# the credential, so the memory holds no key. Per process, as the memory is.
+# Per process, as the memory is; keys remembered URIs on the account without keeping the credential.
 _ACCOUNT_KEY = os.urandom(32)
 
 _remembered: OrderedDict[tuple[str, str, str, str], tuple[str, float]] = OrderedDict()
 
 
 def uploads_attachments(provider: LLMProvider | str | None) -> bool:
-    """Whether Otari can move an attachment into ``provider``'s own file storage."""
     try:
         return provider is not None and LLMProvider(provider) in _UPLOAD_PROVIDERS
     except ValueError:
@@ -54,14 +44,13 @@ def uploads_attachments(provider: LLMProvider | str | None) -> bool:
 
 
 def _account(provider: LLMProvider, credential: ResolvedCredential) -> str:
-    """The account ``credential`` reaches, the one an uploaded URI is readable by."""
     canonical = json.dumps(
         {"provider": provider.value, "api_base": credential.api_base, "api_key": credential.api_key},
         sort_keys=True,
         separators=(",", ":"),
     )
-    # scrypt rather than a fast hash because the input holds an API key. It is only a lookup key, so the
-    # cost is kept low; the per-process salt is what keeps it from being matched against known keys.
+    # scrypt because the input holds an API key; the per-process salt keeps it from being matched
+    # against known keys.
     return hashlib.scrypt(canonical.encode(), salt=_ACCOUNT_KEY, n=2**12, r=8, p=1, dklen=32).hex()
 
 
@@ -94,15 +83,8 @@ async def upload_attachment(
     mime_type: str,
     filename: str,
 ) -> str:
-    """Upload ``data`` with ``credential`` and return the URI a request references it by.
-
-    Remembered per account and workspace as well as per content and MIME type,
-    because a URI is only readable by the account that uploaded it, one workspace
-    must not learn what another has uploaded, and the upload carries its type.
-
-    Raises:
-        ProviderUploadFailedError: the provider refused the file, left it
-            unusable, or took longer than ``_UPLOAD_SECONDS``.
+    """A URI is only readable by the account that uploaded it, so the memory is keyed per account
+    and workspace as well as content and MIME type.
     """
     if provider not in _UPLOAD_PROVIDERS:
         raise ProviderUploadFailedError

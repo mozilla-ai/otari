@@ -1,44 +1,5 @@
-"""Serply: Google results from ``GET /v1/search``, with the key in the ``X-Api-Key`` header.
-
-The query travels in the URL, as ``q``, beside ``num`` and the native options
-that are Google's own parameters. The adapter passes them to ``self._http`` as
-``params`` and never hands the URL to a logger; httpx logs it at INFO, which
-the log filter (``install_log_filter``) redacts during a provider call. The
-key is a header, so it never reaches the URL.
-
-It sends ``num``, from ``max_results`` and at most 10: Serply serves one page
-of Google's results, so ``num=20`` answers with the same page as ``num=10``.
-Below 10 it is honored, but a page can hold a row more than asked for, so the
-hits are cut to the count as well. ``time_range`` becomes Google's own
-``tbs`` window, ``qdr:d`` to ``qdr:y``, which Serply passes through to Google,
-and wins over the ``tbs`` option.
-
-Serply signals every failure with an HTTP status and a ``detail`` sentence
-in the body, such as ``Invalid API key`` for a 401. The sentence never
-reaches an error: the tag is the adapter's own, by how it starts, else
-``http_error``. A successful search carries no error of its own.
-
-Every field read from a successful answer is checked, so a change on Serply's
-side fails the call rather than degrading it: ``results`` and each item's
-``link``, ``title`` and ``description``, which Serply documents on every
-result, must be there and be strings. Anything else raises
-``unexpected_response``. A ``link`` that is not an http or https URL with a
-host, such as an opaque Google redirect token, which Serply sometimes returns
-in its place, is dropped rather than failing the search. Ads, places, the
-knowledge graph and Serply's other SERP features come in arrays of their own
-beside ``results``, which the adapter does not read, so a field Serply adds
-breaks nothing. Serply reports no cost, and the adapter dates no hit: a
-result's date is display text in the language of the region that served the
-search, such as ``May 27, 2026``, ``17 hours ago`` or ``27.05.2026``, so it
-stays in ``raw``.
-
-API: https://serply.io/docs/resources/google-search. ``tbs`` and ``tbm`` are
-Google's own parameters, which the documentation does not list; Serply passes
-them through, checked live 2026-10-15. Pricing, read 2026-10-15,
-https://serply.io/pricing: prepaid credits, one per successful request that is
-not served from Serply's cache, from $2.00 per 1,000 (2,500 for $5) down to
-$0.75 per 1,000 in the largest packs; a new account gets 2,500 credits to use
-in its first 30 days.
+"""Serply serves one page of Google's results, so ``num=20`` answers with the same page as
+``num=10``.
 """
 
 from functools import partial
@@ -56,13 +17,10 @@ MAX_RESULTS = 10
 
 _TBS = {"day": "qdr:d", "week": "qdr:w", "month": "qdr:m", "year": "qdr:y"}
 
-# Native options sent as query parameters, beside ``q`` and ``num``.
 _QUERY_OPTIONS = ("gl", "start", "tbs", "tbm")
 
-# Native options sent as request headers, under Serply's own header names.
 _HEADER_OPTIONS = ("X-Proxy-Location", "X-User-Agent")
 
-# The details Serply was seen to send, by how they start, as tags; any other is "http_error".
 _DETAIL_TAGS = (
     ("invalid api key", "invalid_api_key"),
     ("api key missing", "missing_api_key"),
@@ -70,8 +28,6 @@ _DETAIL_TAGS = (
 
 
 class SerplyProvider(AnySearch):
-    """Serply's Google Search API."""
-
     METADATA = ProviderMetadata(
         name="serply",
         doc_url="https://serply.io/docs/resources/google-search",
@@ -135,7 +91,6 @@ class SerplyProvider(AnySearch):
     ) -> SearchResult:
         count = MAX_RESULTS if max_results is None else min(max_results, MAX_RESULTS)
         params: dict[str, Any] = {"q": query, "num": count}
-        # An option set to null is not sent.
         params.update({name: options[name] for name in _QUERY_OPTIONS if options.get(name) is not None})
         if time_range is not None:
             params["tbs"] = _TBS[time_range]
@@ -148,7 +103,6 @@ class SerplyProvider(AnySearch):
         results = body.get("results")
         if not isinstance(results, list):
             raise _unexpected(response)
-        # Only the items read until the count is reached are checked, as only they reach the caller.
         hits: list[SearchHit] = []
         for item in results:
             if len(hits) == count:
@@ -160,7 +114,6 @@ class SerplyProvider(AnySearch):
 
 
 def _error_tag(status: int, body: dict[str, Any]) -> str:
-    """The tag for Serply's ``detail``, from how it starts, so none of Serply's text reaches an error."""
     detail = body.get("detail")
     lowered = detail.strip().lower() if isinstance(detail, str) else ""
     return next((tag for start, tag in _DETAIL_TAGS if lowered.startswith(start)), "http_error")
@@ -170,11 +123,6 @@ _unexpected = partial(unexpected_response, SerplyProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit | None:
-    """One result as a hit: ``link``, ``title`` and ``description``, which every result carries.
-
-    ``None`` for a result whose ``link`` is not an http or https URL with a host,
-    such as a Google redirect token, since a hit needs a URL a caller can fetch.
-    """
     if not isinstance(item, dict):
         raise _unexpected(response)
     link, title, description = item.get("link"), item.get("title"), item.get("description")

@@ -184,6 +184,63 @@ def test_an_absorbed_attempt_is_a_recovered_error() -> None:
     }
 
 
+def test_a_failed_call_carries_the_code_and_reason_its_row_recorded() -> None:
+    trace = _trace()
+
+    trace.record_llm_call(
+        _llm_call(
+            _usage_row(status="error", status_code=402, error_code="insufficient_funds", error_reason="plan_stopped")
+        )
+    )
+
+    [span] = trace.spans
+    assert (span.outcome, span.error_class, span.error_code, span.error_reason) == (
+        "error",
+        "status_402",
+        "insufficient_funds",
+        "plan_stopped",
+    )
+
+
+def test_a_call_that_answered_carries_no_error_code() -> None:
+    trace = _trace()
+
+    trace.record_llm_call(_llm_call(_usage_row(error_code="rate_limited")))
+
+    [span] = trace.spans
+    assert (span.error_code, span.error_reason) == (None, None)
+
+
+def test_a_stream_the_client_cut_is_cancelled_not_failed() -> None:
+    trace = _trace()
+
+    trace.record_llm_call(_llm_call(_usage_row(status="incomplete", stream_cut_by="client")))
+    write = trace.finish(status_code=200, completed=False)
+
+    call, step = (
+        next(span for span in write.spans if span.kind == "llm"),
+        next(span for span in write.spans if span.kind == "step"),
+    )
+    assert (call.outcome, call.error_class, call.attributes["otari.stream.cut_by"]) == (
+        "cancelled",
+        "client_disconnected",
+        "client",
+    )
+    assert (step.outcome, step.error_class) == ("cancelled", "client_disconnected")
+
+
+def test_a_stream_the_provider_cut_stays_a_failure() -> None:
+    trace = _trace()
+
+    trace.record_llm_call(_llm_call(_usage_row(status="incomplete", stream_cut_by="provider")))
+    write = trace.finish(status_code=200, completed=False)
+
+    call = next(span for span in write.spans if span.kind == "llm")
+    step = next(span for span in write.spans if span.kind == "step")
+    assert (call.outcome, call.attributes["otari.stream.cut_by"]) == ("error", "provider")
+    assert step.outcome == "error"
+
+
 def test_client_text_in_a_routing_field_is_dropped_not_stored() -> None:
     trace = _trace()
 

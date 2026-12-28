@@ -1,5 +1,3 @@
-"""Automatic provider selection settings."""
-
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field

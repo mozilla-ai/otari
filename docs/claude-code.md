@@ -20,6 +20,9 @@ key. Setup stores the key, writes Claude Code's settings for Otari to
 otari claude
 ```
 
+Each launch refreshes `/model` with [all coding models](setup-coding-tools.md#manage-the-model-picker)
+and your personal additions. Use `otari models search <text>` to find more.
+
 Anything after `otari claude` goes to Claude Code unchanged, and a plain
 `claude` behaves as before. On Windows, or without Homebrew, see [Set up coding
 tools with one command](setup-coding-tools.md). Leave out `--tool` to connect
@@ -55,7 +58,7 @@ These steps do the same without the CLI.
 - `ANTHROPIC_API_KEY` works in place of `ANTHROPIC_AUTH_TOKEN`.
 - A workload on Google Cloud, or behind another OpenID Connect issuer, can use
   Claude Code's workload identity instead of a key; see
-  [Claude Code and the Anthropic SDKs](workload-identity.md#claude-code-and-the-anthropic-sdks).
+  [Let a workload use a key without its secret](use-a-key-without-its-secret.md).
 
 ## Tag Claude Code traffic
 

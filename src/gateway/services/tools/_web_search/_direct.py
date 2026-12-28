@@ -43,6 +43,11 @@ class DirectSearch:
     credential: WebSearchCredential | None
     include_raw: bool
 
+    @property
+    def served_as(self) -> str:
+        """The tool name a served search's response and usage row carry."""
+        return WEB_SEARCH_TOOL_NAME if self.resolved.on_credential else self.instance.name
+
 
 @dataclass(frozen=True)
 class DirectSearchResult:
@@ -286,7 +291,7 @@ async def _on_any_search(search: DirectSearch, client: httpx.AsyncClient) -> Dir
         raise any_search.ProviderError(result.provider, result.error.status, result.error.tag)
     return DirectSearchResult(
         response=SearchResponse(
-            search_tool=search.instance.name,
+            search_tool=search.served_as,
             results=litellm_results(resolved.provider, search.query, result.hits),
             raw=result.raw if search.include_raw else None,
         ),

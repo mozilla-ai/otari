@@ -212,7 +212,7 @@ class _Verdict(Protocol):
 
 
 class _BuiltGuardrail(Protocol):
-    async def check(self, prompt: str, **validate_kwargs: Any) -> _Verdict: ...
+    async def check(self, prompt: str, /, **validate_kwargs: Any) -> _Verdict: ...
 
 
 HandleOf = Callable[[uuid.UUID, uuid.UUID], _BuiltGuardrail | None]

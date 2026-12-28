@@ -260,3 +260,29 @@ def test_the_surface_lists_are_spelled_out() -> None:
         "users",
         "workspaces",
     ]
+
+
+@pytest.mark.parametrize(
+    ("field", "file_value", "env_value"),
+    [
+        ("rate_limit_store", "memory", "redis"),
+        ("sandbox_provider", "protocol", "e2b"),
+        ("pricing_refresh", "manual", "auto"),
+        ("mcp_catalog_sync", "manual", "scheduled"),
+        ("trace_content_key_backend", "secret_key", "aws_kms_only"),
+    ],
+)
+def test_an_environment_variable_overrides_a_choice_setting_in_the_config_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, file_value: str, env_value: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    config_file = tmp_path / "config.yml"
+    config_file.write_text(f"{field}: {file_value}\n")
+
+    with mock.patch.dict(os.environ):
+        for key in [key for key in os.environ if key.startswith("OTARI_")]:
+            del os.environ[key]
+        os.environ[f"OTARI_{field.upper()}"] = env_value
+        config = load_config(str(config_file))
+
+    assert str(getattr(config, field)) == env_value

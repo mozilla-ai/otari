@@ -2401,7 +2401,20 @@ class WorkspaceMcpServerService:
         resolved_workspace_id = await self._require_management(user, workspace_id)
         # The workspace lock serializes two writes of its settings on PostgreSQL; on SQLite the
         # repository's save keeps a setting this write leaves alone as stored.
-        await WorkspaceRepository(self.db).lock(resolved_workspace_id)
+        workspaces = WorkspaceRepository(self.db)
+        await workspaces.lock(resolved_workspace_id)
+        # Read from the rows: this session's copies predate the lock wait. Suspension leaves the
+        # workspace row active, so an inactive organization membership is refused outright.
+        organization_id = await workspaces.get_organization_id(resolved_workspace_id)
+        if organization_id is None:
+            raise WorkspaceNotFoundError(workspace_id)
+        organization_role = await self.organizations.members.active_role(organization_id, user.id)
+        if organization_role is None:
+            raise NotAuthorizedError
+        if organization_role not in MANAGEMENT_ROLES:
+            workspace_role = await WorkspaceMemberRepository(self.db).active_role(resolved_workspace_id, user.id)
+            if workspace_role not in MANAGEMENT_ROLES:
+                raise NotAuthorizedError
         view = await self._reached(resolved_workspace_id, server_id, all_states=True)
         if not view.of_organization:
             raise WorkspaceMcpServerNotFoundError(server_id)

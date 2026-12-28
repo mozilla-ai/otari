@@ -1,5 +1,3 @@
-"""Inference request settings."""
-
 import re
 from collections.abc import Iterable
 from typing import Annotated
@@ -10,38 +8,26 @@ from pydantic import BaseModel, Field, field_validator
 from gateway.core.country_codes import COUNTRY_CODES
 from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 
-# An RFC 9110 field name (a token).
 _HEADER_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 
 
 def country_codes(values: Iterable[object]) -> list[str]:
-    """``values`` as upper-case ISO 3166-1 alpha-2 codes, in order and without repeats.
-
-    Raises:
-        ValueError: a value is no country code.
-    """
     codes: list[str] = []
     for value in values:
         code = str(value).strip().upper()
         if code not in COUNTRY_CODES:
-            msg = f"{value!r} is not an ISO 3166-1 alpha-2 country code"
+            # The value is left out: it may be anything pasted into the field, a credential included.
+            msg = "not an ISO 3166-1 alpha-2 country code"
             raise ValueError(msg)
         if code not in codes:
             codes.append(code)
     return codes
 
 
-# The zones a data location may name beside a country: the European Union, and
-# anywhere at all (an upstream that may process a request in any region).
 DATA_LOCATION_ZONES: frozenset[str] = frozenset({"EU", "GLOBAL"})
 
 
 def data_location(value: object) -> str:
-    """``value`` as a declared data location: an ISO 3166-1 alpha-2 code, ``EU`` or ``GLOBAL``.
-
-    Raises:
-        ValueError: ``value`` is neither a country code nor a zone.
-    """
     code = str(value).strip().upper()
     if code in DATA_LOCATION_ZONES or code in COUNTRY_CODES:
         return code
@@ -50,18 +36,14 @@ def data_location(value: object) -> str:
     raise ValueError(msg)
 
 
-# The member states of the European Union, which the ``EU`` zone stands for.
 EU_COUNTRIES: frozenset[str] = frozenset(
     "AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE".split()
 )
 
 
 def data_location_admitted(location: str | None, allowed: Iterable[str]) -> bool:
-    """Whether data kept at ``location`` is somewhere ``allowed`` names.
-
-    An undeclared location is admitted nowhere. ``EU`` in ``allowed`` admits
-    each member state as well as the zone itself; ``GLOBAL`` admits only an
-    upstream declared ``GLOBAL``, never a country.
+    """An undeclared location is admitted nowhere; EU admits each member state, GLOBAL only an
+    upstream declared GLOBAL.
     """
     if location is None:
         return False
@@ -70,11 +52,6 @@ def data_location_admitted(location: str | None, allowed: Iterable[str]) -> bool
 
 
 def data_locations(values: Iterable[object]) -> list[str]:
-    """``values`` as data locations (see :func:`data_location`), in order and without repeats.
-
-    Raises:
-        ValueError: a value is no data location.
-    """
     locations: list[str] = []
     for value in values:
         location = data_location(value)
@@ -83,7 +60,6 @@ def data_locations(values: Iterable[object]) -> list[str]:
     return locations
 
 
-# Which models no open-weight plan covers; see ``is_closed_model`` in the inference domain.
 DEFAULT_CLOSED_MODEL_PROVIDERS: tuple[str, ...] = (
     "anthropic",
     "azureanthropic",
@@ -207,7 +183,7 @@ class InferenceSettings(BaseModel):
             "The ISO country codes each provider type serves, such as openai: [US, DE]. A request from "
             "another country, or from one no source knows, skips that provider's candidates. A provider "
             "type with no entry serves every country. Needs client_country_header, "
-            "client_country_database or a country file stored from the Settings page."
+            "client_country_database or a country file stored from the Gateway settings page."
         ),
     )
 
@@ -236,7 +212,7 @@ class InferenceSettings(BaseModel):
         description=(
             "Path to a MaxMind DB country file (GeoLite2 Country, DB-IP Lite Country) in which the "
             "client address is looked up. A replaced file is read again without a restart. When set, "
-            "a country file stored from the Settings page is not read."
+            "a country file stored from the Gateway settings page is not read."
         ),
     )
 
@@ -366,10 +342,8 @@ class InferenceSettings(BaseModel):
         return normalized
 
     def country_gate_needs_stored_database(self) -> bool:
-        """Whether ``provider_supported_countries`` has no country source but a stored country file.
-
-        Checked at startup and when the stored file is removed, since config
-        validation cannot see the database.
+        """Checked at startup and when the stored file is removed, since config validation cannot
+        see the database.
         """
         return (
             bool(self.provider_supported_countries)

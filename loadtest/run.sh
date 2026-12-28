@@ -45,6 +45,21 @@ order=$(tool "BASE_REF=${BASE_REF:-$base}" "HEAD_REF=${HEAD_REF:-$head}" \
   "BASE_ID=$(docker image inspect -f '{{.Id}}' "$base")" "HEAD_ID=$(docker image inspect -f '{{.Id}}' "$head")" \
   -- python ab.py prepare --dir "$dir")
 image_of() { if [[ $1 == base ]]; then echo "$base"; else echo "$head"; fi; }
+# Each build's month of usage, and its hourly rollup built over it as the worker's
+# backfill would have by then, before any turn is timed.
+for variant in base head; do
+  { use "$variant" "$(image_of "$variant")" \
+    && tool -- python ab.py seed --dir "$dir" --variant "$variant" \
+    && dc exec -T otari python - <build_rollup.py \
+    && has_rollup=$(dc exec -T postgres psql -U otari -d "ab_$variant" -v ON_ERROR_STOP=1 -tAc \
+      "SELECT to_regclass('usage_hourly') IS NOT NULL") \
+    && { [[ $has_rollup != t ]] || dc exec -T postgres psql -U otari -d "ab_$variant" -v ON_ERROR_STOP=1 -q -c "VACUUM ANALYZE usage_hourly"; }; } \
+    || { echo "!!! seeding $variant failed"; exit 1; }
+done
+# The database seeded last is still in Postgres' buffer cache and the other is not, which
+# alone can move a full scan by a quarter on every turn. A restart empties it for both.
+dc up -d --no-deps --force-recreate --wait postgres >/dev/null 2>&1 \
+  || { echo "!!! restarting Postgres after seeding failed"; exit 1; }
 turn=0
 for variant in $order; do
   turn=$((turn + 1))

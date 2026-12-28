@@ -14,7 +14,6 @@ does for the invitation routes; it exercises the same
 verify-email routes share.
 """
 
-import re
 from collections.abc import Iterator
 
 import pytest
@@ -26,8 +25,6 @@ from gateway.core.addresses import same_address
 from gateway.core.config import API_ROOT, GatewayConfig
 
 PASSWORD = "a-real-password"  # pragma: allowlist secret
-
-_TOKEN_IN_LINK = re.compile(r"token=([\w-]+)")
 
 
 def _signed_up_token(client: TestClient, mail: RecordingTransport, *, email: str) -> str:
@@ -57,56 +54,6 @@ def test_signup_then_verify_then_sign_in(
     assert verified.json()["email"] == "ada@example.com"
 
     signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": PASSWORD})
-    assert signed_in.status_code == 200, signed_in.text
-
-
-def test_invited_member_accepts_then_claims_the_invited_address(
-    client: TestClient,
-    master_key_header: dict[str, str],
-    test_config: GatewayConfig,
-    monkeypatch: pytest.MonkeyPatch,
-    recorded_mail: RecordingTransport,
-) -> None:
-    """The path an invitee actually walks, which the test above does not cover.
-
-    ``_add_member`` lands a membership ``active`` directly; an invitation lands
-    it ``invited`` and the identity stays password-less until the accept page
-    hands the recipient to signup (otari#835). Both ends existed and were
-    tested; the join between them was not, so nothing failed if the address the
-    accept page previews stopped being the address signup can claim.
-    """
-    invited = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": "grace@example.com", "role": "member"},
-        headers=master_key_header,
-    )
-    assert invited.status_code == 201, invited.text
-    accept_token = _TOKEN_IN_LINK.search(invited.json()["accept_link"])
-    assert accept_token, invited.json()["accept_link"]
-    # Mail only from here on: a mailed invitation returns no link to share.
-    configure_mail(monkeypatch, test_config)
-    monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
-
-    # The address the claim is bound to is the one the preview publishes, which
-    # is what lets the accept page prefill it without a second endpoint.
-    preview = client.post(f"{API_ROOT}/invitations/validate", json={"token": accept_token.group(1)})
-    assert preview.status_code == 200, preview.text
-    previewed_email = preview.json()["email"]
-    assert previewed_email == "grace@example.com"
-
-    accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": accept_token.group(1)})
-    assert accepted.status_code == 200, accepted.text
-
-    # Spending the token is what the accept page's branch order protects: the
-    # preview refuses from here on, over a membership the visitor already holds.
-    spent = client.post(f"{API_ROOT}/invitations/validate", json={"token": accept_token.group(1)})
-    assert spent.status_code == 400, spent.text
-
-    verification_token = _signed_up_token(client, recorded_mail, email=previewed_email)
-    verified = client.post(f"{API_ROOT}/auth/verify-email", json={"token": verification_token, "password": PASSWORD})
-    assert verified.status_code == 200, verified.text
-
-    signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": previewed_email, "password": PASSWORD})
     assert signed_in.status_code == 200, signed_in.text
 
 

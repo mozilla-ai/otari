@@ -73,6 +73,7 @@ describe("Home", () => {
       // Every read Home makes answers in its own shape, so nothing it draws
       // depends on which read lands first.
       if (path === "/providers") return json({ providers: [] })
+      if (path.endsWith("/usage/cost")) return Response.json({ cost: 0 })
       if (path.endsWith("/usage/summary")) {
         return json({
           totals: usageTotals({ cost: 0, request_count: 0 }),

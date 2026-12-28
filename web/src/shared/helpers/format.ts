@@ -258,6 +258,29 @@ export function formatSpend(value: number): string {
   return Math.abs(value) >= 0.01 ? formatUsd(value) : formatCost(value)
 }
 
+const usdTwoSignificant = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumSignificantDigits: 2,
+  maximumSignificantDigits: 2,
+})
+
+/** The smallest charge `formatMoney` writes as a figure. */
+export const MONEY_FLOOR = 0.0001
+
+// Money in Traces and its request log, one way everywhere, so a session's header,
+// its row, its panel and an event name a charge with the same figure: cents from
+// $1, two significant digits below (every charge keeps the digits that tell it
+// apart), and a floor below which a real charge would read as free.
+export function formatMoney(value: number): string {
+  if (value === 0) return "$0.00"
+  const size = Math.abs(value)
+  if (size < MONEY_FLOOR) return `${value < 0 ? "-" : ""}under $0.0001`
+  return size >= 0.995
+    ? usdCompact.format(value)
+    : usdTwoSignificant.format(value)
+}
+
 const usdWhole = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",

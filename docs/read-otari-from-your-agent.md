@@ -91,11 +91,12 @@ Then ask your agent something like "what did we spend on each model last week?".
 | `list_api_keys` | The API keys you can see, never the keys themselves |
 | `api_get` | Any other `GET` endpoint of the [management API](api-reference.md) |
 
-Each tool answers what the matching page answers you in the token's
-organization: an owner sees the whole organization, a member sees the
-workspaces they belong to. If you operate the deployment, that includes its
-settings and every key, member and trace. A few reads that do more than read,
-such as asking a provider which models it serves, refuse access tokens.
+Each tool uses your permissions in the token's organization. For requests
+and usage, you see your own activity and everyone's activity in workspaces
+you manage. Organization owners and admins see the whole organization.
+Deployment operators can also read deployment settings and every key,
+member and trace. A few reads that do more than read, such as asking a
+provider which models it serves, refuse access tokens.
 
 ## Use a token without MCP
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from any_llm import LLMProvider
 
 from gateway.core.config import GatewayConfig, ModelCapabilityConfig
@@ -68,6 +69,18 @@ def test_deepseek_v4_pro_is_a_known_exception_to_its_providers_images() -> None:
     """It accepts an image and answers without it, so the image is described for it instead."""
     caps = resolve_capabilities(GatewayConfig(), LLMProvider.DEEPSEEK, "deepseek-v4-pro")
     assert (caps.image, caps.pdf, caps.source) == (False, False, "model_exception")
+
+
+@pytest.mark.parametrize("model", ["mistral-5-flash", "mistral-5-0-flash", "mistral-5-nano", "mistral-5-0-nano"])
+def test_mistral_5_takes_images_despite_the_provider_default(model: str) -> None:
+    caps = resolve_capabilities(GatewayConfig(), LLMProvider.MISTRAL, model)
+    assert (caps.image, caps.pdf, caps.source) == (True, False, "model_exception")
+
+
+def test_mistral_5_image_passthrough_can_be_disabled() -> None:
+    config = GatewayConfig(model_capabilities={"mistral:mistral-5-flash": ModelCapabilityConfig(supports_image=False)})
+    caps = resolve_capabilities(config, LLMProvider.MISTRAL, "mistral-5-flash")
+    assert (caps.image, caps.source) == (False, "config")
 
 
 def test_config_override_beats_a_known_model_exception() -> None:

@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router"
 import { FiChevronRight } from "react-icons/fi"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Dot } from "@/design-system/indicators/Dot"
+import { Collection } from "@/design-system/layout/Collection"
 import { useIsOrganizationManager } from "@/features/organization/access"
 import type { ToolsView } from "@/features/tools/ToolsFrame"
 import { useWorkspaceToolState } from "@/features/tools/useWorkspaceToolState"
@@ -166,21 +167,18 @@ export function ToolsOverview() {
   ]
 
   return (
-    <div className="flex flex-col gap-5">
+    <>
       <ErrorBanner error={tools.error ?? web.error ?? code.error} />
-      {/* A row draws its rules over its own fill, or a hovered row's edges
-          vanish into it. Rows after the first sit 1px up on a clear top rule
-          that hover inks over the rule above. */}
-      <ul className="flex flex-col">
+      <Collection as="ul">
         {rows.map((row) => (
           <li
             key={row.id}
-            className="border-b border-border-subtle transition-colors duration-150 ease-smooth first:border-t first:border-t-border last:border-b-border not-first:-mt-px not-first:border-t not-first:border-t-transparent hover:bg-surface-alt not-first:hover:border-t-border-subtle motion-reduce:transition-none"
+            className="transition-colors duration-150 ease-smooth hover:bg-surface-alt motion-reduce:transition-none"
           >
             <Link
               to={row.to}
               search={row.search}
-              className="otari-trace-ring group flex min-h-16 items-center gap-x-6 gap-y-1 px-4 py-3 max-md:flex-wrap"
+              className="otari-trace-ring otari-gutter group flex min-h-16 items-center gap-x-6 gap-y-1 py-3 max-md:flex-wrap"
             >
               <span className="w-44 shrink-0 text-title">{row.name}</span>
               <span className="flex w-32 shrink-0 items-center gap-2.5 text-mono-caption">
@@ -201,7 +199,7 @@ export function ToolsOverview() {
             </Link>
           </li>
         ))}
-      </ul>
-    </div>
+      </Collection>
+    </>
   )
 }

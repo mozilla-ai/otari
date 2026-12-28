@@ -33,9 +33,8 @@ jobs:
   judges:
     name: Judge gates
     if: github.event.pull_request.head.repo.full_name == github.repository
-    # Holds CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY. This workflow runs on
-    # the base branch, so the environment can restrict its deployment branches
-    # to main.
+    # Holds OTARI_API_KEY. This workflow runs on the base branch, so the
+    # environment can restrict its deployment branches to main.
     environment: agent-guardrails
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -47,11 +46,11 @@ jobs:
       - name: Check for a model credential
         id: credential
         env:
-          AVAILABLE: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' || secrets.ANTHROPIC_API_KEY != '' }}
+          AVAILABLE: ${{ secrets.OTARI_API_KEY != '' }}
         run: |
           echo "available=$AVAILABLE" >> "$GITHUB_OUTPUT"
           if [ "$AVAILABLE" != true ]; then
-            echo "::notice title=Judge gates skipped::The agent-guardrails environment holds no CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY."
+            echo "::notice title=Judge gates skipped::The agent-guardrails environment holds no OTARI_API_KEY."
           fi
 
       - name: Check out the base commit
@@ -86,16 +85,20 @@ jobs:
           python-version: 3.14
           enable-cache: false
 
-      # NOTE: The Claude Code version is pinned, but npm does not check the
-      # download against an integrity hash, because no lockfile covers it.
-      - name: Install the CLI and Claude Code
+      - name: Install the CLI
         if: steps.fetch.outputs.fetched == 'true'
-        run: | # zizmor: ignore[adhoc-packages] see the note above
+        run: |
           # The base commit may predate the rename of this distribution from otari-agent.
           PACKAGE=otari-cli
           grep -q '^name = "otari-cli"$' uv.lock || PACKAGE=otari-agent
           uv sync --frozen --no-dev --package "$PACKAGE"
-          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.292
+
+      # No key proxy: pi takes the key from the environment, which a judge
+      # with no tools has no way to read.
+      - uses: ./.github/actions/pi-setup
+        if: steps.fetch.outputs.fetched == 'true' && hashFiles('.github/actions/pi-setup/action.yml') != ''
+        with:
+          tags: "task=judges,run=${{ github.run_id }}"
 
       # A base commit from before the command existed, such as an old pull
       # request's, cannot judge anything. Only the usage error for an unknown
@@ -104,7 +107,9 @@ jobs:
         id: cli
         if: steps.fetch.outputs.fetched == 'true'
         run: |
-          if .venv/bin/otari guardrails check --help > /dev/null 2> "$RUNNER_TEMP/probe.txt"; then
+          if ! command -v pi > /dev/null; then
+            echo "::notice title=Judge gates skipped::The base commit has no .github/actions/pi-setup to install pi."
+          elif .venv/bin/otari guardrails check --help > /dev/null 2> "$RUNNER_TEMP/probe.txt"; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           elif [ "$?" -eq 2 ]; then
             echo "::notice title=Judge gates skipped::The base commit's CLI has no \`otari guardrails check\`."
@@ -113,9 +118,8 @@ jobs:
             exit 1
           fi
 
-      # The judge runs `claude -p` with every tool and MCP server disabled,
-      # because the diff it reads is the pull request author's text. Only the
-      # credential that is set is exported, so an empty one never shadows it.
+      # The judge runs `pi -p --no-tools`, because the diff it reads is the
+      # pull request author's text.
       #
       # The report carries model text shaped by that diff. Printed raw, a line
       # such as `::add-mask::` would run as a workflow command, so the log
@@ -127,20 +131,15 @@ jobs:
         if: steps.cli.outputs.ready == 'true'
         shell: bash
         env:
-          OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OTARI_API_KEY: ${{ secrets.OTARI_API_KEY }}
+          OTARI_HOOK_JUDGE_CLI: pi
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           # NOTE: The CLI runs five judge gates by default. CI raises this to the
           # CLI's ceiling so that every applicable gate runs on a pull request.
           OTARI_HOOK_MAX_JUDGES: "20"
         run: |
-          if [ -n "$OAUTH_TOKEN" ]; then
-            export CLAUDE_CODE_OAUTH_TOKEN="$OAUTH_TOKEN"
-          else
-            export ANTHROPIC_API_KEY="$API_KEY"
-          fi
-          unset OAUTH_TOKEN API_KEY
+          export OTARI_HOOK_JUDGE_MODEL="otari/$OTARI_MODEL"
           report="$RUNNER_TEMP/judges.txt"
           status=0
           .venv/bin/otari guardrails check --base "$BASE_SHA" --head "$HEAD_SHA" --type judge \

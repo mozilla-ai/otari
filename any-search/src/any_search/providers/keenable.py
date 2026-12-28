@@ -1,55 +1,5 @@
-"""Keenable: ``POST /v1/search`` with an API key, ``POST /v1/search/public`` without one.
-
-The key is optional, as in Keenable's SDK (``keenable`` 0.3.0). With one,
-passed or read from ``KEENABLE_API_KEY``, the adapter calls ``/v1/search`` with
-the key in the ``X-API-Key`` header. Without one it calls ``/v1/search/public``,
-which Keenable limits to 1,000 searches an hour and 10 a second per IP address,
-shared with every other caller from that address. The query travels in the
-JSON body.
-
-Every call carries the ``X-Keenable-Title`` header, which the keyless endpoint
-requires and Keenable logs with each query to tell apps apart. It is
-``any-search`` unless the ``X-Keenable-Title`` option names the app, with its
-surrounding spaces stripped. Only the operator sets that option, since its value
-can name the deployment.
-
-``max_results`` becomes ``max_results``, 10 when unset, at most 50.
-``time_range`` becomes ``published_after`` as a span back from now, ``1d``,
-``7d``, ``30d`` or ``365d``, and wins over that option; Keenable then leaves out
-the pages it knows no publish date for. The other native options go into the
-body under Keenable's names, and an option set to ``None`` is not sent.
-Keenable refuses a field it does not know with a 400.
-
-A hit's snippet is ``snippet``, Markdown Keenable cuts from the page for the
-query, or ``description`` when ``snippet`` is blank; Keenable documents
-``description`` as deprecated and sends it empty. No page text comes back, so
-``text`` is ``None``. ``published_at`` is the publish date, ISO 8601 in UTC,
-absent when Keenable knows none.
-
-Any status from 400 raises ``ProviderError``, tagged with Keenable's ``code``,
-such as ``invalid_api_key``, ``missing_app_title``, ``invalid_parameter``,
-``insufficient_credits``, ``public_rate_limit_hourly``, or
-``public_domain_requires_api_key`` for a site Keenable serves only with a key.
-A body without one is
-``rate_limited`` for a 429 and ``http_error`` for any other status. The rest of
-the body can quote the request and is not read.
-
-The fields checked in a successful answer:
-
-- ``results`` must be a list.
-- Each result must have ``url``, a non-empty string, and ``title``, a string.
-- ``snippet``, ``description`` and ``published_at`` are strings when present.
-  A ``published_at`` that is not ISO 8601 raises.
-
-Anything else raises ``unexpected_response``. Unread fields, such as
-``acquired_at`` and a keyed answer's ``usage``, stay in ``raw``. ``usage``
-reports a keyed call's cost in credits; the adapter does not read it, so the
-result's cost is ``None``.
-
-API: https://docs.keenable.ai/api-reference/search, read 2026-11-24. Pricing,
-read 2026-11-24, https://docs.keenable.ai/pricing: keyless calls are free; with
-a key, 100,000 requests a month are free, then $4 per 1,000 from a prepaid
-balance, in ``pro`` and ``realtime`` mode alike.
+"""The keyless endpoint requires the ``X-Keenable-Title`` header, and Keenable refuses a field it
+does not know with a 400.
 """
 
 from functools import partial
@@ -73,7 +23,6 @@ DEFAULT_TITLE = "any-search"
 
 TITLE_HEADER = "X-Keenable-Title"
 
-# Native options sent in the body as they are; time_range wins over published_after.
 _BODY_OPTIONS = (
     "mode",
     "site",
@@ -95,8 +44,6 @@ _TOO_MANY_REQUESTS = 429
 
 
 class KeenableProvider(AnySearch):
-    """Keenable's search API, keyed or keyless."""
-
     METADATA = ProviderMetadata(
         name="keenable",
         doc_url="https://docs.keenable.ai/api-reference/search",
@@ -227,13 +174,11 @@ class KeenableProvider(AnySearch):
         results = body.get("results")
         if not isinstance(results, list):
             raise _unexpected(response)
-        # Only the results the caller gets are read, so only they are checked.
         hits = [_hit(item, response) for item in results[:count]]
         return SearchResult(provider=self.METADATA.name, hits=hits, cost_source="none", raw=body)
 
 
 def _error_tag(status: int, body: dict[str, Any]) -> str | None:
-    """Keenable's ``code``, else ``rate_limited`` for a 429."""
     return safe_tag(body.get("code")) or ("rate_limited" if status == _TOO_MANY_REQUESTS else None)
 
 

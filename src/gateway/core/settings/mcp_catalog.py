@@ -1,5 +1,3 @@
-"""Settings for the MCP server catalog and its sync from the MCP Registry."""
-
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field

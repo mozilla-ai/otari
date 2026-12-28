@@ -1,5 +1,3 @@
-"""The models.dev catalog packaged with the gateway: the offline price fallback, and the facts before a download."""
-
 import json
 from datetime import UTC, datetime
 from functools import cache
@@ -20,16 +18,14 @@ def _load() -> tuple[datetime, ModelsDevCatalog]:
 
 @cache
 def bundled_generation() -> PriceGeneration:
-    """The packaged catalog's prices as the baseline generation, effective from the day it was generated."""
     generated_at, catalog = _load()
     return PriceGeneration(effective_at=generated_at, index=ModelsDevPriceIndex.from_catalog(catalog), baseline=True)
 
 
 def load_bundled_index() -> ModelsDevPriceIndex:
-    """The packaged catalog's price index, built once per process."""
     return bundled_generation().index
 
 
 def bundled_catalog() -> ModelsDevCatalog:
-    """The packaged catalog, read from the package on each call, so it is freed with the caller's last reference."""
+    """Read from the package on each call, so it is freed with the caller's last reference."""
     return _load()[1]

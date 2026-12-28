@@ -26,6 +26,7 @@ from gateway.api.deps import (
     get_log_writer,
     get_unit_of_work,
 )
+from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import chat_targets
 from gateway.api.routes._helpers import (
@@ -472,6 +473,7 @@ _MASTER_KEY_USER_REQUIRED = "When using master key, 'user' field is required in 
 
 
 @router.post("/completions", response_model=None, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
+@answers_in_openai_errors
 async def chat_completions(
     raw_request: Request,
     response: Response,

@@ -38,8 +38,10 @@ Otari keeps identities for dashboard sign-in and user records for request
 attribution and per-user budgets. Deleting or deactivating a user blocks future
 access but keeps historical usage.
 
-**Account settings** holds the name you are known by in the account menu, the
-organization's member list and the user column of Sessions. Someone invited has
+**Account settings** (account menu, then **Settings**, then **Account** →
+**Account settings**) holds your **Appearance** (light or dark) and the name you
+are known by in the account menu, the organization's member list and the user
+column of Sessions. Someone invited has
 no name until they set one; with no name, you are shown by your sign-in address.
 
 Signing in can also add you to an organization that has proven your email
@@ -66,6 +68,15 @@ single sign-on connection. Its usage and the rest of its configuration stay
 attached to it.
 In an organization other people use, you lose only your membership.
 Invitations to your address are withdrawn in every organization.
+Vector stores you created are not deleted, since their chunks are in a
+workspace's vector database, which deleting an account never reaches. Your
+private stores stay private, reached by no key, until one of the workspace's
+owners or admins deletes them, which removes their chunks, or forgets them,
+which removes Otari's records and can leave the chunks. If nobody else is active
+in the organization, nobody is left to do either, and the chunks stay until
+someone removes them in the vector database directly: delete your stores before
+your account if you want them gone (see
+[Vector stores](vector-stores.md#who-reaches-a-store)).
 
 Deletion is refused while you are the last active owner of an organization
 other people are active in; make one of them an owner first. The bootstrap
@@ -192,9 +203,9 @@ Later linked sign-ins leave the password and verification alone, unless the
 address has since lost its proof (an operator's
 [password link](#deployment-wide-account-administration) passed on rather than
 mailed does that). Then the sign-in proves the address again and removes what
-was set up before it: the password, any verification or reset link, and **every**
-session, passkey and personal access token the account holds, whatever opened
-them. The callback response flags that (`password_removed`), and the dashboard
+was set up before it: the password, any verification or reset link, the stored
+IP agreement, and **every** session, passkey and personal access token the
+account holds, whatever opened them. The callback response flags that (`password_removed`), and the dashboard
 warns the person before they continue.
 
 **Terms.** With `terms_url` set, a sign-in that creates an account, or is the

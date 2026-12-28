@@ -40,6 +40,49 @@ const member = {
   ],
 } as unknown as OrganizationMember
 
+describe("a limit the table does not show", () => {
+  it.each([
+    ["their own, on tokens", { scope_id: "m1", token_limit: 1000 }, true],
+    ["their own, on requests", { scope_id: "m1", request_limit: 50 }, true],
+    [
+      "their own, of no tokens at all",
+      { scope_id: "m1", token_limit: 0 },
+      true,
+    ],
+    ["a budget that caps nothing", { scope_id: "m1" }, undefined],
+    [
+      "one provider key's budget that caps nothing",
+      { scope_id: "m1", provider_key_id: "p" },
+      undefined,
+    ],
+    [
+      "a workspace's",
+      {
+        scope_type: "workspace_member",
+        scope_id: "wm2",
+        token_limit: 1000,
+      } as const,
+      true,
+    ],
+    ["someone else's", { scope_id: "m2", token_limit: 1000 }, undefined],
+    [
+      "on one provider key",
+      { scope_id: "m1", provider_key_id: "p", max_budget: 50 },
+      true,
+    ],
+  ])(
+    "is noted on a person only when it caps something: %s",
+    (_case, overrides, expected) => {
+      const limits = limitsOnPerson(
+        [ceiling({ max_budget: null, ...overrides })],
+        member,
+      )
+      expect(limits.binding).toBeNull()
+      expect(limits.hasOtherLimit).toBe(expected)
+    },
+  )
+})
+
 describe("perWords", () => {
   it("reads a calendar boundary as a word", () => {
     expect(perWords(ceiling({ reset_alignment: "calendar_week" }))).toBe(

@@ -3,11 +3,12 @@ import { FiChevronRight } from "react-icons/fi"
 
 import { Dot } from "@/design-system/indicators/Dot"
 import {
+  formatMoney,
   formatNumber,
-  formatSpend,
   formatTokensCompact,
 } from "@/shared/helpers/format"
 
+import { Head } from "./BandHead"
 import { ContextMapView } from "./ContextMapView"
 import {
   contextCounts,
@@ -18,6 +19,10 @@ import {
 } from "./contextMap"
 import { formatDuration, formatShare, plural } from "./format"
 import type { GuardrailVerdict } from "./gateway"
+import { PromptCache } from "./PromptCacheView"
+import type { PromptCacheData } from "./promptCache"
+import type { ServedBy as ServedBySummary } from "./routing"
+import { ServedBy } from "./ServedBy"
 import {
   costParts,
   type Part,
@@ -68,7 +73,7 @@ const TONE = ["", "opacity-70", "opacity-50", "opacity-40"]
 const LEGEND =
   "grid grid-flow-row-dense grid-cols-[repeat(auto-fill,minmax(max(12.5rem,calc((100%_-_1.5rem)/2)),1fr))] gap-x-6 gap-y-2 pt-1"
 const CELL = "flex min-h-5 min-w-0 items-center gap-2"
-const BAND = "flex flex-col gap-3 pt-5 pb-6"
+const BAND = "otari-gutter flex flex-col gap-3 pt-5 pb-6"
 
 // The gates' verdicts in the order the footer counts them, each with its mark.
 const VERDICTS: { key: GuardrailVerdict; word: string; dot: string }[] = [
@@ -123,35 +128,6 @@ function Name({
         </span>
       ) : null}
     </span>
-  )
-}
-
-// A band's total said as a phrase, "Took 6m 12s", with what it counts across.
-function Head({
-  verb,
-  total,
-  counts,
-  isMissing = false,
-}: {
-  verb: string
-  total: string
-  counts: Array<string | null>
-  /** The total says there is none ("No price"), so it does not read as a figure. */
-  isMissing?: boolean
-}) {
-  const said = counts.filter((count) => count !== null)
-  return (
-    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-      <h4 className="flex items-baseline gap-2 text-title">
-        <span className="text-subtle">{verb}</span>{" "}
-        <span className={`text-mono-title ${isMissing ? "text-subtle" : ""}`}>
-          {total}
-        </span>
-      </h4>
-      {said.length > 0 ? (
-        <p className="text-body text-subtle">{said.join(" · ")}</p>
-      ) : null}
-    </div>
   )
 }
 
@@ -466,12 +442,14 @@ function Cost({ stats, total }: { stats: SessionStats; total: number }) {
         // only ever split what of it was priced.
         total={
           isPriced
-            ? formatSpend(total > 0 ? total : sum(parts.map((p) => p.value)))
+            ? formatMoney(total > 0 ? total : sum(parts.map((p) => p.value)))
             : "No price"
         }
         isMissing={!isPriced}
         counts={[
-          plural(stats.requests, "request"),
+          stats.recordedPrices?.unpriced
+            ? `${plural(stats.recordedPrices.priced, "priced request")} · ${formatNumber(stats.recordedPrices.unpriced)} unpriced`
+            : plural(stats.requests, "request"),
           stats.privateRequests > 0
             ? `${formatNumber(stats.privateRequests)} in a TEE`
             : null,
@@ -486,7 +464,7 @@ function Cost({ stats, total }: { stats: SessionStats; total: number }) {
               <Cell
                 swatch={swatchOf(part, rank)}
                 name={<Name label={part.label} />}
-                value={formatSpend(part.value)}
+                value={formatMoney(part.value)}
               />
             </li>
           ))}
@@ -519,7 +497,7 @@ function CostNotes({
           ? "These requests were priced whole, so there is no split into cache, output and fresh input."
           : null,
         by === "meter" && cacheSaved != null && cacheSaved > 0
-          ? `Reading the cache saved about ${formatSpend(cacheSaved)} over sending the same tokens fresh.`
+          ? `Reading the cache saved about ${formatMoney(cacheSaved)} over sending the same tokens fresh.`
           : null,
         by === "meter" && pricedRequests < requests
           ? `Split from the ${plural(pricedRequests, "request")} priced by the token, of ${formatNumber(requests)}.`
@@ -540,13 +518,13 @@ function judgeNote(judges: SessionStats["judges"], isSplit: boolean): string {
     judges.priced < judges.calls
       ? `, from the ${plural(judges.priced, "request")} priced`
       : ""
-  return `${called}, for ${formatSpend(judges.cost)}${left}${some}.`
+  return `${called}, for ${formatMoney(judges.cost)}${left}${some}.`
 }
 
 function Gates({ gates }: { gates: SessionStats["gates"] }) {
   if (gates.runs === 0) return null
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-4">
+    <div className="otari-gutter flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-4">
       <p className="text-body">
         {plural(gates.runs, "gate")}{" "}
         <span className="text-subtle">ran in hooks</span>
@@ -586,19 +564,43 @@ export function SessionAtAGlance({
   stats,
   cost,
   context,
+  servedBy,
+  promptCache,
+  cacheCallId = null,
+  onCacheCallChange = () => {},
+  onSelect = () => {},
+  isReturning = false,
 }: {
+  /** Who answered the session's requests; null with none answered. */
+  servedBy?: ServedBySummary | null
   stats: SessionStats
   /** The session's total as recorded; the parts split what of it was priced. */
   cost: number
   context?: SessionRequests
+  promptCache?: PromptCacheData
+  /** Held by the peek so it survives opening a call and coming back. */
+  cacheCallId?: string | null
+  onCacheCallChange?: (spanId: string) => void
+  onSelect?: (spanId: string) => void
+  isReturning?: boolean
 }) {
   const time = timeBreakdown(stats)
   return (
     <section className="flex flex-col">
       <h3 className="text-overline">At a glance</h3>
-      <div className="flex flex-col divide-y divide-border">
+      <div className="otari-bleed flex flex-col divide-y divide-border">
         {time ? <Time stats={stats} time={time} /> : null}
         <Cost stats={stats} total={cost} />
+        {promptCache ? (
+          <PromptCache
+            data={promptCache}
+            callId={cacheCallId}
+            onCallChange={onCacheCallChange}
+            onSelect={onSelect}
+            isReturning={isReturning}
+          />
+        ) : null}
+        {servedBy ? <ServedBy served={servedBy} /> : null}
         {context ? <Context requests={context} /> : null}
         <Gates gates={stats.gates} />
       </div>

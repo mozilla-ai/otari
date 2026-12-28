@@ -434,7 +434,7 @@ function toolActivityOf(wire: WireToolActivity): ToolActivity | undefined {
 }
 
 /**
- * The token counts the gateway's final usage chunk carries.
+ * The token counts and settled cost the gateway's final usage chunk carries.
  *
  * The one shape here that carries `null`, because it is the wire's and not
  * ours: OpenAI's streaming format spells an absent cache breakdown that way,
@@ -447,6 +447,13 @@ export interface StreamUsage {
   total_tokens: number
   /** Cached input tokens, billed at the cache-read rate. A subset of the prompt. */
   prompt_tokens_details?: { cached_tokens?: number | null } | null
+  /**
+   * What the gateway billed, as a six-decimal USD string, tool charges included.
+   * Absent when the deployment prices nothing for the model.
+   */
+  cost_usd?: string | null
+  /** The part of `cost_usd` that is tool charges, in the same format. */
+  tool_cost_usd?: string | null
 }
 
 /** What the gateway can attach to one Playground message. */

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { BackLink } from "@/shared/components/BackLink"
 
 export type ToolsView = "/tools" | "/tools/web-search" | "/tools/code-execution"
@@ -20,10 +21,10 @@ export function ToolsFrame({
   children: ReactNode
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-6">
+    <PageStack>
       {back ? <BackLink to="/tools" label="Tools" /> : null}
       <PageIntro title={title} />
       {children}
-    </div>
+    </PageStack>
   )
 }

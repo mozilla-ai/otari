@@ -134,7 +134,10 @@ def _captured(fd: int) -> Iterator[tuple[io.TextIOWrapper, Any]]:
     try:
         yield stream, capture
     finally:
-        stream.flush()
+        # A program that closed the stream has already ended it. A flush error must not skip
+        # putting the descriptor back, or the next program writes into the pipe.
+        with contextlib.suppress(ValueError):
+            stream.flush()
         os.dup2(saved, fd)
         os.close(saved)
         capture.finish()
@@ -146,6 +149,14 @@ def _read(capture: Any, name: str) -> tuple[str, str]:
     if size <= capture.limit:
         return text, ""
     return text, f"The program wrote {size} bytes to {name}; only the first {capture.limit} are kept.\n"
+
+
+def _write_err(err: io.TextIOWrapper, text: str) -> None:
+    """Report on ``err``, or straight to the captured descriptor once the program has closed it."""
+    try:
+        err.write(text)
+    except ValueError:
+        os.write(2, text.encode("utf-8", "replace"))
 
 
 def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dict[str, Any]:
@@ -186,7 +197,7 @@ def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dic
             if isinstance(exc.code, int):
                 return_code = exc.code
             elif exc.code is not None:
-                err.write(f"{exc.code}\n")
+                _write_err(err, f"{exc.code}\n")
                 return_code = 1
         except BaseException as exc:  # noqa: BLE001 - every failure of the program is its result
             if _timed_out:
@@ -194,7 +205,7 @@ def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dic
                 return_code = TIMEOUT_EXIT_CODE
                 timeout_reported = True
             else:
-                err.write(_user_traceback(exc))
+                _write_err(err, _user_traceback(exc))
                 return_code = 1
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
@@ -202,8 +213,9 @@ def run_program(namespace: dict[str, Any], source: str, timeout_s: float) -> dic
         if _timed_out and not timeout_reported:
             timeout_note = f"Execution timed out after {int(timeout_s)}s\n"
             return_code = TIMEOUT_EXIT_CODE
-        out.flush()
-        err.flush()
+        for stream in (out, err):
+            with contextlib.suppress(ValueError):
+                stream.flush()
     # Read after the descriptors are restored, or the pipe's writer is still
     # open and every call waits out the drain timeout.
     stdout, stdout_note = _read(out_capture, "stdout")

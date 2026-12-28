@@ -10,6 +10,10 @@ import { PARITY_SESSION } from "./parity-data"
 // one rewrites the session read to inject the spans: it checks the rendering,
 // not the server's ordering or orphan filtering.
 test.describe("sessions with injected native search", () => {
+  // An open session is polled while it runs, and a handler still fetching when
+  // its test ends fails the run outside any test.
+  test.afterEach(({ page }) => page.unrouteAll({ behavior: "wait" }))
+
   test("synthetic native search belongs to its exact attempt in tree and timeline", async ({
     page,
   }) => {

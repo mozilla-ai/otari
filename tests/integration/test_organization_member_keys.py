@@ -1075,6 +1075,28 @@ def test_removing_someone_from_the_organization_switches_off_every_key_billed_to
     assert _key_row(db_session_factory, theirs["id"]).is_active is True
 
 
+def test_removing_someone_records_who_switched_each_of_their_keys_off(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    code, minted = _create(client, world, "alpha_member", {"key_name": "mine"})
+    assert code == status.HTTP_200_OK, minted
+    member_id = _organization_member_id(db_session_factory, world, "alpha_member")
+
+    code, body = _request(client, world, "alpha_owner", "DELETE", f"{API_ROOT}/organizations/me/members/{member_id}")
+    assert code in {status.HTTP_200_OK, status.HTTP_204_NO_CONTENT}, body
+
+    code, page = _request(
+        client, world, "alpha_owner", "GET", f"{API_ROOT}/organizations/me/audit-events?resource_id={minted['id']}"
+    )
+    assert code == status.HTTP_200_OK, page
+    switched_off = next(event for event in page["data"] if "is_active" in event["changes"])
+    assert switched_off["changes"]["is_active"] == {"old": True, "new": False}
+    assert switched_off["changes"]["disabled_reason"] == {"old": None, "new": DisabledReason.OPERATOR.value}
+    assert switched_off["actor"]["kind"] == "session"
+    assert switched_off["actor"]["user_id"] == str(world.users["alpha_owner"])
+    assert switched_off["organization_id"] == str(world.alpha)
+
+
 def test_a_key_an_operator_switched_off_stays_off_for_its_owner(client: TestClient, world: _World) -> None:
     code, minted = _create(client, world, "alpha_member", {"key_name": "mine"})
     assert code == status.HTTP_200_OK, minted

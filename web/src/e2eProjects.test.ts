@@ -29,15 +29,17 @@ describe("the Playwright project list", () => {
     expect(declared.length).toBeGreaterThan(0)
   })
 
-  it("runs both halves of the behavioral suite in e2e", () => {
+  it("runs every part of the behavioral suite in e2e", () => {
     expect(scripts.e2e).toContain("pnpm run e2e:flows")
+    expect(scripts.e2e).toContain("pnpm run e2e:lines")
     expect(scripts.e2e).toContain("pnpm run e2e:docs")
   })
 
   it.each(declared)("runs %s in an e2e script", (name) => {
-    // `e2e` runs the first two in turn; CI runs each as its own job.
+    // `e2e` runs the first three in turn; CI runs each as its own job.
     const runners = [
       scripts["e2e:flows"],
+      scripts["e2e:lines"],
       scripts["e2e:docs"],
       scripts["e2e:screenshots"],
     ].join(" ")

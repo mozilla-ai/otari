@@ -19,6 +19,7 @@ from gateway.api.deps import (
     verify_api_key_or_master_key,
     verify_api_key_or_master_key_for_upload,
 )
+from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import bounded_body
 from gateway.api.routes._passthrough import run_passthrough
@@ -35,6 +36,7 @@ from gateway.core.config import (
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.services.budgets import report_estimate
+from gateway.services.catalog import SPEECH, TRANSCRIPTION
 from gateway.services.inference import audio_seconds, speech_billing, speech_cost_headers, transcription_billing
 from gateway.services.log_writer import LogWriter
 from gateway.services.provider_kwargs import ResolvedProvider
@@ -107,6 +109,7 @@ def _named_audio(data: bytes, upload: UploadFile) -> io.BytesIO:
         },
     ),
 )
+@answers_in_openai_errors
 async def create_transcription(
     raw_request: Request,
     response: Response,
@@ -195,6 +198,7 @@ async def create_transcription(
             reserve_before_resolve=True,
             relabel=False,
             billing=transcription_billing(lambda: measured[0] if measured else None),
+            capability=TRANSCRIPTION,
         )
         return outcome.result.model_dump()
 
@@ -252,6 +256,7 @@ _SPEECH_COST_HEADERS: dict[str, Any] = {
     },
     openapi_extra=key_scope(KeyScope.INFERENCE_RUN),
 )
+@answers_in_openai_errors
 async def create_speech(
     raw_request: Request,
     response: Response,
@@ -315,6 +320,7 @@ async def create_speech(
         enforce_require_pricing=True,
         relabel=False,
         billing=billing,
+        capability=SPEECH,
     )
 
     content_type = _SPEECH_CONTENT_TYPES.get(request.response_format, "audio/mpeg")

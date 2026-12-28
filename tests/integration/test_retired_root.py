@@ -8,8 +8,9 @@ from gateway.core.config import API_ROOT
 MOVED = ("/models", "/chat/completions", "/messages")
 
 
-def _detail(target: str) -> dict[str, str]:
-    return {"detail": f"Otari serves its API under {API_ROOT}, not /v1. Use {target} instead."}
+def _detail(target: str) -> dict[str, object]:
+    message = f"Otari serves its API under {API_ROOT}, not /v1. Use {target} instead."
+    return {"detail": message, "error": {"message": message, "type": "not_found_error", "detail": message}}
 
 
 def _assert_points_to_api_root(client: TestClient) -> None:

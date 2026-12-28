@@ -10,7 +10,7 @@ import type { ReactNode } from "react"
  * 17.5rem is what the widest cluster on a settings page needs, a field beside
  * its own button, so widening the narrow controls to the lane is what changed
  * rather than narrowing the wide ones. It steps down at `md`, where the shell
- * still draws its 16.5rem sidebar beside a full-bleed row: a lane that wide
+ * still draws its 16.5rem sidebar beside the row: a lane that wide
  * there leaves a label like "Intercept provider web search" about 120px to wrap
  * in. Both steps are one width across the whole group, so the column's edges are
  * straight at either.
@@ -82,12 +82,10 @@ export function SettingRow({
   errorId?: string
 }) {
   return (
-    <div
-      className={`flex min-h-11 flex-col gap-2.5 py-3 pr-4 md:flex-row md:items-center md:gap-6 ${
-        isNested ? "pl-8" : "pl-4"
-      }`}
-    >
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+    <div className="otari-gutter flex min-h-11 flex-col gap-2.5 py-3 md:flex-row md:items-center md:gap-6">
+      <div
+        className={`flex min-w-0 flex-1 flex-col gap-0.5 ${isNested ? "pl-4" : ""}`}
+      >
         <div className="flex flex-wrap items-baseline gap-x-2">
           <label id={labelId} htmlFor={controlId} className="text-emphasis">
             {label}

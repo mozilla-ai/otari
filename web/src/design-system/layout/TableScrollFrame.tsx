@@ -50,7 +50,7 @@ export function TableScrollFrame({
     }
   }, [])
   return (
-    <div ref={ref} className={className}>
+    <div ref={ref} className={`otari-collection otari-bleed ${className}`}>
       {children}
     </div>
   )

@@ -15,6 +15,7 @@ import {
  */
 export function KeyModelsDialog({
   workspaceId,
+  isPolicyBlocked,
   keyId,
   keyName,
   provider,
@@ -22,6 +23,7 @@ export function KeyModelsDialog({
   validateEntry,
   onClose,
 }: {
+  isPolicyBlocked?: boolean
   workspaceId: string
   keyId: string
   keyName: string
@@ -68,6 +70,7 @@ export function KeyModelsDialog({
 
   return (
     <ModelSelectionDialog
+      isPolicyBlocked={isPolicyBlocked}
       isOpen
       onClose={onClose}
       title={`Models on ${keyName}`}

@@ -156,10 +156,15 @@ async def guarded_stream(
             if (complete := _complete_call(dialect, event)) is not None:
                 key, name, arguments = complete
                 names[key], texts[key] = name, arguments
+        # A call with no argument text is still checked, as a finished answer's call is: Messages
+        # reads it as an empty object, the other dialects as the empty string they carry.
+        for key in names:
+            if not texts.get(key):
+                texts[key] = "{}" if dialect == "messages" else ""
         parts = [
             AnswerPart("tool_call" if key[0] == "call" else "text", text, tool=names.get(key))
             for key, text in texts.items()
-            if text and key not in provider_calls
+            if (text or key in names) and key not in provider_calls
         ]
         try:
             await guardrails.finish_answer(parts)

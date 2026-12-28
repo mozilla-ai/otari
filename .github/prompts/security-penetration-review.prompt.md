@@ -37,7 +37,7 @@ configuration-dependent by design. In particular:
    it with a test where you can.
 3. Implement minimal, high-confidence fixes with tests. Include every validated
    fix, not just one.
-4. Validate with the commands below, then create a PR as
+4. Validate as the section below says, then create a PR as
    [automation-pr.prompt.md](automation-pr.prompt.md) describes.
 
 ## Disclosure
@@ -64,14 +64,9 @@ public pull requests, and that applies to you.
   lists: header parsing, auth checks, the error-detail boundary.
 - Avoid speculative fixes without evidence.
 
-## Validation commands
+## Validation
 
-- `make lint`
-- `make typecheck`
-- `make test-unit`
-- `make test-integration` (needs Docker, which the runner has)
-- `pnpm --dir web run lint`, `pnpm --dir web run typecheck`, `pnpm --dir web test`
-
-Run the subset relevant to the code you touched.
+Check the change narrowly, as [automation-pr.prompt.md](automation-pr.prompt.md)
+describes. CI runs the full suites on the PR.
 
 If no improvements are justified, say so and exit without creating a PR.

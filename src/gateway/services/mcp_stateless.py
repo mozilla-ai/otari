@@ -1,19 +1,3 @@
-"""Stateless, single-server MCP discovery and execution.
-
-The primitive behind the stored-server endpoints in ``api/routes/mcp.py``, and
-deliberately not :class:`~gateway.services.mcp_client.MCPClientPool`. The pool
-exists to hold several sessions open across a model's whole tool loop and to
-publish the union of their tools; these endpoints connect to exactly one server,
-do exactly one thing, and close. An application pauses for a person between
-discovery and execution, so nothing here may be kept alive across that wait.
-
-The bounds are the point. A caller-orchestrated application hands Otari a tool
-name and arguments a model proposed, and the remote server is untrusted: its
-catalog can be unbounded, its schemas hostile, its response arbitrarily large.
-Every ceiling in the design's limits table is enforced here or in the route, and
-each is named in the constant that carries it.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -48,61 +32,34 @@ if TYPE_CHECKING:
     from gateway.models.mcp import ResolvedMcpServer
 
 
-# --------------------------------------------------------------------------- #
-# Limits
-#
-# Every ceiling the design's limits table names, in one block so a deployment
-# tuning one can see what it sits beside. They are gateway-owned, not
-# caller-controlled request fields.
-# --------------------------------------------------------------------------- #
-
-# Request body. Enforced at parse time by the request model, so a caller's own
-# text is bounded before resolution, logging or telemetry sees any of it.
 TOOL_NAME_MAX_LENGTH = 256
 ARGUMENTS_MAX_BYTES = 256 * 1024
 ARGUMENTS_MAX_DEPTH = 32
 
-# The wire format of a stored-server revision.
 REVISION_PATTERN = r"^[A-Za-z0-9._:\-]{1,128}$"
 
-# Per tool. A breach of one of these omits the single tool and reports a
-# warning, rather than failing the whole catalog: one hostile descriptor must
-# not take a server's other tools away from an application.
 TOOL_DESCRIPTION_MAX_BYTES = 4 * 1024
 SCHEMA_MAX_BYTES = 64 * 1024
 SCHEMA_MAX_DEPTH = 32
 TOOL_ANNOTATIONS_MAX_BYTES = 16 * 1024
 
-# Bounded for the same reason the three above are: an object whose size and
-# depth both pass can still hold hundreds of thousands of one-character
-# properties, and everything downstream of discovery (an application's
-# validator, a model's context) pays for each.
 SCHEMA_MAX_PROPERTIES = 1000
 
-# Whole catalog. A breach of one of these refuses the entire response.
-# Returning what was collected so far would hand an application a catalog it
-# would read as complete and then base an authorization decision on.
+# A breach refuses the whole response, since a partial catalog would read as complete.
 DISCOVERY_MAX_PAGES = 20
 DISCOVERY_MAX_EXAMINED = 1000
 DISCOVERY_MAX_TOOLS = 200
 DISCOVERY_RESPONSE_MAX_BYTES = 1024 * 1024
 
-# Transport. Compressed responses are refused before reading, and uncompressed
-# response streams are counted as they are consumed, including chunked JSON and
-# SSE.
 TRANSPORT_MAX_BYTES = 1024 * 1024
 RESULT_MAX_BYTES = 1024 * 1024
 
-# Phase deadlines. They are distinct on purpose: the call deadline starts at
-# dispatch and excludes the capacity wait, and the total ones cap the whole
-# operation so repeated slow phases cannot exceed the intended request lifetime.
 CONNECT_TIMEOUT_S = 5.0
 CALL_TIMEOUT_S = 30.0
 CLEANUP_TIMEOUT_S = 2.0
 DISCOVERY_TOTAL_TIMEOUT_S = 15.0
 EXECUTION_TOTAL_TIMEOUT_S = 45.0
 
-# Admission.
 DISCOVERY_CONCURRENCY = 4
 DISCOVERY_ADMISSION_TIMEOUT_S = 5.0
 CHECK_CONCURRENCY = 4
@@ -110,18 +67,11 @@ EXECUTION_CONCURRENCY = 8
 EXECUTION_ADMISSION_TIMEOUT_S = 5.0
 
 
-# --------------------------------------------------------------------------- #
-# Stable wire codes
-# --------------------------------------------------------------------------- #
-
-# Per-tool omission codes, reported in a discovery response's ``warnings``.
 WARN_NAME_UNSUPPORTED = "mcp_tool_name_unsupported"
 WARN_SCHEMA_UNSUPPORTED = "mcp_tool_schema_unsupported"
 WARN_DESCRIPTION_TOO_LARGE = "mcp_tool_description_too_large"
 WARN_ANNOTATIONS_TOO_LARGE = "mcp_tool_annotations_too_large"
 
-# Error codes. The route owns the one safe ``detail`` string each maps to; these
-# are the stable enum a caller branches on.
 CODE_CONNECTION_FAILED = "mcp_connection_failed"
 CODE_OUTCOME_UNKNOWN = "mcp_outcome_unknown"
 CODE_RESULT_TOO_LARGE = "mcp_result_too_large"
@@ -134,7 +84,6 @@ CODE_SERVER_CHANGED = "mcp_server_changed"
 CODE_TOOL_NOT_ALLOWED = "mcp_tool_not_allowed"
 CODE_UNSAFE_URL = "unsafe_mcp_url"
 CODE_CREDENTIALS_UNAVAILABLE = "mcp_credentials_unavailable"
-# The server sends each user's own credential and the key's user has not signed in to it.
 CODE_SIGN_IN_REQUIRED = MCP_SIGN_IN_REQUIRED
 CODE_AUTHENTICATION_FAILED = "authentication_failed"
 CODE_MISDIRECTED_REQUEST = "misdirected_request"
@@ -145,30 +94,19 @@ CODE_SERVICE_UNAVAILABLE = "service_unavailable"
 CODE_INVALID_REQUEST = "invalid_request"
 
 
-# --------------------------------------------------------------------------- #
-# Failure types
-# --------------------------------------------------------------------------- #
-
-
 T = TypeVar("T")
 
 
 class McpDiscoveryRefused(Exception):
-    """A whole-catalog discovery failure.
-
-    Raised for a pagination validation failure or a discovery ceiling breach,
-    both of which refuse the entire response. Carries no message on purpose:
-    every caller answers it with one fixed safe detail, and the only detail
-    worth attaching would describe the remote server's catalog.
+    """Carries no message: the only detail worth attaching would describe the remote server's
+    catalog.
     """
 
 
-class TransportResponseTooLarge(Exception):
-    """A transport response that exceeded the byte ceiling."""
+class TransportResponseTooLarge(Exception): ...
 
 
-class McpCapacityUnavailable(Exception):
-    """A concurrency slot did not free up inside the admission deadline."""
+class McpCapacityUnavailable(Exception): ...
 
 
 class ExecutionState(StrEnum):
@@ -186,12 +124,8 @@ class ExecutionState(StrEnum):
 
 
 class McpExecutionError(Exception):
-    """A stateless MCP failure, already classified for the wire.
-
-    Carries the status, the stable error code, and the execution state rather
-    than a message: the detail a caller sees is fixed per category,
-    and anything the remote server or the exception said about why is exactly
-    what must not travel.
+    """Carries no message: anything the remote server or the exception said about why must not reach
+    the caller.
     """
 
     def __init__(
@@ -201,31 +135,15 @@ class McpExecutionError(Exception):
         self.code = code
         self.execution_state = execution_state
         self.status_code = status_code
-        # With ``mcp_sign_in_required``: the link that starts the caller's own sign-in, when one could be made.
         self.sign_in_url = sign_in_url
 
 
-# --------------------------------------------------------------------------- #
-# Measuring untrusted JSON
-# --------------------------------------------------------------------------- #
-
-
-# Nesting depth followed when naming a grouped failure. anyio nests one level,
-# so this only exists so a pathological group cannot recurse without end.
 _FAILURE_GROUP_MAX_DEPTH = 4
 
 
 def failure_class(exc: BaseException, _depth: int = 0) -> str:
-    """Name a failure by its leaf types, carrying nothing the exception said.
-
-    The MCP SDK yields inside ``anyio.create_task_group()``, so a transport
-    failure usually arrives wrapped: ``ExceptionGroup('unhandled errors in a
-    TaskGroup', [ConnectError(...)])``. Logging the outer type alone records
-    ``ExceptionGroup`` for nearly every real failure, which is no diagnostic at
-    all, so the leaves are named instead.
-
-    Types only, never a message: an exception's message can hold the server URL,
-    the credential, or the caller's arguments.
+    """The MCP SDK wraps transport failures in an ExceptionGroup, so leaf types are logged, never
+    messages, which can hold the URL or credential.
     """
     if isinstance(exc, BaseExceptionGroup) and _depth < _FAILURE_GROUP_MAX_DEPTH:
         leaves = sorted({failure_class(leaf, _depth + 1) for leaf in exc.exceptions})
@@ -234,12 +152,8 @@ def failure_class(exc: BaseException, _depth: int = 0) -> str:
 
 
 def _oversized(value: Any, ceiling: int) -> bool:
-    """Whether ``value`` exceeds ``ceiling`` once encoded.
-
-    Encoded rather than measured in place, because that is the size the value
-    occupies in the discovery response an application receives, and a value that
-    will not encode at all is oversized by the only definition that matters
-    here: Otari cannot carry it.
+    """Sized as encoded, which is the size it occupies in the discovery response; a value that
+    cannot encode is oversized.
     """
     if value is None:
         return False
@@ -255,22 +169,14 @@ def _encode(value: Any) -> bytes:
 
 
 def _as_jsonable(value: Any) -> Any:
-    """Render a Pydantic model the way the response would, or refuse to size it."""
     if hasattr(value, "model_dump"):
         return value.model_dump(mode="json", by_alias=True, exclude_none=True)
     raise TypeError(type(value).__name__)
 
 
 def _walk(schema: dict[str, Any]) -> tuple[int, int, bool]:
-    """Measure nesting depth and property count, and spot any non-local ``$ref``.
-
-    One traversal for all three, iteratively rather than recursively: the depth
-    ceiling is what makes a deep schema safe, and a recursive walk would have to
-    survive the schema long enough to enforce it.
-
-    A ``$ref`` is local only when it is a fragment of this same schema, so it
-    resolves without a request. Anything else, absolute, protocol-relative, or a
-    sibling file, is refused rather than fetched.
+    """A $ref is local only when it is a fragment of this schema; anything else is refused rather
+    than fetched.
     """
     max_depth = 0
     properties = 0
@@ -292,21 +198,9 @@ def _walk(schema: dict[str, Any]) -> tuple[int, int, bool]:
     return max_depth, properties, external_ref
 
 
-# --------------------------------------------------------------------------- #
-# Screening one live tool descriptor, and one call's arguments
-# --------------------------------------------------------------------------- #
-
-
 def reads_as_pattern(name: str) -> bool:
-    """Whether a tool name could mean something other than itself once picked, so it is never offered as a choice.
-
-    A server's tool names are untrusted. One named ``*``, ``search*`` or `` @read`` that a manager ticks would be
-    stored, trimmed, as a wildcard or a preset reaching tools the server never named; one with a comma is split by
-    the dashboard's allow-list field into other names, or into none, which exposes every tool; an empty one reads as
-    no choice at all. Any whitespace or control character is refused outright rather than only at the edges, since
-    Python and JavaScript disagree on what trimming removes (U+0085, for one). The dashboard applies the same rule
-    (``isLiteralToolName``), and MCP's tool-name charset has none of these, so such a tool is left out of discovery
-    and of the checked catalog rather than offered.
+    """Tool names are untrusted: wildcards, commas and whitespace (U+0085 included) would widen an
+    allow-list, so such names are never offered.
     """
     return (
         not name
@@ -318,13 +212,8 @@ def reads_as_pattern(name: str) -> bool:
 
 
 def screen_tool(tool: MCPTool) -> str | None:
-    """Return the warning code that omits ``tool``, or ``None`` to admit it.
-
-    Structural and size checks only. The schema is untrusted data
-    rather than something Otari executes, so an unrecognized dialect or keyword
-    is carried through untouched; what is refused is a descriptor Otari cannot
-    safely return or execute, or a schema that would make it fetch another
-    schema over the network to be understood at all.
+    """The schema is untrusted data and passes through unchanged; a descriptor Otari cannot return
+    safely or a non-local $ref is refused.
     """
     if not tool.name or len(tool.name) > TOOL_NAME_MAX_LENGTH or reads_as_pattern(tool.name):
         return WARN_NAME_UNSUPPORTED
@@ -347,26 +236,15 @@ def _schema_is_supported(schema: Any) -> bool:
 
 
 def arguments_within_bounds(arguments: dict[str, Any]) -> bool:
-    """Whether one call's arguments are small and shallow enough to forward."""
     if _oversized(arguments, ARGUMENTS_MAX_BYTES):
         return False
     depth, _, _ = _walk(arguments)
     return depth <= ARGUMENTS_MAX_DEPTH
 
 
-# --------------------------------------------------------------------------- #
-# Transport and admission
-# --------------------------------------------------------------------------- #
-
-
 async def enforce_content_length(response: httpx2.Response) -> None:
-    """Install the decoded response ceiling before the body is read.
-
-    Registered as an httpx response event hook, which runs with the headers
-    available and the body still unread. Compression is refused because one
-    encoded chunk can expand beyond the ceiling before a decoded-byte counter
-    can inspect it. Identity-encoded streams are wrapped so missing or dishonest
-    ``Content-Length`` values cannot bypass the limit.
+    """Compressed responses are refused before reading because one encoded chunk can expand past the
+    ceiling; identity streams are counted.
     """
     content_encoding = response.headers.get("content-encoding", "identity").strip().lower()
     if content_encoding not in {"", "identity"}:
@@ -388,8 +266,6 @@ async def enforce_content_length(response: httpx2.Response) -> None:
 
 
 class _BoundedResponseStream(httpx2.AsyncByteStream):
-    """Count response bytes while preserving streaming and close behavior."""
-
     def __init__(self, stream: httpx2.AsyncByteStream, ceiling: int) -> None:
         self._stream = stream
         self._ceiling = ceiling
@@ -407,21 +283,10 @@ class _BoundedResponseStream(httpx2.AsyncByteStream):
 
 
 def build_http_client_factory(*, screen_answers: bool = False) -> Callable[..., httpx2.AsyncClient]:
-    """An MCP HTTP client factory with a pinned public-only transport, redirects disabled and a size pre-check.
-
-    The server's URL is a tenant's, so every request is dialed through
-    :class:`OwnedEndpointHttpx2Transport`: its host is resolved again, refused
-    unless every address is public, and connected at the address that was checked.
-
-    The SDK follows a redirect that stays on the endpoint's origin, up to the
-    client's ``max_redirects``, whatever its ``follow_redirects`` says. Redirects
-    are excluded from the first version entirely, so that budget is zero: a later
-    one may follow them by validating each destination before anything is sent.
-
-    ``screen_answers`` adds :func:`refuse_unusable_answer` ahead of the size
-    check, for a connection check that has to name why a server failed.
+    """Redirects are off because the SDK follows same-origin ones whatever follow_redirects says;
+    each request resolves and checks the host.
     """
-    # At call time: the providers package reaches this module through model access.
+    # Imported at call time because the providers package imports this module through model access.
     from gateway.services.providers import OwnedEndpointHttpx2Transport
 
     response_hooks: list[Callable[[httpx2.Response], Coroutine[Any, Any, None]]] = [enforce_content_length]
@@ -450,17 +315,13 @@ def build_http_client_factory(*, screen_answers: bool = False) -> Callable[..., 
 
 
 def result_exceeds_bound(result: CallToolResult) -> bool:
-    """Whether a decoded MCP result is too large to return.
-
-    A breach here is ``outcome_unknown`` rather than a clean failure: the tool
-    ran and may have mutated something, and Otari simply cannot carry what came
-    back.
+    """A decoded result over the bound is outcome_unknown: the tool ran and may have mutated
+    something.
     """
     return _oversized(result, RESULT_MAX_BYTES)
 
 
 def discovery_response_exceeds_bound(response: Any) -> bool:
-    """Whether the complete serialized discovery response exceeds its ceiling."""
     try:
         value = response.model_dump(mode="json") if hasattr(response, "model_dump") else response
         return len(_encode(value)) > DISCOVERY_RESPONSE_MAX_BYTES
@@ -469,15 +330,7 @@ def discovery_response_exceeds_bound(response: Any) -> bool:
 
 
 class ConcurrencyGate:
-    """A per-process slot ceiling with a bounded wait for admission.
-
-    Discovery, execution and server checks hold separate gates. Discovery
-    talks to a server that has not been authorized for anything yet and can be
-    slow or hostile; execution is running a call a person or a policy already
-    approved. A check dials whatever URL an admin is saving, so one tenant
-    could hold every slot it shares. One ceiling shared between any two would
-    let the first starve the second.
-    """
+    """Discovery, execution and checks hold separate gates so one cannot starve another."""
 
     def __init__(self, *, limit: int, admission_timeout_s: float) -> None:
         self.limit = limit
@@ -486,11 +339,6 @@ class ConcurrencyGate:
 
     @asynccontextmanager
     async def slot(self) -> AsyncIterator[None]:
-        """Hold one slot, or raise :class:`McpCapacityUnavailable`.
-
-        Raises:
-            McpCapacityUnavailable: the deadline passed with no slot free.
-        """
         try:
             async with asyncio.timeout(self._admission_timeout_s):
                 await self._semaphore.acquire()
@@ -508,7 +356,6 @@ CHECK_GATE = ConcurrencyGate(limit=CHECK_CONCURRENCY, admission_timeout_s=DISCOV
 
 
 async def _run_in_owner_task(operation: Coroutine[Any, Any, T]) -> T:
-    """Run an anyio-backed context entirely in one task and await its cleanup."""
     owner = asyncio.create_task(operation)
     try:
         return await asyncio.shield(owner)
@@ -519,14 +366,8 @@ async def _run_in_owner_task(operation: Coroutine[Any, Any, T]) -> T:
 
 @asynccontextmanager
 async def open_session(server: ResolvedMcpServer, *, screen_answers: bool = False) -> AsyncIterator[ClientSession]:
-    """Open one size-bounded, redirect-disabled MCP session on a stored server.
-
-    Connection and initialization share one deadline, so a server
-    that accepts a socket and then never answers ``initialize`` cannot hold a
-    slot for the length of the call deadline instead.
-
-    A per-user server that refuses its token with a 401 gets one more try with a renewed one,
-    from ``server.renew_token``; a user whose sign-in ended is answered ``mcp_sign_in_required``.
+    """Connection and initialize share one deadline so a server that never answers initialize cannot
+    hold a slot for the call deadline.
     """
     retried = False
     while True:
@@ -546,7 +387,6 @@ async def open_session(server: ResolvedMcpServer, *, screen_answers: bool = Fals
 
 
 async def _enter_session(stack: AsyncExitStack, server: ResolvedMcpServer, *, screen_answers: bool) -> ClientSession:
-    """Connect and initialize one session into ``stack``; a test stands in for the network here."""
     headers = {"Authorization": f"Bearer {server.authorization_token}"} if server.authorization_token else None
     async with asyncio.timeout(CONNECT_TIMEOUT_S):
         client = await stack.enter_async_context(build_http_client_factory(screen_answers=screen_answers)(headers))
@@ -557,11 +397,6 @@ async def _enter_session(stack: AsyncExitStack, server: ResolvedMcpServer, *, sc
 
 
 async def closed_with(stack: AsyncExitStack, failure: BaseException) -> BaseException:
-    """Close a half-opened session's stack, and return what failed: the group closing raises carries the cause.
-
-    Bounded by ``CLEANUP_TIMEOUT_S`` as a session that opened is, and a close that runs past it leaves
-    ``failure`` as the answer.
-    """
     bound = asyncio.timeout(CLEANUP_TIMEOUT_S)
     try:
         async with bound:
@@ -575,11 +410,7 @@ async def closed_with(stack: AsyncExitStack, failure: BaseException) -> BaseExce
 
 
 def refused_token(failure: BaseException) -> bool:
-    """Whether a failed session was the server answering 401, the one failure a new token can mend.
-
-    The SDK reports a 401 as a protocol error with no status, so the response hooks name it first
-    (:func:`refuse_rejected_token`, or :func:`refuse_unusable_answer` when a check screens answers).
-    """
+    """The SDK reports a 401 as a status-less protocol error, so response hooks name it first."""
     return any(
         (isinstance(leaf, httpx2.HTTPStatusError) and leaf.response.status_code == 401)
         or (isinstance(leaf, _UnusableAnswer) and leaf.http_status == 401)
@@ -588,7 +419,6 @@ def refused_token(failure: BaseException) -> bool:
 
 
 async def _renewed(server: ResolvedMcpServer) -> str:
-    """A new token for the one ``server`` was refused with, as an execution error the routes already answer."""
     assert server.renew_token is not None
     try:
         return await server.renew_token(server.authorization_token or "")
@@ -598,20 +428,9 @@ async def _renewed(server: ResolvedMcpServer) -> str:
         raise McpExecutionError(CODE_CREDENTIALS_UNAVAILABLE, ExecutionState.NOT_STARTED, 503) from None
 
 
-# --------------------------------------------------------------------------- #
-# Discovery
-# --------------------------------------------------------------------------- #
-
-
 @dataclass(frozen=True, slots=True)
 class DiscoveredCatalog:
-    """The tools an application may expose, and what was left out.
-
-    ``warnings`` pairs a tool name with the code that omitted it, and carries no
-    schema fragment or validator text: a warning describes that a descriptor was
-    unusable, never what was in it. ``age_s`` is how long ago the server was
-    asked, zero unless the listing came from ``ToolListings``.
-    """
+    """warnings carry no schema fragment or validator text, only the code that omitted the tool."""
 
     tools: list[MCPTool]
     warnings: list[tuple[str, str]]
@@ -619,8 +438,6 @@ class DiscoveredCatalog:
 
 
 class ContactObserver(Protocol):
-    """Hears what a real request found when it talked to a stored server, without waiting or raising."""
-
     def reached(
         self,
         server_id: uuid.UUID | str | None,
@@ -628,37 +445,26 @@ class ContactObserver(Protocol):
         listing: ServerCheck | None = None,
         *,
         credential_mode: str | None = None,
-    ) -> None:
-        """The server answered; ``listing`` is its whole tool catalog, when the request read one.
-
-        ``credential_mode`` is whose credential the request sent, where it knows.
-        """
+    ) -> None: ...
 
     def failed(
         self, server_id: uuid.UUID | str | None, url: str, failure: BaseException, *, credential_mode: str | None = None
-    ) -> None:
-        """No session could be opened on the server."""
+    ) -> None: ...
 
 
 class ToolListings(Protocol):
-    """Keeps a server's raw ``tools/list`` answer under ``listing_key`` for a while, loading it once at a time."""
-
     async def get_or_load(
         self,
         key: str,
         load: Callable[[], Awaitable[list[MCPTool]]],
         *,
         refresh: bool = False,
-    ) -> tuple[list[MCPTool], float]:
-        """The listing and its age in seconds; ``refresh`` asks the server again whatever is kept."""
-        ...
+    ) -> tuple[list[MCPTool], float]: ...
 
 
 def listing_key(server: ResolvedMcpServer) -> str:
-    """What a kept listing is valid for: this server, at this revision, read with this credential.
-
-    The revision covers the URL, the allow-list and a shared credential, but a per-user server's
-    revision is the same for every user, so the token the listing is read with is digested in too.
+    """A per-user server's revision is the same for every user, so the token the listing is read
+    with is digested into the key.
     """
     token = server.authorization_token
     credential = "" if token is None else hashlib.sha256(token.encode()).hexdigest()
@@ -674,23 +480,8 @@ async def discover_stored_tools(
     refresh: bool = False,
     timings: MutableMapping[str, float] | None = None,
 ) -> DiscoveredCatalog:
-    """List the live tools a stored server's allowlist admits, and of those, the ones ``admits`` lets the caller see.
-
-    One bounded session, one paginated ``tools/list``, per-tool screening, and
-    a ceiling on the whole serialized answer. The caller's filter runs before
-    the screening and the ceilings on what is returned, so a server offering
-    more tools than a response may carry still answers a caller allowed a few
-    of them; the limits on pages, bytes read and descriptors examined still
-    bound the listing itself. Every failure is ``not_started``: discovery runs
-    no tool. ``contacts`` hears whether the server answered, and its catalog where the
-    listing read all of it. With ``listings``, the server's raw answer is reused
-    while it is kept, unless ``refresh``; the filter and screening run every time.
-    ``timings``, when given, gets ``admission_ms`` once this caller's own listing holds a slot,
-    which is how a caller whose deadline ends the listing tells the server's silence from a wait
-    for capacity or for another caller's listing.
-
-    Raises:
-        McpExecutionError: with the code and status the route returns.
+    """The caller's filter runs before the ceilings on returned tools, so a server with many tools
+    still answers a caller allowed a few.
     """
     if listings is None:
         listed, age_s = await _list_live(server, contacts, timings), 0.0
@@ -719,11 +510,8 @@ async def _list_live(
         task = asyncio.current_task()
         if isinstance(exc, asyncio.CancelledError) and task is not None and task.cancelling():
             raise
-        # Everything the transport can throw, in the shapes it actually throws
-        # them: a bare ``CancelledError`` when the SDK's task group cancels its
-        # caller, or a group when it collects several. Neither is an
-        # ``Exception``, so a narrower arm here would let the most ordinary
-        # failure of all escape the error contract and answer nothing.
+        # Catches BaseException shapes too: a cancelled task group raises a bare CancelledError,
+        # which is not an Exception.
         logger.warning("Stateless MCP discovery failed error_class=%s", failure_class(exc))
         if contacts is not None:
             contacts.failed(server.id, server.url, exc, credential_mode=server.credential_mode)
@@ -772,21 +560,8 @@ def _screened(listed: list[MCPTool], admits: Callable[[str], bool] | None) -> Di
 
 
 async def collect_tools(session: Any, *, allowed_tools: list[str] | None) -> list[MCPTool]:
-    """Page through ``tools/list`` and return the tools the allowlist admits.
-
-    ``allowed_tools`` carries the three-state meaning of the stored column:
-    ``None`` exposes the whole live catalog, and a list exposes its
-    intersection with it. An empty list is a deny-all the caller settles without
-    connecting at all, so it never reaches here.
-
-    Pagination stops early once every allowlisted name has been seen. A server
-    with thousands of tools and a three-name allowlist is then one or two pages,
-    not twenty. The returned-tool ceiling is applied after descriptor screening,
-    so omitted tools do not take valid siblings away from the caller.
-
-    Raises:
-        McpDiscoveryRefused: on a pagination validation failure or a
-            discovery ceiling breach.
+    """Pagination stops once every allowlisted name is seen; the returned-tool ceiling applies after
+    screening so omitted tools do not displace valid ones.
     """
     allowed = None if allowed_tools is None else set(allowed_tools)
     collected: dict[str, MCPTool] = {}
@@ -810,10 +585,8 @@ async def collect_tools(session: Any, *, allowed_tools: list[str] | None) -> lis
                 continue
             previous = collected.get(name)
             if previous is not None:
-                # One tool listed twice is harmless; two different tools under
-                # one name are not. An application maps a model's proposal back
-                # to a name, so which descriptor it validated against would
-                # decide what actually ran.
+                # Two different tools under one name are refused: an application maps a model's
+                # proposal back to a name.
                 if previous != tool:
                     raise McpDiscoveryRefused
                 continue
@@ -825,19 +598,14 @@ async def collect_tools(session: Any, *, allowed_tools: list[str] | None) -> lis
         if cursor is None:
             break
         if not isinstance(cursor, str) or cursor in seen_cursors:
-            # A server repeating a cursor is either broken or trying to keep the
-            # session open past every other bound; both are the same refusal.
+            # A repeated cursor is refused: the server is broken or trying to hold the session open
+            # past every other bound.
             raise McpDiscoveryRefused
         seen_cursors.add(cursor)
     else:
         raise McpDiscoveryRefused
 
     return list(collected.values())
-
-
-# --------------------------------------------------------------------------- #
-# Connection check
-# --------------------------------------------------------------------------- #
 
 
 class CheckFailure(StrEnum):
@@ -862,22 +630,13 @@ class CheckFailure(StrEnum):
     NOT_MCP = "not_mcp"
     LIMITS_EXCEEDED = "limits_exceeded"
     CONNECTION_FAILED = "connection_failed"
-    # A per-user server's sign-in setup, found before anyone signs in (``sign_in_problem``).
     SIGN_IN_UNSUPPORTED = "sign_in_unsupported"
     SIGN_IN_UNAVAILABLE = "sign_in_unavailable"
 
 
 @dataclass(frozen=True, slots=True)
 class ServerCheck:
-    """What one connection check found.
-
-    ``tool_names`` lists the server's whole live catalog, whatever the stored
-    allowlist admits, and is empty on a failure. ``http_status`` is set when
-    the server refused with one. ``read_only_hinted`` are the tools the server
-    annotates ``readOnlyHint``, which its read labels follow until a manager edits them.
-    ``descriptions`` holds the first line of each tool's own description, where
-    it has one: untrusted text, for a person to read and never to act on.
-    """
+    """descriptions are untrusted text for a person to read, never to act on."""
 
     tool_names: list[str]
     failure: CheckFailure | None = None
@@ -887,8 +646,6 @@ class ServerCheck:
 
 
 class _UnusableAnswer(Exception):
-    """A POST answer no MCP client can use, already named."""
-
     def __init__(self, failure: CheckFailure, http_status: int | None) -> None:
         super().__init__(failure.value)
         self.failure = failure
@@ -899,7 +656,6 @@ _MCP_CONTENT_TYPES = frozenset({"application/json", "text/event-stream"})
 
 
 def failure_for_status(http_status: int) -> CheckFailure:
-    """Name the cause behind a refusing HTTP status."""
     if 300 <= http_status < 400:
         return CheckFailure.REDIRECTED
     if http_status == 401:
@@ -914,7 +670,6 @@ def failure_for_status(http_status: int) -> CheckFailure:
 
 
 def _answers_a_request(request: httpx2.Request) -> bool:
-    """Whether a POST carried a JSON-RPC request, which is owed a body, rather than a notification."""
     try:
         return "id" in json.loads(request.content)
     except (ValueError, TypeError, httpx2.RequestNotRead):
@@ -922,16 +677,8 @@ def _answers_a_request(request: httpx2.Request) -> bool:
 
 
 async def refuse_unusable_answer(response: httpx2.Response) -> None:
-    """Fail at the first POST answer an MCP client cannot use, naming why.
-
-    A response hook, so it runs before the SDK reads the answer. The SDK reports
-    two of these unhelpfully: a 404 becomes a "session terminated" protocol
-    error, and a body that is neither JSON nor an event stream is dropped while
-    ``initialize`` waits out the connect deadline. POST only: the event stream
-    the SDK opens with a GET after initialization may be refused.
-
-    Raises:
-        _UnusableAnswer: the status or content type the server answered with.
+    """The SDK reports a 404 as session terminated and drops a non-JSON body while initialize times
+    out, so this names the cause; POST only.
     """
     if response.request.method != "POST" or response.status_code == 202:
         return
@@ -951,13 +698,8 @@ def _opens_a_session(request: httpx2.Request) -> bool:
 
 
 async def refuse_rejected_token(response: httpx2.Response) -> None:
-    """Name a 401 to the opening handshake, which the SDK would otherwise turn into a status-less protocol error.
-
-    A response hook on every MCP client, so a refused token reaches :func:`refused_token` and is renewed.
-    The handshake only: a session that opened was given a token the server accepted.
-
-    Raises:
-        _UnusableAnswer: the server answered ``initialize`` with 401.
+    """The SDK turns an initialize 401 into a status-less protocol error; only the handshake, since
+    an opened session had its token accepted.
     """
     if response.status_code == 401 and response.request.method == "POST" and _opens_a_session(response.request):
         raise _UnusableAnswer(CheckFailure.UNAUTHORIZED, 401)
@@ -983,11 +725,8 @@ def _caused_by_tls(exc: BaseException) -> bool:
 
 
 def classify_check_failure(exc: BaseException) -> tuple[CheckFailure, int | None]:
-    """Name a failed check by the most specific cause among its leaves.
-
-    The SDK raises from inside a task group, so the cause arrives as a leaf of a
-    group, beside the cancellations it set off. What the server answered beats
-    how the connection failed, which beats a deadline.
+    """The cause arrives as a leaf of a group beside cancellations; what the server answered beats
+    connection failure, which beats a deadline.
     """
     leaves = list(_leaves(exc))
     for leaf in leaves:
@@ -1009,18 +748,7 @@ def classify_check_failure(exc: BaseException) -> tuple[CheckFailure, int | None
 
 
 async def check_stored_server(server: ResolvedMcpServer) -> ServerCheck:
-    """Connect to a server once and list its whole tool catalog.
-
-    The same bounded session discovery opens, with its failures named by cause
-    rather than collapsed into one code: the reader is whoever configured the
-    server, and the difference between a rejected token and a wrong path is
-    theirs to act on. The catalog ignores the allowlist, because the reader is
-    also choosing what to put on it. URL safety and the credential are the
-    caller's to settle first, as they are for discovery.
-
-    Raises:
-        McpCapacityUnavailable: no check slot freed up in time, so nothing was checked.
-    """
+    """The catalog ignores the allowlist because the reader is choosing what to put on it."""
     deadline = asyncio.timeout(DISCOVERY_TOTAL_TIMEOUT_S)
     try:
         async with deadline, CHECK_GATE.slot():
@@ -1046,7 +774,6 @@ async def _check_once(server: ResolvedMcpServer) -> ServerCheck:
 
 
 def catalog_of(tools: Iterable[MCPTool]) -> ServerCheck:
-    """A server's whole tool listing as a check records it: literal names, read-only hints, one-line descriptions."""
     listed = [tool for tool in tools if not reads_as_pattern(tool.name)]
     return ServerCheck(
         tool_names=[tool.name for tool in listed],
@@ -1062,18 +789,12 @@ TOOL_SUMMARY_MAX_LENGTH = 200
 
 
 def tool_summary(description: str | None) -> str | None:
-    """The first non-empty line of a tool's description, cut to ``TOOL_SUMMARY_MAX_LENGTH``; ``None`` when blank."""
     if not description:
         return None
     line = next((line.strip() for line in description.splitlines() if line.strip()), "")
     if not line:
         return None
     return line if len(line) <= TOOL_SUMMARY_MAX_LENGTH else line[: TOOL_SUMMARY_MAX_LENGTH - 1].rstrip() + "…"
-
-
-# --------------------------------------------------------------------------- #
-# Execution
-# --------------------------------------------------------------------------- #
 
 
 async def execute_stored_tool(
@@ -1085,23 +806,8 @@ async def execute_stored_tool(
     timings: MutableMapping[str, float] | None = None,
     contacts: ContactObserver | None = None,
 ) -> CallToolResult:
-    """Execute exactly one caller-authorized tool call and return its result.
-
-    No ``list_tools``: MCP permits calling a known tool directly, and what
-    authorizes this call is the stored allowlist and the authenticated
-    workspace, not a live catalog. The route has already applied
-    both by the time this runs.
-
-    ``on_dispatch`` fires immediately before the transport begins writing, which
-    is the boundary every classification below turns on.
-
-    ``timings``, when given, collects the phase durations and the result size for
-    the caller to log. It carries no tool name, argument, or result content,
-    and it is filled in as each phase ends, so a failure part way through still
-    leaves the phases that did run. ``contacts`` hears whether a session opened on the server.
-
-    Raises:
-        McpExecutionError: with the code, state and status the route returns.
+    """on_dispatch fires immediately before the transport begins writing, the boundary every outcome
+    classification turns on.
     """
     record = timings if timings is not None else {}
     admission_started = monotonic()
@@ -1128,20 +834,10 @@ async def _execute_once(
         try:
             session = await stack.enter_async_context(open_session(server))
         except McpExecutionError:
-            # A sign-in that ended while renewing a refused token: already the answer to give.
             raise
         except BaseException as exc:
-            # ``BaseException``, not ``Exception``, because that is what a dead
-            # server actually raises: the SDK yields inside an anyio task group,
-            # so a closed port surfaces as a bare ``CancelledError`` and a
-            # collected failure as a group, and neither is an ``Exception``. A
-            # narrower arm let the commonest failure of all escape the contract
-            # and return no response at all.
-            #
-            # Still ``not_started``: nothing was written, so the caller's own
-            # execution claim is safe to release or retry. The
-            # enclosing total deadline reaches here as a cancellation too, and
-            # is reported the same way, which is the same status and state.
+            # Catches BaseException: a dead server surfaces as a bare CancelledError or a group,
+            # neither of which is an Exception.
             logger.warning("Stateless MCP connection failed error_class=%s", failure_class(exc))
             task = asyncio.current_task()
             cancelled = isinstance(exc, asyncio.CancelledError) and task is not None and task.cancelling()
@@ -1151,7 +847,6 @@ async def _execute_once(
 
         timings["connect_ms"] = (monotonic() - phase_started) * 1000
         if contacts is not None:
-            # The session initialized, which is the server answering, whatever the call then does.
             contacts.reached(server.id, server.url, credential_mode=server.credential_mode)
         if on_dispatch is not None:
             on_dispatch()
@@ -1162,11 +857,8 @@ async def _execute_once(
         except TimeoutError:
             raise McpExecutionError(CODE_OUTCOME_UNKNOWN, ExecutionState.OUTCOME_UNKNOWN, 504) from None
         except BaseException as exc:
-            # Deliberately conservative, cancellation and grouped cancellation
-            # included: a cancelled local transport says nothing about whether
-            # the remote server ran the tool to completion, and letting either
-            # escape would answer a possibly-completed mutation with no
-            # execution state at all.
+            # Cancellations count as outcome unknown: a cancelled local transport says nothing about
+            # whether the remote tool ran.
             logger.warning("Stateless MCP call failed after dispatch error_class=%s", failure_class(exc))
             raise McpExecutionError(CODE_OUTCOME_UNKNOWN, ExecutionState.OUTCOME_UNKNOWN, 502) from None
 
@@ -1174,8 +866,7 @@ async def _execute_once(
             timings["call_ms"] = (monotonic() - phase_started) * 1000
 
         if result_exceeds_bound(result):
-            # The tool ran, so this is not a clean refusal; Otari simply cannot
-            # carry what came back.
+            # The tool ran, so a result too large to carry is outcome_unknown, not a clean failure.
             raise McpExecutionError(CODE_RESULT_TOO_LARGE, ExecutionState.OUTCOME_UNKNOWN, 502)
         timings["result_bytes"] = len(_encode(result))
         return result
@@ -1186,12 +877,8 @@ async def _execute_once(
 
 
 async def _close_bounded(stack: AsyncExitStack) -> None:
-    """Close the transport without letting shutdown outlive or replace a result.
-
-    Bounded and run in the same owner task that entered the transport.
-    A definitive result is already in hand by the time this runs, so
-    a transport that will not close must not replace it. The timeout cancels and
-    awaits cleanup in place, so no transport task is detached.
+    """Close runs in the owner task, and a transport that will not close must not replace a result
+    already in hand.
     """
     try:
         async with asyncio.timeout(CLEANUP_TIMEOUT_S):

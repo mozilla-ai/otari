@@ -411,6 +411,31 @@ async def test_a_mandates_own_validate_arguments_are_handed_on(monkeypatch: pyte
     assert seen == {"threshold": 0.8}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("argument", ["prompt", "guardrail", "guardrail_name"])
+async def test_a_validate_argument_named_like_an_evaluate_parameter_is_not_passed_on(
+    monkeypatch: pytest.MonkeyPatch, argument: str
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def _record(name: GuardrailName, guardrail: Any, prompt: str, **kwargs: Any) -> GuardrailOutput:
+        del name, guardrail
+        seen["prompt"] = prompt
+        seen["kwargs"] = kwargs
+        return GuardrailOutput(valid=True)
+
+    _stub_any_guardrail(monkeypatch, evaluate=_record)
+    definition = _definition()
+    _hold(definition, _Verdict())
+    held = runner.handle(ORGANIZATION_ID, definition.id)
+    assert held is not None
+
+    verdict = await held.check("hello", **{argument: "not the text"})
+
+    assert verdict.valid is True
+    assert seen == {"prompt": "hello", "kwargs": {}}
+
+
 def test_a_handle_is_the_shape_the_request_path_declares() -> None:
     """The one link between the two modules, and it is a shape rather than an import.
 

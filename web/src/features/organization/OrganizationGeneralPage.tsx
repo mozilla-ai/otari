@@ -6,6 +6,7 @@ import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { Section } from "@/design-system/layout/Section"
 import {
   useDeleteOrganization,
@@ -30,12 +31,6 @@ import { canManage } from "./roles"
 const DEFAULT_ORGANIZATION_SLUG = "default"
 
 /**
- * The detail band: a rule above it, a rule below it, and a third rule dividing
- * what the organization is from the button that changes it. No card, because a
- * page with one band on it does not need a box to say where the band is; the
- * rules already do, and the box was the only thing making this page look like a
- * different page from Keys, which has the same shape.
- *
  * The values read rather than edit: a name in an open input is one stray
  * keystroke from being changed, so the rename is a dialog away.
  */
@@ -51,11 +46,7 @@ function OrganizationDetails({
   onRename: () => void
 }) {
   return (
-    <Section
-      aria-labelledby="organization-details-title"
-      className="border-y border-border py-5"
-      contentClassName="flex flex-col gap-4"
-    >
+    <Section aria-labelledby="organization-details-title">
       <h2 id="organization-details-title" className="text-title">
         Details
       </h2>
@@ -73,14 +64,8 @@ function OrganizationDetails({
           </span>
         </dd>
       </dl>
-      {/* The action sits under a rule of its own, so the control that changes
-          the organization is divided from what the organization is. Absent
-          rather than disabled for a member, the way Email domains and Provider
-          keys drop their own primary action: the banner above has already said
-          why, and a rule under the values with nothing beneath it is a band
-          that looks unfinished. */}
       {canEdit ? (
-        <div className="flex items-center justify-end border-t border-border pt-4">
+        <div className="flex justify-end">
           <Button variant="primary" onPress={onRename}>
             Change organization name
           </Button>
@@ -97,23 +82,21 @@ function OrganizationDetails({
  */
 function DeleteOrganizationSection({ onDelete }: { onDelete: () => void }) {
   return (
-    <Section
-      aria-labelledby="delete-organization-title"
-      className="border-b border-border py-5"
-      contentClassName="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"
-    >
-      <div className="flex min-w-0 flex-col gap-1">
-        <h2 id="delete-organization-title" className="text-title">
+    <Section aria-labelledby="delete-organization-title">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h2 id="delete-organization-title" className="text-title">
+            Delete organization
+          </h2>
+          <p className="text-muted">
+            Only an organization with no usage, API keys, aliases or routing
+            policies can be deleted.
+          </p>
+        </div>
+        <Button variant="ghost" className="shrink-0" onPress={onDelete}>
           Delete organization
-        </h2>
-        <p className="text-muted">
-          Only an organization with no usage, API keys, aliases or routing
-          policies can be deleted.
-        </p>
+        </Button>
       </div>
-      <Button variant="ghost" className="shrink-0" onPress={onDelete}>
-        Delete organization
-      </Button>
     </Section>
   )
 }
@@ -137,10 +120,10 @@ export function OrganizationGeneralPage() {
   }
   if (context.error || !context.data) {
     return (
-      <div className="flex flex-col">
+      <PageStack>
         <PageIntro title="Organization" />
         <ErrorBanner error={context.error ?? new Error("No organization.")} />
-      </div>
+      </PageStack>
     )
   }
 
@@ -148,7 +131,7 @@ export function OrganizationGeneralPage() {
   const canEdit = canManage(context.data)
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro title="Organization" />
 
       {canEdit ? null : (
@@ -213,6 +196,6 @@ export function OrganizationGeneralPage() {
           update.mutate({ name }, { onSuccess: () => setIsRenaming(false) })
         }
       />
-    </div>
+    </PageStack>
   )
 }

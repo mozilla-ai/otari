@@ -1,5 +1,3 @@
-"""Settings for identity: how a person signs in, and who their account belongs to."""
-
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator

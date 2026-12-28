@@ -8,9 +8,14 @@ import type {
   TraceToolCost,
 } from "@/client"
 
+import type { ChipTone } from "@/design-system/indicators/Chip"
+
 import type { ContextWeights, SessionRequests } from "./contextMap"
 import type { Explanation, NoInput } from "./explain"
+import type { FailureFacts } from "./failure"
 import type { GatewayEvent, GuardrailVerdict } from "./gateway"
+import type { PromptCacheData } from "./promptCache"
+import type { ServedBy, SpanRouting } from "./routing"
 import type { SessionStats } from "./sessionStats"
 import type { ToolCostBreakdown } from "./toolCostBreakdown"
 
@@ -43,6 +48,11 @@ interface ObservationFields {
   /** A tool call that returned an error to the agent, which read it like any other result. */
   returnedError?: boolean
   statusMessage?: string
+  turnNumber?: number
+  /** A gateway call that failed or was cut: what Otari recorded of why. */
+  failure?: FailureFacts
+  /** Names the failure in the tree and the timeline, in place of the level's chip. */
+  chip?: { label: string; tone: ChipTone }
   // GENERATION only, the fields a gateway request carries.
   model?: string
   provider?: string
@@ -61,6 +71,14 @@ interface ObservationFields {
   requestGroupId?: string
   /** A gateway request served inside an attested enclave, encrypted for it by the client. */
   isPrivate?: boolean
+  /** How a served model request left its plan's first choice, where that cost more or cannot be compared. */
+  routing?: SpanRouting
+  /** A request whose served call fell back, marked on the request's own row. */
+  fellBack?: boolean
+  /** Why a recovered attempt failed, in a word or two ("HTTP 503"). */
+  recoveredLabel?: string
+  /** A served request with no price on file, which reads "no price", never as free. */
+  noPrice?: boolean
   input?: unknown
   output?: unknown
   /** Why there is no input, for a span or turn that has none. */
@@ -111,6 +129,7 @@ export interface JudgeCalls {
 }
 
 export interface Trace {
+  workspaceId?: string
   id: string
   name: string
   /** The agent that ran it, where the gateway recognized one. */
@@ -141,8 +160,11 @@ export interface Trace {
     /** What each tool cost, estimated; null when no call could be. */
     toolCosts: ToolCostBreakdown | null
     stats: SessionStats
+    /** Who answered the session's requests, against the first choice; null with no answered request. */
+    servedBy: ServedBy | null
     /** Its last model request with any input, and its fullest, which the context map is read from. */
     context?: SessionRequests
+    promptCache: PromptCacheData
   }
 }
 

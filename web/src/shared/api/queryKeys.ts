@@ -99,6 +99,9 @@ export const ORGANIZATION_CONTEXT = [ORGANIZATIONS, "context"] as const
 // organizations invalidates both, but a role change invalidates only the roster,
 // and nesting would re-read the context (and every page gated on it) as well.
 export const ORGANIZATION_MEMBERS = "organization-members"
+// Its own key, not nested under the members list: an invitation writes no
+// membership, so inviting, canceling and resending touch this list alone.
+export const ORGANIZATION_INVITATIONS = "organization-invitations"
 export const DEPLOYMENT_ADMIN = "deployment-admin"
 // The providers the deployment serves on its own keys, and below it each one's
 // offered models: a catalog sweep touches every provider at once, so one
@@ -147,6 +150,10 @@ export const ORGANIZATION_GUARDRAIL_DEFINITIONS =
 // reason the two above have one: this is read by one page, and a credential
 // edit has no business refetching the organization context every page reads.
 export const ORGANIZATION_PROVIDER_KEYS = "organization-provider-keys"
+// The provider and model maker lists that apply across the organization. Its
+// own root so a save invalidates the catalog and the lists without touching
+// the organization context every page reads.
+export const ORGANIZATION_PROVIDER_FILTERS = "organization-provider-filters"
 // The organization's own search and fetch keys, for the same reason: one page
 // reads them. A write also moves each workspace's view of them, which sits
 // under WORKSPACES, so the hooks invalidate that view by name.

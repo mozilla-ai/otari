@@ -21,6 +21,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.schemas.inference import RerankResponse
 from gateway.services.budgets import rerank_estimate
+from gateway.services.catalog import RERANK
 from gateway.services.inference import RERANK_BILLING, InferenceService
 from gateway.services.log_writer import LogWriter
 from gateway.services.provider_kwargs import ResolvedProvider
@@ -107,5 +108,6 @@ async def create_rerank(
         estimate=estimate,
         enforce_require_pricing=True,
         billing=RERANK_BILLING,
+        capability=RERANK,
     )
     return InferenceService.rerank_response(outcome.result, pricing=outcome.pricing, cost=outcome.cost)

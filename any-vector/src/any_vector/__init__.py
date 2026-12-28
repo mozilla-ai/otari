@@ -1,15 +1,3 @@
-"""One interface to vector databases.
-
-from any_vector import AnyVector, Point, eq
-
-async with AnyVector.create("qdrant", api_base="http://localhost:6333") as store:
-    await store.create_collection("docs", dimension=768)
-    await store.upsert("docs", [Point(id="f1:0", vector=vector, text="...", metadata={"file_id": "f1"})])
-    hits = await store.search("docs", query_vector, limit=5, filter=eq("file_id", "f1"))
-"""
-
-# The library's own version, bumped in the PR that changes the library. Set
-# before the imports: ``_http`` reads it while this package is still importing.
 __version__ = "0.3.0"
 
 from any_vector._api import DEFAULT_TIMEOUT, AnyVector

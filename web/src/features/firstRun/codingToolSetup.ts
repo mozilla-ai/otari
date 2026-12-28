@@ -7,7 +7,7 @@
  * secret there.
  */
 
-import type { ModelObject } from "@/client"
+import type { openCodeConfig } from "./openCode"
 
 export type CodingToolId =
   | "opencode"
@@ -49,29 +49,6 @@ export const CODING_TOOLS: readonly CodingTool[] = [
 ]
 
 /**
- * Open-weight models that code well, best first, as the catalog names them.
- * The first few the workspace serves are offered, and the first is the default.
- */
-const CODING_MODELS = [
-  "z-ai/glm-5.3",
-  "moonshotai/kimi-k3.1-pro",
-  "deepseek/deepseek-v4.1-flash-1017",
-  "minimax/minimax-m3",
-  "moonshotai/kimi-k3",
-  "deepseek/deepseek-v4-pro",
-  "z-ai/glm-5.2",
-]
-
-/** How many models a tool that lists them (opencode, Claude Code) is given to choose from. */
-const OFFERED = 7
-
-/** The coding models to offer, best first; empty when the workspace serves none of them. */
-export function pickCodingModels(models: readonly ModelObject[]): string[] {
-  const served = new Set(models.map((model) => model.id))
-  return CODING_MODELS.filter((id) => served.has(id)).slice(0, OFFERED)
-}
-
-/**
  * The version a tool's setup needs, said beside the setup on the onboarding
  * step. Older versions of Hermes Agent refuse the plugin's install.
  */
@@ -103,17 +80,21 @@ export function buildToolSetup({
   baseUrl,
   apiKey,
   models,
+  openCode,
   names = {},
 }: {
   baseUrl: string
   apiKey: string
   /** The models to offer, the default first. */
   models: readonly [string, ...string[]]
+  openCode: ReturnType<typeof openCodeConfig>
   /** Display names by model id, for a tool whose picker shows one; the id otherwise. */
   names?: Readonly<Record<string, string>>
 }): Record<CodingToolId, SetupStep[]> {
   const { openai, anthropic } = endpoints(baseUrl)
   const [model] = models
+  // Shell continuations let the panel fold long lists without changing the value.
+  const modelList = models.join(",\\\n")
   const isFromEnvironment = apiKey === KEY_FROM_ENVIRONMENT
   const exportKey = isFromEnvironment
     ? []
@@ -124,37 +105,30 @@ export function buildToolSetup({
     ? []
     : [`hermes config set OTARI_API_KEY "${apiKey}"`]
   return {
-    opencode: [
-      {
-        instruction: "Add this to your opencode.json",
-        code: [
-          "{",
-          '  "provider": {',
-          '    "otari": {',
-          '      "npm": "@ai-sdk/openai-compatible",',
-          '      "name": "Otari",',
-          '      "options": {',
-          `        "baseURL": "${openai}",`,
-          '        "apiKey": "{env:OTARI_API_KEY}"',
-          "      },",
-          // Without a model listed, opencode answers "Provider not found";
-          // the ones listed are what its model picker offers.
-          '      "models": {',
-          ...models.map(
-            (id, index) =>
-              `        "${id}": {}${index < models.length - 1 ? "," : ""}`,
-          ),
-          "      }",
-          "    }",
-          "  }",
-          "}",
-        ].join("\n"),
-      },
-      {
-        instruction: "Then run",
-        code: [...exportKey, `opencode --model otari/${model}`].join("\n"),
-      },
-    ],
+    opencode: openCode
+      ? [
+          {
+            instruction: "Add this to your opencode.json",
+            code: openCode.code,
+          },
+          {
+            instruction: "Then run (add --standalone on OpenCode 2)",
+            code: [
+              ...exportKey,
+              `opencode --model otari/${openCode.model}`,
+            ].join("\n"),
+          },
+          {
+            instruction:
+              "This copy uses today’s workspace catalog. Your key may allow fewer models. For automatic updates, run otari setup once and launch with otari opencode.",
+          },
+        ]
+      : [
+          {
+            instruction:
+              "Check the gateway URL. OpenCode cannot use a URL containing braces.",
+          },
+        ],
     pi: [
       {
         instruction: "Run this in your terminal",
@@ -162,12 +136,12 @@ export function buildToolSetup({
           "pi install npm:@mozilla-ai/pi-otari",
           `export OTARI_BASE_URL="${openai}"`,
           ...exportKey,
-          "pi",
+          `OTARI_MODELS_ONLY=1 OTARI_MODELS="${modelList}" pi`,
         ].join("\n"),
       },
       {
         instruction:
-          "In pi, turn on the otari models with /scoped-models (Ctrl+S saves), then pick one with /model.",
+          "Pick a model with /model. Run otari setup once and launch with otari pi to refresh your coding models.",
       },
     ],
     hermes: [
@@ -177,8 +151,12 @@ export function buildToolSetup({
           "hermes plugins install otari",
           `hermes config set OTARI_BASE_URL "${openai}"`,
           ...storeKey,
-          `hermes chat --provider otari -m ${model}`,
+          `OTARI_MODELS="${modelList}" hermes chat --provider otari -m ${model}`,
         ].join("\n"),
+      },
+      {
+        instruction:
+          "This list reflects your workspace today. Use otari setup and otari hermes for automatic updates.",
       },
     ],
     "claude-code": [
@@ -245,6 +223,10 @@ export function buildToolSetup({
       {
         instruction: "Then run",
         code: [...exportKey, "codex --profile otari"].join("\n"),
+      },
+      {
+        instruction:
+          "This profile sets one starting model. Use otari setup and otari codex for a refreshed picker on supported versions.",
       },
     ],
   }

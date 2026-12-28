@@ -1,11 +1,4 @@
-"""The catalog update: models.dev prices first, then what every hosted provider lists.
-
-One operation behind the scheduled update, the Update catalog button and an
-approval of reviewed prices, so the two halves never run out of order: the model
-step prices new rows at the prices the first step just applied, and a row held
-for want of a price is served once it has one. Removing the prices nothing
-serves is opt-in and never scheduled, because it deletes price history.
-"""
+"""Removing prices nothing serves is opt-in and never scheduled, because it deletes price history."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
@@ -27,29 +20,17 @@ from gateway.services.providers._hosted_provider_service import HostedProviderSe
 
 PRICES_UNREACHABLE = "Unable to fetch the latest models.dev prices, so only the model lists were checked."
 
-# A policy and the interval it runs on, to what one scheduled run did, or None
-# when another worker owns the run.
 ScheduledRun = Callable[[str, float], Awaitable[str | None]]
 
 
 class PriceUpdates(Protocol):
-    """The models.dev price steps a catalog update runs, each committing on its own."""
+    async def claim(self, interval_seconds: float) -> bool: ...
 
-    async def claim(self, interval_seconds: float) -> bool:
-        """Whether this worker owns the next scheduled update."""
-        ...
+    async def fetch(self) -> PricingRefreshPreview | None: ...
 
-    async def fetch(self) -> PricingRefreshPreview | None:
-        """Hold the latest prices as pending, or ``None`` when they change nothing."""
-        ...
+    async def poll(self, policy: str) -> str: ...
 
-    async def poll(self, policy: str) -> str:
-        """One scheduled price check: ``unchanged``, ``pending`` or ``applied``."""
-        ...
-
-    async def approve(self, digest: str) -> bool:
-        """Apply the pending prices reviewed under ``digest``; false when none is pending."""
-        ...
+    async def approve(self, digest: str) -> bool: ...
 
 
 def _price_public(preview: PricingRefreshPreview) -> HostedCatalogPriceUpdatePublic:
@@ -73,21 +54,11 @@ def _summary(prices: str, catalog: HostedCatalogRefreshPublic) -> str:
 
 
 class HostedCatalogUpdate:
-    """Preview, apply or schedule the catalog update."""
-
     def __init__(self, hosted: HostedProviderService, prices: PriceUpdates) -> None:
         self.hosted = hosted
         self.prices = prices
 
     async def preview(self, *, cleanup: bool) -> HostedCatalogUpdatePreviewPublic:
-        """Fetch the latest prices and hold them, and dial every provider, writing nothing else.
-
-        A failed fetch is reported in the answer rather than raised, so the
-        model lists are still previewed.
-
-        Raises:
-            HostedCatalogEmptyError: ``cleanup`` was asked for while no provider offers a model.
-        """
         price_error = None
         try:
             fetched = await self.prices.fetch()
@@ -99,13 +70,6 @@ class HostedCatalogUpdate:
         )
 
     async def apply(self, *, digest: str | None, cleanup: bool) -> HostedCatalogUpdatePublic:
-        """Apply the prices reviewed under ``digest``, if any, then refresh every provider's models.
-
-        Raises:
-            HostedCatalogPricesChangedError: the pending prices are not the reviewed ones; nothing changed.
-            HostedCatalogPricesUnsavedError: the prices could not be applied; nothing changed.
-            HostedCatalogEmptyError: ``cleanup`` was asked for while no provider offers a model.
-        """
         applied = False
         if digest is not None:
             try:
@@ -120,12 +84,6 @@ class HostedCatalogUpdate:
         return HostedCatalogUpdatePublic(prices_applied=applied, catalog=catalog)
 
     async def run_scheduled(self, policy: str, interval_seconds: float) -> str | None:
-        """One scheduled update under ``policy``, or ``None`` when another worker owns it.
-
-        ``review`` leaves the prices pending and refreshes the model lists at
-        the prices already in force; ``auto`` applies them first, unless they
-        need review. A failed price fetch still refreshes the model lists.
-        """
         if not await self.prices.claim(interval_seconds):
             return None
         try:
@@ -138,11 +96,8 @@ class HostedCatalogUpdate:
 
 
 async def run_catalog_updater(config: GatewayConfig, run_once: ScheduledRun) -> None:
-    """Run the catalog update on ``pricing_refresh``'s schedule, forever.
-
-    Every worker and replica runs this loop, and ``run_once`` claims each run
-    so exactly one of them updates. The policy is read on every tick, because
-    it is a runtime setting. Every error is logged and retried on the next tick.
+    """Every worker runs this loop and ``run_once`` claims each run so exactly one updates; the
+    policy is read each tick.
     """
     while True:
         await asyncio.sleep(config.pricing_refresh_interval_seconds)

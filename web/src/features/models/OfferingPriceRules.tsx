@@ -1,4 +1,6 @@
 import type { CatalogOffering } from "@/client"
+import { Collection } from "@/design-system/layout/Collection"
+import { Section } from "@/design-system/layout/Section"
 import { priceRules } from "@/features/models/priceRules"
 import { providerDisplayName } from "@/shared/helpers/providers"
 import { providerModelId } from "./modelKey"
@@ -20,11 +22,7 @@ export function OfferingPriceRules({
   })
   if (ruled.length === 0) return null
   return (
-    <section
-      id="price-rules"
-      aria-labelledby="price-rules-title"
-      className="flex scroll-mt-4 flex-col gap-3"
-    >
+    <Section id="price-rules" aria-labelledby="price-rules-title">
       <div className="flex flex-col gap-1">
         <h2 id="price-rules-title" className="text-heading">
           Price rules
@@ -35,11 +33,11 @@ export function OfferingPriceRules({
           The table above shows the base prices.
         </p>
       </div>
-      <ul className="flex flex-col gap-3">
+      <Collection as="ul">
         {ruled.map(({ offering, rules }) => (
           <li
             key={offering.selector}
-            className="flex min-w-0 flex-col gap-2 border border-border bg-surface p-3"
+            className="otari-gutter flex min-w-0 flex-col gap-2 py-3"
           >
             <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-body">
               {providerDisplayName(offering.provider)}
@@ -60,7 +58,7 @@ export function OfferingPriceRules({
             </ul>
           </li>
         ))}
-      </ul>
-    </section>
+      </Collection>
+    </Section>
   )
 }

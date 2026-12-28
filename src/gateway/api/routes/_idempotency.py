@@ -31,6 +31,7 @@ from gateway.core.config import (
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.log_config import logger
 from gateway.services.inference import (
+    OMIT_REASONING_EFFORT_HEADER,
     Admission,
     Claimed,
     IdempotentRequest,
@@ -67,9 +68,6 @@ _REQUEST_SHAPING_HEADERS = (
     CONVERSATION_HEADER,
     END_USER_BUDGET_HEADER,
 )
-# Each counts only when sent, so a retry without it still matches a claim fingerprinted before it
-# existed.
-_LATER_SHAPING_HEADERS = (TAGS_HEADER,)
 
 INVALID_IDEMPOTENCY_KEY_DETAIL = (
     f"{IDEMPOTENCY_KEY_HEADER} must be 1 to {IdempotentRequest.MAX_KEY_LENGTH} printable ASCII characters."
@@ -105,12 +103,13 @@ def _header_values(raw_request: Request, name: str) -> str | None:
     return ",".join(values) if values else None
 
 
-def _shaping_options(raw_request: Request) -> list[str | None]:
+def _shaping_options(raw_request: Request, endpoint: str) -> list[str | None]:
     options = [_header_values(raw_request, name) for name in _REQUEST_SHAPING_HEADERS]
-    for name in _LATER_SHAPING_HEADERS:
-        value = _header_values(raw_request, name)
-        if value is not None:
-            options.append(f"{name}: {value}")
+    # Omitted headers must still match claims fingerprinted before these options existed.
+    if (tags := _header_values(raw_request, TAGS_HEADER)) is not None:
+        options.append(f"{TAGS_HEADER}: {tags}")
+    if endpoint == "/v1/responses" and (omit := raw_request.headers.get(OMIT_REASONING_EFFORT_HEADER)) is not None:
+        options.append(f"{OMIT_REASONING_EFFORT_HEADER}: {omit}")
     return options
 
 
@@ -138,7 +137,7 @@ class IdempotencyGuard:
             self._key,
             endpoint=endpoint,
             body=await self._raw_request.body(),
-            options=_shaping_options(self._raw_request),
+            options=_shaping_options(self._raw_request, endpoint),
             user_id=user_id,
             api_key_id=api_key_id,
         )

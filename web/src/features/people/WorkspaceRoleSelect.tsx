@@ -52,7 +52,7 @@ function workspaceRoleConfirm({
     case "viewer":
       return {
         heading: `Make ${name} a viewer of ${workspaceName}?`,
-        body: `Viewers see ${workspaceName}’s sessions and spend but cannot create API keys here. The API keys they created in ${workspaceName} stop working. They can turn them back on if they get a higher role here again.`,
+        body: `Viewers see only their own sessions and spend but cannot create API keys here. The API keys they created in ${workspaceName} stop working. They can turn them back on if they get a higher role here again.`,
         confirmLabel: "Make viewer",
       }
     default:

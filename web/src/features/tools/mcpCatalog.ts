@@ -81,17 +81,6 @@ export function suggestMode(
   }
 }
 
-/** A URL as two spellings of one endpoint compare equal: host folded, no trailing slash. */
-export function normalizeEndpoint(url: string): string {
-  try {
-    const parsed = new URL(url.trim())
-    const path = parsed.pathname.replace(/\/+$/, "")
-    return `${parsed.protocol}//${parsed.host}${path}${parsed.search}`
-  } catch {
-    return url.trim()
-  }
-}
-
 // A stored server's name holds at most this many characters.
 const MAX_NAME_LENGTH = 128
 

@@ -9,22 +9,31 @@ refuses fail here, where the fake opener in ``test_vector_stores.py`` cannot see
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
-from gateway.models.vector_stores import VectorStore, VectorStoreFile
+from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob, VectorStoreLeftover
 from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.vector_stores import _database
 from gateway.services.vector_stores._database import AnyVectorDatabases, OwnedDatabaseTransport, ResolvedDatabase
+
+from ._vector_database_fake import run_removals, run_removals_to_the_end
+
+
+def _leftovers(test_db: Session) -> list[VectorStoreLeftover]:
+    test_db.expire_all()
+    return list(test_db.execute(select(VectorStoreLeftover)).scalars())
 
 
 class _Qdrant:
@@ -126,10 +135,13 @@ def test_a_store_on_a_tenant_qdrant_creates_and_drops_its_collection(
 
     deleted = client.delete(f"{API_ROOT}/vector_stores/{store_id}", headers=api_key_header)
     assert deleted.status_code == 200, deleted.text
+    assert collection in qdrant.collections
+    run_removals_to_the_end(client, AnyVectorDatabases())
     assert qdrant.collections == {}
+    assert _leftovers(test_db) == []
 
 
-def test_a_drop_answered_without_a_boolean_keeps_the_store(
+def test_a_drop_answered_without_a_boolean_is_retried(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -153,9 +165,16 @@ def test_a_drop_answered_without_a_boolean_keeps_the_store(
 
     qdrant.drop_result = None
     deleted = client.delete(f"{API_ROOT}/vector_stores/{store_id}", headers=api_key_header)
-    assert deleted.status_code == 502
-    assert "invalid_response" in deleted.json()["detail"]
-    assert test_db.get(VectorStore, store_id) is not None
+    assert deleted.status_code == 200, deleted.text
+    run_removals(client, AnyVectorDatabases())
+    (leftover,) = _leftovers(test_db)
+    assert leftover.last_error == "invalid_response"
+    assert qdrant.collections
+
+    qdrant.drop_result = ...
+    run_removals(client, AnyVectorDatabases(), later=timedelta(hours=2))
+    assert _leftovers(test_db) == []
+    assert qdrant.collections == {}
 
 
 def test_one_limit_bounds_a_database_call() -> None:
@@ -194,7 +213,7 @@ def _connect_and_attach(
     return store_id, file_id
 
 
-def test_a_proxys_404_on_a_file_removal_removes_nothing(
+def test_a_proxys_404_on_a_file_removal_is_retried(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -205,20 +224,28 @@ def test_a_proxys_404_on_a_file_removal_removes_nothing(
     key = test_db.get(APIKey, api_key_obj["id"])
     assert key is not None
     store_id, file_id = _connect_and_attach(client, master_key_header, api_key_header, key.workspace_id)
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    job.attempts = 1
+    test_db.commit()
 
     qdrant.proxy_lost = True
     removed = client.delete(f"{API_ROOT}/vector_stores/{store_id}/files/{file_id}", headers=api_key_header)
-    assert removed.status_code == 502, removed.text
-    assert test_db.get(VectorStoreFile, (store_id, file_id)) is not None
+    assert removed.status_code == 200, removed.text
+    assert test_db.get(VectorStoreFile, (store_id, file_id)) is None
+    run_removals(client, AnyVectorDatabases())
+    (leftover,) = _leftovers(test_db)
+    assert leftover.last_error is not None
+    assert not leftover.deleted_once
 
     # Qdrant's own answer for the collection being gone is a removal with nothing left to do.
     qdrant.proxy_lost = False
     qdrant.collections.clear()
-    removed = client.delete(f"{API_ROOT}/vector_stores/{store_id}/files/{file_id}", headers=api_key_header)
-    assert removed.status_code == 200, removed.text
+    run_removals(client, AnyVectorDatabases(), later=timedelta(minutes=5))
+    run_removals(client, AnyVectorDatabases(), later=timedelta(hours=2))
+    assert _leftovers(test_db) == []
 
 
-def test_a_proxys_404_on_a_store_delete_keeps_the_store(
+def test_a_proxys_404_on_a_store_delete_is_retried(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -232,6 +259,15 @@ def test_a_proxys_404_on_a_store_delete_keeps_the_store(
 
     qdrant.proxy_lost = True
     deleted = client.delete(f"{API_ROOT}/vector_stores/{store_id}", headers=api_key_header)
-    assert deleted.status_code == 502, deleted.text
-    assert test_db.get(VectorStore, store_id) is not None
-    assert test_db.get(VectorStoreFile, (store_id, file_id)) is not None
+    assert deleted.status_code == 200, deleted.text
+    assert test_db.get(VectorStore, store_id) is None
+    assert test_db.get(VectorStoreFile, (store_id, file_id)) is None
+    run_removals(client, AnyVectorDatabases())
+    (leftover,) = _leftovers(test_db)
+    assert leftover.last_error is not None
+    assert qdrant.collections
+
+    qdrant.proxy_lost = False
+    run_removals(client, AnyVectorDatabases(), later=timedelta(hours=2))
+    assert _leftovers(test_db) == []
+    assert qdrant.collections == {}

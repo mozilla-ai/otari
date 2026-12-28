@@ -22,7 +22,7 @@ export const OVERLAY_NAV_SECTIONS: readonly NavSection[] = []
 export const OVERLAY_ORG_NAV_SECTIONS: readonly NavSection[] = []
 
 /**
- * Nav sections contributed on top of the deployment rail.
+ * Nav sections contributed on top of the deployment group.
  *
  * The third rail needs its own seam for the reason the second one does, one
  * scope further out: an overlay can own a destination that is neither a

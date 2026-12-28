@@ -7,7 +7,10 @@ import {
   type ToolSelection,
 } from "@/shared/api/playground"
 
-import { computeTokensPerSecond } from "../helpers/playgroundCost"
+import {
+  computeTokensPerSecond,
+  parseSettledCost,
+} from "../helpers/playgroundCost"
 import {
   appendErrorTurn,
   appendStreamDelta,
@@ -114,7 +117,8 @@ export function usePlaygroundStream(params: {
           promptTokens: usage.prompt_tokens,
           completionTokens: usage.completion_tokens,
           cachedTokens,
-          costUsd: undefined,
+          costUsd: parseSettledCost(usage.cost_usd),
+          toolCostUsd: parseSettledCost(usage.tool_cost_usd),
           totalMs,
           ttftMs,
           tokensPerSecond: computeTokensPerSecond(

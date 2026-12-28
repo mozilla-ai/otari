@@ -1,10 +1,11 @@
-import { Button, Card } from "@heroui/react"
+import { Button } from "@heroui/react"
 import { useState } from "react"
 
 import type { OrganizationBudget } from "@/client"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
+import { Section } from "@/design-system/layout/Section"
 import {
   useDeleteOrganizationBudget,
   useOrganizationBudgets,
@@ -105,38 +106,36 @@ export function OrganizationBudgetsCard() {
   ]
 
   return (
-    <section className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-title">Budgets</h2>
-        <Button size="sm" variant="primary" onPress={openAdd}>
-          Add budget
-        </Button>
-      </div>
+    <>
+      <Section>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-title">Budgets</h2>
+          <Button size="sm" variant="primary" onPress={openAdd}>
+            Add budget
+          </Button>
+        </div>
 
-      <p className="text-sm text-muted">
-        An amount and the period it is spent over. A budget caps nothing until a
-        spend ceiling below points it at something, and editing one moves every
-        ceiling that holds it.
-      </p>
+        <p className="text-sm text-muted">
+          An amount and the period it is spent over. A budget caps nothing until
+          a spend ceiling below points it at something, and editing one moves
+          every ceiling that holds it.
+        </p>
 
-      <ErrorBanner error={budgets.error} />
+        <ErrorBanner error={budgets.error} />
 
-      <Card>
-        <Card.Content className="p-0">
-          <DataTable
-            ariaLabel="Organization budgets"
-            mobileLayout="cards"
-            columns={columns}
-            rows={rows}
-            getRowKey={(row) => row.budget_id}
-            isLoading={budgets.isPending && !budgets.data}
-            // Says nothing about the organization: an empty table is also what a
-            // failed read leaves behind, and the banner above is the only thing
-            // that knows which happened.
-            emptyContent="No budget yet. Add one, then point a spend ceiling at it."
-          />
-        </Card.Content>
-      </Card>
+        <DataTable
+          ariaLabel="Organization budgets"
+          mobileLayout="cards"
+          columns={columns}
+          rows={rows}
+          getRowKey={(row) => row.budget_id}
+          isLoading={budgets.isPending && !budgets.data}
+          // Says nothing about the organization: an empty table is also what a
+          // failed read leaves behind, and the banner above is the only thing
+          // that knows which happened.
+          emptyContent="No budget yet. Add one, then point a spend ceiling at it."
+        />
+      </Section>
 
       <OrganizationBudgetDialog
         key={openCount}
@@ -169,6 +168,6 @@ export function OrganizationBudgetsCard() {
           })
         }}
       />
-    </section>
+    </>
   )
 }

@@ -1,42 +1,5 @@
-"""Runtime model aliases: storage-backed display names for real selectors.
-
-An alias can come from two places. ``config.yml`` aliases are immutable at
-runtime and validated at startup; ``model_aliases`` rows are writable through
-``/v1/aliases``. Both mean the same thing to a request, so everything that
-resolves or lists aliases reads them merged, via :func:`effective_aliases`.
-
-A stored alias has two independent scopes. Its **workspace** says which tenant
-owns it: an alias resolves only for requests in that workspace, which is what
-lets two workspaces each define ``fast`` and get their own target. Within a
-workspace, ``user_id`` scopes it further: ``NULL`` means every caller in that
-workspace sees it, and a non-null ``user_id`` belongs to that user alone,
-shadowing the workspace-wide row of the same name for them.
-
-A ``config.yml`` alias has no workspace. It comes from a file the deployment
-owns, so it is in force in every workspace, and it is never listed under one.
-
-Precedence is most-specific-first, so ``user-scoped > config.yml > stored
-workspace-wide``. The middle pair is the pre-existing rule (the API refuses to
-store a workspace-wide alias shadowing a configured one, so it is a safety
-net); the user-scoped layer sits on top of both, because overriding a shared name
-for one user is the whole point of scoping it.
-
-Resolution has to stay synchronous. ``resolve_provider_selector`` is called from
-eleven places, including ``services/vision.py``, which has no database session
-and no way to get one; making alias lookup async would mean threading a session
-through the whole dispatch path. So stored aliases are held in a process-wide
-cache, refreshed from the database rather than read per request. A write
-refreshes its own worker immediately; other workers and replicas converge within
-``ALIAS_CACHE_TTL_SECONDS``, which is the staleness window for a newly created
-alias, not for anything already serving traffic.
-
-The cache is keyed by workspace first, which is what made widening the table's
-uniqueness constraint safe: while it was keyed on name alone, a second
-workspace's ``fast`` silently shadowed the first at request time, so the
-constraint could not allow one. A resolution that names no workspace falls back
-to the deployment's default, matching ``services/workspace_scope``: a caller with
-no workspace of its own (the master key, an operator-configured selector) is
-acting deployment-wide, and the default workspace is where its writes land too.
+"""Precedence is user-scoped, then ``config.yml``, then workspace-wide stored; the process cache
+converges within ``ALIAS_CACHE_TTL_SECONDS``.
 """
 
 import uuid
@@ -52,8 +15,6 @@ from gateway.log_config import logger
 from gateway.models.providers import ModelAlias
 from gateway.services.workspace_scope import lookup_default_workspace_id
 
-# How long a worker may serve a stale alias map before refreshing. A new alias
-# takes at most this long to work on every replica; existing ones are unaffected.
 ALIAS_CACHE_TTL_SECONDS = 30.0
 
 
@@ -92,7 +53,6 @@ _store: PeriodicCache[_AliasSnapshot] = PeriodicCache(
 async def list_stored_aliases(
     db: AsyncSession, *, workspaces: Select[uuid.UUID], workspace_id: uuid.UUID | None
 ) -> list[ModelAlias]:
-    """Return the stored aliases in these workspaces, by name, narrowed to ``workspace_id`` when given."""
     statement = select(ModelAlias).where(ModelAlias.workspace_id.in_(workspaces))
     if workspace_id is not None:
         statement = statement.where(ModelAlias.workspace_id == workspace_id)
@@ -100,16 +60,10 @@ async def list_stored_aliases(
 
 
 def _scope(workspace_id: uuid.UUID | None) -> uuid.UUID | None:
-    """The workspace a lookup reads, resolving "none given" to the default."""
     return workspace_id if workspace_id is not None else _store.snapshot.default_workspace
 
 
 def cached_aliases(user_id: str | None = None, *, workspace_id: uuid.UUID | None = None) -> dict[str, str]:
-    """The stored aliases this worker last loaded. Empty before the first load.
-
-    Returns one workspace's workspace-wide layer, or ``user_id``'s own layer
-    within it alone when given: the caller-facing merge is :func:`effective_aliases`.
-    """
     scope = _scope(workspace_id)
     if scope is None:
         return {}
@@ -120,12 +74,8 @@ def cached_aliases(user_id: str | None = None, *, workspace_id: uuid.UUID | None
 
 
 async def refresh_alias_cache(db: AsyncSession) -> dict[uuid.UUID, dict[str, str]]:
-    """Reload the alias cache from the database and return the workspace-wide layers.
-
-    Builds fresh dicts and rebinds them, so the swap is atomic from a concurrent
-    reader's point of view: the default workspace is resolved with an ``await``
-    in the middle, and clearing in place would leave a window where a request
-    resolves against an empty map and 400s on a model that exists.
+    """Builds fresh dicts and rebinds them: the default workspace resolves with an ``await``, and
+    clearing in place would let a request see an empty map.
     """
     snap = await _fetch_alias_snapshot(db)
     _store.replace(snap)
@@ -133,26 +83,14 @@ async def refresh_alias_cache(db: AsyncSession) -> dict[uuid.UUID, dict[str, str
 
 
 def reset_alias_cache() -> None:
-    """Drop the cache so the next load starts clean (startup and tests).
-
-    Without this a test's aliases would leak into the next one through the
-    process-wide cache, and a worker restarting against a different database
-    would answer from the old one until its first refresh.
-    """
     _store.reset()
 
 
 def effective_aliases(
     config: GatewayConfig, user_id: str | None = None, *, workspace_id: uuid.UUID | None = None
 ) -> dict[str, str]:
-    """Every alias in force for ``user_id`` in ``workspace_id``.
-
-    Layered most-specific-last, so the user's own aliases win over a
-    ``config.yml`` one, which in turn wins over the workspace's own stored
-    layer. A caller with no user (the master key) sees the workspace-wide and
-    configured layers only, never another user's aliases. An omitted
-    ``workspace_id`` reads the deployment's default workspace, which is where a
-    deployment-wide write lands.
+    """User aliases win over ``config.yml``, which wins over stored workspace-wide ones; a caller
+    with no user sees only the latter two.
     """
     snap = _store.snapshot
     scope = _scope(workspace_id)
@@ -166,19 +104,13 @@ def effective_aliases(
 def resolve_effective_alias(
     config: GatewayConfig, name: str, user_id: str | None = None, *, workspace_id: uuid.UUID | None = None
 ) -> str | None:
-    """The target ``name`` resolves to for this caller, or None when not an alias."""
     target = effective_aliases(config, user_id, workspace_id=workspace_id).get(name)
     return target if isinstance(target, str) and target else None
 
 
 def all_alias_names(config: GatewayConfig) -> set[str]:
-    """Every name that is an alias to somebody, in any scope.
-
-    For writes that must refuse to treat an alias name as a real model key
-    (pricing rows, model allow-list entries). Those checks are scope-blind on
-    purpose, across workspaces as well as users: the name means "alias" to at
-    least one caller, so storing it as a model key would be dead data no matter
-    whose request came in.
+    """Scope-blind on purpose: a name that is an alias to at least one caller would be dead data as
+    a model key.
     """
     snap = _store.snapshot
     names = set(config.aliases)
@@ -191,12 +123,10 @@ def all_alias_names(config: GatewayConfig) -> set[str]:
 
 
 async def run_alias_refresher(interval: float = ALIAS_CACHE_TTL_SECONDS) -> None:
-    """Reload the alias cache forever, so other writers' aliases arrive."""
     await _store.run_refresher(interval, name="Model alias")
 
 
 async def load_aliases_at_startup(db: AsyncSession) -> None:
-    """Prime the cache so the first request does not race the first refresh."""
     reset_alias_cache()
     try:
         aliases = await refresh_alias_cache(db)

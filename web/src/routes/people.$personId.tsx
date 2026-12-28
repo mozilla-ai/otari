@@ -4,7 +4,9 @@ import { PersonPage } from "@/features/people/PersonPage"
 
 function SelectedPerson() {
   const { personId } = Route.useParams()
-  return <PersonPage personId={personId} />
+  // Keyed so another person's page starts unread rather than showing the last
+  // person's figures while its own reads land.
+  return <PersonPage key={personId} personId={personId} />
 }
 
 export const Route = createFileRoute("/people/$personId")({

@@ -5,15 +5,14 @@ application to get one. That is only safe while the two agree, because a
 fixture free to invent a state the application never produces would let every
 test built on it assert against one.
 
-Compared here: every column that says what the address proved, whether the
-account can sign in, which organization it belongs to, what it may do there,
-and whether it can own a key. Ids and timestamps differ by construction and
-are not compared.
+Compared here: the organization a member lands in, the role they hold, and
+whether they are active. Ids and timestamps differ by construction and are not
+compared.
 
-NOTE: The comparison admits its member by accepting an invitation and choosing
-no password. That is the one admission that records nothing about the address,
-which is the state a seeded member must be in. An admission that sets a
-password proves the address and would not compare.
+NOTE: An admission writes membership rows only. The identity an admission
+joins is written by signup, which sets a password and proves the address,
+so the unclaimed identity this fixture writes has no admission to be held
+against and its columns are stated outright below instead.
 """
 
 import uuid
@@ -22,98 +21,68 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import inspect, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
-from _roster_support import SeededMember, SeedMember
-from gateway.core.config import API_ROOT
+from _mail_support import RecordingTransport, configure_mail
+from _roster_support import (
+    SeededMember,
+    SeedMember,
+    operator_organization_id,
+    session_from_an_invitation,
+    write_invitation_row,
+)
+from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.tenancy import OrganizationMember
 from gateway.models.tenancy import User as TenancyUser
 from gateway.models.users import User as AttributionUser
+from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 
 SEEDED = "seeded@example.com"
 ADMITTED = "admitted@example.com"
-
-NOT_COMPARED = {
-    "avatar_face": "Supplied by the person, so neither writer sets it.",
-    "created_at": "Differs by construction.",
-    "email": "Each writer is given its own address, so equality would never hold.",
-    "email_verification_token": "Minted by a send, which neither writer performs.",
-    "email_verification_token_expires_at": "Minted by a send, which neither writer performs.",
-    "email_verification_token_hash": "Minted by a send, which neither writer performs.",
-    "id": "Differs by construction.",
-    "last_sign_in_at": "Written by a sign-in, which neither writer performs.",
-    "oauth_provider": "Written by a provider sign-in, which neither writer performs.",
-    "password_reset_token_expires_at": "Minted by a reset request, which neither writer performs.",
-    "password_reset_token_hash": "Minted by a reset request, which neither writer performs.",
-    "terms_accepted_at": "Written by whoever accepts the terms, which neither writer performs.",
-    "updated_at": "Differs by construction.",
-}
-"""Each identity column the comparison leaves out, against why leaving it out is safe."""
-
-COMPARED = {column.key for column in inspect(TenancyUser).columns} - set(NOT_COMPARED)
-"""Every identity column that is not excused, which is what the comparison below holds.
-
-NOTE: Taken from the model, so a column cannot be named as compared without being compared. A
-column added to the model joins this set and fails the comparison until it is either written by
-both writers or excused above by name.
-"""
+PASSWORD = "a-real-password"  # pragma: allowlist secret
 
 
 def _identity(db_session: Session, email: str) -> TenancyUser:
     return db_session.scalars(select(TenancyUser).where(col(TenancyUser.email) == email)).one()
 
 
-def _membership(db_session: Session, user_id: uuid.UUID) -> OrganizationMember:
-    return db_session.scalars(select(OrganizationMember).where(col(OrganizationMember.user_id) == user_id)).one()
+def _membership(db_session: Session, user_id: uuid.UUID, organization_id: uuid.UUID) -> OrganizationMember:
+    return db_session.scalars(
+        select(OrganizationMember).where(
+            col(OrganizationMember.user_id) == user_id,
+            col(OrganizationMember.organization_id) == organization_id,
+        )
+    ).one()
 
 
 @pytest.fixture
-def admitted(client: TestClient, master_key_header: dict[str, str]) -> dict[str, Any]:
+def admitted(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_mail: RecordingTransport,
+) -> dict[str, Any]:
     """Admit a member the way the application does, and answer the accept response's body.
 
-    Drives invite then accept, so the comparisons below hold the seeding helper's rows against
-    rows the endpoints wrote rather than against rows another helper wrote.
+    Drives the whole journey, so the comparisons below hold the seeding helper's rows against rows
+    the endpoints wrote rather than against rows another helper wrote.
     """
-    invited = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": ADMITTED, "role": "member"},
-        headers=master_key_header,
+    configure_mail(monkeypatch, test_config)
+    monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
+    token = write_invitation_row(
+        db_session, organization_id=operator_organization_id(client, master_key_header), email=ADMITTED
     )
-    assert invited.status_code == 201, invited.text
+    cookie = session_from_an_invitation(client, email=ADMITTED, password=PASSWORD, token=token)
     accepted = client.post(
-        f"{API_ROOT}/invitations/accept",
-        json={"token": invited.json()["accept_link"].split("token=")[1]},
+        f"{API_ROOT}/invitations/accept", json={"token": token}, cookies={SESSION_COOKIE_NAME: cookie}
     )
     assert accepted.status_code == 200, accepted.text
     body: dict[str, Any] = accepted.json()
     return body
-
-
-def test_every_excused_column_is_one_the_model_still_has() -> None:
-    """An excuse for a column that is gone hides the next column that needs one.
-
-    The other direction needs no test: ``COMPARED`` is the model's columns less these, so a
-    column nothing excuses is compared rather than overlooked.
-    """
-    columns = {column.key for column in inspect(TenancyUser).columns}
-
-    assert set(NOT_COMPARED) <= columns, {"gone from the model": set(NOT_COMPARED) - columns}
-    assert all(reason.endswith(".") for reason in NOT_COMPARED.values())
-
-
-def test_a_seeded_identity_matches_one_an_admission_writes(
-    seed_member: SeedMember, admitted: dict[str, Any], db_session: Session
-) -> None:
-    """Every column neither writer is excused from: what the address proved, whether it can
-    sign in, and which organization it lands in.
-    """
-    seed_member(email=SEEDED)
-
-    seeded, written = _identity(db_session, SEEDED), _identity(db_session, ADMITTED)
-
-    assert {name: getattr(seeded, name) for name in COMPARED} == {name: getattr(written, name) for name in COMPARED}
 
 
 def test_a_seeded_identity_proves_nothing_about_the_address(seed_member: SeedMember, db_session: Session) -> None:
@@ -143,13 +112,18 @@ def test_a_seeded_identity_can_own_a_key(seed_member: SeedMember, db_session: Se
 
 
 def test_a_seeded_membership_matches_one_an_admission_writes(
-    seed_member: SeedMember, admitted: dict[str, Any], db_session: Session
+    seed_member: SeedMember,
+    admitted: dict[str, Any],
+    db_session: Session,
+    client: TestClient,
+    master_key_header: dict[str, str],
 ) -> None:
     """The organization a member lands in, the role they hold, and whether they are active."""
     seeded_member: SeededMember = seed_member(email=SEEDED)
+    organization_id = operator_organization_id(client, master_key_header)
 
-    seeded = _membership(db_session, seeded_member.user_id)
-    written = _membership(db_session, _identity(db_session, ADMITTED).id)
+    seeded = _membership(db_session, seeded_member.user_id, organization_id)
+    written = _membership(db_session, _identity(db_session, ADMITTED).id, organization_id)
 
     assert (seeded.organization_id, seeded.role, seeded.status) == (
         written.organization_id,
@@ -158,12 +132,14 @@ def test_a_seeded_membership_matches_one_an_admission_writes(
     )
 
 
-def test_the_ids_it_returns_are_the_rows_it_wrote(seed_member: SeedMember, db_session: Session) -> None:
+def test_the_ids_it_returns_are_the_rows_it_wrote(
+    seed_member: SeedMember, db_session: Session, client: TestClient, master_key_header: dict[str, str]
+) -> None:
     """Callers read members back by these, so a wrong one fails somewhere else entirely."""
     seeded_member: SeededMember = seed_member(email=SEEDED, role="admin")
 
     identity = _identity(db_session, SEEDED)
-    membership = _membership(db_session, identity.id)
+    membership = _membership(db_session, identity.id, operator_organization_id(client, master_key_header))
 
     assert seeded_member.user_id == identity.id
     assert seeded_member.organization_member_id == membership.id

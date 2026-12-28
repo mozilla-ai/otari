@@ -50,6 +50,7 @@ export interface SessionStats {
   /** What reading from the cache saved over paying for those tokens as fresh input. */
   cacheSaved: number | null
   pricedRequests: number
+  recordedPrices?: { priced: number; unpriced: number }
   /** Requests served inside an attested enclave, encrypted for it by the client. */
   privateRequests: number
   /** Each model the requests ran on, the costliest first. */
@@ -210,6 +211,18 @@ export function sessionStats(
   )
   const llm = detail.spans.filter((span) => span.kind === "llm")
   const calls = countedOnce(llm)
+  const pricedIds = new Set(
+    llm
+      .filter((s) => s.origin === "otlp" && s.cost != null && s.request_id)
+      .map((s) => s.request_id),
+  )
+  const answered = calls.filter((s) => s.outcome === "ok")
+  const priced = answered.filter(
+    (s) =>
+      s.cost != null ||
+      rates(s) ||
+      (s.origin === "otlp" && pricedIds.has(s.request_id)),
+  ).length
   const runs = new Map<string, TraceSpan[]>()
   for (const span of detail.spans) {
     if (span.operation === EXECUTION && span.parent_span_id) {
@@ -348,7 +361,15 @@ export function sessionStats(
       activeMs,
       Date.parse(summary.last_activity_at) - Date.parse(summary.started_at),
     ),
-    requests: calls.length,
+    // A request the gateway moved to another provider is one request, however
+    // many attempts it took.
+    requests: new Set(
+      calls.map((span) =>
+        span.origin === "gateway" && span.request_id
+          ? `request:${span.request_id}`
+          : span.span_id,
+      ),
+    ).size,
     toolCalls: tools.length,
     inSubagents: tools.filter(inSubagent).length,
     tools: [...tallies]
@@ -372,6 +393,7 @@ export function sessionStats(
     cost: pricedRequests > 0 ? cost : null,
     cacheSaved: pricedRequests > 0 ? cacheSaved : null,
     pricedRequests,
+    recordedPrices: { priced, unpriced: answered.length - priced },
     privateRequests,
     models: [...models.values()].sort((a, b) => (b.cost ?? 0) - (a.cost ?? 0)),
   }

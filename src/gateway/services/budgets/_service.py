@@ -460,6 +460,9 @@ class BudgetService:
         price_of: PricingLookup,
         ceiling_instance: str | None = None,
     ) -> None:
+        if handle.row_unconfirmed:
+            async with self._uow:
+                await self._moves.confirm_row(handle)
         move = await self._moves.plan(
             handle, attempt, estimate_inputs=estimate_inputs, price_of=price_of, ceiling_instance=ceiling_instance
         )

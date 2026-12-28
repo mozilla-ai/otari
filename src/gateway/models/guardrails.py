@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, SecretStr, model_validator
 from sqlalchemy import JSON, CheckConstraint, ForeignKey, ForeignKeyConstraint, Text, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
+from gateway.core.change_audit import ScopeKind
 from gateway.models.base import Base, UtcDateTime
 
 GuardrailDirection = Literal["input", "tool_results", "tool_calls", "output"]
@@ -130,6 +131,10 @@ class OrganizationGuardrailDefinition(Base):
     """
 
     __tablename__ = "organization_guardrail_definitions"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "organization_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("name", "guardrail_name", "enabled")
+    __audited_secrets__: ClassVar[tuple[str, ...]] = ("encrypted_create_secrets",)
+    __audited_urls__: ClassVar[tuple[str, ...]] = ("create_kwargs",)
     __table_args__ = (
         UniqueConstraint("organization_id", "name", name="uq_org_guardrail_definitions_org_name"),
         # Lets the mandate carry a composite foreign key, pinning each mandate to a definition of
@@ -167,6 +172,18 @@ class OrganizationGuardrail(Base):
     """
 
     __tablename__ = "organization_guardrails"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("organization", "organization_id")
+    __audited__: ClassVar[tuple[str, ...]] = (
+        "profile",
+        "definition_id",
+        "mode",
+        "on_unavailable",
+        "on",
+        "enabled",
+        "applies_to_all_workspaces",
+    )
+    __audited_secrets__: ClassVar[tuple[str, ...]] = ("encrypted_credential", "encrypted_validate_kwargs")
+    __audited_urls__: ClassVar[tuple[str, ...]] = ("url",)
     __table_args__ = (
         UniqueConstraint("organization_id", "profile", name="uq_organization_guardrails_org_profile"),
         # Composite so the database refuses one organization mandating another's definition.
@@ -230,6 +247,8 @@ class OrganizationGuardrailWorkspace(Base):
     """
 
     __tablename__ = "organization_guardrail_workspaces"
+    __audit_scope__: ClassVar[tuple[ScopeKind, str]] = ("workspace", "workspace_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("organization_guardrail_id", "workspace_id")
 
     organization_guardrail_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("organization_guardrails.id", ondelete="CASCADE"), primary_key=True

@@ -1,5 +1,3 @@
-"""Reading the official MCP Registry: one bounded page at a time, and which of its entries the catalog keeps."""
-
 import asyncio
 import json
 import re
@@ -23,32 +21,25 @@ _BACKOFF_SECONDS = 2.0
 PAGE_DEADLINE_SECONDS = 180.0
 
 _OFFICIAL_META = "io.modelcontextprotocol.registry/official"
-# The one transport a stored server is dialed over.
 _TRANSPORT = "streamable-http"
-# The one credential a stored server can send.
 _TOKEN_HEADER = "authorization"
 
 MAX_NAME_LENGTH = 255
-# A stored server's name holds at most this many characters, and a catalog title becomes one.
 MAX_TITLE_LENGTH = 128
 MAX_DESCRIPTION_LENGTH = 2000
 MAX_URL_LENGTH = 2048
 MAX_VERSION_LENGTH = 64
 
 _CONTROL_OR_SPACE = re.compile(r"[\x00-\x1f\x7f\s]+")
-# The image types a browser draws in an <img>, where none can run a script. An icon that names no type is kept.
+# Image types a browser draws in an <img>, where none can run a script.
 _ICON_TYPES = frozenset({"image/svg+xml", "image/png", "image/webp", "image/jpeg", "image/gif"})
-# Name segments that say nothing about whose server it is.
 _GENERIC_SEGMENTS = frozenset({"mcp", "mcp-server", "server", "remote", "api"})
 
 
-class RegistryError(Exception):
-    """A registry page could not be read. The message is written here and carries nothing the registry sent."""
+class RegistryError(Exception): ...
 
 
 class RegistryPage(NamedTuple):
-    """One page of registry entries, and the cursor of the page after it, or None on the last."""
-
     items: list[dict[str, Any]]
     next_cursor: str | None
 
@@ -66,7 +57,6 @@ def _storable(value: str) -> bool:
 
 
 def _text(value: object, limit: int) -> str | None:
-    """``value`` as one line of at most ``limit`` characters, or None when it is not storable text or is empty."""
     if not isinstance(value, str) or not _storable(value):
         return None
     line = _CONTROL_OR_SPACE.sub(" ", value).strip()
@@ -74,10 +64,6 @@ def _text(value: object, limit: int) -> str | None:
 
 
 def fallback_title(name: str) -> str:
-    """A readable title for a server that publishes none, from its reverse-DNS name.
-
-    ``com.stripe/mcp`` reads as ``Stripe`` and ``io.github.getsentry/sentry-mcp`` as ``Sentry``.
-    """
     namespace, _, segment = name.partition("/")
     segment = segment.removeprefix("mcp-").removesuffix("-mcp").removesuffix("-server")
     if segment and segment not in _GENERIC_SEGMENTS:
@@ -93,7 +79,6 @@ def fallback_title(name: str) -> str:
 
 
 def _connectable_remote(server: dict[str, Any]) -> tuple[str, bool] | None:
-    """The URL of the first remote a stored server could dial, and whether it declares a required token."""
     remotes = server.get("remotes")
     if not isinstance(remotes, list):
         return None
@@ -124,7 +109,6 @@ def _connectable_remote(server: dict[str, Any]) -> tuple[str, bool] | None:
 
 
 def _icon_rank(icon: dict[str, Any]) -> tuple[int, int, int]:
-    """How well an icon suits the dashboard, lower first: not a dark-theme variant, a vector, then the larger."""
     largest = 0
     sizes = icon.get("sizes")
     for size in sizes if isinstance(sizes, list) else []:
@@ -136,10 +120,7 @@ def _icon_rank(icon: dict[str, Any]) -> tuple[int, int, int]:
 
 
 def _icon_url(server: dict[str, Any]) -> str | None:
-    """The best of the icons the entry names, as a public https URL, or None when it names none usable.
-
-    Only the URL is kept. The gateway never fetches it: the dashboard draws it with an <img>.
-    """
+    """Only the URL is kept; the dashboard draws it with an <img>, the gateway never fetches it."""
     icons = server.get("icons")
     usable: list[tuple[tuple[int, int, int], str]] = []
     for icon in icons if isinstance(icons, list) else []:
@@ -163,12 +144,6 @@ def _icon_url(server: dict[str, Any]) -> str | None:
 
 
 def entry_from_registry_item(item: object) -> McpCatalogEntry | None:
-    """The catalog entry for one registry list item, or None for one Otari cannot connect to.
-
-    Kept: an active server with a streamable HTTP remote at a public https URL
-    that needs no header but ``Authorization``. Everything else is left out: a
-    package to run locally, an SSE-only remote, a templated URL, a deprecated entry.
-    """
     if not isinstance(item, dict):
         return None
     server = item.get("server")
@@ -208,8 +183,6 @@ def entry_from_registry_item(item: object) -> McpCatalogEntry | None:
 
 
 class RegistryClient:
-    """Fetches registry pages. Follows no redirect, and reads at most ``MAX_PAGE_BYTES`` of an answer."""
-
     def __init__(
         self,
         *,
@@ -218,7 +191,6 @@ class RegistryClient:
     ) -> None:
         self._transport = transport
         self._sleep = sleep
-        # Opened by the first page fetched, so a poll that finds no sync due builds nothing.
         self._client: httpx.AsyncClient | None = None
 
     async def __aenter__(self) -> Self:
@@ -241,13 +213,8 @@ class RegistryClient:
         return self._client
 
     async def fetch_page(self, cursor: str | None) -> RegistryPage:
-        """The page after ``cursor``, or the first. A 5xx or a network error is retried; anything else is not.
-
-        The whole page, retries included, gets ``PAGE_DEADLINE_SECONDS``: the timeouts above bound each
-        read, and a registry sending a byte at a time would never trip them.
-
-        Raises:
-            RegistryError: the page could not be read.
+        """The whole page, retries included, gets ``PAGE_DEADLINE_SECONDS``, since a registry
+        sending a byte at a time would never trip the per-read timeouts.
         """
         try:
             async with asyncio.timeout(PAGE_DEADLINE_SECONDS):

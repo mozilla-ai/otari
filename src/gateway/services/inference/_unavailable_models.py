@@ -1,5 +1,3 @@
-"""A model its provider refuses to serve, and who is told of it."""
-
 import asyncio
 from dataclasses import dataclass
 from typing import Protocol, Self
@@ -11,12 +9,6 @@ from gateway.services.inference._upstream_errors import is_model_unavailable_err
 
 @dataclass(frozen=True)
 class UnavailableModel:
-    """A model its provider refused to serve.
-
-    ``refusal`` is the provider's own wording.
-    ``uses_deployment_credential`` is true when the refused call used the deployment's own credential.
-    """
-
     instance: str
     model: str
     refusal: str
@@ -26,7 +18,6 @@ class UnavailableModel:
     def from_failure(
         cls, exc: BaseException, *, instance: str, model: str, uses_deployment_credential: bool
     ) -> Self | None:
-        """The model ``exc`` says its provider refused to serve, or ``None`` when ``exc`` is any other failure."""
         if not is_model_unavailable_error(exc):
             return None
         refusal = upstream_error_message(exc) or type(exc).__name__
@@ -34,17 +25,12 @@ class UnavailableModel:
 
 
 class ProviderRefusalListener(Protocol):
-    """Reacts to a provider refusing to serve a model."""
-
-    async def model_unavailable(self, unavailable_model: UnavailableModel) -> None:
-        """React to the ``unavailable_model``."""
-        ...
+    async def model_unavailable(self, unavailable_model: UnavailableModel) -> None: ...
 
 
 class UnavailableModelReporter:
-    """Tells its listener when a provider failure is the provider refusing to serve the model.
-
-    The request that met the refusal does not wait for the listener, and a listener that fails does not reach it.
+    """The request that met the refusal does not wait for the listener, and a listener that fails
+    does not reach it.
     """
 
     def __init__(self, listener: ProviderRefusalListener) -> None:
@@ -53,10 +39,6 @@ class UnavailableModelReporter:
         self._pending: dict[tuple[str, str, bool], asyncio.Task[None]] = {}
 
     def report(self, exc: BaseException, *, instance: str, model: str, uses_deployment_credential: bool) -> None:
-        """Tell the listener when ``exc`` is the provider refusing to serve ``model``.
-
-        Any other failure is ignored, and so is a refusal the listener is still being told of.
-        """
         key = (instance, model, uses_deployment_credential)
         if key in self._pending:
             return

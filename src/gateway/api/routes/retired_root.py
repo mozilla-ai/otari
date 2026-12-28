@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, Request, status
 
+from gateway.api.error_body import answers_in_openai_errors
 from gateway.core.config import API_ROOT
 
 RETIRED_ROOT = "/v1"
@@ -11,6 +12,7 @@ _METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 router = APIRouter(tags=["retired-root"], include_in_schema=False)
 
 
+@answers_in_openai_errors
 async def retired_root(request: Request) -> None:
     rest = request.path_params.get("path", "")
     target = f"{API_ROOT}/{rest}" if rest else API_ROOT

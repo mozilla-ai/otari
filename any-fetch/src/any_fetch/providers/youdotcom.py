@@ -1,34 +1,5 @@
-"""You.com Extract: ``POST /v1/extract``, with the key in the ``X-API-Key`` header.
-
-One web page or PDF per call, as Markdown. ``parse_effort`` is ``lite`` unless
-passed: You.com's own default, ``standard``, bills each PDF page on top of the
-URL. ``full_page`` is sent as given, with ``markdown`` added when its formats
-lack it. ``extraction_source`` and ``timeout`` are sent as given; ``None``
-counts as not passed. You.com has no length cap, so ``max_chars`` cuts the text.
-
-``final_url`` is the ``url`` You.com answered for, or the URL asked for when
-that ``url`` is missing or empty. You.com answers with the URL as asked even
-after a redirect, so ``final_url`` does not show where a redirect led. You.com
-reports neither a content type, a publish date, nor a cost.
-
-401 and 403 are tagged by status (``unauthorized``, ``forbidden``): those
-bodies are the gateway's. Any other status is tagged with ``error.code`` when it
-carries one (``invalid_url``, ``site_blocked``, ``site_unreachable``,
-``unsupported_content``, ``timeout``); the message and details are not read. A
-402 without one is tagged from its flat ``error``, else ``payment_required``.
-Anything else is ``http_error``. A site's own error page comes back as that
-page's text.
-
-A body without ``contents`` is ``FetchedPage.error``: ``not_cached`` when the
-request asked for the cache only, else ``nothing_extracted``.
-
-``url`` and ``title`` must be strings when present. ``contents``, when present,
-must hold ``full_page.markdown`` as a string; an empty string is an empty page.
-Anything else raises ``unexpected_response``. Unread fields are ignored.
-
-API: https://you.com/docs/api-reference/extract. Pricing, read 2026-11-10,
-https://you.com/docs/administration/billing:
-$0.90 per 1,000 URLs; ``standard`` adds $0.50 per 1,000 PDF pages.
+"""You.com's default ``parse_effort``, ``standard``, bills each PDF page on top of the URL, so the
+adapter defaults to ``lite``.
 """
 
 from functools import partial
@@ -44,7 +15,6 @@ from any_fetch._types import FetchedPage, FetchError, OptionSpec, ProviderMetada
 DEFAULT_PARSE_EFFORT = "lite"
 """The PDF parse effort sent when none is passed: the tier that bills no PDF page."""
 
-# Native options copied into the request as they are; full_page and parse_effort have rules of their own.
 _PASSED_THROUGH = ("extraction_source", "timeout")
 
 # The statuses whose body is the gateway's, not an error code.
@@ -52,8 +22,6 @@ _STATUS_TAGS = {401: "unauthorized", 403: "forbidden"}
 
 
 class YouDotComProvider(AnyFetch):
-    """You.com's Extract API."""
-
     METADATA = ProviderMetadata(
         name="youdotcom",
         doc_url="https://you.com/docs/api-reference/extract",
@@ -153,10 +121,6 @@ class YouDotComProvider(AnyFetch):
 
 
 def _with_markdown(full_page: Any, provider: str) -> dict[str, Any]:
-    """``full_page`` as given, with ``markdown`` among its formats, since the text is the Markdown.
-
-    A list without formats is You.com's ``["markdown"]`` already. Incorrect values handled accordingly by You.com
-    """
     if not isinstance(full_page, dict):
         raise ProviderError(provider, None, "invalid_option")
     formats = full_page.get("extraction_formats")
@@ -166,10 +130,8 @@ def _with_markdown(full_page: Any, provider: str) -> dict[str, Any]:
 
 
 def _error_tag(status: int, body: dict[str, Any]) -> str | None:
-    """The tag for the status, else You.com's ``error.code``.
-
-    Only a code reaches the error: You.com's ``message`` can change wording and its ``details`` can
-    name the URL's host.
+    """Only a code reaches the error: You.com's ``message`` can change wording and its ``details``
+    can name the URL's host.
     """
     error = body.get("error")
     tag = _STATUS_TAGS.get(status)
@@ -185,7 +147,6 @@ _unexpected = partial(unexpected_response, YouDotComProvider.METADATA.name)
 
 
 def _markdown(contents: Any, response: httpx.Response) -> str:
-    """The page's Markdown from ``contents.full_page``, which the adapter always asks for."""
     full_page = contents.get("full_page") if isinstance(contents, dict) else None
     markdown = full_page.get("markdown") if isinstance(full_page, dict) else None
     if not isinstance(markdown, str):

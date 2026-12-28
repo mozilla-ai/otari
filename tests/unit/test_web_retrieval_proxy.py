@@ -133,6 +133,11 @@ async def test_default_transport_ignores_environment_proxies(
             "https://example.com:8443/",
             None,
         ),
+        (
+            {"HTTPS_PROXY": "http://proxy.example:8080", "NO_PROXY": _PUBLIC_IP},
+            "https://1572395042/",
+            "proxy.example",
+        ),
     ],
 )
 @pytest.mark.asyncio

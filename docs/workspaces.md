@@ -10,7 +10,7 @@ Most dashboard tools are scoped to the active workspace, including Sessions, Mod
 
 ### Provider access
 
-Provider keys are managed at the organization level. By default, a workspace can use any of them. You can pin a workspace to a specific provider key, or disable keys it shouldn't use.
+Provider keys are managed at the organization level. By default, a workspace can use any of them. You can pin a workspace to a specific provider key, disable keys it shouldn't use, or [limit which providers and model makers it can use](configure-guardrails.md#limit-one-workspace-further).
 
 ### API keys
 
@@ -66,6 +66,6 @@ A request's usage lands in the workspace of the API key that sent it (see [How a
 * A workspace does not own provider keys. It controls which organization-level provider keys are available to it.
 * A workspace that still holds API keys, aliases, routing policies, or usage cannot be deleted. Usage from requests Otari served is kept for good, so a workspace that has served requests stays. The organization's last workspace cannot be deleted either.
 * Workspace IDs are stable. If an application is already wired to a workspace ID, migrate it before deleting that workspace.
-* An owner or admin can delete an organization from **Organization settings** → **Org settings**, under the same condition: none of its workspaces may hold usage, API keys, aliases, or routing policies. Members move to another organization they belong to.
+* An owner or admin can delete an organization from the account menu, then **Settings**, then **Organization** → **General**, under the same condition: none of its workspaces may hold usage, API keys, aliases, or routing policies. Members move to another organization they belong to.
 
 Ready to create a workspace? See [Manage workspaces](manage-workspaces.md).

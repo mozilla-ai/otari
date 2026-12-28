@@ -1,16 +1,5 @@
-"""Short-lived access tokens a workload gets by exchanging its identity token (``POST /oauth/token``).
-
-The RFC 7523 ``jwt-bearer`` grant, as the Anthropic SDKs and Claude Code speak
-it: a client presents a verified identity token naming one federation rule and
-receives a bearer token it then sends instead of a key. The token is stateless:
-it names the rule and its key and when it expires, signed with HMAC-SHA256
-under a key derived from ``OTARI_SECRET_KEY``, so every replica sharing that
-secret verifies it and nothing is written to mint one. Revocation needs no
-token list either, because each request reloads the rule and the key: deleting
-the rule or deactivating the key cuts every token off at once.
-
-The fixed prefix lets the verify path tell an access token from a key secret or
-a raw identity token before parsing anything.
+"""Access tokens are stateless and HMAC-signed; each request reloads the rule and key, so deleting
+the rule or deactivating the key revokes every token.
 """
 
 import base64
@@ -35,18 +24,14 @@ _MAX_TOKEN_BYTES = 1024
 
 @dataclass(frozen=True)
 class AccessTokenClaims:
-    """What a verified access token names."""
-
     rule_id: str
     api_key_id: str
     expires_at: int
 
 
 class FederationGrantError(Exception):
-    """A token request refused, rendered as an RFC 6749 section 5.2 error body.
-
-    ``reason`` is the auth-failure metric label; the description is generic, so a refusal never says which check
-    failed.
+    """``reason`` is the auth-failure metric label; the description is generic so a refusal never
+    says which check failed.
     """
 
     def __init__(self, error: str, description: str, *, status_code: int, reason: str) -> None:
@@ -66,23 +51,16 @@ def _b64(data: bytes) -> str:
 
 
 def _unb64(segment: str) -> bytes:
-    """Decode unpadded base64url strictly, so one token has exactly one spelling."""
     return base64.b64decode(segment + "=" * (-len(segment) % 4), altchars=b"-_", validate=True)
 
 
 def _signature(secret: str, payload_segment: str) -> bytes:
-    """HMAC-SHA256 of the signed part, under the key HKDF derives from ``secret``; both from ``cryptography``."""
     mac = crypto_hmac.HMAC(_signing_key(secret), hashes.SHA256())
     mac.update(f"{ACCESS_TOKEN_PREFIX}{payload_segment}".encode())
     return mac.finalize()
 
 
 def mint_access_token(claims: AccessTokenClaims, secrets: Sequence[str]) -> str:
-    """Sign ``claims`` with the first of ``secrets``.
-
-    Raises:
-        ValueError: no secret is configured.
-    """
     if not secrets:
         msg = "OTARI_SECRET_KEY is not set"
         raise ValueError(msg)
@@ -94,16 +72,10 @@ def mint_access_token(claims: AccessTokenClaims, secrets: Sequence[str]) -> str:
 
 
 def is_access_token(token: str) -> bool:
-    """Whether ``token`` claims to be an access token, by its prefix alone."""
     return token.startswith(ACCESS_TOKEN_PREFIX)
 
 
 def read_access_token(token: str, secrets: Sequence[str], *, now: float) -> AccessTokenClaims:
-    """Verify an access token's signature, under any of ``secrets``, and its expiry.
-
-    Raises:
-        FederationRefusedError: the token is malformed, signed with no configured secret, or expired.
-    """
     if len(token) > _MAX_TOKEN_BYTES or not is_access_token(token):
         raise FederationRefusedError("federation_access_token_invalid")
     payload_segment, _, signature_segment = token[len(ACCESS_TOKEN_PREFIX) :].partition(".")
@@ -137,15 +109,11 @@ def _same_uuid(value: str, expected: uuid.UUID) -> bool:
 
 
 def grant_names_organization(*, organization_id: str | None, key_organization_id: uuid.UUID) -> bool:
-    """Whether the organization a token request names, where it names one, is the UUID of the rule's key's.
-
-    The one scope checked. The rule id alone decides the key, so this grants nothing; it refuses a rule id taken from
-    another organization, a mistake worth stopping at the exchange, and it costs nothing, since a client switching
-    from Anthropic to Otari changes ``ANTHROPIC_ORGANIZATION_ID`` along with the rule id anyway.
+    """The rule id alone decides the key, so this grants nothing; it only refuses a rule id from
+    another organization.
     """
     return organization_id is None or _same_uuid(organization_id, key_organization_id)
 
 
 def access_token_expiry(*, now: float, ttl_seconds: int, identity_expires_at: int) -> int:
-    """When an access token minted now expires: after ``ttl_seconds``, and never after the identity token."""
     return min(int(now) + ttl_seconds, identity_expires_at)

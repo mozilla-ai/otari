@@ -122,6 +122,7 @@ async def test_a_search_is_one_provider_search_at_the_list_price() -> None:
     assert (row.billing_meters or {})["tools"]["web_search"]["unit_rate"] == 0.05
     line = (row.pricing_breakdown or [])[-1]
     assert (line["label"], line["units"], line["cost"]) == ("tinfoil:web_search", 1, 0.05)
+    assert line["per"] == "request"
 
 
 async def test_however_many_searches_it_ran_the_request_is_billed_one() -> None:

@@ -613,7 +613,9 @@ def test_embeddings_upstream_bad_request_is_a_400(
             headers=api_key_header,
         )
     assert resp.status_code == 400
-    assert resp.json() == {"detail": "input cannot be an empty string"}
+    payload = resp.json()
+    assert payload.pop("error")["message"] == "input cannot be an empty string"
+    assert payload == {"detail": "input cannot be an empty string"}
 
     rows = _error_rows(client, master_key_header, api_key_obj["user_id"])
     assert [row["status_code"] for row in rows] == [400]

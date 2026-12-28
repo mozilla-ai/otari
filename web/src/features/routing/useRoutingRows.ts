@@ -20,7 +20,7 @@ import { aliasAsRow, type RoutingRow } from "./policyModel"
 export function useRoutingRows() {
   const organization = useOrganizationContext()
   const { isOperator, isSettled: isContextSettled } = useDeploymentOperator()
-  // Null only for a caller in no workspace, who has nowhere to write.
+  // Null only for a caller who can open no workspace, who has nowhere to write.
   const { selected, isSettled: isWorkspaceSettled } = useSelectedWorkspace()
   const workspaceId = selected?.workspace_id
   const policies = useRoutingPolicies(workspaceId)

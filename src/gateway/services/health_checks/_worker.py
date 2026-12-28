@@ -1,5 +1,3 @@
-"""The poll every replica runs. Only the replica that claims a due run carries it out."""
-
 import asyncio
 from collections.abc import Callable
 
@@ -18,10 +16,10 @@ async def run_health_check_worker(
     build_hosted: Callable[[UnitOfWork], HostedProviderService],
     interval: float = POLL_SECONDS,
 ) -> None:
-    """Poll for a due run forever. Every error is logged and retried on the next poll. Cancelled at shutdown."""
 
     async def list_offerings() -> list[HealthCheckOffering]:
-        # Closed before the run probes anything, so no transaction is held across a minute of dialing.
+        # Closed before the run probes anything, so no transaction is held across a minute of
+        # dialing.
         async with create_unit_of_work() as uow:
             return await list_hosted_offerings(build_hosted(uow))
 

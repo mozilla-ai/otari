@@ -389,3 +389,37 @@ def test_a_refused_decision_carries_its_request_id(client: TestClient, api_key_h
         resp = client.post(f"{API_ROOT}/decisions", json={**PAYLOAD, "model": "nope:jev"}, headers=api_key_header)
     assert resp.status_code == 400
     assert resp.headers[REQUEST_ID_HEADER]
+
+
+@pytest.mark.parametrize(
+    ("filters", "is_served"),
+    [
+        ({"blocked_providers": ["typesafe"]}, False),
+        ({"allowed_providers": ["openrouter"]}, False),
+        ({"allowed_providers": ["typesafe"]}, True),
+        ({"blocked_providers": ["openrouter"]}, True),
+    ],
+)
+def test_a_decision_reaches_only_a_provider_the_filters_allow(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    filters: dict[str, list[str]],
+    is_served: bool,
+) -> None:
+    saved = client.put(f"{API_ROOT}/organizations/me/provider-filters", json=filters, headers=master_key_header)
+    assert saved.status_code == 200, saved.text
+
+    with _mock_decision() as mock:
+        resp = client.post(f"{API_ROOT}/decisions", json=PAYLOAD, headers=api_key_header)
+
+    assert mock.await_count == int(is_served)
+    [row] = _decision_rows(client, master_key_header, api_key_obj["user_id"])
+    if is_served:
+        assert resp.status_code == 200, resp.text
+        assert row["status"] == "success"
+    else:
+        assert resp.status_code == 403, resp.text
+        assert resp.headers["Otari-Error-Code"] == "provider_filtered"
+        assert (row["status"], row["error_code"]) == ("error", "provider_filtered")

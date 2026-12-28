@@ -24,7 +24,7 @@ from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import database_error
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
-from gateway.core.settings.tools import ToolInstance, ToolKind
+from gateway.core.settings.tools import MAX_LIST_SEARCH_TOOLS, ToolInstance, ToolKind
 from gateway.inflight import track_request
 from gateway.schemas.tools import (
     CreatedSearchToolSchema,
@@ -111,16 +111,24 @@ async def list_all_search_tools(
     kind: Annotated[ToolKind, Query(description="Which instances to list: 'search' (the default) or 'fetch'.")] = (
         "search"
     ),
+    *,
+    skip: Annotated[int, Query(ge=0, le=2**31 - 1, description="Number of stored tools to skip")] = 0,
+    limit: Annotated[
+        int, Query(ge=1, le=MAX_LIST_SEARCH_TOOLS, description="Maximum number of stored tools per page")
+    ] = MAX_LIST_SEARCH_TOOLS,
 ) -> SearchToolsResponse:
-    """List every search instance ``POST /api/v1/search`` can name, or with ``?kind=fetch`` every fetch instance.
+    """List search tool instances, or fetch tool instances with ``?kind=fetch``.
 
-    ``stored`` are the editable rows written through this API; ``config`` are the
-    config-file entries, which are still honored and are reported so the operator
-    can see the whole set, ``builtin_fetch`` first among the fetch instances. Keys
-    are never returned, only ``last4``.
+    ``stored`` contains editable rows for the requested kind in ascending name order.
+    When ``has_more`` is true, add the number of returned stored rows to ``skip`` to
+    request the next page. ``stored_total`` counts stored rows across all pages.
+    ``config`` contains all config-file entries for the requested kind, with
+    ``builtin_fetch`` first for fetch. An entry is marked ``shadowed`` when a stored
+    tool of the same kind and name takes precedence, even if it is on another page.
+    For API keys, the response exposes only ``last4``.
     """
     try:
-        return await service.list_tools(kind)
+        return await service.list_tools(kind, skip=skip, limit=limit)
     except DATABASE_ERRORS as exc:
         raise database_error("list stored search tools", exc) from None
 

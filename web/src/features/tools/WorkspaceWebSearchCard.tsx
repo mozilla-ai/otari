@@ -147,7 +147,7 @@ export function WorkspaceWebSearchCard({
           label="Workspace access"
           help={
             workspaceLoading
-              ? "Reading the workspaces you belong to."
+              ? "Loading workspaces…"
               : "Per-workspace web access is set on a workspace you belong to. An owner or admin can add you to one on the Workspaces page."
           }
           control={null}

@@ -1,15 +1,5 @@
-"""The catalog sweep: re-ask every hosted provider what it lists, then take the rest off the price list.
-
-A stored price is what lists a model the catalog did not discover, so a price
-under a provider nothing here serves puts a model on every Models page that no
-request can be served on. The sweep offers what each provider newly lists,
-then classifies the price list against the roster and removes what it does not
-account for, with the organization overrides above it, except an override held
-by an organization with a live key of its own for the provider.
-
-NOTE: this removes pricing history, which removing one model keeps. A sweep is
-an operator saying the catalog should match the roster, and a model's rates are
-what keeps it on the catalog.
+"""This removes pricing history, which removing one model keeps; a model's rates are what keeps it
+on the catalog.
 """
 
 import uuid
@@ -29,8 +19,6 @@ from gateway.services.providers._hosted_credentials import ResolvedHostedProvide
 from gateway.services.providers._hosted_offers import HostedOffers, listing_counts
 from gateway.services.providers._hosted_sources import HostedSource, HostedSources
 
-# A provider's name and implementation, the connection it serves on, and the
-# models configuration declares for it when it cannot list them.
 Dial = Callable[[str, str, ResolvedHostedProvider, tuple[str, ...]], Awaitable[ProviderDiscovery]]
 LiveByoPairs = Callable[[Collection[str]], Awaitable[set[tuple[uuid.UUID, str]]]]
 
@@ -54,8 +42,6 @@ def _prefix(model_key: str) -> str | None:
 
 
 class HostedCatalogSweep:
-    """Run the sweep, or preview it without a write."""
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -69,10 +55,6 @@ class HostedCatalogSweep:
         dial: Dial,
         live_byo_pairs: LiveByoPairs,
     ) -> None:
-        """``live_byo_pairs`` answers which organizations hold a live key for each of the given providers.
-
-        Live means unarchived, whether or not the stored secret decrypts here.
-        """
         self.uow = uow
         self.config = config
         self.sources = sources
@@ -84,18 +66,8 @@ class HostedCatalogSweep:
         self.live_byo_pairs = live_byo_pairs
 
     async def run(self, *, apply: bool, remove: bool = True) -> HostedCatalogRefreshPublic:
-        """Dial every enabled provider, offer what is new, then classify and remove.
-
-        ``apply=False`` runs the same dials and the same classification and
-        writes nothing, so the preview cannot disagree with the apply. It dials
-        rather than reading the roster alone, because a model the provider
-        still lists would be offered by the apply and kept. ``remove=False``
-        stops after the offer: nothing is classified and nothing is removed.
-
-        Raises:
-            HostedCatalogEmptyError: no provider offers a model, so there is no
-                roster to reconcile against, and no orphaned roster is left to
-                remove.
+        """``apply=False`` dials and classifies exactly as apply does but writes nothing, so the
+        preview cannot disagree with the apply.
         """
         async with self.uow:
             serving = [
@@ -108,7 +80,6 @@ class HostedCatalogSweep:
                 if source.enabled
             ]
 
-        # One provider at a time, each bounded by the discovery timeout.
         answers = [await self._dial_one(source, credential, offered) for source, credential, offered in serving]
         dialed = [answer for answer, _ in answers]
         listings = [listed for _, listed in answers]
@@ -120,20 +91,16 @@ class HostedCatalogSweep:
                 )
 
         async with self.uow:
-            # Read again rather than carried across: a provider removed while
-            # the dials ran must not get rows with nothing to own them.
+            # Read again rather than carried across: a provider removed while the dials ran must not
+            # get rows with nothing to own them.
             sources = await self.sources.all()
             defined = {source.name for source in sources}
-            # A roster outlives what defined its provider (a config entry taken
-            # out, say), and serves nothing; it is not offered, and an apply
-            # removes it with the prices it was keeping.
+            # A roster outlives what defined its provider and serves nothing; an apply removes it
+            # with the prices it was keeping.
             orphaned = sorted(await self.models.rostered_providers() - defined)
-            # Both paths drop what a provider removed, switched off or replaced
-            # by another source mid-dial listed, so the preview classifies the
-            # prices exactly as the apply, and a listing is never credited to a
-            # credential that did not answer it.
+            # Both paths drop what a provider removed, disabled or replaced mid-dial listed, so a
+            # listing is never credited to a credential that did not answer.
             present = {source.name: source.identity for source in sources if source.enabled}
-            # A region's selector is priced as its provider's own, and a region's own price is kept with it.
             region_names = {
                 source.name: [region_instance(source.name, region.slug) for region in source.regions]
                 for source in sources
@@ -151,9 +118,8 @@ class HostedCatalogSweep:
                     answer.error = REMOVED_MID_SWEEP
                 elif apply:
                     serves_unlisted = source.serves_unlisted_models
-                    # The provider as it is now: a listing dialed before it was
-                    # set to serve unlisted models, or on a connection it has
-                    # left since, must not count as a miss.
+                    # A listing dialed before the provider was set to serve unlisted models, or on a
+                    # connection it has left, must not count as a miss.
                     if (
                         listed is not None
                         and answer.provider not in unlisted
@@ -171,7 +137,6 @@ class HostedCatalogSweep:
                 return _added_only(dialed)
             offered_keys = await self.models.offered_keys(defined)
             if not apply:
-                # What an apply would offer, folded in without writing it.
                 offered_keys |= {f"{answer.provider}:{model}" for answer in dialed for model in answer.added}
             offered_keys |= {
                 f"{region}:{model}"
@@ -182,8 +147,8 @@ class HostedCatalogSweep:
             if not offered_keys and not unlisted:
                 if not orphaned:
                     raise HostedCatalogEmptyError
-                # With nothing offered there is nothing to judge the price list
-                # against, so it is left whole; the orphaned rosters still go.
+                # With nothing offered there is nothing to judge the price list against, so it is
+                # left whole.
                 if apply:
                     for provider in orphaned:
                         await self.models.delete_for_provider(provider)
@@ -229,13 +194,8 @@ class HostedCatalogSweep:
         )
 
     async def _doomed_override_ids(self, canonical_keys: list[str]) -> list[uuid.UUID]:
-        """The overrides above ``canonical_keys`` a sweep takes with them.
-
-        An override is spared when its own organization holds a live key for
-        the provider: the deployment's rate is going because nothing here
-        offers the model, but that organization reaches it on its own key and
-        this is its rate on it. An override of an organization without one goes,
-        or it would keep pricing a model only the deployment's key could serve.
+        """An override is spared when its own organization holds a live key for the provider, since
+        it reaches the model on its own key.
         """
         if not canonical_keys:
             return []
@@ -251,11 +211,6 @@ class HostedCatalogSweep:
     async def _dial_one(
         self, source: HostedSource, credential: ResolvedHostedProvider | None, offered: set[str]
     ) -> tuple[HostedCatalogProviderRefreshPublic, set[str] | None]:
-        """Ask one provider what it serves, reporting a refusal rather than raising.
-
-        The second item is what it listed, or None where a model missing from the
-        listing was not delisted (see ``listing_counts``).
-        """
         provider = source.name
         if credential is None:
             return HostedCatalogProviderRefreshPublic(

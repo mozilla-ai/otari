@@ -10,7 +10,7 @@ from gateway.api.routes._helpers import database_error
 from gateway.core.database import DATABASE_ERRORS
 from gateway.core.surface import Surface
 from gateway.models.budgets import Budget, BudgetResetLog
-from gateway.models.money import to_usd, to_usd_or_none
+from gateway.models.money import to_usd_or_none
 from gateway.models.users import User
 from gateway.schemas.budgets import (
     BUDGET_ID_PATTERN,
@@ -164,9 +164,9 @@ async def update_budget(
 
     if "name" in request.model_fields_set:
         budget.name = request.name
-    if request.max_budget is not None:
-        budget.max_budget = to_usd(request.max_budget)
-    # null on token_limit means caps nothing on this axis, so it is tri-state like name.
+    # null on a limit caps nothing on that axis, so each is tri-state like name.
+    if "max_budget" in request.model_fields_set:
+        budget.max_budget = to_usd_or_none(request.max_budget)
     if "token_limit" in request.model_fields_set:
         budget.token_limit = request.token_limit
     if "request_limit" in request.model_fields_set:

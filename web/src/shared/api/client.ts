@@ -118,6 +118,17 @@ function apiUrl(path: string): string {
   return `${requestPolicy().origin}${API_ROOT}${path}`
 }
 
+/**
+ * A URL the gateway returned, made loadable from this page. The gateway names
+ * its own resources by root-relative path, which a page reaching the API on
+ * another origin would otherwise resolve against its own host.
+ */
+export function gatewayUrl(url: string): string {
+  return url.startsWith("/") && !url.startsWith("//")
+    ? `${requestPolicy().origin}${url}`
+    : url
+}
+
 // Every management request goes out through here, so the one decision about
 // where the API is and which credential reaches it is made once. A caller's
 // own `credentials` is kept, which nothing here passes today.
@@ -627,7 +638,7 @@ export function longRequestSignal(): AbortSignal {
 // is unreachable; saying so points at the right thing to look at. It can surface
 // from either await: fetch() resolves once headers arrive, so a body that then
 // stalls trips the same deadline on the JSON read instead.
-function isTimeout(error: unknown): boolean {
+export function isTimeout(error: unknown): boolean {
   return error instanceof DOMException && error.name === "TimeoutError"
 }
 
@@ -643,7 +654,7 @@ async function readJson<T>(
     return (await response.json()) as T
   } catch (error) {
     if (isTimeout(error)) {
-      throw new ApiError(0, timeoutMessage)
+      throw new ApiError(0, timeoutMessage, "", { cause: error })
     }
     if (error instanceof SyntaxError) {
       throw new ApiError(
@@ -770,7 +781,7 @@ export async function apiFetch<T>(
     response = await request(path, { ...init, headers, signal })
   } catch (error) {
     if (isTimeout(error)) {
-      throw new ApiError(0, timeoutMessage)
+      throw new ApiError(0, timeoutMessage, "", { cause: error })
     }
     throw new ApiError(0, "Network error: could not reach the gateway.")
   }

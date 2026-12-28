@@ -41,7 +41,6 @@ def _fetch(url: str) -> object:
 
 
 def _read(source: Any, load: Callable[[], object]) -> Any:
-    """The catalog one document reads into, or ``None`` after saying on stderr why it does not."""
     name = f"models.dev {source.name} catalog"
     try:
         raw = load()

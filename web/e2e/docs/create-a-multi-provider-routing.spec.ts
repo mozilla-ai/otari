@@ -16,8 +16,11 @@ test("create a fallback policy", async ({ page }) => {
   await login(page)
 
   const menu = await openAccountMenu(page)
-  await menu.getByRole("link", { name: "Organization settings" }).click()
-  await nav(page).getByRole("button", { name: "Providers" }).click()
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("button", { name: "Providers" })
+    .click()
   await nav(page).getByRole("link", { name: "Inference" }).click()
   await page.getByRole("button", { name: "Add provider key" }).click()
   const keyDialog = page.getByRole("dialog")

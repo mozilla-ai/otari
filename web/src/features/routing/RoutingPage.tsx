@@ -2,7 +2,6 @@ import { Button } from "@heroui/react"
 import { Link, useNavigate } from "@tanstack/react-router"
 import { useCallback, useMemo, useRef, useState } from "react"
 import { FiEdit2, FiEye, FiTrash2 } from "react-icons/fi"
-
 import { CopyableValue } from "@/design-system/actions/CopyField"
 import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
@@ -10,6 +9,7 @@ import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { DocsLink } from "@/design-system/navigation/DocsLink"
 import {
@@ -169,7 +169,7 @@ export function RoutingPage() {
     : undefined
 
   return (
-    <div className="flex min-w-0 flex-col gap-6">
+    <PageStack>
       <PageIntro
         title="Routing"
         action={
@@ -200,7 +200,7 @@ export function RoutingPage() {
 
       {/* Mounted while closed so the frame plays its exit with the content
           intact, and keyed on the open counter so the draft is fresh on the way
-          in rather than cleared on the way out. See feedback.md. */}
+          in rather than cleared on the way out. See dialogs.md. */}
       <CreatePolicyDialog
         key={createCount}
         isOpen={isAdding}
@@ -318,7 +318,7 @@ export function RoutingPage() {
           else deleteOrgPolicy.mutate(scoped, { onSuccess })
         }}
       />
-    </div>
+    </PageStack>
   )
 }
 

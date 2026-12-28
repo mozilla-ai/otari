@@ -16,6 +16,7 @@ from gateway.api.deps import (
     get_log_writer,
     verify_api_key_or_master_key,
 )
+from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._passthrough import run_passthrough
 from gateway.api.routes._pipeline import record_inline_cost_settlement
@@ -25,7 +26,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.schemas.inference import EmbeddingResponse
 from gateway.services.budgets import estimate_cost
-from gateway.services.catalog import not_embedding_detail
+from gateway.services.catalog import EMBEDDING, not_embedding_detail
 from gateway.services.inference import EMBEDDINGS_BILLING, InferenceService
 from gateway.services.log_writer import LogWriter
 from gateway.services.provider_kwargs import ResolvedProvider
@@ -98,6 +99,7 @@ async def call_embedding_provider(
 
 
 @router.post("/embeddings", openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
+@answers_in_openai_errors
 async def create_embedding(
     raw_request: Request,
     response: Response,
@@ -145,6 +147,7 @@ async def create_embedding(
         estimate=embedding_estimate(request.input),
         enforce_require_pricing=True,
         billing=EMBEDDINGS_BILLING,
+        capability=EMBEDDING,
     )
     body = InferenceService.embeddings_response(outcome.result, pricing=outcome.pricing, cost=outcome.cost)
     if outcome.cost is not None and outcome.pricing is not None:

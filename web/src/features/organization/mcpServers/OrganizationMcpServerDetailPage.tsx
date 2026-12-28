@@ -11,6 +11,7 @@ import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { canManage } from "@/features/organization/roles"
 import { McpAvailabilitySelect } from "@/features/tools/McpAvailabilitySelect"
 import { McpConnectionNoticeBanner } from "@/features/tools/McpConnectionNoticeBanner"
@@ -104,7 +105,7 @@ export function OrganizationMcpServerDetailPage({
       return <PageLoading label="Loading MCP server…" />
     }
     return (
-      <div className="flex flex-col gap-6">
+      <PageStack>
         {back}
         <ErrorBanner error={context.error ?? query.error} />
         {!canEdit ? (
@@ -118,7 +119,7 @@ export function OrganizationMcpServerDetailPage({
             description="It may have been deleted, or it belongs to a workspace rather than the organization."
           />
         )}
-      </div>
+      </PageStack>
     )
   }
 
@@ -130,7 +131,7 @@ export function OrganizationMcpServerDetailPage({
   const availability = availabilityOf(server)
 
   return (
-    <div className="flex min-w-0 flex-col gap-4">
+    <PageStack>
       {back}
       <McpConnectionNoticeBanner onAddClient={addClient} />
       <PageIntro
@@ -204,32 +205,30 @@ export function OrganizationMcpServerDetailPage({
         />
       ) : null}
 
-      <div className="flex flex-col gap-8">
-        {server.credential_mode === "per_user" ? (
-          <McpServerSignIn scope={SCOPE} server={server} canManage />
-        ) : (
-          <McpSharedAccount
-            scope={SCOPE}
-            server={server}
-            canManage
-            onOpenSettings={openSettings}
-            onLeave={onLeave}
-            openWindow={openWindow}
-          />
-        )}
-        <McpExposedTools
-          key={JSON.stringify(server.allowed_tools)}
+      {server.credential_mode === "per_user" ? (
+        <McpServerSignIn scope={SCOPE} server={server} canManage />
+      ) : (
+        <McpSharedAccount
           scope={SCOPE}
           server={server}
           canManage
-          onAddClient={addClient}
+          onOpenSettings={openSettings}
+          onLeave={onLeave}
+          openWindow={openWindow}
         />
-        <OrganizationMcpServerWorkspaces server={server} />
-        <McpServerConnection
-          server={server}
-          onOpenSettings={() => openSettings()}
-        />
-      </div>
+      )}
+      <McpExposedTools
+        key={JSON.stringify(server.allowed_tools)}
+        scope={SCOPE}
+        server={server}
+        canManage
+        onAddClient={addClient}
+      />
+      <OrganizationMcpServerWorkspaces server={server} />
+      <McpServerConnection
+        server={server}
+        onOpenSettings={() => openSettings()}
+      />
 
       <McpServerSettingsDialog
         key={settings.count}
@@ -266,6 +265,6 @@ export function OrganizationMcpServerDetailPage({
           })
         }}
       />
-    </div>
+    </PageStack>
   )
 }

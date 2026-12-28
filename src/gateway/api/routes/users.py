@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gateway.api.deps import (
     ApiKeyServiceDep,
     CallerOrganization,
+    CallerWorkspaceQuery,
     McpConnectionServiceDep,
     TelemetryStoragePortDep,
     TraceServiceDep,
@@ -447,6 +448,7 @@ async def get_user_usage(
     user_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
     organization_id: CallerOrganization,
+    workspace_ids: CallerWorkspaceQuery,
     skip: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
 ) -> list[UsageLogResponse]:
@@ -455,7 +457,7 @@ async def get_user_usage(
 
     usage_result = await db.execute(
         select(UsageLog)
-        .where(UsageLog.user_id == user_id)
+        .where(UsageLog.user_id == user_id, UsageLog.workspace_id.in_(workspace_ids))
         .order_by(UsageLog.timestamp.desc())
         .offset(skip)
         .limit(limit)

@@ -1,13 +1,5 @@
-"""How much of a model request's input each kind of content accounts for, as character counts.
-
-The gateway has no tokenizer, so a request's composition is kept as weights: the
-characters in the system prompt, the tool definitions, the user and assistant
-turns, the tool results, and a flat allowance per attachment. Only the integers
-are kept. The dashboard scales them to the provider's exact input-token count,
-so the total is exact and the split is an estimate.
-
-The body is the client's, so every field is type-checked before use: a malformed
-one weighs nothing, and reading never raises into the request path.
+"""The gateway has no tokenizer, so the split is character weights; the dashboard scales them to the
+provider's exact input-token count.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -17,9 +9,8 @@ from typing import Any
 from gateway.log_config import logger
 from gateway.services.traces._turns import Dialect
 
-# An image, audio clip, file or document is billed by its size and format, not by
-# its bytes (a base64 payload says nothing about it), so each counts for a flat
-# 4,000 characters, about a thousand tokens at the gateway's four characters per token.
+# A file counts a flat 4,000 characters, about a thousand tokens, since its base64 bytes say nothing
+# about its billed size.
 FILE_CHARS = 4_000
 
 _FILE_TYPES = frozenset(
@@ -35,31 +26,25 @@ _FILE_TYPES = frozenset(
         "document",
     }
 )
-# Keys that name or tie a part together rather than say anything, so they weigh nothing.
 _STRUCTURAL_KEYS = frozenset(
     {"type", "id", "role", "tool_use_id", "tool_call_id", "call_id", "cache_control", "status", "index"}
 )
-# Blobs a provider hands back to be echoed, not text anyone reads: a thinking block's
-# signature, a redacted thinking block, a reasoning item's encrypted content. The
-# readable `thinking` text of a thinking block still counts.
+# Blobs a provider hands back to be echoed, not text anyone reads; a thinking block's readable text
+# still counts.
 _OPAQUE_BLOCKS = frozenset({"redacted_thinking"})
 _OPAQUE_KEYS = {"thinking": frozenset({"signature"}), "reasoning": frozenset({"encrypted_content"})}
-# Deep enough for a tool result carrying a nested API payload; only a guard against
-# a pathological body, never a limit a real request reaches.
+# Only a guard against a pathological body, never a limit a real request reaches.
 _MAX_DEPTH = 32
 
 _SYSTEM_ROLES = frozenset({"system", "developer"})
 _RESULT_ROLES = frozenset({"tool", "function"})
 _RESULT_ITEMS = frozenset({"function_call_output", "custom_tool_call_output"})
 
-# The span attributes the weights are stored under, in the order ``ContextWeights`` declares them.
 CONTEXT_ATTRIBUTE_PREFIX = "otari.context."
 
 
 @dataclass(frozen=True)
 class ContextWeights:
-    """Characters per kind of input, plus how many tool definitions and messages there were."""
-
     system_chars: int = 0
     tools_chars: int = 0
     user_chars: int = 0
@@ -70,7 +55,6 @@ class ContextWeights:
     message_count: int = 0
 
     def attributes(self) -> dict[str, str | int | float | bool]:
-        """The weights as span attributes, ``otari.context.<field>``."""
         return {
             f"{CONTEXT_ATTRIBUTE_PREFIX}{name}": value
             for name, value in (
@@ -95,20 +79,19 @@ class _Tally:
     files: int = 0
 
     def add(self, bucket: str, value: Any) -> None:
-        """Weigh ``value`` into ``bucket``, setting aside the attachments inside it."""
         text, files = _weigh(value)
         setattr(self, bucket, getattr(self, bucket) + text)
         self.files += files
 
 
 def _weigh(value: Any, depth: int = 0) -> tuple[int, int]:
-    """The characters of text in a value and the characters allowed for the attachments inside it."""
     if isinstance(value, str):
         return len(value), 0
     if depth >= _MAX_DEPTH:
         return 0, 0
     if isinstance(value, Mapping):
-        # A `type` that is not a string (JSON Schema allows a list) is a property name, not a block type.
+        # A type that is not a string (JSON Schema allows a list) is a property name, not a block
+        # type.
         kind = value.get("type")
         kind = kind if isinstance(kind, str) else ""
         if kind in _FILE_TYPES:
@@ -189,18 +172,13 @@ def _responses(tally: _Tally, items: Any) -> int:
         elif kind in _RESULT_ITEMS:
             tally.add("tool_result", item.get("output"))
         elif kind != "item_reference":
-            # A tool call's arguments, a reasoning item, or a built-in tool's own call.
             tally.add("assistant", item)
     return len(items)
 
 
 def _schema_chars(value: Any, depth: int = 0) -> int:
-    """The characters of a tool definition: its names and its text, without JSON's punctuation.
-
-    A schema's keys are property names the model reads, unlike a message's keys, so
-    they count; quotes, braces and commas do not, which keeps a definition on the
-    same scale as the messages beside it. Walked rather than serialized, since an
-    agent's tool list can run to a hundred kilobytes on every request.
+    """A schema's keys are read by the model so they count; punctuation does not. Walked, not
+    serialized, as a tool list can run to 100 KB.
     """
     if isinstance(value, str):
         return len(value)
@@ -216,19 +194,12 @@ def _schema_chars(value: Any, depth: int = 0) -> int:
 
 
 def _definitions(tools: Any) -> tuple[int, int]:
-    """The size of the tool definitions and how many there are."""
     if not isinstance(tools, Sequence) or isinstance(tools, str | bytes) or not tools:
         return 0, 0
     return _schema_chars(tools), len(tools)
 
 
 def read_context(dialect: Dialect, messages: Any, *, tools: Any = None, system: Any = None) -> ContextWeights | None:
-    """Weigh a request's messages (Chat, Messages) or input items (Responses).
-
-    ``system`` is Anthropic's ``system`` parameter or the Responses ``instructions``;
-    a system or developer message inside ``messages`` counts as system too.
-    Returns None when the request cannot be read, so the span simply carries no weights.
-    """
     try:
         tally = _Tally()
         tally.add("system", system)
@@ -255,7 +226,6 @@ def read_context(dialect: Dialect, messages: Any, *, tools: Any = None, system: 
 
 
 def context_of(read: Callable[[], ContextWeights | None] | None) -> ContextWeights | None:
-    """What a route's reader returns, or None when there is none or it failed."""
     if read is None:
         return None
     try:

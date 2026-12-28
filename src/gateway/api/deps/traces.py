@@ -37,8 +37,8 @@ from gateway.repositories.tenancy import (
 )
 from gateway.repositories.traces import TracesRepositories
 from gateway.services.catalog import ModelNames, served_context_window
-from gateway.services.tenancy import OrganizationService
-from gateway.services.tenancy.authorization import resolve_visible_workspace_scope
+from gateway.services.tenancy import OrganizationService, resolve_visible_workspace_scope
+from gateway.services.tenancy import VisibleWorkspaces as VisibleWorkspaces
 from gateway.services.traces import SpanContent, TraceService
 from gateway.types.traces import (
     ContentCapture,
@@ -51,6 +51,7 @@ from gateway.types.traces import (
 
 
 def build_trace_service(uow: UnitOfWork, content: SpanContent, owners: SessionOwners) -> TraceService:
+    usage = get_usage_service(uow)
     return TraceService(
         uow,
         TracesRepositories.on(uow),
@@ -58,7 +59,8 @@ def build_trace_service(uow: UnitOfWork, content: SpanContent, owners: SessionOw
         owners,
         served_context_window,
         _model_labels,
-        charges=get_usage_service(uow),
+        charges=usage,
+        session_tasks=usage.session_tasks,
     )
 
 
@@ -255,13 +257,6 @@ def get_trace_service(
 TraceServiceDep = Annotated[TraceService, Depends(get_trace_service)]
 
 
-@dataclass(frozen=True)
-class VisibleWorkspaces:
-    organization_id: uuid.UUID
-    workspace_ids: frozenset[uuid.UUID]
-    whole_organization: bool = False
-
-
 async def get_visible_workspaces(
     identity: CurrentIdentity, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> VisibleWorkspaces:
@@ -295,7 +290,7 @@ async def get_organization_trace_scope(
         )
         own_only = visible.workspace_ids - frozenset(managed)
     if session_identity is None:
-        return TraceScope.workspaces(visible.workspace_ids, own_only=own_only)
+        return TraceScope.workspaces(visible.workspace_ids, own_only=own_only, organization_id=visible.organization_id)
     return TraceScope.workspaces(
         visible.workspace_ids,
         reader=ContentReader(
@@ -304,6 +299,7 @@ async def get_organization_trace_scope(
             audiences=frozenset({"organization_admins"}) if visible.whole_organization else frozenset(),
         ),
         own_only=own_only,
+        organization_id=visible.organization_id,
     )
 
 

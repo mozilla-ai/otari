@@ -1,11 +1,13 @@
 import {
   keepPreviousData,
+  replaceEqualDeep,
   useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
 import type {
+  TraceActivity,
   TraceBreakGlassReadList,
   TraceContentPolicy,
   TraceContentReadList,
@@ -13,6 +15,7 @@ import type {
   TraceContentShareCreate,
   TraceContentShareList,
   TraceCount,
+  TraceCountsByUser,
   TraceDetail,
   TraceList,
   TraceSeries,
@@ -21,8 +24,16 @@ import type {
   TraceSummary,
 } from "@/client"
 import { apiFetch, retryUnlessNotFound } from "@/shared/api/client"
-import { useDeploymentOperator } from "@/shared/api/organizations"
-import { TRACES, workspaceMeta } from "@/shared/api/queryKeys"
+import {
+  useDeploymentOperator,
+  useOrganizationContext,
+} from "@/shared/api/organizations"
+import {
+  ORGANIZATION_CONTEXT,
+  TRACES,
+  workspaceMeta,
+} from "@/shared/api/queryKeys"
+import { mergeActivity } from "@/shared/helpers/mergeActivity"
 import type { ChartBucket } from "@/shared/helpers/timeRange"
 
 // What narrows the session list. An empty string is "no filter", the same
@@ -82,7 +93,7 @@ export function useTraceContentPolicy(): {
   return { policy: query.data ?? NO_CONTENT_POLICY, isPending: query.isPending }
 }
 
-export function traceParams(filters: TraceFilters): URLSearchParams {
+function traceParams(filters: TraceFilters): URLSearchParams {
   const params = new URLSearchParams()
   if (filters.workspaceId) params.set("workspace_id", filters.workspaceId)
   if (filters.start) params.set("start", filters.start)
@@ -382,10 +393,6 @@ export function useBreakGlassLog() {
   })
 }
 
-const SINCE_PAGE = 100
-/** Past this many sessions the read stops and says it is incomplete. */
-const SINCE_MOST = 2_000
-
 /**
  * The organization's sessions surface, whoever asks. The caller-derived
  * `/traces` is the whole deployment for its operator, every tenant's sessions
@@ -394,65 +401,30 @@ const SINCE_MOST = 2_000
 const ORGANIZATION_TRACES = "/organizations/me/traces"
 
 /**
- * Every session active at or after `start`. Nothing counts sessions per
- * person, so People counts from the rows themselves. The list carries no
- * total, so the count is read beside the first page, and every page after it
- * at once.
- *
- * The list can only be ordered by what changes while it is read (a session's
- * last activity, its latency, tokens, cost or errors), so a session that moves
- * between two page reads is on both pages or on neither. Rows are kept by
- * session, so a repeat counts once, and the first page is read again at the
- * end: a session touched mid-read has moved to the front of it.
+ * How many sessions each person has had active at or after `start`, keyed by
+ * user id, in one grouped count.
  */
-export function useSessionsSince(
+export function useSessionCountsSince(
   start: string,
   workspaceId?: string,
   isEnabled = true,
 ) {
-  const scope: Record<string, string> = workspaceId
-    ? { workspace_id: workspaceId }
-    : {}
   return useQuery({
-    queryKey: [TRACES, "since", ORGANIZATION_TRACES, start, workspaceId ?? ""],
+    queryKey: [
+      TRACES,
+      "counts-since",
+      ORGANIZATION_TRACES,
+      start,
+      workspaceId ?? "",
+    ],
     queryFn: async () => {
-      const page = (skip: number) =>
-        apiFetch<TraceList>(
-          `${ORGANIZATION_TRACES}?${new URLSearchParams({
-            start,
-            skip: String(skip),
-            limit: String(SINCE_PAGE),
-            sort: "last_activity",
-            order: "desc",
-            ...scope,
-          })}`,
-        )
-      const [{ count }, first] = await Promise.all([
-        apiFetch<TraceCount>(
-          `${ORGANIZATION_TRACES}/count?${new URLSearchParams({ start, ...scope })}`,
-        ),
-        page(0),
-      ])
-      const rest: Promise<TraceList>[] = []
-      for (
-        let skip = SINCE_PAGE;
-        skip < Math.min(count, SINCE_MOST);
-        skip += SINCE_PAGE
-      ) {
-        rest.push(page(skip))
-      }
-      const pages = [first, ...(await Promise.all(rest))]
-      if (pages.length > 1) pages.push(await page(0))
-      const sessions = new Map<string, TraceSummary>()
-      for (const one of pages) {
-        for (const session of one.items) {
-          sessions.set(session.trace_id, session)
-        }
-      }
-      return {
-        sessions: [...sessions.values()],
-        isComplete: count <= SINCE_MOST,
-      }
+      const { items } = await apiFetch<TraceCountsByUser>(
+        `${ORGANIZATION_TRACES}/count/by-user?${new URLSearchParams({
+          start,
+          ...(workspaceId ? { workspace_id: workspaceId } : {}),
+        })}`,
+      )
+      return new Map(items.map((item) => [item.user_id, item.count]))
     },
     enabled: isEnabled,
     staleTime: 30_000,
@@ -479,5 +451,81 @@ export function useSessionCountSince(
       ),
     enabled: isEnabled && Boolean(userId),
     staleTime: 30_000,
+  })
+}
+
+/** As far back as it is read, or as far as the deployment keeps. */
+const ACTIVITY_HELD_MS = 90 * 86_400_000
+const ACTIVITY_EVERY_MS = 30_000
+/** A call is recorded as it ends, so the next read starts a little before the last one did. */
+const ACTIVITY_OVERLAP_MS = 120_000
+/** Reads everything again this often, for what was recorded late or has expired. */
+const ACTIVITY_WHOLE_EVERY_MS = 20 * 60_000
+
+interface HeldActivity {
+  activity: TraceActivity
+  /** What the last short read brought, to tell when the next brings nothing new. */
+  tail: TraceActivity | null
+  /** When everything was last read. */
+  wholeAt: number
+}
+
+/**
+ * What one person's agents did in this organization, kept up to date while the
+ * page is open. Reads nothing until it knows who.
+ */
+export function useTraceActivity(userId: string) {
+  // One person is the same user in each of their organizations.
+  const organization = useOrganizationContext().data?.organization.id ?? ""
+  return useQuery({
+    queryKey: [TRACES, "activity", organization, userId],
+    enabled: userId !== "",
+    queryFn: async ({ client, queryKey, signal }): Promise<HeldActivity> => {
+      const now = Date.now()
+      const held = client.getQueryData<HeldActivity>(queryKey)
+      const isWhole = !held || now - held.wholeAt > ACTIVITY_WHOLE_EVERY_MS
+      const start = isWhole
+        ? now - ACTIVITY_HELD_MS
+        : held.activity.end - ACTIVITY_OVERLAP_MS
+      const params = traceParams({
+        workspaceId: "",
+        start: new Date(start).toISOString(),
+        q: "",
+        userIds: [userId],
+      })
+      const read = await apiFetch<TraceActivity>(
+        `${ORGANIZATION_TRACES}/activity?${params}`,
+        { signal },
+      )
+      // Another tab can have moved the account to another organization since.
+      if (
+        organization &&
+        read.organization_id &&
+        read.organization_id !== organization
+      ) {
+        void client.invalidateQueries({ queryKey: ORGANIZATION_CONTEXT })
+        throw new Error("These sessions are another organization's")
+      }
+      if (isWhole) return { activity: read, tail: null, wholeAt: now }
+      const { tail } = held
+      const isSame =
+        tail !== null &&
+        (["models", "tasks", "sessions", "work"] as const).every(
+          (part) => replaceEqualDeep(tail[part], read[part]) === tail[part],
+        )
+      // The same object back, so nothing on the page renders for it.
+      if (isSame) return held
+      return {
+        activity: mergeActivity(held.activity, read),
+        tail: read,
+        wholeAt: held.wholeAt,
+      }
+    },
+    select: (held) => held.activity,
+    refetchInterval: ACTIVITY_EVERY_MS,
+    refetchOnWindowFocus: "always",
+    staleTime: ACTIVITY_EVERY_MS,
+    // Comparing this much deeply costs more than drawing it.
+    structuralSharing: false,
   })
 }

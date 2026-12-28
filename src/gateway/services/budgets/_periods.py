@@ -1,11 +1,7 @@
 import math
 from datetime import UTC, datetime, timedelta
 
-from gateway.models.budgets import ALIGN_DAY, ALIGN_MONTH, ALIGN_WEEK
-
-# Upper bound on a period in seconds (about ten years): without it now + timedelta(seconds=...)
-# raises OverflowError, a 500 instead of the 422.
-MAX_BUDGET_DURATION_SEC = 10 * 365 * 24 * 3600
+from gateway.models.budgets import ALIGN_DAY, ALIGN_MONTH, ALIGN_WEEK, MAX_BUDGET_DURATION_SEC
 
 
 def aligned_window(alignment: str, now: datetime) -> tuple[datetime, datetime]:

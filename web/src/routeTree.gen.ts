@@ -16,7 +16,6 @@ import { Route as ActivityRouteImport } from './routes/activity'
 import { Route as AliasesRouteImport } from './routes/aliases'
 import { Route as BudgetsRouteImport } from './routes/budgets'
 import { Route as HealthChecksRouteImport } from './routes/health-checks'
-import { Route as InvitationsRouteImport } from './routes/invitations'
 import { Route as KeysRouteImport } from './routes/keys'
 import { Route as McpServersRouteImport } from './routes/mcp-servers'
 import { Route as MembersRouteImport } from './routes/members'
@@ -52,6 +51,7 @@ import { Route as OrganizationGuardrailsRouteImport } from './routes/organizatio
 import { Route as OrganizationMcpServersRouteImport } from './routes/organization.mcp-servers'
 import { Route as OrganizationMembersRouteImport } from './routes/organization.members'
 import { Route as OrganizationPricingRouteImport } from './routes/organization.pricing'
+import { Route as OrganizationProviderAccessRouteImport } from './routes/organization.provider-access'
 import { Route as OrganizationProviderKeysRouteImport } from './routes/organization.provider-keys'
 import { Route as OrganizationSsoRouteImport } from './routes/organization.sso'
 import { Route as OrganizationUsageRouteImport } from './routes/organization.usage'
@@ -62,6 +62,7 @@ import { Route as RoutingIndexRouteImport } from './routes/routing.index'
 import { Route as RoutingNameRouteImport } from './routes/routing.$name'
 import { Route as RulesIndexRouteImport } from './routes/rules.index'
 import { Route as RulesRuleIdRouteImport } from './routes/rules.$ruleId'
+import { Route as SettingsApiKeysRouteImport } from './routes/settings_.api-keys'
 import { Route as ToolsIndexRouteImport } from './routes/tools.index'
 import { Route as ToolsCodeExecutionRouteImport } from './routes/tools.code-execution'
 import { Route as ToolsGuardrailsRouteImport } from './routes/tools.guardrails'
@@ -107,11 +108,6 @@ const BudgetsRoute = BudgetsRouteImport.update({
 const HealthChecksRoute = HealthChecksRouteImport.update({
   id: '/health-checks',
   path: '/health-checks',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const InvitationsRoute = InvitationsRouteImport.update({
-  id: '/invitations',
-  path: '/invitations',
   getParentRoute: () => rootRouteImport,
 } as any)
 const KeysRoute = KeysRouteImport.update({
@@ -289,6 +285,12 @@ const OrganizationPricingRoute = OrganizationPricingRouteImport.update({
   path: '/pricing',
   getParentRoute: () => OrganizationRoute,
 } as any)
+const OrganizationProviderAccessRoute =
+  OrganizationProviderAccessRouteImport.update({
+    id: '/provider-access',
+    path: '/provider-access',
+    getParentRoute: () => OrganizationRoute,
+  } as any)
 const OrganizationProviderKeysRoute =
   OrganizationProviderKeysRouteImport.update({
     id: '/provider-keys',
@@ -339,6 +341,11 @@ const RulesIndexRoute = RulesIndexRouteImport.update({
 const RulesRuleIdRoute = RulesRuleIdRouteImport.update({
   id: '/rules/$ruleId',
   path: '/rules/$ruleId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsApiKeysRoute = SettingsApiKeysRouteImport.update({
+  id: '/settings_/api-keys',
+  path: '/settings/api-keys',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ToolsIndexRoute = ToolsIndexRouteImport.update({
@@ -414,7 +421,6 @@ export interface FileRoutesByFullPath {
   '/aliases': typeof AliasesRoute
   '/budgets': typeof BudgetsRoute
   '/health-checks': typeof HealthChecksRoute
-  '/invitations': typeof InvitationsRoute
   '/keys': typeof KeysRoute
   '/mcp-servers': typeof McpServersRouteWithChildren
   '/members': typeof MembersRoute
@@ -445,6 +451,7 @@ export interface FileRoutesByFullPath {
   '/organization/mcp-servers': typeof OrganizationMcpServersRouteWithChildren
   '/organization/members': typeof OrganizationMembersRoute
   '/organization/pricing': typeof OrganizationPricingRoute
+  '/organization/provider-access': typeof OrganizationProviderAccessRoute
   '/organization/provider-keys': typeof OrganizationProviderKeysRoute
   '/organization/sso': typeof OrganizationSsoRoute
   '/organization/usage': typeof OrganizationUsageRoute
@@ -452,6 +459,7 @@ export interface FileRoutesByFullPath {
   '/people/$personId': typeof PeoplePersonIdRoute
   '/routing/$name': typeof RoutingNameRoute
   '/rules/$ruleId': typeof RulesRuleIdRoute
+  '/settings/api-keys': typeof SettingsApiKeysRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
   '/tools/guardrails': typeof ToolsGuardrailsRoute
   '/tools/web-search': typeof ToolsWebSearchRoute
@@ -479,7 +487,6 @@ export interface FileRoutesByTo {
   '/aliases': typeof AliasesRoute
   '/budgets': typeof BudgetsRoute
   '/health-checks': typeof HealthChecksRoute
-  '/invitations': typeof InvitationsRoute
   '/keys': typeof KeysRoute
   '/members': typeof MembersRoute
   '/playground': typeof PlaygroundRoute
@@ -502,6 +509,7 @@ export interface FileRoutesByTo {
   '/organization/guardrails': typeof OrganizationGuardrailsRoute
   '/organization/members': typeof OrganizationMembersRoute
   '/organization/pricing': typeof OrganizationPricingRoute
+  '/organization/provider-access': typeof OrganizationProviderAccessRoute
   '/organization/provider-keys': typeof OrganizationProviderKeysRoute
   '/organization/sso': typeof OrganizationSsoRoute
   '/organization/usage': typeof OrganizationUsageRoute
@@ -509,6 +517,7 @@ export interface FileRoutesByTo {
   '/people/$personId': typeof PeoplePersonIdRoute
   '/routing/$name': typeof RoutingNameRoute
   '/rules/$ruleId': typeof RulesRuleIdRoute
+  '/settings/api-keys': typeof SettingsApiKeysRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
   '/tools/guardrails': typeof ToolsGuardrailsRoute
   '/tools/web-search': typeof ToolsWebSearchRoute
@@ -539,7 +548,6 @@ export interface FileRoutesById {
   '/aliases': typeof AliasesRoute
   '/budgets': typeof BudgetsRoute
   '/health-checks': typeof HealthChecksRoute
-  '/invitations': typeof InvitationsRoute
   '/keys': typeof KeysRoute
   '/mcp-servers': typeof McpServersRouteWithChildren
   '/members': typeof MembersRoute
@@ -570,6 +578,7 @@ export interface FileRoutesById {
   '/organization/mcp-servers': typeof OrganizationMcpServersRouteWithChildren
   '/organization/members': typeof OrganizationMembersRoute
   '/organization/pricing': typeof OrganizationPricingRoute
+  '/organization/provider-access': typeof OrganizationProviderAccessRoute
   '/organization/provider-keys': typeof OrganizationProviderKeysRoute
   '/organization/sso': typeof OrganizationSsoRoute
   '/organization/usage': typeof OrganizationUsageRoute
@@ -577,6 +586,7 @@ export interface FileRoutesById {
   '/people/$personId': typeof PeoplePersonIdRoute
   '/routing/$name': typeof RoutingNameRoute
   '/rules/$ruleId': typeof RulesRuleIdRoute
+  '/settings_/api-keys': typeof SettingsApiKeysRoute
   '/tools/code-execution': typeof ToolsCodeExecutionRoute
   '/tools/guardrails': typeof ToolsGuardrailsRoute
   '/tools/web-search': typeof ToolsWebSearchRoute
@@ -608,7 +618,6 @@ export interface FileRouteTypes {
     | '/aliases'
     | '/budgets'
     | '/health-checks'
-    | '/invitations'
     | '/keys'
     | '/mcp-servers'
     | '/members'
@@ -639,6 +648,7 @@ export interface FileRouteTypes {
     | '/organization/mcp-servers'
     | '/organization/members'
     | '/organization/pricing'
+    | '/organization/provider-access'
     | '/organization/provider-keys'
     | '/organization/sso'
     | '/organization/usage'
@@ -646,6 +656,7 @@ export interface FileRouteTypes {
     | '/people/$personId'
     | '/routing/$name'
     | '/rules/$ruleId'
+    | '/settings/api-keys'
     | '/tools/code-execution'
     | '/tools/guardrails'
     | '/tools/web-search'
@@ -673,7 +684,6 @@ export interface FileRouteTypes {
     | '/aliases'
     | '/budgets'
     | '/health-checks'
-    | '/invitations'
     | '/keys'
     | '/members'
     | '/playground'
@@ -696,6 +706,7 @@ export interface FileRouteTypes {
     | '/organization/guardrails'
     | '/organization/members'
     | '/organization/pricing'
+    | '/organization/provider-access'
     | '/organization/provider-keys'
     | '/organization/sso'
     | '/organization/usage'
@@ -703,6 +714,7 @@ export interface FileRouteTypes {
     | '/people/$personId'
     | '/routing/$name'
     | '/rules/$ruleId'
+    | '/settings/api-keys'
     | '/tools/code-execution'
     | '/tools/guardrails'
     | '/tools/web-search'
@@ -732,7 +744,6 @@ export interface FileRouteTypes {
     | '/aliases'
     | '/budgets'
     | '/health-checks'
-    | '/invitations'
     | '/keys'
     | '/mcp-servers'
     | '/members'
@@ -763,6 +774,7 @@ export interface FileRouteTypes {
     | '/organization/mcp-servers'
     | '/organization/members'
     | '/organization/pricing'
+    | '/organization/provider-access'
     | '/organization/provider-keys'
     | '/organization/sso'
     | '/organization/usage'
@@ -770,6 +782,7 @@ export interface FileRouteTypes {
     | '/people/$personId'
     | '/routing/$name'
     | '/rules/$ruleId'
+    | '/settings_/api-keys'
     | '/tools/code-execution'
     | '/tools/guardrails'
     | '/tools/web-search'
@@ -800,7 +813,6 @@ export interface RootRouteChildren {
   AliasesRoute: typeof AliasesRoute
   BudgetsRoute: typeof BudgetsRoute
   HealthChecksRoute: typeof HealthChecksRoute
-  InvitationsRoute: typeof InvitationsRoute
   KeysRoute: typeof KeysRoute
   McpServersRoute: typeof McpServersRouteWithChildren
   MembersRoute: typeof MembersRoute
@@ -824,6 +836,7 @@ export interface RootRouteChildren {
   McpConnectionsCallbackRoute: typeof McpConnectionsCallbackRoute
   PeoplePersonIdRoute: typeof PeoplePersonIdRoute
   RulesRuleIdRoute: typeof RulesRuleIdRoute
+  SettingsApiKeysRoute: typeof SettingsApiKeysRoute
   GuardrailsIndexRoute: typeof GuardrailsIndexRoute
   PeopleIndexRoute: typeof PeopleIndexRoute
   RulesIndexRoute: typeof RulesIndexRoute
@@ -878,13 +891,6 @@ declare module '@tanstack/react-router' {
       path: '/health-checks'
       fullPath: '/health-checks'
       preLoaderRoute: typeof HealthChecksRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/invitations': {
-      id: '/invitations'
-      path: '/invitations'
-      fullPath: '/invitations'
-      preLoaderRoute: typeof InvitationsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/keys': {
@@ -1132,6 +1138,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrganizationPricingRouteImport
       parentRoute: typeof OrganizationRoute
     }
+    '/organization/provider-access': {
+      id: '/organization/provider-access'
+      path: '/provider-access'
+      fullPath: '/organization/provider-access'
+      preLoaderRoute: typeof OrganizationProviderAccessRouteImport
+      parentRoute: typeof OrganizationRoute
+    }
     '/organization/provider-keys': {
       id: '/organization/provider-keys'
       path: '/provider-keys'
@@ -1200,6 +1213,13 @@ declare module '@tanstack/react-router' {
       path: '/rules/$ruleId'
       fullPath: '/rules/$ruleId'
       preLoaderRoute: typeof RulesRuleIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings_/api-keys': {
+      id: '/settings_/api-keys'
+      path: '/settings/api-keys'
+      fullPath: '/settings/api-keys'
+      preLoaderRoute: typeof SettingsApiKeysRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/tools/': {
@@ -1354,6 +1374,7 @@ interface OrganizationRouteChildren {
   OrganizationMcpServersRoute: typeof OrganizationMcpServersRouteWithChildren
   OrganizationMembersRoute: typeof OrganizationMembersRoute
   OrganizationPricingRoute: typeof OrganizationPricingRoute
+  OrganizationProviderAccessRoute: typeof OrganizationProviderAccessRoute
   OrganizationProviderKeysRoute: typeof OrganizationProviderKeysRoute
   OrganizationSsoRoute: typeof OrganizationSsoRoute
   OrganizationUsageRoute: typeof OrganizationUsageRoute
@@ -1367,6 +1388,7 @@ const OrganizationRouteChildren: OrganizationRouteChildren = {
   OrganizationMcpServersRoute: OrganizationMcpServersRouteWithChildren,
   OrganizationMembersRoute: OrganizationMembersRoute,
   OrganizationPricingRoute: OrganizationPricingRoute,
+  OrganizationProviderAccessRoute: OrganizationProviderAccessRoute,
   OrganizationProviderKeysRoute: OrganizationProviderKeysRoute,
   OrganizationSsoRoute: OrganizationSsoRoute,
   OrganizationUsageRoute: OrganizationUsageRoute,
@@ -1446,7 +1468,6 @@ const rootRouteChildren: RootRouteChildren = {
   AliasesRoute: AliasesRoute,
   BudgetsRoute: BudgetsRoute,
   HealthChecksRoute: HealthChecksRoute,
-  InvitationsRoute: InvitationsRoute,
   KeysRoute: KeysRoute,
   McpServersRoute: McpServersRouteWithChildren,
   MembersRoute: MembersRoute,
@@ -1470,6 +1491,7 @@ const rootRouteChildren: RootRouteChildren = {
   McpConnectionsCallbackRoute: McpConnectionsCallbackRoute,
   PeoplePersonIdRoute: PeoplePersonIdRoute,
   RulesRuleIdRoute: RulesRuleIdRoute,
+  SettingsApiKeysRoute: SettingsApiKeysRoute,
   GuardrailsIndexRoute: GuardrailsIndexRoute,
   PeopleIndexRoute: PeopleIndexRoute,
   RulesIndexRoute: RulesIndexRoute,

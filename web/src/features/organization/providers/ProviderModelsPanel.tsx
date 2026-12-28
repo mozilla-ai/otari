@@ -256,7 +256,7 @@ export function ProviderModelsPanel({
     term === ""
 
   return (
-    <div className="flex flex-col gap-3 p-4">
+    <>
       <div className="flex flex-col gap-3">
         <div className="flex min-w-0 flex-col">
           <h3 className="text-title">Models on {providerKey.name}</h3>
@@ -413,6 +413,6 @@ export function ProviderModelsPanel({
           })
         }}
       />
-    </div>
+    </>
   )
 }

@@ -1,5 +1,3 @@
-"""The provider-neutral types any_vector takes and returns."""
-
 import math
 import re
 from enum import StrEnum
@@ -15,17 +13,13 @@ MetadataValue = str | int | float | bool
 
 
 def check_key(key: str) -> str:
-    """A metadata key: a letter or underscore, then letters, digits or underscores, at most 64 in all.
-
-    No dots, so no database reads a key as a path into a nested object.
-    """
+    """No dots in a key, so no database reads it as a path into a nested object."""
     if not _KEY.fullmatch(key):
         raise ValueError("a metadata key is a letter or underscore, then letters, digits or underscores, at most 64")
     return key
 
 
 def check_collection(name: str) -> str:
-    """A collection name: letters, digits, ``_`` and ``-``, at most 128, so it is safe in a URL path."""
     if not _COLLECTION.fullmatch(name):
         raise ValueError("a collection name is 1 to 128 letters, digits, underscores or hyphens")
     return name
@@ -38,16 +32,12 @@ RecordId = Annotated[StrictStr, Field(min_length=1, max_length=256)]
 
 
 class Distance(StrEnum):
-    """How a collection compares vectors. Whatever it is, a higher score is a better match."""
-
     COSINE = "cosine"
     DOT = "dot"
     EUCLIDEAN = "euclidean"
 
 
 class Capability(StrEnum):
-    """What a provider can do beyond the calls every provider must serve."""
-
     KEYWORD_SEARCH = "keyword_search"
     HYBRID_SEARCH = "hybrid_search"
     DELETE_BY_FILTER = "delete_by_filter"
@@ -55,47 +45,29 @@ class Capability(StrEnum):
 
 
 class _Frozen(BaseModel):
-    # Frozen stops reassigning a field, not emptying a list held in one: an ``And`` whose clauses were
-    # cleared would match every record. So an instance passed back in is validated again, as a dict would be.
+    # Frozen stops reassigning a field, not emptying a list held in one, so an instance passed back
+    # in is validated again.
     model_config = ConfigDict(frozen=True, extra="forbid", revalidate_instances="always")
 
 
-# The filter model. A provider translates it; none reads a database's own syntax from the caller.
-
-
 class Eq(_Frozen):
-    """Metadata ``key`` equals ``value``, of the same type: ``1`` does not match ``True`` or ``"1"``.
-
-    A float is not matched for equality, so it is not a filter value.
-    """
-
     op: Literal["eq"] = "eq"
     key: Key
     value: StrictStr | StrictInt | StrictBool
 
 
 class In(_Frozen):
-    """Metadata ``key`` equals one of ``values``, all strings or all integers.
-
-    Booleans are refused rather than read as integers, which would match nothing:
-    ``eq(key, True)`` says the same thing.
-    """
-
     op: Literal["in"] = "in"
     key: Key
     values: Annotated[list[StrictStr], Field(min_length=1)] | Annotated[list[StrictInt], Field(min_length=1)]
 
 
 class And(_Frozen):
-    """Every clause matches."""
-
     op: Literal["and"] = "and"
     clauses: Annotated[list["Filter"], Field(min_length=1)]
 
 
 class Or(_Frozen):
-    """At least one clause matches."""
-
     op: Literal["or"] = "or"
     clauses: Annotated[list["Filter"], Field(min_length=1)]
 
@@ -123,9 +95,6 @@ def or_(*clauses: Eq | In | And | Or) -> Or:
     return Or(clauses=list(clauses))
 
 
-# What a caller writes and reads.
-
-
 def _finite(vector: list[float]) -> list[float]:
     if not vector:
         raise ValueError("a vector has at least one dimension")
@@ -135,12 +104,6 @@ def _finite(vector: list[float]) -> list[float]:
 
 
 class Point(_Frozen):
-    """One record to write: its id, its vector, the text it was made from, and metadata to filter on.
-
-    ``id`` is any non-empty string up to 256 characters; a provider whose
-    database takes other ids maps it and gives it back as it was written.
-    """
-
     id: RecordId
     vector: Annotated[list[float], AfterValidator(_finite)]
     text: str = ""
@@ -149,8 +112,6 @@ class Point(_Frozen):
 
 
 class Hit(_Frozen):
-    """One search result. A higher ``score`` is always a better match, whatever the database or distance."""
-
     id: str
     score: float
     text: str
@@ -158,11 +119,8 @@ class Hit(_Frozen):
 
 
 class Record(_Frozen):
-    """One record read back by id.
-
-    ``vector`` is the vector as the database stores it: a cosine collection
-    may keep it scaled to unit length (Qdrant does), so compare directions,
-    not values.
+    """A cosine collection may store the vector scaled to unit length (Qdrant does), so compare
+    directions, not values.
     """
 
     id: str
@@ -172,8 +130,6 @@ class Record(_Frozen):
 
 
 class CollectionInfo(_Frozen):
-    """What a collection is: its vectors' dimension and distance, and how many records it holds."""
-
     name: str
     dimension: int
     distance: Distance
@@ -181,8 +137,6 @@ class CollectionInfo(_Frozen):
 
 
 class ProviderMetadata(_Frozen):
-    """What a host needs to know about a provider before it calls it."""
-
     name: str
     description: str
     doc_url: str

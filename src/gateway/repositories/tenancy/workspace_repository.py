@@ -2,7 +2,7 @@ import uuid
 from collections.abc import Collection, Sequence
 from typing import Any
 
-from sqlalchemy import Select, delete, func, select, union
+from sqlalchemy import Select, and_, delete, func, select, union
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
@@ -23,6 +23,8 @@ from gateway.models.tenancy import (
 )
 from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.tenancy.user_repository import user_alphabetical_order
+
+_ORGANIZATION_CHUNK = 500
 
 _MEMBER_UNIQUE = "uq_workspace_member_workspace_user"
 _UNIQUE_VIOLATION = frozenset({"23505", "SQLITE_CONSTRAINT_UNIQUE"})
@@ -139,6 +141,39 @@ class WorkspaceRepository(BaseRepository[Workspace, WorkspaceCreate, WorkspaceUp
         )
         return list(rows.scalars().all()), count
 
+    async def page_openable(
+        self, organization_id: uuid.UUID, *, user_id: uuid.UUID, every_workspace: bool, limit: int
+    ) -> Sequence[tuple[uuid.UUID, str, str | None]]:
+        """Return the id and name of the workspaces a user can open, with the role on their own row in each.
+
+        The ones the user has an active row in, oldest first. With ``every_workspace``, the organization's
+        others follow by name, with no role. ``limit`` drops from the end, so it never drops a workspace
+        the user was added to.
+
+        NOTE: callers must authorize ``every_workspace`` themselves.
+        """
+        result = await self.db.execute(
+            select(col(Workspace.id), col(Workspace.name), col(WorkspaceMember.role))
+            .join(
+                WorkspaceMember,
+                and_(
+                    col(WorkspaceMember.workspace_id) == col(Workspace.id),
+                    col(WorkspaceMember.user_id) == user_id,
+                    col(WorkspaceMember.status) == "active",
+                ),
+                isouter=every_workspace,
+            )
+            .where(col(Workspace.organization_id) == organization_id)
+            .order_by(
+                col(WorkspaceMember.created_at).asc().nulls_last(),
+                col(WorkspaceMember.id).asc().nulls_last(),
+                func.lower(col(Workspace.name)),
+                col(Workspace.id),
+            )
+            .limit(limit)
+        )
+        return list(result.tuples().all())
+
     async def get_as_stored(self, workspace_id: uuid.UUID) -> Workspace | None:
         """A deletion can commit before the lock is granted, and get would answer from the identity
         map with the removed row.
@@ -151,6 +186,18 @@ class WorkspaceRepository(BaseRepository[Workspace, WorkspaceCreate, WorkspaceUp
     async def get_organization_id(self, workspace_id: uuid.UUID) -> uuid.UUID | None:
         result = await self.db.execute(select(col(Workspace.organization_id)).where(col(Workspace.id) == workspace_id))
         return result.scalar_one_or_none()
+
+    async def list_workspace_organizations(self, organization_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, uuid.UUID]:
+        ids = list(organization_ids)
+        organizations: dict[uuid.UUID, uuid.UUID] = {}
+        for start in range(0, len(ids), _ORGANIZATION_CHUNK):
+            result = await self.db.execute(
+                select(col(Workspace.id), col(Workspace.organization_id)).where(
+                    col(Workspace.organization_id).in_(ids[start : start + _ORGANIZATION_CHUNK])
+                )
+            )
+            organizations.update((workspace_id, organization_id) for workspace_id, organization_id in result.all())
+        return organizations
 
     async def get_organization_ids(self, workspace_ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
         if not workspace_ids:

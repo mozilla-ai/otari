@@ -1,48 +1,40 @@
-"""Reuse a provider's client across requests.
-
-any-llm's module-level calls build a provider, and with it a new SDK and HTTP
-client, on every call: an SSL context loaded on the event loop, then a new
-connection and TLS handshake to the provider for each request. These calls take
-the same arguments and keep one provider per provider, credential and client
-options instead, so its connection pool is reused. They also leave out a
-``prompt_cache_key`` the provider has no parameter for.
+"""any-llm's module-level calls build a new SDK and HTTP client per call; these keep one provider
+per credential and options so its pool is reused.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Hashable
+from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
 from typing import Any
 from weakref import WeakKeyDictionary
 
 from any_llm import AnyLLM, LLMProvider
+from any_llm.exceptions import AnyLLMError, UnsupportedParameterError
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk
 from any_llm.types.messages import MessageResponse, MessageStreamEvent, ParsedBetaMessage, ParsedMessage
 from any_llm.types.responses import ParsedResponse, Response, ResponseStreamEvent
+from openai import BadRequestError
 from openresponses_types import ResponseResource
 
+from gateway.log_config import logger
 from gateway.services.providers import _openai_request_transform
 
 _openai_request_transform.install()
 
-# Per event loop, since an SDK client's connections belong to the loop that
-# opened them. Bounded, so rotating credentials cannot grow it without limit; an
-# evicted provider is closed by the garbage collector, as every one was before.
+# Bounded per event loop so rotating credentials cannot grow it without limit; SDK client
+# connections belong to the loop that opened them.
 _MAX_PROVIDERS = 256
 _providers: WeakKeyDictionary[asyncio.AbstractEventLoop, OrderedDict[Hashable, AnyLLM]] = WeakKeyDictionary()
 
 
-class _Uncacheable(Exception):
-    """A client option that is an object rather than a value, so it cannot key the cache."""
+class _Uncacheable(Exception): ...
 
 
 def _freeze(value: Any) -> Hashable:
-    """A hashable stand-in for a client option made of plain values.
-
-    An object (a prebuilt HTTP client, a credentials object) raises instead: it may
-    be built per request, and one keyed by identity could match a later object
-    given the same id, handing a request another's client.
+    """An object raises instead: one keyed by identity could match a later object given the same id,
+    handing a request another's client.
     """
     if isinstance(value, dict):
         return tuple(sorted((str(key), _freeze(item)) for key, item in value.items()))
@@ -59,11 +51,6 @@ def provider_for(
     api_base: str | None,
     client_args: dict[str, Any] | None,
 ) -> AnyLLM:
-    """Return the provider for these credentials and options, building it on first use.
-
-    Options holding an object rather than plain values build a provider every
-    call, as any-llm's own calls do.
-    """
     try:
         key = (str(provider), api_key, api_base, _freeze(client_args or {}))
     except _Uncacheable:
@@ -81,10 +68,8 @@ def provider_for(
 
 
 def _without_unsupported_cache_key(llm: AnyLLM, kwargs: dict[str, Any]) -> dict[str, Any]:
-    """``kwargs`` without ``prompt_cache_key`` where ``llm`` would refuse it.
-
-    The key is a cache hint that changes nothing about the answer, so a candidate
-    that has no such parameter is served without it rather than refused.
+    """``prompt_cache_key`` is a hint that changes nothing about the answer, so a candidate without
+    the parameter is served without it.
     """
     if llm.PROMPT_CACHE_KEY_SUPPORT == "unsupported" and "prompt_cache_key" in kwargs:
         return {name: value for name, value in kwargs.items() if name != "prompt_cache_key"}
@@ -97,6 +82,72 @@ def _split(model: str, provider: str | LLMProvider | None) -> tuple[str | LLMPro
     return AnyLLM.resolve_provider_key(provider), model
 
 
+def _together_rejected_effort(exc: BadRequestError | AnyLLMError) -> bool:
+    error = exc.original_exception if isinstance(exc, AnyLLMError) else exc
+    if not isinstance(error, BadRequestError) or not isinstance(error.body, dict):
+        return False
+    message = error.body.get("message")
+    return isinstance(message, str) and message.startswith(
+        "litellm.UnsupportedParamsError: together_ai does not support parameters: ['reasoning_effort'],"
+    )
+
+
+# These raise a bare `reasoning_effort` only for a model that takes no level at all. Gemini raises it
+# for one level a reasoning model lacks, an explicit "none" included, so dropping it would change the answer.
+_PROVIDERS_REFUSING_ONLY_MODELS_WITHOUT_REASONING = frozenset({"bedrock", "cohere"})
+
+
+def _refused_reasoning(error: BadRequestError | AnyLLMError) -> bool:
+    if isinstance(error, UnsupportedParameterError):
+        return (
+            error.parameter_name == "reasoning_effort"
+            and error.provider_name in _PROVIDERS_REFUSING_ONLY_MODELS_WITHOUT_REASONING
+        )
+    return _together_rejected_effort(error)
+
+
+def _without_reasoning_effort(kwargs: dict[str, Any]) -> dict[str, Any] | None:
+    if kwargs.get("reasoning_effort") is None:
+        return None
+    return {name: value for name, value in kwargs.items() if name != "reasoning_effort"}
+
+
+def _without_thinking(kwargs: dict[str, Any]) -> dict[str, Any] | None:
+    """any-llm turns `thinking` and `output_config.effort` (carried in `output_format`) into the
+    `reasoning_effort` of a bridged model.
+    """
+    output_format = kwargs.get("output_format")
+    effort = isinstance(output_format, dict) and "effort" in output_format
+    if kwargs.get("thinking") is None and not effort:
+        return None
+    lighter = {name: value for name, value in kwargs.items() if name != "thinking"}
+    if isinstance(output_format, dict) and effort:
+        rest = {name: value for name, value in output_format.items() if name != "effort"}
+        if rest:
+            lighter["output_format"] = rest
+        else:
+            del lighter["output_format"]
+    return lighter
+
+
+async def _unless_reasoning_refused[T](
+    model: str,
+    call: Callable[[dict[str, Any]], Awaitable[T]],
+    kwargs: dict[str, Any],
+    without: Callable[[dict[str, Any]], dict[str, Any] | None],
+) -> T:
+    """A reasoning level is a hint, so a model that takes none is served without it. Each refusal
+    comes before the provider serves anything, so nothing is billed twice.
+    """
+    try:
+        return await call(kwargs)
+    except (BadRequestError, AnyLLMError) as error:
+        if not _refused_reasoning(error) or (lighter := without(kwargs)) is None:
+            raise
+    logger.debug("%s takes no reasoning level; serving the request without one", model)
+    return await call(lighter)
+
+
 async def acompletion(
     model: str,
     *,
@@ -106,11 +157,13 @@ async def acompletion(
     client_args: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> ChatCompletion | AsyncIterator[ChatCompletionChunk]:
-    """``any_llm.acompletion`` on a reused provider."""
     provider_key, model_id = _split(model, provider)
     llm = provider_for(provider_key, api_key, api_base, client_args)
-    result: ChatCompletion | AsyncIterator[ChatCompletionChunk] = await llm.acompletion(
-        model=model_id, **_without_unsupported_cache_key(llm, kwargs)
+    result: ChatCompletion | AsyncIterator[ChatCompletionChunk] = await _unless_reasoning_refused(
+        model,
+        lambda sent: llm.acompletion(model=model_id, **sent),
+        _without_unsupported_cache_key(llm, kwargs),
+        _without_reasoning_effort,
     )
     return result
 
@@ -124,7 +177,6 @@ async def aresponses(
     client_args: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> ResponseResource | Response | ParsedResponse[Any] | AsyncIterator[ResponseStreamEvent]:
-    """``any_llm.aresponses`` on a reused provider."""
     if args:
         kwargs["input_data"] = args[0]
     provider_key, model_id = _split(model, provider)
@@ -143,7 +195,11 @@ async def amessages(
     client_args: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> MessageResponse | ParsedMessage[Any] | ParsedBetaMessage[Any] | AsyncIterator[MessageStreamEvent]:
-    """``any_llm.amessages`` on a reused provider."""
     provider_key, model_id = _split(model, provider)
     llm = provider_for(provider_key, api_key, api_base, client_args)
-    return await llm.amessages(model=model_id, **_without_unsupported_cache_key(llm, kwargs))
+    return await _unless_reasoning_refused(
+        model,
+        lambda sent: llm.amessages(model=model_id, **sent),
+        _without_unsupported_cache_key(llm, kwargs),
+        _without_thinking,
+    )

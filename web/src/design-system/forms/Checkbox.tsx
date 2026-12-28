@@ -52,7 +52,7 @@ export function CheckboxVisual({
         showChecked
           ? "bg-control-indicator text-accent-glyph"
           : "border border-control-border bg-background"
-      } group-data-[focus-visible]:otari-focus-ring`}
+      } ${isDisabled ? "opacity-(--disabled-opacity)" : ""} group-data-[focus-visible]:otari-focus-ring`}
     >
       {isIndeterminate && flash === null ? (
         <svg

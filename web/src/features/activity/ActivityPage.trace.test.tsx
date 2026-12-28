@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { ActivityPage } from "@/features/activity/ActivityPage"
-import { entry, mockApi, renderPage } from "@/tests/activity"
+import { entry, listRequested, mockApi, renderPage } from "@/tests/activity"
 import { SURFACES } from "@/tests/fixtures"
 import { traceSummary } from "@/tests/traceFixtures"
 
@@ -28,6 +28,7 @@ describe("ActivityPage trace link", () => {
       requestTrace: traceSummary(),
     })
     renderPage(<ActivityPage />, "/activity", WITH_TRACES)
+    await listRequested(calls)
 
     await openRow()
     const link = await screen.findByRole("link", { name: "View trace" })

@@ -1,5 +1,3 @@
-"""The inference domain: idempotent completion requests, structured decisions and dialect bridges."""
-
 from gateway.services.inference._audio_length import audio_seconds
 from gateway.services.inference._batch_line_errors import BatchLineError
 from gateway.services.inference._batch_results import BatchResultsService, StoppedBatchCharge
@@ -91,7 +89,11 @@ from gateway.services.inference._responses_bridge import (
     serves_responses,
     uses_chat_completions_bridge,
 )
-from gateway.services.inference._responses_input import strip_gateway_minted_items
+from gateway.services.inference._responses_input import (
+    OMIT_REASONING_EFFORT_HEADER,
+    apply_reasoning_preference,
+    strip_gateway_minted_items,
+)
 from gateway.services.inference._stream_cost import is_chat_stream_cost_carrier
 from gateway.services.inference._sweeper import run_idempotency_sweeper
 from gateway.services.inference._tinfoil_settlement import TinfoilSettlement
@@ -225,6 +227,8 @@ __all__ = [
     "run_stored_country_database_refresher",
     "reasoning_signature",
     "serves_responses",
+    "OMIT_REASONING_EFFORT_HEADER",
+    "apply_reasoning_preference",
     "strip_gateway_minted_items",
     "upstream_user_identifier",
     "usage_unreported",

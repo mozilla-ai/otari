@@ -4,13 +4,13 @@ import {
   createRoute,
   createRouter,
   RouterProvider,
-  redirect,
 } from "@tanstack/react-router"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { AppShell } from "@/app/AppShell"
 import { Provider } from "@/app/provider"
+import { Route as catchAll } from "@/routes/$"
 import { API_ROOT } from "@/shared/api/client"
 import {
   parseSearch,
@@ -39,9 +39,9 @@ const PLATFORM: Memberships = [
  * at `route` (by default the address's own path), as the real tree declares
  * it, so the router matches the address the way the dashboard's router does;
  * `@/tests/router` cannot say this, since its route is always the address
- * itself. Home is a destination of its own, so a redirect is visible, and an
- * address nothing serves goes Home as `routes/$.tsx` sends it. `context` holds
- * the caller's context back until it settles, as a cold reload does.
+ * itself. Home is a destination of its own, distinct from the catch-all, so a
+ * redirect is visible. `context` holds the caller's context back until it
+ * settles, as a cold reload does.
  */
 async function renderAt(
   url: string,
@@ -100,9 +100,8 @@ async function renderAt(
   const unknown = createRoute({
     getParentRoute: () => shellRoute,
     path: "$",
-    beforeLoad: () => {
-      throw redirect({ to: "/", replace: true })
-    },
+    beforeLoad: catchAll.options.beforeLoad,
+    component: catchAll.options.component,
   })
   const router = createRouter({
     routeTree: shellRoute.addChildren([page, home, unknown]),
@@ -229,20 +228,57 @@ describe("an address written another way", () => {
     })
   }
 
-  // An escaped slash, a dot segment and a parent segment are not the page to
-  // the router at all, so they go Home as any unknown address does, for
-  // everyone.
+  // An escaped slash, a dot segment and a parent segment do not match
+  // the declared route, even for an owner.
   for (const url of [
     "/organization%2Fmembers",
     "/./organization/members",
     "/people/../organization/members",
   ]) {
-    it(`sends even an owner who types ${url} Home, as an address nothing serves`, async () => {
+    it(`shows an owner that ${url} is missing`, async () => {
       setDesktop()
       await renderAt(url, "owner", { route: "/organization/members" })
-      await expectSentHome()
+      expect(
+        await screen.findByRole("heading", { name: "Page not found" }),
+      ).toBeVisible()
+      expect(document.title).toBe("Page not found · Otari")
     })
   }
+
+  it("keeps a missing child out of its parent's navigation and hides URL secrets", async () => {
+    setDesktop()
+    await renderAt("/traces/missing?token=private#more", "owner", {
+      route: "/traces",
+    })
+    const main = within(await screen.findByRole("main"))
+    expect(await main.findByText("/traces/missing")).toBeVisible()
+    expect(main.queryByText(/private|#more/)).toBeNull()
+    expect(screen.getByRole("link", { name: "Traces" })).not.toHaveAttribute(
+      "aria-current",
+    )
+  })
+
+  it("leaves an emailed link for the page ahead of the router", async () => {
+    setDesktop()
+    await renderAt("/verify-email?token=private", "owner", { route: "/traces" })
+    await screen.findByRole("main")
+    expect(screen.queryByRole("heading", { name: "Page not found" })).toBeNull()
+    expect(screen.queryByText("HOME PAGE")).toBeNull()
+  })
+
+  it("answers an address that only resembles an emailed link as missing", async () => {
+    setDesktop()
+    await renderAt("/verify-emails", "owner", { route: "/traces" })
+    expect(
+      await screen.findByRole("heading", { name: "Page not found" }),
+    ).toBeVisible()
+  })
+
+  it("sends a signed-in reader on a guest providers page Home", async () => {
+    setDesktop()
+    await renderAt("/providers/openai", "owner", { route: "/traces" })
+    await expectSentHome()
+  })
 
   it("sends a viewer who types /Playground Home", async () => {
     setDesktop()

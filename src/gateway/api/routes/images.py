@@ -18,6 +18,7 @@ from gateway.api.deps import (
     verify_api_key_or_master_key,
     verify_api_key_or_master_key_for_upload,
 )
+from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import bounded_body
 from gateway.api.routes._passthrough import PassthroughOutcome, run_passthrough
@@ -30,6 +31,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.schemas.inference import ImageEditForm
 from gateway.services.budgets import BudgetService, report_estimate
+from gateway.services.catalog import IMAGE_EDIT, IMAGE_GENERATION
 from gateway.services.inference import InferenceService, image_billing, image_quantities
 from gateway.services.log_writer import LogWriter
 from gateway.services.pricing import PriceFacts
@@ -62,6 +64,7 @@ class ImageGenerationRequest(derive_request_base(ImageGenerationParams)):  # typ
 
 
 @router.post("/images/generations", response_model=None, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
+@answers_in_openai_errors
 async def create_image(
     raw_request: Request,
     response: Response,
@@ -127,6 +130,7 @@ async def create_image(
         billing=billing,
         relabel=False,
         price_facts=facts,
+        capability=IMAGE_GENERATION,
     )
     return _priced_body(outcome)
 
@@ -226,6 +230,7 @@ async def _upload_part(upload: UploadFile, field: str) -> tuple[str, bytes, str 
         requestBody={"required": True, "content": {"multipart/form-data": {"schema": _EDIT_UPLOAD_SCHEMA}}},
     ),
 )
+@answers_in_openai_errors
 async def edit_image(
     raw_request: Request,
     response: Response,
@@ -320,5 +325,6 @@ async def _run_edit(
         billing=billing,
         relabel=False,
         price_facts=facts,
+        capability=IMAGE_EDIT,
     )
     return _priced_body(outcome)

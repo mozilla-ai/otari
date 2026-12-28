@@ -138,10 +138,7 @@ function VerdictOutput({ verdict }: { verdict: TestVerdict }) {
       verdict.valid === null ? "none" : verdict.valid ? "passed" : "flagged"
     ]
   return (
-    <output
-      aria-label="Test result"
-      className="flex flex-col gap-1 border-t border-border pt-3"
-    >
+    <output aria-label="Test result" className="flex flex-col gap-1">
       {/* The score beside the verdict it qualifies, quieter than it. */}
       <span className="flex flex-wrap items-center gap-2">
         <span className={`flex items-center gap-2 text-emphasis ${look.text}`}>

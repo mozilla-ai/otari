@@ -50,12 +50,13 @@ from gateway.api.trace_capture import begin_request_trace, mark_answer_delivered
 from gateway.core.config import REQUEST_ID_HEADER, GatewayConfig
 from gateway.core.database import release_session
 from gateway.core.error_codes import (
-    INSUFFICIENT_FUNDS,
     MODEL_NOT_ALLOWED,
     PRICING_REQUIRED,
     PRIVATE_INFERENCE_NOT_ALLOWED,
     PROVIDER_CREDENTIAL_REJECTED,
+    error_code_of,
     error_headers,
+    error_reason_of,
 )
 from gateway.core.error_details import ProviderDetail
 from gateway.core.retry_after import bounded_retry_after
@@ -105,10 +106,14 @@ from gateway.services.providers import (
     TinfoilRelay,
     TinfoilRelayError,
     ensure_provider_country,
+    load_request_provider_filter,
     serve_on_hosted_provider,
 )
 from gateway.services.traces import RequestClient, RequestTrace, is_subagent, resolve_session
-from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
+from gateway.services.workspace_scope import (
+    organization_for_workspace_id,
+    resolve_workspace_id,
+)
 from gateway.types.key_scope import KeyScope
 from gateway.types.tool_charges import LabelCalls
 
@@ -150,6 +155,7 @@ _RATE_LIMITED_DETAIL = "Tinfoil is rate limiting requests; retry with backoff"
 _UNREACHABLE_DETAIL = "Could not reach the Tinfoil enclave"
 _UNVERIFIED_DETAIL = "Could not verify the Tinfoil enclave's attestation, so nothing was sent to it"
 _ANSWER_LOST_DETAIL = "Tinfoil received the request, and its answer never arrived; it was charged its reservation"
+_ABANDONED_DETAIL = "The request ended after Tinfoil received it; it was charged its reservation"
 _ATTESTATION_UNAVAILABLE_DETAIL = "Could not fetch the Tinfoil attestation bundle"
 
 
@@ -234,6 +240,7 @@ async def tinfoil_relay(
     budget_exempt = api_key is not None and api_key.exclude_from_budget
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
+    await load_request_provider_filter(db, organization_id, workspace_id)
     user_id = resolve_passthrough_user_id(auth_result, None, reject_mismatch=config.reject_user_mismatch)
     # The session travels in plaintext headers beside the model, so a sealed request groups with its
     # session.
@@ -261,6 +268,8 @@ async def tinfoil_relay(
             started_at=started_at,
             request_id=request_id,
             source_label=source_label,
+            error_code=error_code_of(headers),
+            error_reason=error_reason_of(headers),
         )
         return HTTPException(status_code=status_code, detail=detail, headers=headers)
 
@@ -427,7 +436,7 @@ async def tinfoil_relay(
                 exc.public_message,
                 status.HTTP_402_PAYMENT_REQUIRED,
                 provider=resolved.instance,
-                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+                headers=exc.refusal_headers(),
             ) from exc
         except Exception as exc:
             logger.error(
@@ -603,6 +612,7 @@ async def tinfoil_relay(
         with anyio.CancelScope(shield=True):
             if getattr(exc, "tinfoil_delivered", False):
                 await settlement.charge_hold()
+                await settlement.record(usage_row("error", cost=estimate, error_message=_ABANDONED_DETAIL))
             else:
                 await settlement.refund()
         raise

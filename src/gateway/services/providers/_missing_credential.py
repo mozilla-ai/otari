@@ -1,5 +1,3 @@
-"""What a request for an unpriced model is told, and whether its provider can be called at all."""
-
 from __future__ import annotations
 
 import uuid
@@ -28,15 +26,6 @@ async def missing_provider_credential(
     hosted: ModelProviderPort | None,
     organization_id: uuid.UUID | None,
 ) -> MissingCredential | None:
-    """The missing credential a dispatch of ``resolved`` would be refused for, or ``None``.
-
-    ``None`` whenever something may still serve the candidate: a rung of the
-    credential ladder, the provider's own environment variable under a
-    ``providers:`` entry, a provider that needs no key, the caller's own
-    endpoint, or, where ``hosted`` is asked at dispatch, a hosted provider it
-    lists for the organization. ``hosted`` is ``None`` for a path whose dispatch
-    never asks it.
-    """
     if resolved.owned_endpoint is not None:
         return None
     missing = missing_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs)
@@ -59,14 +48,8 @@ async def unpriced_model_refusal(
     organization_id: uuid.UUID | None,
     unit: str | None = None,
 ) -> ModelRefusal:
-    """Why a request that ``require_pricing`` refuses is turned away.
-
-    A provider nothing can call is named ahead of the missing price, because
-    pricing the model would not make it servable. A plan with several
-    candidates keeps the pricing refusal: only a single candidate is offered
-    to the hosted port at dispatch, so only its credential can be judged here.
-    ``selector`` is what the caller wrote and is what a pricing refusal names,
-    with ``unit`` where the model has a rate that no completion meter reads.
+    """A provider nothing can call is named ahead of the missing price, since pricing the model
+    would not make it servable.
     """
     single_candidate = plan is None or len(plan.attempts) == 1
     if resolved is not None and single_candidate:

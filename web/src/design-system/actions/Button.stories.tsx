@@ -69,7 +69,7 @@ export const Sizes: Story = {
 }
 
 /**
- * `isPending` disables the button and shows its own spinner, so it must not be
+ * `isPending` blocks the press and dims the button, so it must not be
  * paired with `isDisabled` for the same condition. `isDisabled` alone is for a
  * control refused for a reason that is stated nearby.
  */

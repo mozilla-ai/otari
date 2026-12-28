@@ -19,7 +19,9 @@ from otari_agent.cli import SERVER_SUBCOMMANDS, OtariGroup, cli
 
 # Spelled out rather than read from either side, so a command dropped from
 # SERVER_COMMANDS or from the gateway group fails here instead of vanishing.
-_EXPECTED_SERVER_COMMANDS = frozenset({"serve", "init-db", "migrate", "gen-secret-key", "gen-provider-account-pepper"})
+_EXPECTED_SERVER_COMMANDS = frozenset(
+    {"serve", "worker", "init-db", "migrate", "gen-secret-key", "gen-provider-account-pepper"}
+)
 # The gateway's `routing` group shares its name with the light CLI's, which merges the two.
 _GATEWAY_COMMANDS = _EXPECTED_SERVER_COMMANDS | {"routing"}
 

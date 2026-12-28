@@ -3,6 +3,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from itertools import batched
 from typing import Any, Never
 
 from sqlalchemy import ColumnElement, and_, delete, func, select
@@ -10,11 +11,15 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased
 
-from gateway.core.sql import dialect_name
+from gateway.core.sql import WorkspaceIds, dialect_name, in_workspaces
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.usage import UsageTaskContext
 from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.usage_and_telemetry.usage_log_repository import UsageFilters, UsageScope, session_usage
+from gateway.types.trace_activity import ActivityTask, SessionTask
+
+# Well under the 32,766 values one statement can bind.
+_TRACES_PER_READ = 10_000
 
 
 @dataclass(frozen=True)
@@ -73,6 +78,25 @@ class TaskContextRepository(BaseRepository[UsageTaskContext, Never, Never]):
             .limit(1)
         )
         return result.scalar_one_or_none()
+
+    async def for_sessions(self, workspace_ids: Collection[uuid.UUID], trace_ids: Collection[str]) -> list[SessionTask]:
+        """Every context of those sessions, oldest first."""
+        found: list[SessionTask] = []
+        for some in batched(trace_ids, _TRACES_PER_READ):
+            result = await self.db.execute(
+                select(
+                    UsageTaskContext.workspace_id,
+                    UsageTaskContext.trace_id,
+                    UsageTaskContext.observed_at,
+                    UsageTaskContext.repo,
+                    UsageTaskContext.branch,
+                ).where(UsageTaskContext.workspace_id.in_(workspace_ids), UsageTaskContext.trace_id.in_(some))
+            )
+            found += [
+                SessionTask(workspace_id, trace_id, observed_at, ActivityTask(repo, branch))
+                for workspace_id, trace_id, observed_at, repo, branch in result.all()
+            ]
+        return sorted(found, key=lambda context: context.observed_at)
 
     async def count_for_trace(self, workspace_id: uuid.UUID, trace_id: str) -> int:
         result = await self.db.execute(
@@ -139,11 +163,29 @@ class TaskContextRepository(BaseRepository[UsageTaskContext, Never, Never]):
         await self.db.execute(delete(UsageTaskContext).where(UsageTaskContext.user_id.in_(list(user_ids))))
         await self.db.flush()
 
+    async def latest_workspace(
+        self, workspaces: WorkspaceIds | None, user_id: str, repo: str, branch: str
+    ) -> uuid.UUID | None:
+        """The workspace this user last reported the branch in, among ``workspaces``."""
+        statement = (
+            select(UsageTaskContext.workspace_id)
+            .where(
+                UsageTaskContext.user_id == user_id, UsageTaskContext.repo == repo, UsageTaskContext.branch == branch
+            )
+            .order_by(UsageTaskContext.observed_at.desc())
+            .limit(1)
+        )
+        if workspaces is not None:
+            statement = statement.where(in_workspaces(UsageTaskContext.workspace_id, workspaces))
+        result = await self.db.execute(statement)
+        return result.scalar_one_or_none()
+
     async def receipts(
-        self, filters: UsageFilters, scope: UsageScope, *, skip: int = 0, limit: int
+        self, filters: UsageFilters, scope: UsageScope, *, repo: str | None = None, skip: int = 0, limit: int
     ) -> list[ReceiptRow]:
         usage = session_usage(filters, scope, dialect_name(self.db))
         cost = func.coalesce(func.sum(usage.c.cost), 0)
+        named = () if repo is None else (UsageTaskContext.repo == repo,)
         result = await self.db.execute(
             select(
                 UsageTaskContext.repo,
@@ -157,6 +199,7 @@ class TaskContextRepository(BaseRepository[UsageTaskContext, Never, Never]):
             )
             .select_from(usage)
             .join(UsageTaskContext, _claims(usage))
+            .where(*named)
             .group_by(UsageTaskContext.repo, UsageTaskContext.branch)
             .order_by(cost.desc(), UsageTaskContext.repo, UsageTaskContext.branch)
             .offset(skip)

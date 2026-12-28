@@ -745,6 +745,59 @@ class TestInterpreter:
         assert (result["stdout"], result["stderr"]) == ("out\n", "err\n")
 
 
+_CLOSED_STREAM = """
+import json, sys
+from gateway.adapters import boxd_sandbox_repl
+
+out = sys.argv[1]
+code = sys.argv[2]
+try:
+    result = boxd_sandbox_repl.run_program(
+        {"__builtins__": __builtins__, "__name__": "__main__"}, code, 5
+    )
+    payload = {"ok": True, "result": result}
+except BaseException as exc:
+    payload = {"ok": False, "error": type(exc).__name__, "message": str(exc)}
+with open(out, "w", encoding="utf-8") as handle:
+    json.dump(payload, handle)
+"""
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_closing_a_stream_does_not_make_run_program_raise(tmp_path: Path, stream: str) -> None:
+    result_file = tmp_path / "result.json"
+    code = f"import sys; sys.{stream}.close()"
+    completed = subprocess.run(
+        [sys.executable, "-c", _CLOSED_STREAM, str(result_file), code],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(result_file.read_text(encoding="utf-8"))
+    assert payload["ok"] is True, payload
+
+
+@pytest.mark.parametrize(
+    ("code", "reported"), [("1/0", "ZeroDivisionError"), ("raise SystemExit('stopped')", "stopped")]
+)
+def test_a_program_that_closes_stderr_and_fails_still_reports_why(tmp_path: Path, code: str, reported: str) -> None:
+    result_file = tmp_path / "result.json"
+    completed = subprocess.run(
+        [sys.executable, "-c", _CLOSED_STREAM, str(result_file), f"import sys; sys.stderr.close(); {code}"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(result_file.read_text(encoding="utf-8"))
+    assert payload["ok"] is True, payload
+    assert payload["result"]["return_code"] == 1
+    assert reported in payload["result"]["stderr"]
+
+
 @pytest.mark.asyncio
 async def test_a_machine_from_a_snapshot_starts_without_the_snapshots_interpreter(
     monkeypatch: pytest.MonkeyPatch,

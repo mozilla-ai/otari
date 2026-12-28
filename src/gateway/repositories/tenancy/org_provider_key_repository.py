@@ -3,7 +3,7 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, CursorResult, delete, func, select, update
+from sqlalchemy import ColumnElement, CursorResult, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
@@ -85,17 +85,27 @@ class OrgProviderKeyRepository(
 
     async def live_provider_pairs(self, providers: Collection[str]) -> set[tuple[uuid.UUID, str]]:
         """Live means unarchived, whether or not the stored secret decrypts: a key this process
-        cannot read is still a tenant's key.
+        cannot read is still a tenant's key. A slugged key is also paired under its slug, the
+        prefix its overrides are stored on.
         """
         wanted = set(providers)
         if not wanted:
             return set()
         result = await self.db.execute(
-            select(col(OrgProviderKey.organization_id), col(OrgProviderKey.provider))
-            .where(col(OrgProviderKey.provider).in_(wanted), col(OrgProviderKey.archived_at).is_(None))
+            select(col(OrgProviderKey.organization_id), col(OrgProviderKey.provider), col(OrgProviderKey.slug))
+            .where(
+                col(OrgProviderKey.archived_at).is_(None),
+                or_(col(OrgProviderKey.provider).in_(wanted), col(OrgProviderKey.slug).in_(wanted)),
+            )
             .distinct()
         )
-        return {(organization_id, provider) for organization_id, provider in result.all()}
+        pairs: set[tuple[uuid.UUID, str]] = set()
+        for organization_id, provider, slug in result.all():
+            if provider in wanted:
+                pairs.add((organization_id, provider))
+            if slug is not None and slug in wanted:
+                pairs.add((organization_id, slug))
+        return pairs
 
     async def get_in_organization(self, key_id: uuid.UUID, organization_id: uuid.UUID) -> OrgProviderKey | None:
         """Scoping the read keeps a cross-organization id indistinguishable from one that does not

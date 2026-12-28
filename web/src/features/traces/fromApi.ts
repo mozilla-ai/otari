@@ -17,6 +17,8 @@ import {
   TURN_NO_INPUT,
 } from "./explain"
 import {
+  failureChip,
+  failureFactsOf,
   failureLabel,
   type GuardrailVerdict,
   gateVerdict,
@@ -26,6 +28,8 @@ import {
   laterCalls,
   mcpServer,
 } from "./gateway"
+import { buildPromptCache } from "./promptCache"
+import { gatewayOutcome, servedBy, spanRouting } from "./routing"
 import { inSubagentOf, sessionStats } from "./sessionStats"
 import { toolCostBreakdown } from "./toolCostBreakdown"
 import {
@@ -110,8 +114,8 @@ function spanLevel(
   if (span.outcome === "blocked") return "WARNING"
   if (span.outcome !== "error") return "DEFAULT"
   if (!span.recovered) return "ERROR"
-  const { answer, next } = laterCalls(span, siblings)
-  return next?.outcome === "error" && !answer ? "ERROR" : "WARNING"
+  const { answer, terminalOutcome } = laterCalls(span, siblings)
+  return terminalOutcome === "error" && !answer ? "ERROR" : "WARNING"
 }
 
 function returnedError(span: TraceSpan): boolean {
@@ -161,9 +165,19 @@ function spanStatus(
   }
   const error = failureLabel(span.error_class)
   if (!span.recovered) return error
-  const { answer, next } = laterCalls(span, siblings)
-  if (answer) return `${error}, recovered by a fallback`
-  return next?.outcome === "error"
+  const { answer, terminalOutcome } = laterCalls(span, siblings)
+  if (answer) {
+    const outcome = gatewayOutcome(siblings, span.request_id)
+    if (outcome === "ok") return `${error}, recovered by a fallback`
+    if (outcome === "unknown")
+      return `${error}, fallback answered, gateway completion unknown`
+    if (outcome === "cancelled")
+      return `${error}, fallback answered, client disconnected`
+    return `${error}, fallback answered, gateway request failed`
+  }
+  if (terminalOutcome === "cancelled")
+    return `${error}, the client disconnected during the retry`
+  return terminalOutcome === "error"
     ? `${error}, the fallback also failed`
     : `${error}, routing tried the next candidate`
 }
@@ -294,6 +308,7 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
           cost: turn.cost > 0 ? turn.cost : undefined,
           noInput: TURN_NO_INPUT,
           isRollup: true,
+          turnNumber: turn.index + 1,
           metadata: {
             State: turn.state,
             "Model requests": String(turn.llm_calls),
@@ -364,13 +379,41 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
         span.operation !== "interaction" &&
         Object.keys(span.content).length === 0 &&
         !span.content_private &&
-        span.error_class === null &&
+        (span.error_class === null || span.outcome !== "ok") &&
         children.length === 1 &&
         call.span.kind === "llm" &&
         call.children.length === 0 &&
         call.span.outcome === span.outcome
         ? call
         : undefined
+    }
+    // A request that fell back is marked on its own row, and reads "no price"
+    // there when the call that answered has none.
+    const fellBack = new Set<TraceSpan>()
+    const unpriced = new Set<TraceSpan>()
+    const movedRequests = new Map<string, TraceSpan>()
+    for (const span of detail.spans) {
+      const routing = span.kind === "llm" ? spanRouting(span) : null
+      if (
+        span.origin === "gateway" &&
+        span.kind === "llm" &&
+        span.outcome === "ok" &&
+        span.cost == null
+      )
+        unpriced.add(span)
+      if (!routing) continue
+      if (routing.move === "fallback" && span.request_id) {
+        movedRequests.set(span.request_id, span)
+      }
+    }
+    for (const span of detail.spans) {
+      const served =
+        span.kind === "step" && span.request_id
+          ? movedRequests.get(span.request_id)
+          : undefined
+      if (!served) continue
+      fellBack.add(span)
+      if (served.cost == null) unpriced.add(span)
     }
     const adoptedBy = new Map<string, string | null>()
     // The request whose row a lone call took, so the row says why that request shows nothing.
@@ -411,7 +454,10 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
       const input = spanInput(span)
       const gate = gateCheck(span, gateSummaries, checkEvidence)
       const folded = foldedInto.get(span.span_id)
+      const failure = failureFactsOf(span, detail.spans)
       observations.push({
+        failure,
+        chip: failure ? failureChip(failure) : undefined,
         id: span.span_id,
         parentObservationId:
           parentOverride ?? (adopter === undefined ? parentOf(span) : adopter),
@@ -467,6 +513,13 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
         context: contextWeightsOf(span.attributes),
         isPrivate:
           span.attributes["otari.private_inference"] === true || undefined,
+        routing: spanRouting(span) ?? undefined,
+        fellBack: fellBack.has(span) || undefined,
+        recoveredLabel:
+          span.kind === "llm" && span.outcome === "error" && span.recovered
+            ? failureLabel(span.error_class)
+            : undefined,
+        noPrice: unpriced.has(span) || undefined,
         cost: span.cost ?? undefined,
         requestGroupId:
           span.kind === "llm" && span.origin === "gateway"
@@ -534,10 +587,38 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
     for (const o of observations) {
       if (o.isRollup) o.cost = costUnder.get(o.id)
     }
+    // A turn names the worst of what failed under it: a failure nothing
+    // recovered, then a disconnect, then a fallback that answered.
+    const turnChips = new Map<string, NonNullable<Observation["chip"]>>()
+    const rank = (chip: NonNullable<Observation["chip"]>) =>
+      chip.tone === "danger" ? 3 : chip.tone === "neutral" ? 2 : 1
+    for (const o of observations) {
+      if (!o.failure || !o.chip) continue
+      if (tree.turns.length === 1) o.turnNumber = tree.turns[0].turn.index + 1
+      const chip =
+        o.failure.answer && !o.failure.gatewayOutcome
+          ? { label: "Fell back", tone: "warning" as const }
+          : o.chip
+      let above = rows.get(o.parentObservationId ?? "")
+      while (above) {
+        if (above.isRollup) {
+          o.turnNumber = above.turnNumber
+          const held = turnChips.get(above.id)
+          if (!held || rank(chip) > rank(held)) turnChips.set(above.id, chip)
+        }
+        above = rows.get(above.parentObservationId ?? "")
+      }
+    }
+    for (const [id, chip] of turnChips) {
+      const turn = rows.get(id)
+      if (turn && (turn.level !== "ERROR" || chip.tone === "danger"))
+        turn.chip = chip
+    }
   }
 
   return {
     id: summary.trace_id,
+    workspaceId: summary.workspace_id,
     name: sessionName(summary),
     harness: summary.harness,
     clientLanguage: summary.client_language,
@@ -566,7 +647,11 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
           ),
           toolCosts: toolCostBreakdown(detail, summary.cost),
           stats: sessionStats(summary, detail),
+          servedBy: servedBy(detail),
           context: sessionRequests(observations, inSubagentOf(detail.spans)),
+          promptCache: buildPromptCache(detail.spans, {
+            truncated: detail.truncated,
+          }),
         }
       : undefined,
   }

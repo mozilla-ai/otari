@@ -13,6 +13,7 @@ import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { Toggle } from "@/design-system/forms/Toggle"
 import { Badge } from "@/design-system/indicators/Badge"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import {
   useAgentRecommenders,
@@ -64,10 +65,10 @@ export function AgentRecommendersPage() {
   // A gate that failed to answer is not a gate that said no.
   if (access.isError) {
     return (
-      <div className="flex flex-col">
+      <PageStack>
         <PageIntro title={TITLE} />
         <ErrorBanner error={access.error} />
-      </div>
+      </PageStack>
     )
   }
 
@@ -77,13 +78,13 @@ export function AgentRecommendersPage() {
     recommenders.error instanceof ApiError && recommenders.error.status === 404
   if (!isGranted || isListRefused) {
     return (
-      <div className="flex flex-col">
+      <PageStack>
         <PageIntro title={TITLE} />
         <EmptyState
           title="Subagent router is not available to you"
           description="Choosing the model that picks a subagent's model is for this deployment's operators. Ask one of them if you need access here."
         />
-      </div>
+      </PageStack>
     )
   }
 
@@ -173,7 +174,7 @@ export function AgentRecommendersPage() {
   ]
 
   return (
-    <div className="flex flex-col gap-6">
+    <PageStack>
       <PageIntro
         title={TITLE}
         action={
@@ -243,6 +244,6 @@ export function AgentRecommendersPage() {
           })
         }}
       />
-    </div>
+    </PageStack>
   )
 }

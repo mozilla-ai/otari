@@ -116,6 +116,9 @@ async def get_key_usage_summary(
     deployment_paid: bool | None = Query(default=None, description=_PAID_DESC),
     bucket: Bucket = Query(default="day", description="Time-series granularity: 'hour' or 'day'"),
     dimensions: list[SummaryDimension] | None = Query(default=None, description=_DIMENSIONS_DESC),
+    include_series: bool = Query(
+        default=True, description="Set false to skip the time series and return an empty series"
+    ),
     group_by_tag: GroupByTag = None,
 ) -> UsageSummary:
     """Spend, tokens and request volume of the calling key's own requests.
@@ -143,7 +146,12 @@ async def get_key_usage_summary(
         deployment_paid=deployment_paid,
     )
     summary = await usage.summary(
-        filters, _own_rows(api_key), bucket=bucket, dimensions=dimensions, group_by_tag=group_by_tag
+        filters,
+        _own_rows(api_key),
+        bucket=bucket,
+        dimensions=dimensions,
+        group_by_tag=group_by_tag,
+        include_series=include_series,
     )
     return summary.model_copy(update={"by_user": _without_owner_label(summary.by_user, api_key)})
 

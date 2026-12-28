@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from langchain_openai import OpenAIEmbeddings
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
-from ._config import gateway_settings
+from ._config import model_settings
 
 
 def _require_float(options: dict[str, Any]) -> None:
@@ -25,6 +25,8 @@ class OtariEmbeddings(OpenAIEmbeddings):
     to the provider's corresponding input types.
     """
 
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     model: str = Field(min_length=1)
     chunk_size: int = Field(default=96, gt=0)
     openai_proxy: str | None = None
@@ -37,7 +39,7 @@ class OtariEmbeddings(OpenAIEmbeddings):
     def _otari_environment(cls, values: Any) -> Any:
         if not isinstance(values, dict):
             return values
-        settings = gateway_settings(values)
+        settings = model_settings(values)
         _require_float(settings)
         settings.pop("encoding_format", None)
         model_kwargs = settings.get("model_kwargs") or {}

@@ -171,6 +171,8 @@ function mockApi({
         allocated: 250,
       }) as never
     }
+    if (url.startsWith("/organizations/me/usage/cost"))
+      return { cost: 0 } as never
     if (url.startsWith("/organizations/me/usage/summary")) {
       return emptySummary() as never
     }

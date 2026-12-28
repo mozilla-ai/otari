@@ -1,19 +1,5 @@
-"""The prices one request pays: a rate's block with the overrides and multipliers the request meets applied.
-
-A models.dev price is a base price plus rules. An override on an input, an
-output or the web search price replaces the prices it names ``when`` its
-condition holds, and a multiplier beside the modalities scales the prices it
-names ``when`` its condition holds. models.dev's schema states the order:
-matching overrides merge field by field, nested objects included, in order;
-then every matching multiplier applies. A rule whose condition names a key no
-fact here answers is skipped, as the schema says, and so is one whose
-condition or factor cannot be read. A key a fact answers but the request gives
-no value for is a condition that does not hold.
-
-The block is resolved as the document writes it, so every modality, the web
-search price and every price in them (reasoning, cache read, each cache write
-TTL, storage, explicit caching) resolve alike, and the result reads back
-through the one reader every rate goes through.
+"""Matching overrides merge field by field in order, then every matching multiplier applies; a rule
+naming a key no fact answers is skipped.
 """
 
 import copy
@@ -34,31 +20,18 @@ from gateway.types.price_unit import PRICE_UNITS
 _DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _DIRECTIONS = ("input", "output")
 _COMPARISONS = ("gt", "gte", "lt", "lte")
-# The cache price each cache meter bills at. A one-hour write is priced from the input price.
+# A one-hour cache write is priced from the input price.
 _CACHE_METERS = {"cache_read": "read", "cache_write": "write"}
 
-# A cache price's name in a rule's path: the TTL prices are the cache write's.
 _CACHE_PRICE = {"write_ttls": "write"}
 
-# One rule's condition, as the document writes it.
 Condition = Mapping[str, Any]
 
 
 @dataclass(frozen=True)
 class PriceFacts:
-    """What one request says about itself that a price's conditions ask.
-
-    ``None`` is a request with no value for that key. ``context`` is the
-    request's billable input in tokens, ``duration`` a length in seconds, and
-    ``at`` when the request started; the clock keys (``date``, ``utc_days``,
-    ``utc_hours``) are read from it, in UTC, and from now when it is ``None``.
-    ``input_video`` is whether a video request takes a reference video, and
-    ``websocket`` is false, since Otari sends nothing over one. ``batch`` is
-    whether the request ran in the provider's batch API. All three are
-    ``None`` where Otari cannot tell, as for an imported event, and so is
-    ``generate_audio`` where a video request leaves its sound track to the
-    provider's default, and ``region`` where the provider does not report the
-    region a request ran in: a rule naming a key that is ``None`` is skipped.
+    """A rule naming a key whose fact is ``None`` is skipped; ``websocket`` is false since Otari
+    sends nothing over one.
     """
 
     context: int | None = None
@@ -76,7 +49,6 @@ class PriceFacts:
     region: str | None = None
 
     def values(self) -> dict[str, object]:
-        """The value of every condition key a fact answers, ``None`` where the request gives none."""
         at = self.at or datetime.now(UTC)
         at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
         values: dict[str, object] = {
@@ -108,22 +80,14 @@ NO_FACTS = PriceFacts()
 
 @dataclass(frozen=True)
 class ResolvedRates:
-    """A block with each price final and no rule left, and the conditions that changed each price.
-
-    ``rules`` is keyed by the price's path (``text.input``, ``image.output``,
-    ``web_search``), each condition in the order its rule applied.
-    """
-
     document: dict[str, Any]
     rules: Mapping[str, tuple[Condition, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class AppliedRate:
-    """A rate with the rules its request meets applied, and the conditions that changed each price.
-
-    ``columns`` names the prices the rate columns were read from, the input
-    columns' and the output column's, or is ``None`` where the row kept its own.
+    """``columns`` names the prices the rate columns were read from, or is ``None`` where the row
+    kept its own.
     """
 
     rate: ModelPricing
@@ -131,13 +95,8 @@ class AppliedRate:
     columns: tuple[str, str | None] | None = None
 
     def explain(self, lines: Sequence[ChargeLine], *, path: str | None = None) -> list[ChargeLine]:
-        """``lines`` with each naming, under ``rules``, the conditions that changed the price it bills at.
-
-        ``path`` is the price every line bills at. Without it a line bills at
-        the price the columns were read from: the ``output`` line at the output
-        price, a cache line at the input price's cache price, the ``image_output``
-        line at ``image.output``, and every other line at the input price. A line
-        no rule changed is left as it is.
+        """Without ``path``, each line bills at the price the columns were read from: ``output`` at
+        output, cache at its cache price, the rest at input.
         """
         explained: list[ChargeLine] = []
         for line in lines:
@@ -158,7 +117,6 @@ class AppliedRate:
 
 
 def resolve_rates(document: Mapping[str, Any], facts: PriceFacts) -> ResolvedRates:
-    """``document`` with the overrides, then the multipliers, that ``facts`` meet applied, as a new block."""
     values = facts.values()
     rules: dict[str, list[Condition]] = {}
     resolved: dict[str, Any] = {}
@@ -190,13 +148,8 @@ def resolve_rates(document: Mapping[str, Any], facts: PriceFacts) -> ResolvedRat
 
 
 def apply_rules(rate: ModelPricing, facts: PriceFacts) -> AppliedRate:
-    """``rate`` priced as the rules ``facts`` meet say: a transient row, never added to a session.
-
-    Its ``rates`` is the resolved block, and its rate columns are read from
-    it the way every writer derives them, so the token meters bill the
-    resolved text prices and no ``pricing_tiers`` are left to reapply. A row
-    with no block is priced by its columns as stored, and one whose block
-    reads back in another unit than the row's keeps its columns.
+    """A row with no block is priced by its columns as stored, and one whose block reads back in
+    another unit than the row's keeps its columns.
     """
     if not rate.rates:
         return AppliedRate(rate)
@@ -226,7 +179,6 @@ def apply_rules(rate: ModelPricing, facts: PriceFacts) -> AppliedRate:
 
 
 def _resolved_price(price: object, values: Mapping[str, object], rules: dict[str, list[Condition]], path: str) -> Any:
-    """One price with each matching override merged over it, in order."""
     if not isinstance(price, Mapping):
         return copy.deepcopy(price)
     resolved = {key: copy.deepcopy(value) for key, value in price.items() if key != "overrides"}
@@ -245,7 +197,6 @@ def _resolved_price(price: object, values: Mapping[str, object], rules: dict[str
 
 
 def _changed_paths(fields: Mapping[str, Any], path: str) -> list[str]:
-    """The path of each price an override's ``fields`` change: a cache price by its own path, the rest by ``path``."""
     changed: list[str] = []
     for key, value in fields.items():
         if key == "cache" and isinstance(value, Mapping):
@@ -256,7 +207,6 @@ def _changed_paths(fields: Mapping[str, Any], path: str) -> list[str]:
 
 
 def _merge(target: dict[str, Any], source: Mapping[str, Any]) -> None:
-    """Merge ``source`` over ``target`` field by field: an object into an object, anything else replacing."""
     for key, value in source.items():
         if isinstance(value, Mapping) and isinstance(target.get(key), Mapping):
             inner = dict(target[key])
@@ -267,10 +217,8 @@ def _merge(target: dict[str, Any], source: Mapping[str, Any]) -> None:
 
 
 def _holds(when: object, values: Mapping[str, object]) -> bool | None:
-    """Whether ``when`` holds for ``values``, or ``None`` when it names a key no fact answers or cannot be read.
-
-    Every key is read before the answer is given, so a rule naming an unknown
-    key anywhere is skipped rather than decided by the keys before it.
+    """Every key is read before the answer is given, so a rule naming an unknown key anywhere is
+    skipped, not decided by earlier keys.
     """
     if not isinstance(when, Mapping):
         return None
@@ -298,7 +246,6 @@ def _holds(when: object, values: Mapping[str, object]) -> bool | None:
 
 
 def _meets(value: object, condition: object) -> bool | None:
-    """Whether ``value`` meets one condition, or ``None`` when the condition is not one operator and its operand."""
     if not isinstance(condition, Mapping) or len(condition) != 1:
         return None
     ((operator, operand),) = condition.items()
@@ -324,7 +271,7 @@ def _scalar(value: object) -> bool:
 
 
 def _same(value: object, operand: object) -> bool:
-    """Equal as the schema compares: a bool to a bool, a number to a number, and text without regard to case."""
+    """Equal as the models.dev schema compares: text without regard to case."""
     if isinstance(value, bool) or isinstance(operand, bool):
         return isinstance(value, bool) and isinstance(operand, bool) and value == operand
     if (left := _decimal(value)) is not None and (right := _decimal(operand)) is not None:
@@ -333,7 +280,6 @@ def _same(value: object, operand: object) -> bool:
 
 
 def _compares(value: object, operator: str, operand: object) -> bool:
-    """``value`` against ``operand`` by ``operator``: numbers as numbers, text lexicographically, else not."""
     left: Any
     right: Any
     if isinstance(value, str) and isinstance(operand, str):
@@ -350,7 +296,6 @@ def _compares(value: object, operator: str, operand: object) -> bool:
 
 
 def _decimal(value: object) -> Decimal | None:
-    """A number as a ``Decimal``, through its shortest text for a float, or ``None`` for anything else."""
     if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         return None
     try:
@@ -361,7 +306,6 @@ def _decimal(value: object) -> Decimal | None:
 
 
 def _a_factor(factor: object) -> bool:
-    """Whether ``factor`` is a multiplier's factor: a number, zero or more, or an object of such factors."""
     if isinstance(factor, Mapping):
         return bool(factor) and all(_a_factor(item) for item in factor.values())
     number = _decimal(factor)
@@ -369,11 +313,6 @@ def _a_factor(factor: object) -> bool:
 
 
 def _price_paths(document: Mapping[str, Any]) -> list[tuple[str, tuple[str, ...]]]:
-    """Every price a resolved block holds, by its path and the steps a factor takes to it.
-
-    A price is each modality's input and output, each of their cache prices,
-    and the web search price.
-    """
     paths: list[tuple[str, tuple[str, ...]]] = []
     for key, entry in document.items():
         if key == "web_search":
@@ -393,7 +332,6 @@ def _price_paths(document: Mapping[str, Any]) -> list[tuple[str, tuple[str, ...]
 
 
 def _reaches(factor: object, path: tuple[str, ...]) -> bool:
-    """Whether ``factor`` scales some price at ``path``."""
     for step in path:
         if not isinstance(factor, Mapping):
             return True
@@ -404,7 +342,6 @@ def _reaches(factor: object, path: tuple[str, ...]) -> bool:
 
 
 def _scaled(node: Any, factor: object) -> Any:
-    """``node`` with the prices ``factor`` names multiplied: a number scales every price under it."""
     if isinstance(factor, Mapping):
         if not isinstance(node, Mapping):
             return node
@@ -421,7 +358,6 @@ def _times(node: Any, multiple: Decimal) -> Any:
 
 
 def _plain(value: object) -> Any:
-    """A condition as JSON holds it: each ``Decimal`` a stored rate read back as the number it was written as."""
     if isinstance(value, Mapping):
         return {str(key): _plain(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):

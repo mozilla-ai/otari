@@ -95,6 +95,9 @@ from gateway.api.routes._pipeline_admission import (
     _missing_scope as _missing_scope,
 )
 from gateway.api.routes._pipeline_admission import (
+    _missing_tool_scope as _missing_tool_scope,
+)
+from gateway.api.routes._pipeline_admission import (
     _note_origin as _note_origin,
 )
 from gateway.api.routes._pipeline_admission import (
@@ -104,7 +107,7 @@ from gateway.api.routes._pipeline_admission import (
     _provider_not_configured as _provider_not_configured,
 )
 from gateway.api.routes._pipeline_admission import (
-    _record_funding_refusal as _record_funding_refusal,
+    _record_refusal as _record_refusal,
 )
 from gateway.api.routes._pipeline_admission import (
     _refuse_if_hosted_model_switched_off as _refuse_if_hosted_model_switched_off,
@@ -117,9 +120,6 @@ from gateway.api.routes._pipeline_admission import (
 )
 from gateway.api.routes._pipeline_admission import (
     _request_price_of as _request_price_of,
-)
-from gateway.api.routes._pipeline_admission import (
-    _require_declared_tool_scopes as _require_declared_tool_scopes,
 )
 from gateway.api.routes._pipeline_admission import (
     _resolve_keyed_user_id as _resolve_keyed_user_id,
@@ -141,6 +141,9 @@ from gateway.api.routes._pipeline_admission import (
 )
 from gateway.api.routes._pipeline_admission import (
     _unfunded_candidate as _unfunded_candidate,
+)
+from gateway.api.routes._pipeline_admission import (
+    _unoffered_model_detail as _unoffered_model_detail,
 )
 from gateway.api.routes._pipeline_admission import (
     _walks_candidates as _walks_candidates,

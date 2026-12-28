@@ -8,9 +8,7 @@ import { TrendChip } from "./TrendChip"
  * The four figures a page opens with, and the cells inside it.
  *
  * Documented as a pair because neither is useful alone: the strip owns the grid
- * and the empty state, the cell owns one figure. Replaces
- * `deprecated/StatCard`, which put each figure in a card and is still on four
- * uses in Overview.
+ * and the empty state, the cell owns one figure.
  *
  * The figure is `text-mono-figure`: 30px, mono, weight 400. It is larger than
  * the 28px page title and still does not fight it, because the title is display

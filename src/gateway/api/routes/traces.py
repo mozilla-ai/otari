@@ -31,12 +31,16 @@ from gateway.schemas.traces import (
     ContentShareListPublic,
     ContentSharePublic,
     PlatformBreakGlassCreate,
+    TraceActivityPublic,
     TraceContentPolicyPublic,
     TraceCountPublic,
+    TraceCountsByUserPublic,
     TraceDetailPublic,
     TraceListPublic,
     TraceSeriesPublic,
     TraceSummaryPublic,
+    TraceUserCountPublic,
+    activity_public,
     break_glass_read_public,
     detail_public,
     list_public,
@@ -135,6 +139,18 @@ def build_trace_router(router: APIRouter, scope_dependency: Callable[..., Any]) 
         """Count the agent sessions that match."""
         return TraceCountPublic(count=await traces.count(scope, filters))
 
+    @router.get("/count/by-user", response_model=TraceCountsByUserPublic)
+    async def count_traces_by_user(
+        traces: TraceServiceDep, scope: ScopeDep, filters: FiltersDep
+    ) -> TraceCountsByUserPublic:
+        """Count the agent sessions that match, per user. Sessions that name no user are left out."""
+        return TraceCountsByUserPublic(
+            items=[
+                TraceUserCountPublic(user_id=user_id, count=count)
+                for user_id, count in await traces.count_by_user(scope, filters)
+            ]
+        )
+
     @router.get("/series", response_model=TraceSeriesPublic)
     async def trace_series(
         traces: TraceServiceDep,
@@ -161,6 +177,22 @@ def build_trace_router(router: APIRouter, scope_dependency: Callable[..., Any]) 
         session here. A request outside the scope, or with no trace stored, is a 404.
         """
         return summary_public(await traces.for_request(scope, request_id))
+
+    @router.get("/activity", response_model=TraceActivityPublic)
+    async def trace_activity(
+        traces: TraceServiceDep,
+        scope: ScopeDep,
+        filters: FiltersDep,
+        config: Annotated[GatewayConfig, Depends(get_config)],
+    ) -> TraceActivityPublic:
+        """What the sessions of a window spent and used, by session, model and branch for each quarter of an hour.
+
+        ``end`` defaults to now and never passes it, ``start`` defaults to a day before ``end``, and the
+        window is at most the deployment's trace retention long. One that holds too much starts later, at
+        the ``start`` of the answer. The filters pick sessions as the list does, and each session comes
+        whole, with what ran before ``start`` or after ``end``. One that called no model is left out.
+        """
+        return activity_public(await traces.activity(scope, filters, retention_days=config.trace_retention_days))
 
     @router.get("/{trace_id}", response_model=TraceDetailPublic)
     async def get_trace(

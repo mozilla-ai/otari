@@ -1,12 +1,3 @@
-"""An immutable price index over a typed models.dev catalog.
-
-Pure and synchronous: no database, no network. The index answers what a model
-costs, its context window and its display metadata, matching a provider and a
-model the way the gateway names them against the catalog's own ids. Rates are
-USD per million tokens, as ``Decimal`` taken from the JSON number's shortest
-spelling.
-"""
-
 import re
 import sys
 from bisect import bisect_right
@@ -52,12 +43,11 @@ _OTARI_MODEL_ID = re.compile(r"([^/:]+)[/:](.+)")
 _BEDROCK_GEO_PREFIXES = ("us", "eu", "global", "apac", "jp", "au")
 _BEDROCK_VERSION_SUFFIX = re.compile(r"(?:-v\d+(?::\d+)?|:\d+)$")
 
-# Upper bound on a believable rate, USD per million tokens. Anything above it,
-# negative or not finite is treated as a data error, not a price.
+# Anything above it, negative or not finite is a data error, not a price.
 MAX_RATE_PER_MILLION = Decimal(1_000_000)
 _RATE_PLACES = Decimal("0.00000001")
-# A catalog holds about two thousand distinct rates; the bound is for a fetched
-# document that holds far more. An evicted rate only stops being shared.
+# A catalog holds about two thousand distinct rates; the bound is for a fetched document that holds
+# far more.
 _RATE_CACHE_SIZE = 1 << 14
 
 _TIER_FIELD_NAMES = {
@@ -70,8 +60,6 @@ _TIER_FIELD_NAMES = {
 
 @dataclass(frozen=True, slots=True)
 class PriceTier:
-    """Rates that apply once a request's input reaches ``min_input_tokens``."""
-
     min_input_tokens: int
     input: Decimal | None = None
     output: Decimal | None = None
@@ -81,8 +69,6 @@ class PriceTier:
 
 @dataclass(frozen=True, slots=True)
 class ModelsDevPrice:
-    """One catalog model: its rates, context window and display metadata."""
-
     provider_id: str
     model_id: str
     input: Decimal | None
@@ -108,7 +94,6 @@ class ModelsDevPrice:
 
     @property
     def reference(self) -> str:
-        """Stable ``models.dev:<provider_id>/<model_id>`` identifier."""
         return f"{REFERENCE_PREFIX}{self.provider_id}/{self.model_id}"
 
     @property
@@ -116,7 +101,6 @@ class ModelsDevPrice:
         return self.input is not None or self.output is not None or self.slot_columns is not None
 
     def pricing_tiers(self) -> list[dict[str, float | int]]:
-        """The tiers in the ``pricing_tiers`` column shape, rates as JSON numbers."""
         return [
             {
                 TIER_THRESHOLD_FIELD: tier.min_input_tokens,
@@ -136,11 +120,6 @@ class ModelsDevPrice:
 
 
 def parse_rate(value: object) -> Decimal | None:
-    """A JSON number as a rate, or ``None`` when it is not a believable price.
-
-    Rejects booleans, negatives, non-finite numbers, anything above
-    ``MAX_RATE_PER_MILLION`` and anything that does not fit ``Numeric(18, 8)``.
-    """
     if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         return None
     return _rate_from_text(str(value))
@@ -148,7 +127,7 @@ def parse_rate(value: object) -> Decimal | None:
 
 @lru_cache(maxsize=_RATE_CACHE_SIZE)
 def _rate_from_text(text: str) -> Decimal | None:
-    """The rate a number's spelling gives. Cached by spelling so equal rates share one ``Decimal`` across catalogs."""
+    """Cached by spelling so equal rates share one ``Decimal`` across catalogs."""
     try:
         rate = Decimal(text)
         if not rate.is_finite() or rate < 0 or rate > MAX_RATE_PER_MILLION:
@@ -160,7 +139,6 @@ def _rate_from_text(text: str) -> Decimal | None:
 
 
 def invalid_rate_count(catalog: ModelsDevCatalog) -> int:
-    """How many rates in a catalog are present but not believable prices."""
 
     def bad(rates: ModelsDevRates | None) -> int:
         if rates is None:
@@ -180,7 +158,6 @@ def _rates(rates: ModelsDevRates) -> dict[str, Decimal]:
 
 
 def _tiers(cost: ModelsDevCost) -> tuple[PriceTier, ...]:
-    """``tiers`` of the context type, else ``context_over_200k`` as one tier."""
     by_threshold: dict[int, PriceTier] = {}
     for tier in cost.tiers:
         if tier.kind == "context" and tier.size is not None and (rates := _rates(tier.rates)):
@@ -191,7 +168,6 @@ def _tiers(cost: ModelsDevCost) -> tuple[PriceTier, ...]:
 
 
 def _slot_columns(pricing: ModelsDevPricing | None, rates: Mapping[str, Decimal]) -> RateColumns | None:
-    """The columns of the one measured slot ``pricing`` prices, for a block with no text price."""
     if pricing is None or (rates.get("input") is not None and rates.get("output") is not None):
         return None
     try:
@@ -222,13 +198,11 @@ def _entry(provider: ModelsDevProvider, model: ModelsDevModel) -> ModelsDevPrice
     )
 
 
-class _NotPriceable:
-    """A provider lists the model but has no one price for it, so its scope refuses rather than misses."""
+class _NotPriceable: ...
 
 
-# Bedrock lists a model at more than one price and a geo-less request names no
-# single one, so the scope has no price. That is a refusal, not a miss: another
-# provider's listing of the same id is not the price of serving it on Bedrock.
+# Bedrock lists a model at more than one price and a geo-less request names no single one, so that
+# is a refusal, not a miss.
 _NOT_PRICEABLE = _NotPriceable()
 
 
@@ -240,7 +214,6 @@ def _split_geo(model: str) -> tuple[str, str]:
 
 
 def _strip_suffix(model: str) -> str:
-    """Drop the default-deployment suffix, ``-v1:0`` or ``:0``, and no other version."""
     for suffix in ("-v1:0", ":0"):
         if model.endswith(suffix):
             return model[: -len(suffix)]
@@ -248,10 +221,8 @@ def _strip_suffix(model: str) -> str:
 
 
 def _name_variants(name: str) -> list[str]:
-    """The given name, and its default-deployment equivalents.
-
-    A name carrying a version suffix is only ever stripped of ``-v1:0`` or
-    ``:0``; a name carrying none gains either. ``-v2:0`` never becomes ``-v1:0``.
+    """A name with a version suffix is only stripped of ``-v1:0`` or ``:0``; ``-v2:0`` never becomes
+    ``-v1:0``.
     """
     if _BEDROCK_VERSION_SUFFIX.search(name):
         stripped = _strip_suffix(name)
@@ -260,7 +231,6 @@ def _name_variants(name: str) -> list[str]:
 
 
 def _vendor_prefixed(model: str) -> list[tuple[str, str]]:
-    """``(head, rest)`` at each dot boundary of a dotted id."""
     attempts: list[tuple[str, str]] = []
     head, separator, rest = model.partition(".")
     while separator and rest:
@@ -270,12 +240,6 @@ def _vendor_prefixed(model: str) -> list[tuple[str, str]]:
 
 
 def _scoped_attempts(provider: str | None, model: str, implementation: str | None) -> list[tuple[str, str]]:
-    """The ``(provider_id, model_id)`` pairs a request names, most specific first.
-
-    A HuggingFace pinned-backend selector against the backend's own provider;
-    the provider and the implementation behind it; for an ``otari`` provider,
-    the vendor its ``vendor/model`` or ``vendor:model`` id names.
-    """
     scoped = [p for p in (provider, implementation) if p]
     attempts: list[tuple[str, str]] = []
     if "huggingface" in scoped and ":" in model:
@@ -292,13 +256,10 @@ def _scoped_attempts(provider: str | None, model: str, implementation: str | Non
 
 
 def _bedrock_scoped(provider: str | None, implementation: str | None) -> bool:
-    """Whether the request is scoped to Bedrock, by its provider's name or the implementation behind it."""
     return any(models_dev_provider_id(name) == _BEDROCK_PROVIDER_ID for name in (provider, implementation) if name)
 
 
 class ModelsDevPriceIndex:
-    """Immutable lookup over one models.dev catalog."""
-
     __slots__ = ("_by_canonical", "_by_model_id", "_by_provider", "_by_provider_folded")
 
     def __init__(self, entries: Iterable[ModelsDevPrice]) -> None:
@@ -328,7 +289,6 @@ class ModelsDevPriceIndex:
     def from_catalog(
         cls, catalog: ModelsDevCatalog, *, reuse: "ModelsDevPriceIndex | None" = None
     ) -> "ModelsDevPriceIndex":
-        """Build an index over every model of a typed catalog, keeping each entry ``reuse`` already holds."""
         entries = (_entry(provider, model) for provider, model in catalog.models())
         return cls(entries if reuse is None else map(reuse._reused, entries))
 
@@ -336,49 +296,27 @@ class ModelsDevPriceIndex:
     def from_document(
         cls, raw: Mapping[str, Any], *, reuse: "ModelsDevPriceIndex | None" = None
     ) -> "ModelsDevPriceIndex":
-        """Build an index from a parsed ``api.json`` or a stored snapshot, through the one catalog parser."""
         return cls.from_catalog(parse_catalog(raw), reuse=reuse)
 
     def __len__(self) -> int:
         return sum(len(models) for models in self._by_provider.values())
 
     def entries(self) -> Iterator[ModelsDevPrice]:
-        """Every catalog entry."""
         for models in self._by_provider.values():
             yield from models.values()
 
     def get(self, provider_id: str, model_id: str) -> ModelsDevPrice | None:
-        """The exact catalog entry, with no matching rules applied."""
         return self._by_provider.get(provider_id, {}).get(model_id)
 
     def provider_entry(self, provider_id: str) -> ModelsDevPrice | None:
-        """Any one entry of ``provider_id``, which carries the provider's name and doc link."""
         for candidate in dict.fromkeys((*models_dev_provider_ids(provider_id), provider_id)):
             if models := self._by_provider.get(candidate):
                 return next(iter(models.values()))
         return None
 
     def resolve(self, provider: str | None, model: str, implementation: str | None = None) -> ModelsDevPrice | None:
-        """The entry pricing ``model`` served by ``provider``, or ``None``.
-
-        Tried in order: a HuggingFace pinned-backend selector against the
-        backend's own provider; the provider's own entry; the any-llm
-        implementation behind the instance; for an ``otari`` provider, whose
-        ids read ``vendor/model`` or ``vendor:model``, the vendor's own entry, an estimate of what
-        the Otari behind it charges; a model id that is unambiguous in
-        price across every provider; then the vendor-prefixed spellings of the
-        id. Serving providers differ in rate, so the scoped lookups precede the
-        agnostic one. Every scoped lookup is tried by its exact id before any
-        is tried by an id that differs only in case, because models.dev
-        lowercases some providers' ids (OVHcloud's) that the provider itself
-        lists in mixed case.
-
-        A scoped provider that lists the model but has no price for it ends the
-        search: the question is what this provider charges, and another
-        provider's listing of the same id does not answer it. This is how a
-        geo-less Bedrock id whose regions disagree stays unpriced rather than
-        billing the vendor's own rate, whichever name a hosted provider gives
-        the Bedrock implementation.
+        """A scoped provider that lists the model with no price ends the search, so a geo-less
+        Bedrock id whose regions disagree stays unpriced.
         """
         attempts = _scoped_attempts(provider, model, implementation)
         for folded in (False, True):
@@ -393,7 +331,6 @@ class ModelsDevPriceIndex:
         for head, rest in _vendor_prefixed(model):
             provider_id = models_dev_provider_id(head)
             if provider_id in self._by_provider:
-                # A head naming a provider other than the one serving the model.
                 if _bedrock_scoped(provider, implementation):
                     return None
                 found = self._scoped(provider_id, rest) or self._scoped(provider_id, rest, folded=True)
@@ -405,7 +342,6 @@ class ModelsDevPriceIndex:
         return None
 
     def _reused(self, entry: ModelsDevPrice) -> ModelsDevPrice:
-        """This index's own entry where it equals ``entry``, so generations share what did not change."""
         held = self.get(entry.provider_id, entry.model_id)
         return held if held == entry else entry
 
@@ -419,12 +355,7 @@ class ModelsDevPriceIndex:
         return None
 
     def _bedrock(self, model: str) -> ModelsDevPrice | _NotPriceable | None:
-        """Bedrock listings for ``model``, never across versions or into another geo.
-
-        Tried in order: the given geo with each default-suffix spelling; the
-        geo-less spelling; then, for a geo-less request only, the geo-prefixed
-        listings, which must all agree on price. A geo-less request any region
-        lists, but whose listings share no single price, answers
+        """A geo-less request any region lists but whose listings share no single price answers
         ``_NOT_PRICEABLE``; one no region lists is a miss.
         """
         geo, name = _split_geo(model)
@@ -449,11 +380,7 @@ class ModelsDevPriceIndex:
         return agreed
 
     def _agnostic(self, model: str) -> ModelsDevPrice | None:
-        """The one entry every listing of ``model`` agrees on in price.
-
-        Candidates are the exact-id and canonical-id matches across providers;
-        an unpriced listing among them blocks the answer.
-        """
+        """An unpriced listing among the candidates blocks the answer."""
         key = model.casefold()
         candidates = {
             (c.provider_id, c.model_id): c for c in (*self._by_model_id.get(key, ()), *self._by_canonical.get(key, ()))
@@ -468,9 +395,8 @@ class ModelsDevPriceIndex:
             return None
         vendor = (candidates[0].canonical_model_id or "").partition("/")[0]
         agreed = min(candidates, key=lambda c: (c.provider_id != vendor, c.provider_id, c.model_id))
-        # The prices agree; the rest of a block (a web search price, an image
-        # price) is one host's, so it is given only where every host's is the
-        # same. An entry priced in a slot alone has no price without its block.
+        # The rest of a block (a web search or image price) is one host's, so it is given only where
+        # every host's is the same.
         same_block = all(c.pricing == agreed.pricing for c in candidates)
         if same_block:
             return agreed
@@ -483,10 +409,8 @@ def _utc(moment: datetime) -> datetime:
 
 @dataclass(frozen=True, slots=True)
 class PriceGeneration:
-    """An index and the instant it took effect.
-
-    A ``baseline`` generation also answers every earlier date; without one, a
-    date before the first generation has no price.
+    """A ``baseline`` generation also answers every earlier date; without one, a date before the
+    first generation has no price.
     """
 
     effective_at: datetime
@@ -496,8 +420,6 @@ class PriceGeneration:
 
 @dataclass(frozen=True, slots=True)
 class PriceTimeline:
-    """Generations sorted by effective time, with the sort keys computed once."""
-
     generations: tuple[PriceGeneration, ...]
     _keys: tuple[datetime, ...] = field(init=False, repr=False, compare=False)
 
@@ -522,7 +444,6 @@ class PriceTimeline:
 def select_generation(
     generations: Sequence[PriceGeneration] | PriceTimeline, as_of: datetime
 ) -> PriceGeneration | None:
-    """The latest generation in effect at ``as_of``, or ``None`` before the first unless it is a baseline."""
     timeline = generations if isinstance(generations, PriceTimeline) else PriceTimeline.build(generations)
     return timeline.select(as_of)
 
@@ -534,6 +455,5 @@ def resolve_as_of(
     model: str,
     implementation: str | None = None,
 ) -> ModelsDevPrice | None:
-    """Resolve ``model`` against the generation in effect at ``as_of``."""
     generation = select_generation(generations, as_of)
     return None if generation is None else generation.index.resolve(provider, model, implementation)

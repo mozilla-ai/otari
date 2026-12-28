@@ -41,7 +41,7 @@ async def _second_waits_for_the_first(tmp_path: Path, scenario: str) -> None:
             if scenario == "connection":
                 connection = await VectorDatabaseConnectionRepository(uow).for_workspace_locked(workspace_id)
                 return None if connection is None else connection.api_base
-            store = await VectorStoreRepository(uow).in_workspace_locked("vs_1", workspace_id)
+            store = await VectorStoreRepository(uow).managed_locked("vs_1", workspace_id)
             return None if store is None else store.name
 
         async def second_reads(uow: UnitOfWork) -> str | None:
@@ -61,7 +61,7 @@ async def _second_waits_for_the_first(tmp_path: Path, scenario: str) -> None:
                     assert connection is not None
                     connection.api_base = "https://b"
                 else:
-                    store = await VectorStoreRepository(first).in_workspace_locked("vs_1", workspace_id)
+                    store = await VectorStoreRepository(first).managed_locked("vs_1", workspace_id)
                     assert store is not None
                     store.name = "renamed"
             # It reads what the first committed, not what it would have read before.

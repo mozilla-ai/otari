@@ -30,18 +30,19 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from _mail_support import RecordingTransport, configure_mail, token_in
-from _roster_support import SeedMember
+from _roster_support import SeedMember, operator_organization_id, write_invitation_row
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.identity import EmailAssertion, ProviderIdentity
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace, WorkspaceMember
 from gateway.ports.growth_signal_port import GrowthAction, GrowthActivationEvent, GrowthSignalPort
 from gateway.services import mcp_stateless
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
+from gateway.services.mail import Mailer
 from gateway.services.mcp_stateless import ServerCheck
 from gateway.services.model_discovery_service import ProviderDiscovery
+from gateway.services.organizations._send_token import Mint, mint_send
 from gateway.services.password_service import hash_password
 from gateway.services.secret_box import generate_secret_key
-from gateway.services.tenancy.organization_service import OrganizationService
 
 from .webauthn_helpers import SoftwareAuthenticator, challenge_of
 
@@ -272,26 +273,25 @@ def test_a_provider_sign_in_that_claims_an_unclaimed_address_notifies_the_signup
     assert growth.of("signup")[0]["full_name"] == "Ada Lovelace"
 
 
-def test_a_first_password_from_an_invitation_link_notifies_the_signup(
+def test_an_account_made_from_an_invitation_notifies_the_signup(
     client: TestClient,
     master_key_header: dict[str, str],
     growth: RecordingGrowthAdapter,
+    db_session: Session,
+    mail: None,
 ) -> None:
-    invited = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": "ida@example.com", "role": "member"},
-        headers=master_key_header,
-    )
-    assert invited.status_code == status.HTTP_201_CREATED, invited.text
-    token = invited.json()["accept_link"].split("token=")[1]
-
-    accepted = client.post(
-        f"{API_ROOT}/invitations/accept", json={"token": token, "password": PASSWORD, "full_name": "Ida Wells"}
+    """The invitation registers the address, so the signup it allows is still a signup."""
+    token = write_invitation_row(
+        db_session, organization_id=operator_organization_id(client, master_key_header), email="ida@example.com"
     )
 
-    assert accepted.status_code == status.HTTP_200_OK, accepted.text
+    signed_up = client.post(
+        f"{API_ROOT}/auth/signup",
+        json={"email": "ida@example.com", "password": PASSWORD, "full_name": "Ida Wells", "invite": token},
+    )
+
+    assert signed_up.status_code == status.HTTP_200_OK, signed_up.text
     assert [signup["email"] for signup in growth.of("signup")] == ["ida@example.com"], growth.calls
-    # The name the accept wrote, not the empty one the invitee was loaded with.
     assert growth.of("signup")[0]["full_name"] == "Ida Wells"
 
 
@@ -692,7 +692,7 @@ def test_every_invitation_is_an_action_carrying_its_role(
         json={"emails": ["grace@example.com", _MEMBER_EMAIL, "ida@example.com"], "role": "member"},
     )
     assert bulk.status_code == status.HTTP_200_OK, bulk.text
-    assert len(bulk.json()["invited"]) == 2, bulk.text
+    assert len(bulk.json()["issued"]) == 2, bulk.text
     # Pending already, so refused.
     again = client.post(_INVITATIONS, json={"email": "ada@example.com", "role": "admin"})
     assert again.status_code == status.HTTP_409_CONFLICT, again.text
@@ -709,7 +709,7 @@ def test_a_bulk_invitation_that_invites_nobody_is_no_action(
 ) -> None:
     bulk = client.post(f"{_INVITATIONS}/bulk", json={"emails": [_MEMBER_EMAIL], "role": "member"})
     assert bulk.status_code == status.HTTP_200_OK, bulk.text
-    assert bulk.json()["invited"] == [], bulk.text
+    assert bulk.json()["issued"] == [], bulk.text
 
     assert growth.calls == []
 
@@ -923,7 +923,7 @@ def test_a_report_comes_after_what_the_write_does_next(
     secret_key: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An adapter that raises cannot cost a write its models, its health check or its emails.
+    """An adapter that raises cannot cost a write its models, its health check or its invitations.
 
     The port promises never to raise, so this is defense in depth: each report
     is the last thing its write does.
@@ -947,15 +947,13 @@ def test_a_report_comes_after_what_the_write_does_next(
         done.append("server checked")
         return ServerCheck(tool_names=[])
 
-    mail_invitation = OrganizationService._mail_invitation
-
-    async def mailed(self: OrganizationService, **kwargs: Any) -> Any:
-        done.append("invitation mailed")
-        return await mail_invitation(self, **kwargs)
+    def minted(mailer: Mailer, now: datetime) -> Mint:
+        done.append("send requested")
+        return mint_send(mailer, now)
 
     monkeypatch.setattr("gateway.services.providers._org_provider_model_service.test_provider_credentials", listed)
     monkeypatch.setattr(mcp_stateless, "check_stored_server", checked)
-    monkeypatch.setattr(OrganizationService, "_mail_invitation", mailed)
+    monkeypatch.setattr("gateway.services.organizations._invitations.mint_send", minted)
 
     writes = [
         (_PROVIDER_KEYS, {"provider": "openai", "name": "primary", "api_key": "sk-test-1"}),
@@ -975,9 +973,9 @@ def test_a_report_comes_after_what_the_write_does_next(
         "reported provider_key_added",
         "server checked",
         "reported mcp_server_created",
-        "invitation mailed",
+        "send requested",
         "reported member_invited",
-        "invitation mailed",
-        "invitation mailed",
+        "send requested",
+        "send requested",
         "reported member_invited",
     ]

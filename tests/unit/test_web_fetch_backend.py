@@ -53,6 +53,7 @@ from gateway.services.tools import (
     build_web_fetch_backend,
     builtin_fetch_resolved,
     native_rendering,
+    page_reads,
     resolve_fetch,
     web_fetch_tool_definition,
 )
@@ -364,6 +365,79 @@ async def test_the_page_and_the_failure_are_kept_for_one_rendering_each(fetcher:
         assert backend.take_last_fetch() is None, "a failed fetch does not inherit the page before it"
         assert backend.take_last_failure() == WebToolFailure.of("builtin", 404, "http_status")
         assert backend.take_last_failure() is None
+
+
+@pytest.mark.asyncio
+async def test_what_a_fetch_gave_the_model_is_kept_under_the_key_it_is_given(fetcher: AsyncMock) -> None:
+    backend = WebFetchBackend(builtin_fetch_resolved())
+    before = datetime.now(UTC)
+    async with backend:
+        await backend.call_tool(WEB_FETCH_TOOL_NAME, {"url": _URL})
+        backend.keep_last_read("first")
+        backend.keep_last_read("again")
+
+    assert list(backend.reads) == ["first"], "a read is kept once"
+    assert page_reads(backend) is backend.reads
+    read = backend.reads["first"]
+    assert (read.truncated, read.text_chars) == (False, len("Hello from outside"))
+    assert read.addresses == (_URL,)
+    assert before <= read.retrieved_at <= datetime.now(UTC)
+
+
+@pytest.mark.asyncio
+async def test_a_redirected_page_is_kept_with_the_address_asked_for_and_the_one_it_was_served_from(
+    fetcher: AsyncMock,
+) -> None:
+    asked, served = "https://example.com/latest?id=1", "https://example.com/v2/notes?id=1"
+    fetcher.return_value = _result(requested=asked, final=served)
+    backend = WebFetchBackend(builtin_fetch_resolved())
+
+    await _call(backend, asked)
+    backend.keep_last_read("redirected")
+
+    assert backend.reads["redirected"].addresses == (asked, served)
+
+
+@pytest.mark.parametrize(("source_truncated", "extraction_truncated"), [(True, False), (False, True)])
+@pytest.mark.asyncio
+async def test_a_page_cut_while_it_was_downloaded_or_extracted_is_kept_as_truncated(
+    fetcher: AsyncMock, source_truncated: bool, extraction_truncated: bool
+) -> None:
+    fetcher.return_value = _result(source_truncated=source_truncated, extraction_truncated=extraction_truncated)
+    backend = WebFetchBackend(builtin_fetch_resolved())
+
+    await _call(backend)
+    backend.keep_last_read("cut")
+
+    assert (backend.reads["cut"].truncated, backend.reads["cut"].text_chars) == (True, len("Hello from outside"))
+
+
+@pytest.mark.asyncio
+async def test_a_page_cut_at_the_result_limit_counts_only_the_characters_the_model_was_given(
+    fetcher: AsyncMock,
+) -> None:
+    fetcher.return_value = _result("é" * WEB_RETRIEVAL_RESULT_MAX_BYTES)
+    backend = WebFetchBackend(builtin_fetch_resolved())
+
+    text = await _call(backend)
+    backend.keep_last_read("cut")
+
+    read = backend.reads["cut"]
+    assert read.truncated is True
+    assert read.text_chars == text.count("é")
+    assert 0 < read.text_chars < WEB_RETRIEVAL_RESULT_MAX_BYTES
+
+
+@pytest.mark.asyncio
+async def test_a_failed_fetch_has_nothing_to_keep_and_does_not_inherit_the_read_before_it(fetcher: AsyncMock) -> None:
+    backend = WebFetchBackend(builtin_fetch_resolved())
+    fetcher.side_effect = [_result(), WebFetchHTTPStatusError(404)]
+    async with backend:
+        await backend.call_tool(WEB_FETCH_TOOL_NAME, {"url": _URL})
+        await backend.call_tool(WEB_FETCH_TOOL_NAME, {"url": _URL})
+        backend.keep_last_read("failed")
+
+    assert backend.reads == {}
 
 
 @pytest.mark.asyncio

@@ -11,8 +11,10 @@ export interface TurnUsage {
   completionTokens: number
   /** Cached input tokens, a subset of `promptTokens`, billed at the cache rate. */
   cachedTokens: number
-  /** Undefined when the deployment prices nothing for this model. */
+  /** What the gateway billed. Undefined when the deployment prices nothing for this model. */
   costUsd: number | undefined
+  /** The part of `costUsd` that is tool charges, when the gateway reported one. */
+  toolCostUsd?: number | undefined
   totalMs: number
   /** Time to the first visible token. Undefined if nothing streamed. */
   ttftMs: number | undefined

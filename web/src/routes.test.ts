@@ -3,8 +3,7 @@ import { join } from "node:path"
 
 import { describe, expect, it } from "vitest"
 
-// Resolved from the Vitest root (web/) rather than import.meta.url, which the
-// jsdom environment reports as an http URL.
+// The Vitest root (web/).
 const ROUTES_DIR = join(process.cwd(), "src", "routes")
 
 // A route file may export its `Route` and nothing else.

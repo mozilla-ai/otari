@@ -25,7 +25,7 @@ revealed by CI runs and recent code changes.
    (`git log --oneline --since="<window start>"`).
 3. Add or improve tests and related quality fixes. Include every validated fix,
    not just one.
-4. Validate with the commands below, then create a PR as
+4. Validate as the section below says, then create a PR as
    [automation-pr.prompt.md](automation-pr.prompt.md) describes.
 
 ## Repository testing expectations
@@ -38,15 +38,9 @@ revealed by CI runs and recent code changes.
   flaky only when the flakiness is genuinely outside the code (and say why).
 - Dashboard tests run via `pnpm --dir web test` (see `AGENTS.md`).
 
-## Validation commands
+## Validation
 
-- `make test-unit`
-- `make test-integration` (needs Docker, which the runner has)
-- `make lint` and `make typecheck`
-- `pnpm --dir web test`
-- `pnpm --dir web run e2e`, after `pnpm --dir web run e2e:install`, when you
-  touch dashboard behavior or its end-to-end specs
-
-Run the subset relevant to the code you touched.
+Check the change narrowly, as [automation-pr.prompt.md](automation-pr.prompt.md)
+describes. CI runs the full suites on the PR.
 
 If no improvements are justified, say so and exit without creating a PR.

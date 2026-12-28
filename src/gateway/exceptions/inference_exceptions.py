@@ -1,5 +1,6 @@
 from fastapi import status
 
+from gateway.core.error_codes import STORED_STATE_ON_MANAGED_CREDENTIAL
 from gateway.exceptions import TenancyConflictError, TenancyError, TenancyNotFoundError, TenancyValidationError
 
 
@@ -11,6 +12,8 @@ class EmbeddingOptionUnsupportedError(TenancyValidationError):
 
 
 class StoredStateOnManagedCredentialError(TenancyValidationError):
+    error_code = STORED_STATE_ON_MANAGED_CREDENTIAL
+
     def __init__(self, field: str) -> None:
         super().__init__(
             f"{field} cannot be used on this route: it resolves to a provider account this gateway manages "

@@ -1,11 +1,5 @@
-"""The length of a WebM (Matroska) file, read from its EBML elements.
-
-A muxer that knows the length writes it to Segment Info as ``Duration``. A
-browser recorder (MediaRecorder) streams the file and writes no Duration, so
-the length is counted from the timestamps of the blocks instead: from the
-first block's start to the last block's end, where a block states its
-duration, else to its start. See
-https://www.matroska.org/technical/elements.html for the elements.
+"""A browser recorder (MediaRecorder) writes no Duration, so the length is counted from block
+timestamps: first start to last end.
 """
 
 import io
@@ -13,14 +7,11 @@ import struct
 from decimal import Decimal
 from typing import BinaryIO
 
-# The most elements one measurement walks. A 20 ms Opus frame is one element,
-# so this covers a two-hour recording; a crafted file of tiny elements stops
-# here instead of being walked two bytes at a time.
+# A 20 ms Opus frame is one element, so this covers a two-hour recording; a crafted file of tiny
+# elements stops here.
 MAX_ELEMENTS = 400_000
 
 _READ_SIZE = 64 * 1024
-# The largest element read whole. Every element read whole is a number or
-# Segment Info, which hold a few bytes; any other element is skipped.
 _MAX_READ = 64 * 1024
 _NANOSECONDS = Decimal(1_000_000_000)
 _DEFAULT_TIMESTAMP_SCALE = 1_000_000
@@ -35,8 +26,8 @@ _SIMPLE_BLOCK = 0xA3
 _BLOCK_GROUP = 0xA0
 _BLOCK = 0xA1
 _BLOCK_DURATION = 0x9B
-# The elements whose children are walked where they stand rather than
-# skipped, which is how a Segment or Cluster of unknown size is read.
+# Walked where they stand rather than skipped, which is how a Segment or Cluster of unknown size is
+# read.
 _WALKED = frozenset({_SEGMENT, _CLUSTER, _BLOCK_GROUP})
 
 
@@ -45,8 +36,6 @@ class _MalformedError(Exception):
 
 
 class _Budget:
-    """The elements left to walk, shared by every walk of one file."""
-
     def __init__(self) -> None:
         self._left = MAX_ELEMENTS
 
@@ -57,8 +46,6 @@ class _Budget:
 
 
 class _Cursor:
-    """Reads ``audio`` forward in large reads, so each element is not a read of its own."""
-
     def __init__(self, audio: BinaryIO, budget: _Budget) -> None:
         self._audio = audio
         self.budget = budget
@@ -66,7 +53,6 @@ class _Cursor:
         self._at = 0
 
     def take(self, size: int) -> bytes:
-        """The next ``size`` bytes, or fewer at the end of the file."""
         if size > _MAX_READ:
             raise _MalformedError
         if len(self._buffer) - self._at < size:
@@ -85,7 +71,6 @@ class _Cursor:
         self._buffer, self._at = b"", 0
 
     def vint(self, *, keep_marker: bool) -> tuple[int, int] | None:
-        """An EBML variable-size integer and its width in bytes, or ``None`` at the end of the file."""
         first = self.take(1)
         if not first:
             return None
@@ -99,7 +84,6 @@ class _Cursor:
         return int.from_bytes(bytes([value]) + rest, "big"), width
 
     def header(self) -> tuple[int, int | None] | None:
-        """The next element's ID and size, ``None`` for the unknown size, or ``None`` at the end of the file."""
         element_id = self.vint(keep_marker=True)
         if element_id is None:
             return None
@@ -120,7 +104,6 @@ def _uint(body: bytes) -> int:
 
 
 def _info(body: bytes, budget: _Budget) -> tuple[int, Decimal | None]:
-    """The timestamp scale and the duration, in scale units, that Segment Info states."""
     cursor = _Cursor(io.BytesIO(body), budget)
     scale, duration = _DEFAULT_TIMESTAMP_SCALE, None
     while (header := cursor.header()) is not None:
@@ -142,10 +125,6 @@ def _info(body: bytes, budget: _Budget) -> tuple[int, Decimal | None]:
 
 
 def webm_seconds(audio: BinaryIO) -> Decimal | None:
-    """The length of the WebM file in ``audio``, in seconds, or ``None`` when it states none.
-
-    ``audio`` is read from its current position, which is the file's start.
-    """
     try:
         return _walk(_Cursor(audio, _Budget()))
     except _MalformedError:
@@ -153,8 +132,6 @@ def webm_seconds(audio: BinaryIO) -> Decimal | None:
 
 
 class _Span:
-    """The earliest start and the latest end of the blocks seen, in ticks."""
-
     def __init__(self) -> None:
         self.first: int | None = None
         self.end: int | None = None
@@ -167,8 +144,8 @@ class _Span:
 def _walk(cursor: _Cursor) -> Decimal | None:
     scale = _DEFAULT_TIMESTAMP_SCALE
     file = _Span()
-    # A Cluster's blocks are held relative to it until it ends, since its
-    # Timestamp may follow them; so is a Block and its duration, in either order.
+    # A Cluster's blocks are held until it ends since its Timestamp may follow them; a Block and its
+    # duration may come in either order.
     cluster, cluster_start = _Span(), 0
     group_offset: int | None = None
     group_duration: int | None = None

@@ -1,5 +1,3 @@
-"""Sending the invitation emails that are due."""
-
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -14,18 +12,15 @@ from gateway.services.organizations._invitation_email import render_invitation_e
 from gateway.services.organizations._invitation_facts import InvitationFacts, InvitationFactsReader
 from gateway.services.organizations._poll import poll as background_poll
 
-# One more attempt follows each wait, in order.
 RETRY_WAITS = (timedelta(minutes=5), timedelta(minutes=10))
 MAX_ATTEMPTS = len(RETRY_WAITS) + 1
-# NOTE: This must be longer than one send can take,
-# or the worker claims the same invitation again before the first claim's result is recorded.
+# Must be longer than one send can take, or the worker claims the same invitation again before the
+# first result is recorded.
 CLAIM_HOLD = timedelta(minutes=10)
 POLL_SECONDS = 30.0
 
 
 class InvitationDelivery:
-    """Sends each invitation email that is due, and tries again later when an email is not delivered."""
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -44,15 +39,8 @@ class InvitationDelivery:
         self._clock = clock
 
     async def send_due(self) -> bool:
-        """Send the invitation email that has been due the longest, and return whether one was due.
-
-        Each email carries a new accept link, so the link in an earlier email of the same invitation stops working.
-        An email that is not delivered is due again after a wait, for ``MAX_ATTEMPTS`` attempts in all.
-        No email is sent for an invitation that has expired or was declined, or that the delivery rule does not allow.
-        No send is due for such an invitation afterwards.
-        Nothing is sent while the deployment cannot deliver an email that carries a link.
-
-        NOTE: Callers must call this outside a Unit of Work block, because the email must not be sent in a transaction.
+        """Each email carries a new accept link, so the link in an earlier email of the same
+        invitation stops working.
         """
         if not self._mailer.can_deliver_links:
             return False
@@ -66,7 +54,7 @@ class InvitationDelivery:
         if due is None:
             return False
         if due.attempt > MAX_ATTEMPTS:
-            # NOTE: An invitation that is made due again without a reset of its attempts gets no email.
+            # An invitation made due again without a reset of its attempts gets no email.
             return True
 
         async with self._uow:
@@ -103,7 +91,6 @@ class InvitationDelivery:
         return True
 
     async def _facts_to_send(self, due: DueInvitation, now: datetime) -> InvitationFacts | None:
-        """Return the facts for the email of ``due``, or None when no email is to be sent for it."""
         if due.expires_at <= now or due.declined_at is not None:
             return None
         if not await self._rule.allows(due.email, due.organization_id, now=now):
@@ -112,9 +99,4 @@ class InvitationDelivery:
 
     @staticmethod
     async def poll(build: Callable[[UnitOfWork], "InvitationDelivery"], interval: float = POLL_SECONDS) -> None:
-        """Send the due invitation emails every ``interval`` seconds, until the task is canceled.
-
-        ``build`` receives a new Unit of Work for each invitation.
-        An error is logged, and the next poll tries again.
-        """
         await background_poll(lambda uow: build(uow).send_due(), interval=interval, name="Invitation email")

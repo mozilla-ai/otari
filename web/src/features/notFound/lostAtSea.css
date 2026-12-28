@@ -1,0 +1,219 @@
+.lost-at-sea {
+  --ink: var(--color-primary-foreground);
+  --foam: var(--color-accent-glyph);
+  --sea: var(--color-primary);
+  --deep: color-mix(in srgb, var(--sea) 47%, var(--ink));
+  --light: color-mix(in srgb, var(--sea) 45%, var(--foam));
+  --mist: color-mix(in srgb, var(--sea) 18%, var(--color-background));
+  --fur: color-mix(in srgb, var(--color-code-surface) 66%, var(--foam));
+  --shade: var(--color-code-border);
+  --shine: color-mix(in srgb, var(--fur) 47%, var(--foam));
+  --flight: 560ms;
+  --follow: cubic-bezier(0.23, 1, 0.32, 1);
+  /* y1 below 0: the head crouches before it rises. */
+  --leap: cubic-bezier(0.4, -1, 0.3, 1);
+  /* A spring (stiffness 340, bounce 0.45) sampled over 550ms. */
+  --bob: linear(
+    0,
+    0.136,
+    0.44,
+    0.709,
+    0.918,
+    1.049,
+    1.112,
+    1.115,
+    1.091,
+    1.054,
+    1.024,
+    1.003,
+    0.99,
+    0.986,
+    0.987,
+    0.991,
+    0.995,
+    0.998,
+    1
+  );
+}
+
+.lost-at-sea .sea-lion-smile,
+.lost-at-sea .sea-lion-mouth {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lost-at-sea .fed .sea-lion-eyes {
+    opacity: 0;
+  }
+
+  .lost-at-sea .fed .sea-lion-smile {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lost-at-sea .ripples {
+    animation: otari-ripple 1.4s steps(4) 3;
+  }
+
+  .lost-at-sea .glints {
+    animation: otari-glint 1.8s steps(3) 2;
+  }
+
+  .lost-at-sea .waiting .sea-lion-eyes {
+    animation: otari-blink 150ms steps(1) 1.4s;
+    transform-origin: 0 -2px;
+  }
+
+  .lost-at-sea .sea-lion-face {
+    transform: var(--gaze, none);
+    transition: transform 160ms var(--follow);
+  }
+
+  .lost-at-sea .fishing .sea-lion-face {
+    transform: translateY(-1px);
+  }
+
+  /* Transitions, not keyframes: a toss during the landing must rise from
+     wherever the head is. */
+  .lost-at-sea .sea-lion {
+    transition: transform 550ms var(--bob);
+  }
+
+  .lost-at-sea .fishing .sea-lion {
+    transform: translateY(-7px);
+    transition: transform calc(var(--flight) * 0.9) var(--leap);
+  }
+
+  .lost-at-sea .fishing .sea-lion-mouth {
+    animation: otari-open-mouth var(--flight) steps(1) forwards;
+  }
+
+  .lost-at-sea .fed .sea-lion-eyes {
+    animation: otari-close-eyes 820ms steps(1);
+  }
+
+  .lost-at-sea .fed .sea-lion-smile {
+    animation: otari-smile 820ms steps(1);
+  }
+
+  .lost-at-sea .splash {
+    animation: otari-splash 340ms ease-out both;
+  }
+
+  .lost-at-sea .flying-fish {
+    animation: otari-toss var(--flight) linear both;
+  }
+
+  .lost-at-sea .fish-arc {
+    animation: otari-arc var(--flight) linear both;
+  }
+
+  .lost-at-sea .thank-you {
+    animation: otari-thank-you 1s ease-out both;
+  }
+
+  .lost-at-sea .crown {
+    animation: otari-crown 550ms var(--bob) both;
+  }
+}
+
+@keyframes otari-ripple {
+  50% {
+    transform: translateX(4px);
+  }
+}
+
+@keyframes otari-glint {
+  20%,
+  55% {
+    opacity: 0;
+  }
+}
+
+@keyframes otari-blink {
+  30% {
+    transform: scaleY(0.2);
+  }
+  85% {
+    transform: none;
+  }
+}
+
+@keyframes otari-open-mouth {
+  50%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes otari-close-eyes {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes otari-smile {
+  from {
+    opacity: 1;
+  }
+}
+
+@keyframes otari-splash {
+  45% {
+    transform: translateY(-10px);
+  }
+  100% {
+    transform: translateY(3px);
+    opacity: 0;
+  }
+}
+
+@keyframes otari-toss {
+  from {
+    transform: translateX(231px);
+  }
+  to {
+    transform: translateX(128px);
+  }
+}
+
+/* Constant horizontal speed, with gravity on the vertical axis. */
+@keyframes otari-arc {
+  0% {
+    transform: translateY(77px) rotate(65deg);
+    animation-timing-function: cubic-bezier(0.33, 0.67, 0.67, 1);
+  }
+  55% {
+    transform: translateY(9px) rotate(0);
+    animation-timing-function: cubic-bezier(0.33, 0, 0.67, 0.33);
+  }
+  90% {
+    transform: translateY(38px) rotate(-40deg) scale(1);
+  }
+  100% {
+    transform: translateY(58px) rotate(-65deg) scale(0.3);
+  }
+}
+
+@keyframes otari-thank-you {
+  0% {
+    transform: translateY(10px);
+    opacity: 0;
+  }
+  15%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-7px);
+    opacity: 0;
+  }
+}
+
+@keyframes otari-crown {
+  from {
+    transform: translateY(-8px);
+    opacity: 0;
+  }
+}
