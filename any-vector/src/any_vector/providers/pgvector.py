@@ -89,19 +89,24 @@ def _literal(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
-def _shortened(name: str, room: int) -> str:
-    """PostgreSQL cuts a longer name without a word, so two long names could meet on one table."""
-    if len(name) <= room:
+def _shortened(name: str) -> str:
+    """PostgreSQL cuts a longer name without a word, so two long names could meet on one table.
+
+    The colon, which neither a collection's name nor a metadata key can hold, keeps a shortened name from being
+    another's whole one.
+    """
+    if len(name) <= _MAX_IDENTIFIER:
         return name
-    return f"{name[: room - 17]}_{hashlib.sha256(name.encode()).hexdigest()[:16]}"
+    return f"{name[: _MAX_IDENTIFIER - 17]}:{hashlib.sha256(name.encode()).hexdigest()[:16]}"
 
 
 def table_name(collection: str) -> str:
-    return _shortened(collection, _MAX_IDENTIFIER)
+    return _shortened(collection)
 
 
-def index_name(table: str, what: str) -> str:
-    return _shortened(f"{table}_{what}_idx", _MAX_IDENTIFIER)
+def index_name(table: str, *what: str) -> str:
+    """Tables and indexes share one set of names in a schema: the colons keep these apart from any collection's."""
+    return _shortened(":".join((table, *what)))
 
 
 def storable(text: str) -> str:
@@ -299,11 +304,7 @@ class PgvectorProvider(AnyVector):
             raise ValueError("keyword_language is not one PostgreSQL has a text search configuration for")
 
         async def create(session: Session) -> CollectionInfo:
-            schema = self._address.schema
-            # Held to the end of the transaction, so two callers creating one collection take turns.
-            await session.rows(
-                "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", f"any_vector:{schema}:{name}"
-            )
+            await self._take_turns(session, name)
             try:
                 table = await self._table(session, name)
             except NotFoundError:
@@ -322,6 +323,13 @@ class PgvectorProvider(AnyVector):
 
         return await self._run(create)
 
+    async def _take_turns(self, session: Session, name: str) -> None:
+        """Held to the end of the transaction, so two callers creating one collection or its indexes take turns."""
+        await session.rows(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+            f"any_vector:{self._address.schema}:{name}",
+        )
+
     async def _make_table(
         self, session: Session, name: str, dimension: int, distance: Distance, language: str | None
     ) -> None:
@@ -334,7 +342,8 @@ class PgvectorProvider(AnyVector):
         made_with = json.dumps({"any_vector": {"distance": distance.value, "language": language}})
         await session.run(
             f"CREATE TABLE {schema}.{quoted(table)} ("
-            "id text PRIMARY KEY, text text NOT NULL, metadata jsonb NOT NULL, "
+            f"id text CONSTRAINT {quoted(index_name(table, 'pkey'))} PRIMARY KEY, "
+            "text text NOT NULL, metadata jsonb NOT NULL, "
             f"embedding {type}({dimension}) NOT NULL, "
             f"keywords tsvector GENERATED ALWAYS AS (to_tsvector('pg_catalog.{language or 'simple'}', text)) STORED); "
             f"CREATE INDEX {quoted(index_name(table, 'embedding'))} ON {schema}.{quoted(table)} "
@@ -343,23 +352,32 @@ class PgvectorProvider(AnyVector):
             f"COMMENT ON TABLE {schema}.{quoted(table)} IS {_literal(made_with)}"
         )
 
-    async def _index_missing(self, session: Session, table: _Table, keys: list[str]) -> None:
-        # Looked up first: CREATE INDEX IF NOT EXISTS waits for every open write even where the index exists.
-        wanted = {index_name(table.name, f"metadata_{key}"): key for key in keys}
+    async def _missing(self, session: Session, table: _Table, keys: list[str]) -> dict[str, str]:
+        """The keys with no index on this table, by the name the index would have."""
+        wanted = {index_name(table.name, "metadata", key): key for key in keys}
         found = await session.rows(
-            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "WHERE n.nspname = $1 AND c.relname = ANY($2::text[])",
+            "SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+            "JOIN pg_class t ON t.oid = i.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace "
+            "WHERE n.nspname = $1 AND t.relname = $2 AND c.relname = ANY($3::text[])",
             self._address.schema,
+            table.name,
             list(wanted),
         )
-        for name in wanted.keys() - {row["relname"] for row in found}:
-            await session.run(
-                f"CREATE INDEX IF NOT EXISTS {quoted(name)} ON {table.sql} ((metadata -> {_literal(wanted[name])}))"
-            )
+        for row in found:
+            wanted.pop(row["relname"], None)
+        return wanted
+
+    async def _index_missing(self, session: Session, table: _Table, keys: list[str]) -> None:
+        """Under ``_take_turns``. A name taken by anything but this table's index is an error, never passed over."""
+        for name, key in (await self._missing(session, table, keys)).items():
+            await session.run(f"CREATE INDEX {quoted(name)} ON {table.sql} ((metadata -> {_literal(key)}))")
 
     async def _ensure_indexes(self, name: str, keys: list[str]) -> None:
         async def ensure(session: Session) -> None:
-            await self._index_missing(session, await self._table(session, name), keys)
+            # Looked up first, so that a call with nothing to add waits for no other.
+            if await self._missing(session, await self._table(session, name), keys):
+                await self._take_turns(session, name)
+                await self._index_missing(session, await self._table(session, name), keys)
 
         await self._run(ensure)
 

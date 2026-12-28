@@ -246,10 +246,6 @@ AnyVector.create("pgvector", api_base="postgresql://user@host:5432/database", ap
 - **Many calls at once.** Those bounds are for one call, and calls add up. `max_row_bytes` on
   `PostgresPools` bounds the rows all of its calls hold together. Past it the call holding the most
   ends with the tag `busy`, and can be made again. It has no value unless you give one.
-- **Names.** An index is named after its table: `<collection>_pkey`, `<collection>_embedding_idx`,
-  `<collection>_keywords_idx` and `<collection>_metadata_<key>_idx`. Tables and indexes share one set of
-  names, so choose collection names that neither equal nor extend another's with these endings: such a
-  collection can be refused, or go without an index.
 - **Tables.** A collection is a table in `schema`, with columns `id`, `text`, `metadata` (`jsonb`),
   `embedding` and `keywords`, an HNSW index on the vectors, a GIN index on the words and one B-tree
   index per key in `indexed_keys`. The distance and keyword language are kept in the table's

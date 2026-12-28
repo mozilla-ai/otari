@@ -39,6 +39,7 @@ from any_vector import (
     in_,
     or_,
 )
+from any_vector._types import check_collection
 from any_vector.postgres import PostgresAddress, PostgresPools
 from any_vector.providers.pgvector import Conditions, PgvectorProvider, index_name, quoted, storable, table_name
 
@@ -87,9 +88,25 @@ def test_a_filter_puts_every_value_in_a_parameter() -> None:
 def test_names_too_long_for_postgresql_stay_apart() -> None:
     one, two = table_name("a" * 127 + "1"), table_name("a" * 127 + "2")
     assert one != two
-    names = [one, index_name(one, "embedding"), index_name(one, "keywords"), index_name(one, "metadata_" + "k" * 64)]
+    names = [one, index_name(one, "embedding"), index_name(one, "keywords"), index_name(one, "metadata", "k" * 64)]
     assert all(len(name) <= 63 for name in names) and len(set(names)) == 4
     assert table_name("short") == "short"
+
+
+@pytest.mark.parametrize("table", ["docs", "a" * 63, table_name("a" * 128)])
+def test_no_collection_can_have_an_indexs_name(table: str) -> None:
+    for name in (index_name(table, "pkey"), index_name(table, "embedding"), index_name(table, "metadata", "k" * 64)):
+        assert len(name) <= 63
+        with pytest.raises(ValueError):
+            check_collection(name)
+    with pytest.raises(ValueError):
+        check_collection(table_name("a" * 128))
+
+
+def test_two_pairs_of_table_and_key_never_share_an_index_name() -> None:
+    pairs = [("a", "b_metadata_c"), ("a_metadata_b", "c"), ("a", "embedding"), ("a" * 60, "k1"), ("a" * 60, "k2")]
+    names = {index_name(table, "metadata", key) for table, key in pairs} | {index_name("a", "embedding")}
+    assert len(names) == len(pairs) + 1
 
 
 def test_identifiers_and_text_are_made_safe() -> None:
@@ -176,6 +193,13 @@ async def database() -> AsyncIterator[Database]:
         await root.execute(f"DROP DATABASE {name} WITH (FORCE)")
         await root.execute(f"DROP ROLE IF EXISTS {name}")
         await root.close()
+
+
+async def _indexes(database: Database, table: str) -> set[str]:
+    rows = await database.admin.fetch(
+        "SELECT indexname FROM pg_indexes WHERE schemaname = 'otari' AND tablename = $1", table
+    )
+    return {row["indexname"] for row in rows}
 
 
 def _points(count: int, dimension: int = 3, **metadata: Any) -> list[Point]:
@@ -395,7 +419,53 @@ async def test_an_index_added_later_is_used_for_the_filter(database: Database) -
     await store.create_collection("docs", dimension=3)
     await store.ensure_indexes("docs", ["file_id"])
     await store.ensure_indexes("docs", ["file_id"])
-    assert await database.admin.fetchval("SELECT to_regclass('otari.docs_metadata_file_id_idx') IS NOT NULL")
+    assert await _indexes(database, "docs") == {"docs:pkey", "docs:embedding", "docs:keywords", "docs:metadata:file_id"}
+
+
+@pytest.mark.asyncio
+async def test_a_collection_may_be_named_as_if_it_were_anothers_index(database: Database) -> None:
+    store = database.store()
+    names = ["docs", "docs_pkey", "docs_embedding_idx", "docs_keywords_idx", "docs_metadata_file_id_idx"]
+    for name in names:
+        await store.create_collection(name, dimension=3, indexed_keys=["file_id"])
+        await store.upsert(name, _points(2))
+    for name in names:
+        assert await store.count(name) == 2
+        assert len(await _indexes(database, name)) == 4
+
+
+@pytest.mark.asyncio
+async def test_each_collection_gets_its_own_index_whatever_the_names_join_to(database: Database) -> None:
+    store = database.store()
+    long = "a" * 128
+    wanted = {"a": "b_metadata_c", "a_metadata_b": "c", long: "k" * 64, long[:-1]: "k" * 64}
+    for name, key in wanted.items():
+        await store.create_collection(name, dimension=3)
+        await store.ensure_indexes(name, [key])
+    for name, key in wanted.items():
+        assert index_name(table_name(name), "metadata", key) in await _indexes(database, table_name(name))
+
+
+@pytest.mark.asyncio
+async def test_a_name_taken_by_another_tables_index_is_not_taken_for_ours(database: Database) -> None:
+    store = database.store()
+    await store.create_collection("docs", dimension=3)
+    await database.admin.execute(
+        'CREATE TABLE otari.other (id int); CREATE INDEX "docs:metadata:file_id" ON otari.other (id)'
+    )
+    with pytest.raises(ProviderError):
+        await store.ensure_indexes("docs", ["file_id"])
+    await database.admin.execute("DROP TABLE otari.other")
+    await store.ensure_indexes("docs", ["file_id"])
+    assert "docs:metadata:file_id" in await _indexes(database, "docs")
+
+
+@pytest.mark.asyncio
+async def test_calls_asking_for_one_index_at_once_all_succeed(database: Database) -> None:
+    store = database.store()
+    await store.create_collection("docs", dimension=3)
+    await asyncio.gather(*(store.ensure_indexes("docs", ["file_id", "team"]) for _ in range(8)))
+    assert len(await _indexes(database, "docs")) == 5
 
 
 @pytest.mark.asyncio
