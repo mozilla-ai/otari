@@ -216,6 +216,7 @@ class TinfoilSettlement:
             cache_read_tokens=usage.cached_prompt_tokens,
             status_code=status_code,
         )
+        row.cache_tokens_in_prompt = True
         cost: Decimal | None
         token_rates = charge.token_rates if charge is not None else {}
         paid_tools: Mapping[str, ToolUse] = NO_TOOLS

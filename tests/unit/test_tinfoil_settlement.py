@@ -15,6 +15,7 @@ from gateway.models.pricing import ModelPricing
 from gateway.models.usage import UsageLog
 from gateway.services import pricing_service
 from gateway.services.inference import TinfoilSettlement
+from gateway.services.log_writer import _llm_call
 from gateway.services.pricing import ModelSearchRate, ToolCharges, charge_tool_calls
 from gateway.services.pricing._tool_pricing import tool_rate_lookup
 from gateway.services.pricing_service import ResolvedPricing, _first_tool_rate
@@ -229,3 +230,11 @@ async def test_an_unpriced_search_under_the_token_cost_keeps_the_token_rates() -
 
     assert row.cost == TOKENS + Decimal("0.0002")
     assert row.token_rates == TOKEN_RATES
+
+
+async def test_cached_tokens_are_counted_inside_the_prompt_on_the_trace() -> None:
+    harness = Harness()
+
+    call = _llm_call(await harness.run(REPORT))
+
+    assert (call.input_tokens, call.cache_read_tokens) == (6169, 1344)
