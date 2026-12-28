@@ -366,6 +366,8 @@ class VectorStoreJob(Base):
     file_id: Mapped[str | None] = mapped_column(String(255), default=None)
     kind: Mapped[str] = mapped_column(String(32), nullable=False, default=VectorStoreJobKind.INGEST_FILE)
     reindex_id: Mapped[str | None] = mapped_column(String(64), default=None)
+    # Whoever resumed the re-index agreed to leave this failed file out.
+    waived: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     api_key_id: Mapped[str | None] = mapped_column(
         ForeignKey("api_keys.id", ondelete="SET NULL", name="fk_vector_store_jobs_api_key"), default=None
     )
@@ -392,9 +394,8 @@ class VectorStoreReindex(Base):
     store's row names it. ``api_key_id`` is the key that pays, and acts for every file.
 
     ``wait_until`` holds the run's files back after a rate limit. While ``closing_since`` is set, uploads to the store
-    wait so the last files can catch up; ``close_after`` is the earliest it may be set again. ``failures_accepted`` is
-    how many failed files whoever resumed the run agreed to leave out. The old index stays until
-    ``old_index_kept_until``.
+    wait so the last files can catch up; ``close_after`` is the earliest it may be set again. The old index stays
+    until ``old_index_kept_until``.
     """
 
     __tablename__ = "vector_store_reindexes"
@@ -448,7 +449,6 @@ class VectorStoreReindex(Base):
     to_dimension_requested: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     to_text_limit: Mapped[int | None] = mapped_column(Integer, default=None)
     skip_failed_files: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
-    failures_accepted: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     closing_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     wait_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     rate_limited_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)

@@ -95,6 +95,15 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         self.db.add(VectorStoreLeftover(**values))
         await self.db.flush()
 
+    async def collections_named(self, store_id: str) -> set[str]:
+        """The collections of the store that a removal still waiting drops whole."""
+        result = await self.db.execute(
+            select(VectorStoreLeftover.collection_names).where(
+                VectorStoreLeftover.vector_store_id == store_id, VectorStoreLeftover.file_id.is_(None)
+            )
+        )
+        return {name for names in result.scalars() for name in names}
+
     async def drops_collection(self, store_id: str, collection: str) -> bool:
         """Whether a removal still waiting drops this collection of the store, whole."""
         result = await self.db.execute(

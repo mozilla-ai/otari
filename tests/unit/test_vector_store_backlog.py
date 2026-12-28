@@ -45,8 +45,8 @@ async def _read(tmp_path: Path, *rows: Any) -> Backlog:
         await engine.dispose()
 
 
-def _job(status: str, **values: Any) -> VectorStoreJob:
-    return VectorStoreJob(vector_store_id="vs_1", file_id=f"file-{uuid.uuid4().hex}", status=status, **values)
+def _job(status: str, *, store: str = "vs_1", **values: Any) -> VectorStoreJob:
+    return VectorStoreJob(vector_store_id=store, file_id=f"file-{uuid.uuid4().hex}", status=status, **values)
 
 
 def _removal(run_after: datetime) -> VectorStoreLeftover:
@@ -79,6 +79,39 @@ async def test_only_work_a_worker_could_take_now_is_waiting(tmp_path: Path) -> N
         removals_waiting=1,
         removals_oldest_seconds=20,
     )
+
+
+def _run_of(store_id: str, status: str, **values: Any) -> VectorStoreReindex:
+    return VectorStoreReindex(
+        id=f"vsri_{store_id}",
+        vector_store_id=store_id,
+        workspace_id=uuid.uuid4(),
+        status=status,
+        from_index_version=1,
+        from_collection="old",
+        from_embedding_model="m",
+        to_index_version=2,
+        to_collection="new",
+        to_embedding_model="m2",
+        **values,
+    )
+
+
+@pytest.mark.asyncio
+async def test_what_a_re_index_keeps_workers_from_taking_is_not_waiting(tmp_path: Path) -> None:
+    abandoned: dict[str, Any] = {"run_after": _ago(hours=3), "heartbeat_at": _ago(minutes=7)}
+    backlog = await _read(
+        tmp_path,
+        _run_of("vs_1", "paused"),
+        _run_of("vs_2", "in_progress", closing_since=_ago(seconds=10)),
+        _job("running", kind="reindex_file", reindex_id="vsri_vs_1", **abandoned),
+        _job("running", kind="reindex_file", reindex_id="vsri_vs_1", heartbeat_at=_ago(seconds=10)),
+        _job("queued", run_after=_ago(seconds=30), store="vs_2"),
+        _job("running", store="vs_2", **abandoned),
+        _job("running", heartbeat_at=_ago(seconds=10), store="vs_2"),
+    )
+
+    assert backlog == Backlog(0, 1, 0.0, 0, 1, 0.0, 0, 0.0)
 
 
 @pytest.mark.asyncio

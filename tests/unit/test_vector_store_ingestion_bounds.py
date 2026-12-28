@@ -21,6 +21,8 @@ from gateway.core.settings.vector_stores import VectorStoreSettings
 from gateway.log_config import logger as gateway_logger
 from gateway.services import file_extractors
 from gateway.services.vector_stores import _ingestion
+from gateway.services.vector_stores._chunking import Chunk
+from gateway.services.vector_stores._reindexing import _content_of
 
 
 @pytest.mark.parametrize(
@@ -754,3 +756,11 @@ async def test_a_hand_back_a_stop_overtakes_counts_as_failed_only_if_it_did_not_
         _ingestion._NOT_HANDED_BACK.reset(token)
 
     assert not_handed_back == ([] if committed else [claim.job_id])
+
+
+def test_a_file_cut_otherwise_is_not_the_same_content() -> None:
+    whole = _ingestion._Piece.whole(Chunk(0, "harbor " * 40, 0, 280, 40))
+    halves = whole.halves()
+    assert halves is not None
+    assert _content_of([whole]) == _content_of([_ingestion._Piece.whole(whole.chunk)])
+    assert _content_of(halves) != _content_of([whole])

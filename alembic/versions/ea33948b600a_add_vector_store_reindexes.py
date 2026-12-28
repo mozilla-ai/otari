@@ -6,7 +6,7 @@ time. A run queues one job to steer it (``reindex_store``) and one per file
 the earlier version takes neither kind.
 
 ``vector_stores.embedding_text_limit`` is the most tokens to send the store's model
-in one text, which a re-index finds out.
+in one text, which a re-index finds out. A downgrade forgets it.
 
 Downgrading is refused while a store has a second index, which the earlier version
 would neither finish nor drop. Otherwise each file's own row is given what its store
@@ -65,7 +65,6 @@ def upgrade() -> None:
         sa.Column("to_dimension_requested", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("to_text_limit", sa.Integer(), nullable=True),
         sa.Column("skip_failed_files", sa.Boolean(), server_default=sa.text("false"), nullable=False),
-        sa.Column("failures_accepted", sa.Integer(), server_default="0", nullable=False),
         sa.Column("closing_since", sa.DateTime(timezone=True), nullable=True),
         sa.Column("wait_until", sa.DateTime(timezone=True), nullable=True),
         sa.Column("rate_limited_since", sa.DateTime(timezone=True), nullable=True),
@@ -105,6 +104,7 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("embedding_text_limit", sa.Integer(), nullable=True))
     with op.batch_alter_table(_JOBS) as batch_op:
         batch_op.add_column(sa.Column("reindex_id", sa.String(length=64), nullable=True))
+        batch_op.add_column(sa.Column("waived", sa.Boolean(), server_default=sa.text("false"), nullable=False))
         batch_op.create_foreign_key(_JOB_FK, _RUNS, ["reindex_id"], ["id"], ondelete="CASCADE")
         batch_op.drop_constraint(_KIND, type_="check")
         batch_op.create_check_constraint(
@@ -152,6 +152,7 @@ def downgrade() -> None:
             _KIND,
             "(kind = 'ingest_file' AND file_id IS NOT NULL) OR (kind = 'reindex_store' AND file_id IS NULL)",
         )
+        batch_op.drop_column("waived")
         batch_op.drop_column("reindex_id")
     with op.batch_alter_table("vector_stores") as batch_op:
         batch_op.drop_column("embedding_text_limit")

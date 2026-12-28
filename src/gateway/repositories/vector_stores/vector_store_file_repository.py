@@ -32,7 +32,7 @@ from gateway.models.vector_stores import (
     VectorStoreFileStatus,
 )
 from gateway.repositories.base_repository import BaseRepository
-from gateway.repositories.vector_stores.vector_store_job_repository import in_a_run
+from gateway.repositories.vector_stores.vector_store_job_repository import failed_in_run, in_a_run
 from gateway.repositories.vector_stores.vector_store_repository import (
     FOREIGN_KEY_VIOLATION,
     UNIQUE_VIOLATION,
@@ -397,6 +397,19 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
             select(func.count()).select_from(VectorStoreFile).where(*_missing(vector_store_id, index_version))
         )
         return int(result.scalar_one())
+
+    async def count_failed(self, vector_store_id: str, index_version: int, reindex_id: str) -> tuple[int, int]:
+        """How many of the files this index misses the run failed on, and how many of those nobody agreed to leave
+        out.
+        """
+        owner, file_id = VectorStoreFile.vector_store_id, VectorStoreFile.file_id
+        result = await self.db.execute(
+            select(
+                func.count(), func.count(case((failed_in_run(reindex_id, owner, file_id, waived=False), file_id)))
+            ).where(*_missing(vector_store_id, index_version), failed_in_run(reindex_id, owner, file_id))
+        )
+        failed, unwaived = result.one()
+        return int(failed), int(unwaived)
 
     async def missing(self, vector_store_id: str, index_version: int, *, reindex_id: str, limit: int) -> list[str]:
         """Searchable files this index does not serve and the run has not queued, by file id, held against removal.

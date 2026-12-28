@@ -8,6 +8,7 @@ through the embeddings route's scaffold as in ``test_vector_store_ingestion``, w
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import timedelta
 from typing import Any, cast
@@ -1242,13 +1243,20 @@ def _down(model: str, _texts: list[str]) -> Exception | None:
     return ProviderError("down", provider_name="openai") if model == _LARGE else None
 
 
-async def _until_blocked() -> None:
-    waiting = text("SELECT count(*) FROM pg_locks WHERE NOT granted")
+async def _backend(db: Any) -> int:
+    return cast(int, (await db.execute(text("SELECT pg_backend_pid()"))).scalar_one())
+
+
+async def _until_blocked(waiting: list[int], holding: int) -> None:
+    """Until the one session waits for a lock the other one holds."""
+    blocked = text("SELECT :holding = ANY(pg_blocking_pids(:waiting))")
     async with asyncio.timeout(10):
         while True:
-            async with create_unit_of_work() as uow, uow:
-                if (await VectorStoreRepositories.on(uow).stores.db.execute(waiting)).scalar_one():
-                    return
+            if waiting:
+                async with create_unit_of_work() as uow, uow:
+                    db = VectorStoreRepositories.on(uow).stores.db
+                    if (await db.execute(blocked, {"holding": holding, "waiting": waiting[0]})).scalar_one():
+                        return
             await asyncio.sleep(0.01)
 
 
@@ -1293,7 +1301,7 @@ def test_a_copy_that_fails_leaves_what_another_run_wrote(
     worker = cast(
         VectorStoreReindexing, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)
     )
-    late = _attach(client, api_key_header, ready)
+    late = _attach(client, api_key_header, ready, content=_long(3))
     _work(client, worker)
     _ends_late(test_db, late, completed=False)
     first = _start(client, ready, api_key_obj)
@@ -1316,15 +1324,19 @@ def test_a_copy_that_fails_leaves_what_another_run_wrote(
     async def first_run_gives_up() -> None:
         nonlocal calls
         calls += 1
-        if calls < 3:
+        if calls < 2:
             return
         embeddings.before = None
         async with create_unit_of_work() as uow, uow:
             await VectorStoreRepositories.on(uow).jobs.db.execute(of_first.values(run_after=clock()))
-        embeddings.fails = lambda model, _texts: (
-            InvalidRequestError("content policy", provider_name="openai") if model == _LARGE else None
+        embeddings.fails = lambda model, texts: (
+            InvalidRequestError("content policy", provider_name="openai")
+            if model == _LARGE and "harbor1 " in " ".join(texts)
+            else None
         )
         assert await beside.run_once()
+        # The call this one interrupts is the small model's.
+        embeddings.dimension = _DIMENSION
 
     embeddings.before = first_run_gives_up
     assert _call(client, worker.run_once) is True
@@ -1412,8 +1424,8 @@ def test_a_file_being_copied_when_its_run_pauses_stops_spending_and_carries_on(
     paid = select(UsageLog.api_key_id).where(UsageLog.model == "text-embedding-3-large").order_by(UsageLog.timestamp)
     test_db.expire_all()
     keys = list(test_db.execute(paid).scalars())
-    # The samples, then one passage; everything after is the new key's.
-    assert keys[:2] == [api_key_obj["id"]] * 2 and set(keys[2:]) == {"another"}
+    # The three samples, then one passage; everything after is the new key's.
+    assert keys[:4] == [api_key_obj["id"]] * 4 and set(keys[4:]) == {"another"}
 
 
 def test_a_late_file_outlasts_a_model_that_is_down(
@@ -1456,11 +1468,12 @@ def test_a_step_that_ends_while_the_store_is_deleted_does_not_deadlock(
     _start(client, ready, api_key_obj)
     settle = VectorStoreJobRepository.settle
     resting = asyncio.Event()
+    removing: list[int] = []
 
     async def once_the_delete_waits(repo: Any, job_id: Any, attempt: int, values: dict[str, Any]) -> bool:
         if not resting.is_set():
             resting.set()
-            await _until_blocked()
+            await _until_blocked(removing, await _backend(repo.db))
         return await settle(repo, job_id, attempt, values)
 
     monkeypatch.setattr(VectorStoreJobRepository, "settle", once_the_delete_waits)
@@ -1469,6 +1482,7 @@ def test_a_step_that_ends_while_the_store_is_deleted_does_not_deadlock(
         await resting.wait()
         async with create_unit_of_work() as uow, uow:
             repos = VectorStoreRepositories.on(uow)
+            removing.append(await _backend(repos.stores.db))
             store = await repos.stores.by_id_locked(ready)
             assert store is not None
             await stage_store_removal(repos, store, now=clock(), late_until=clock())
@@ -1491,19 +1505,21 @@ def test_recording_publications_and_purging_files_lock_them_in_one_order(
 
     async def both() -> None:
         held = asyncio.Event()
+        recording: list[int] = []
 
         async def purge() -> None:
             async with create_unit_of_work() as uow, uow:
                 repos = VectorStoreRepositories.on(uow)
                 await repos.files.in_store_locked(ready, first)
                 held.set()
-                await _until_blocked()
+                await _until_blocked(recording, await _backend(repos.files.db))
                 await repos.files.in_store_locked(ready, second)
 
         async def record() -> None:
             await held.wait()
             async with create_unit_of_work() as uow, uow:
                 repos = VectorStoreRepositories.on(uow)
+                recording.append(await _backend(repos.files.db))
                 for plan in ("indexscan", "indexonlyscan", "bitmapscan"):
                     await repos.files.db.execute(text(f"SET LOCAL enable_{plan} = off"))
                 await repos.files.record_publications(ready, 1)
@@ -1829,7 +1845,7 @@ def test_an_outage_keeps_what_was_paid_for(
     assert len(_collection(fake_db, ready, 2) or {}) == len(_collection(fake_db, ready, 1) or {})
     if down == "model":
         # The samples, then each passage once.
-        assert _large_calls(test_db) == 1 + len(new) + others
+        assert _large_calls(test_db) == 3 + len(new) + others
 
 
 def test_a_file_that_gets_further_at_every_try_is_never_given_up(
@@ -1935,8 +1951,10 @@ def test_a_late_file_that_cannot_be_moved_is_shown_as_failed(
     _start(client, ready, api_key_obj)
     _drive(client, worker, clock)
     _ends_late(test_db, late, completed=True)
-    embeddings.fails = lambda model, _texts: (
-        InvalidRequestError("content policy", provider_name="openai") if model == _LARGE else None
+    embeddings.fails = lambda model, texts: (
+        InvalidRequestError("content policy", provider_name="openai")
+        if model == _LARGE and "late" in " ".join(texts)
+        else None
     )
     _drive(client, worker, clock, rounds=15)
     shown = _file(client, api_key_header, ready, late)
@@ -2370,9 +2388,9 @@ def test_what_a_run_wrote_is_cleaned_up_in_the_collection_it_recorded(
     _steer(client, worker)
     _steer(client, worker)
     _only(test_db, filled[0], clock)
-    embeddings.fails = lambda model, _texts: (
+    embeddings.fails = lambda model, texts: (
         InvalidRequestError("content policy", provider_name="openai")
-        if model == _LARGE and fake_db.state.collections.get(new)
+        if model == _LARGE and _SHORT not in texts and fake_db.state.collections.get(new)
         else None
     )
     _call(client, worker.run_once)
@@ -2402,3 +2420,408 @@ def _resume_paused(
     _resume(client, store_id, run_id, key, clock, skip_failed_files=True)
     _drive(client, worker, clock)
     assert _run(test_db, run_id).status == "completed"
+
+
+def _refuses_all_but_short(model: str, texts: list[str]) -> Exception | None:
+    refused = model == _LARGE and _SHORT not in texts
+    return InvalidRequestError("content policy", provider_name="openai") if refused else None
+
+
+def _failed_jobs(test_db: Session, run_id: str) -> int:
+    test_db.expire_all()
+    failed = select(func.count()).where(VectorStoreJob.reindex_id == run_id, VectorStoreJob.status == "failed")
+    return test_db.execute(failed).scalar_one()
+
+
+def _prepared(
+    client: TestClient, worker: VectorStoreReindexing, store_id: str, key: dict[str, Any], **options: Any
+) -> str:
+    """A run whose model is measured and whose files are queued."""
+    run_id = _start(client, store_id, key, **options)
+    _steer(client, worker)
+    _steer(client, worker)
+    return run_id
+
+
+def test_a_model_that_refuses_every_text_is_down_and_no_file_is_blamed(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    embeddings.fails = lambda model, _texts: (
+        InvalidRequestError("deployment misconfigured", provider_name="openai") if model == _LARGE else None
+    )
+    _work(client, worker)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "embedding_model")
+    assert _failed_jobs(test_db, run_id) == 0
+
+
+def test_a_model_that_answers_another_file_with_no_vector_is_down(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    _only(test_db, filled[0], clock)
+    embeddings.fails = _refuses_all_but_short
+
+    def answer_nothing() -> None:
+        embeddings.faults = ["empty"]
+
+    embeddings.before = answer_nothing
+    assert _work(client, worker) == 1
+    assert embeddings.sent[-1] == (_LARGE, [_SHORT])
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "embedding_model")
+    assert _failed_jobs(test_db, run_id) == 0
+
+
+@pytest.mark.parametrize("halves_pass", [True, False])
+def test_a_text_of_another_file_too_long_is_halved_before_it_says_anything_of_the_model(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    halves_pass: bool,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    _only(test_db, filled[0], clock)
+
+    def fails(model: str, texts: list[str]) -> Exception | None:
+        if model != _LARGE:
+            return None
+        if any(text not in _SHORT for text in texts):
+            return InvalidRequestError("content policy", provider_name="openai")
+        if halves_pass and _SHORT not in texts:
+            return None
+        return ContextLengthExceededError("too long", provider_name="openai")
+
+    embeddings.fails = fails
+    assert _work(client, worker) == 1
+    run = _run(test_db, run_id)
+    assert run.reason == (None if halves_pass else "embedding_model")
+    assert _failed_jobs(test_db, run_id) == int(halves_pass)
+
+
+def test_the_only_file_of_a_store_is_not_blamed_for_a_model_nothing_else_was_tried_on(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    _attach(client, api_key_header, ready)
+    _work(client, worker)
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    embeddings.fails = _refuses_all_but_short
+    _work(client, worker)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "embedding_model")
+    assert _failed_jobs(test_db, run_id) == 0
+
+
+def test_a_run_paused_before_the_model_is_tried_on_another_file_sends_nothing_more(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    _only(test_db, filled[0], clock)
+    embeddings.fails = _refuses_all_but_short
+    embeddings.sent.clear()
+    text_of_others = _reindexing._FileCopies._text_of_others
+
+    async def then_pause(self: _reindexing._FileCopies, *args: Any) -> Any:
+        samples = await text_of_others(self, *args)
+        assert samples
+        await _pause(run_id)
+        return samples
+
+    monkeypatch.setattr(_reindexing._FileCopies, "_text_of_others", then_pause)
+    assert _call(client, worker.run_once) is True
+    assert embeddings.sent == []
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", None)
+    job = select(VectorStoreJob.status).where(VectorStoreJob.reindex_id == run_id, VectorStoreJob.file_id == filled[0])
+    assert test_db.execute(job).scalar_one() == "queued"
+
+
+def test_the_samples_respect_the_most_inputs_in_one_call(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    worker = cast(
+        VectorStoreReindexing, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=2)
+    )
+    embeddings.reads[_LARGE] = 120
+    run_id = _start(client, ready, api_key_obj)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+    assert max(len(texts) for model, texts in embeddings.sent if model == _LARGE) == 2
+    # The ignored end was still found out.
+    assert _store_row(test_db, ready).embedding_text_limit is not None
+
+
+def test_a_failure_of_a_replaced_user_does_not_pause_the_run_of_the_next(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+
+    def replaced(model: str, _texts: list[str]) -> Exception | None:
+        if model != _LARGE:
+            return None
+        test_db.execute(update(VectorStoreReindex).where(VectorStoreReindex.id == run_id).values(user_id=None))
+        test_db.commit()
+        error = ProviderError("no such model", provider_name="openai")
+        error.status_code = 404
+        return error
+
+    embeddings.fails = replaced
+    assert _call(client, worker.run_once) is True
+    assert _run(test_db, run_id).status == "in_progress"
+
+
+def test_a_file_read_again_keeps_what_was_paid_for_once_its_passages_are_back(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    worker = _one_at_a_time(client, fake_db, clock)
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    _only(test_db, filled[0], clock)
+    old = fake_db.state.collections[f"otari_{ready}_v1"]
+    lost = next(point for point in old.values() if point.metadata["file_id"] == filled[0])
+    del old[lost.id]
+
+    def after_one() -> None:
+        embeddings.fails = _down
+
+    embeddings.before = after_one
+    assert _call(client, worker.run_once) is True
+    written = {point.id for point in _points_of(fake_db, ready, 2, filled[0])}
+    assert len(written) == 1
+
+    old[lost.id] = lost
+    embeddings.before = None
+    embeddings.fails = lambda _model, _texts: None
+    clock.now += timedelta(minutes=16)
+    test_db.execute(update(VectorStoreJob).where(VectorStoreJob.reindex_id == run_id).values(run_after=clock()))
+    test_db.commit()
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+    assert written < {point.id for point in _points_of(fake_db, ready, 2, filled[0])}
+    passages = embeddings.passages(_LARGE)
+    assert len(passages) == len(set(passages))
+
+
+def test_a_run_never_takes_the_name_of_a_collection_still_to_be_dropped(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    first = _prepared(client, worker, ready, api_key_obj)
+    _work(client, worker)
+    dropped = _run(test_db, first).to_collection
+    _cancel(client, ready, first, clock)
+    # What a downgrade forgets.
+    test_db.execute(delete(VectorStoreJob).where(VectorStoreJob.reindex_id == first))
+    test_db.execute(delete(VectorStoreReindex).where(VectorStoreReindex.id == first))
+    test_db.commit()
+
+    second = _start(client, ready, api_key_obj)
+    assert _run(test_db, second).to_collection != dropped
+    _drive(client, worker, clock)
+    assert _run(test_db, second).status == "completed"
+    run_removals(client, fake_db, since=clock(), later=timedelta(hours=2))
+    assert dropped not in fake_db.state.collections
+    assert _search(client, api_key_header, ready) == (200, set(filled))
+
+
+def test_agreeing_to_leave_out_one_file_does_not_cover_another(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    def lose(file_id: str) -> None:
+        old = fake_db.state.collections[f"otari_{ready}_v1"]
+        for point_id in [point.id for point in old.values() if point.metadata["file_id"] == file_id]:
+            del old[point_id]
+        test_db.execute(update(VectorStoreFile).where(VectorStoreFile.file_id == file_id).values(attached_by=None))
+        test_db.commit()
+
+    lose(filled[1])
+    run_id = _start(client, ready, api_key_obj)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).reason == "files_failed"
+    other = _attach(client, api_key_header, ready, content=b"Another harbor note.")
+    _work(client, worker)
+    lose(other)
+
+    _resume(client, ready, run_id, api_key_obj, clock, skip_failed_files=True)
+    assert client.delete(f"{_STORES}/{ready}/files/{filled[1]}", headers=api_key_header).status_code == 200
+    _drive(client, worker, clock)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "files_failed")
+    assert _file(client, api_key_header, ready, other)["status"] == "completed"
+
+    _resume(client, ready, run_id, api_key_obj, clock, skip_failed_files=True)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+
+
+def test_a_model_that_finds_every_text_too_long_is_down_and_no_file_is_blamed(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    embeddings.fails = lambda model, _texts: (
+        ContextLengthExceededError("too long", provider_name="openai") if model == _LARGE else None
+    )
+    _work(client, worker)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "embedding_model")
+    assert _failed_jobs(test_db, run_id) == 0
+
+
+def test_a_file_that_paused_a_run_does_not_come_first_when_it_is_resumed(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    for number in range(3):
+        _attach(client, api_key_header, ready, content=_long(4 + number))
+    _work(client, worker)
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    # Of jobs due at once, the lowest id is taken first.
+    first = update(VectorStoreJob).where(VectorStoreJob.reindex_id == run_id, VectorStoreJob.file_id == filled[0])
+    test_db.execute(first.values(id=uuid.UUID(int=0)))
+    test_db.commit()
+    embeddings.fails = _refuses_all_but_short
+    _drive(client, worker, clock, rounds=2)
+    assert _run(test_db, run_id).reason == "embedding_model"
+    # Each of the four bad files can come before the good one once.
+    for _ in range(4):
+        if _run(test_db, run_id).reason == "embedding_model":
+            _resume(client, ready, run_id, api_key_obj, clock)
+        _drive(client, worker, clock, rounds=6)
+    assert _run(test_db, run_id).reason == "files_failed"
+    assert filled[1] in _brought_over(test_db, run_id)
+
+
+def _brought_over(test_db: Session, run_id: str) -> set[str]:
+    done = select(VectorStoreJob.file_id).where(
+        VectorStoreJob.reindex_id == run_id, VectorStoreJob.status == "succeeded", VectorStoreJob.file_id.is_not(None)
+    )
+    return {str(file_id) for file_id in test_db.execute(done).scalars()}
+
+
+def test_files_already_agreed_to_do_not_stop_a_run_early(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_reindexing, "_MANY_FAILURES", 1)
+    _attach(client, api_key_header, ready, content=_long(2))
+    _work(client, worker)
+    run_id = _start(client, ready, api_key_obj)
+    embeddings.fails = lambda model, texts: (
+        InvalidRequestError("content policy", provider_name="openai")
+        if model == _LARGE and _SHORT not in texts and not any("river" in text for text in texts)
+        else None
+    )
+    _steer(client, worker)
+    _steer(client, worker)
+    _only(test_db, filled[1], clock)
+    _work(client, worker)
+    test_db.execute(update(VectorStoreJob).where(VectorStoreJob.status == "queued").values(run_after=clock()))
+    test_db.commit()
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).reason == "files_failed"
+    assert _failed_jobs(test_db, run_id) == 2
+
+    third = _attach(client, api_key_header, ready, content=_long(3))
+    _attach(client, api_key_header, ready, content=_SHORT.encode())
+    _work(client, worker)
+    _resume(client, ready, run_id, api_key_obj, clock, skip_failed_files=True)
+    clock.now += timedelta(seconds=6)
+    _steer(client, worker)
+    _only(test_db, third, clock)
+    _work(client, worker)
+    assert _failed_jobs(test_db, run_id) == 3
+    clock.now += timedelta(seconds=6)
+    _steer(client, worker)
+    assert _run(test_db, run_id).status == "in_progress"

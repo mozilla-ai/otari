@@ -8,10 +8,11 @@ the next index. A search never sees any of it before the store's row changes.
 
 import asyncio
 import hashlib
+import json
 import math
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 from any_vector import AnyVector, AnyVectorError, NotFoundError, Point, Record
@@ -53,10 +54,12 @@ from gateway.services.vector_stores._ingestion import (
     IngestionRateLimitedError,
     IngestionRefusedError,
     IngestionRetryableError,
+    TextRefusedError,
     UnitsOfWork,
     VectorStoreIngestion,
     _backoff,
     _being_stopped,
+    _check_vectors,
     _chunk_sizes,
     _Claim,
     _collection_missing,
@@ -104,7 +107,7 @@ _LONGEST_RATE_LIMITED = timedelta(hours=1)
 # left out after a day of it.
 _LATE_FILE_WAIT = timedelta(hours=1)
 _LATE_FILE_FOR = timedelta(days=1)
-# Other files whose text the model is tried on, while the run has brought none over, before it is held to be down.
+# Other files whose text the model is tried on before it is held to be down.
 _OTHERS_TRIED = 3
 # Times a sample text is sent before a failure that does not name its length is believed.
 _UNCLEAR_TRIES = 3
@@ -262,7 +265,7 @@ class _FileCopies(VectorStoreIngestion):
                 text_limit=run.to_text_limit,
                 requested_dimension=run.to_embedding_dimension if run.to_dimension_requested else None,
                 pinned=True,
-                payer=ReindexPayer(run.api_key_id, run.user_id, run.client_country),
+                payer=_payer_of(run),
                 attached_by=row.attached_by,
                 usage_as_ingested=row.usage_bytes,
                 held_in=held_in,
@@ -293,7 +296,8 @@ class _FileCopies(VectorStoreIngestion):
             raise IngestionRefusedError(
                 "invalid_file", "The file's text is missing from the vector database, and whoever attached it is gone."
             )
-        return await self._cut(claim, target, FileScope(target.attached_by, target.workspace_id))
+        cut = await self._cut(claim, target, FileScope(target.attached_by, target.workspace_id))
+        return replace(cut, fingerprint=_content_of([_Piece.whole(chunk) for chunk in cut.chunks]))
 
     async def _read_back(
         self, claim: _Claim, target: _CopyTarget, collection: str, chunks: Sequence[tuple[int, str]]
@@ -322,9 +326,10 @@ class _FileCopies(VectorStoreIngestion):
             filename = named if isinstance(named, str) else filename
         if not passages or sorted(passages) != list(range(len(passages))):
             return None
+        in_order = [sorted(passages[ordinal], key=lambda piece: piece.part) for ordinal in range(len(passages))]
         return _Stored(
-            [sorted(passages[ordinal], key=lambda piece: piece.part) for ordinal in range(len(passages))],
-            hashlib.sha256("\n".join(sorted(ids)).encode()).hexdigest(),
+            in_order,
+            _content_of([piece for passage in in_order for piece in passage]),
             filename,
             target.usage_as_ingested,
         )
@@ -338,7 +343,7 @@ class _FileCopies(VectorStoreIngestion):
         if (
             run is None
             or run.status not in (VectorStoreReindexStatus.IN_PROGRESS, VectorStoreReindexStatus.COMPLETED)
-            or (run.api_key_id, run.user_id) != (target.payer.api_key_id, target.payer.user_id)
+            or _payer_of(run) != target.payer
         ):
             raise _IndexMoved
 
@@ -368,6 +373,9 @@ class _FileCopies(VectorStoreIngestion):
             await self._delete_chunks(claim, target, superseded)
 
     async def _refused(self, claim: _Claim, target: _Target | None, exc: IngestionRefusedError) -> None:
+        if isinstance(exc, TextRefusedError) and isinstance(target, _CopyTarget):
+            await self._leave_out_if_others_pass(claim, target, exc.message)
+            return
         if exc.reason is None:
             await self._leave_out(claim, target, exc.message)
             return
@@ -394,11 +402,8 @@ class _FileCopies(VectorStoreIngestion):
         if claim.spent < self._limits.max_attempts:
             await self._try_later(claim, target, exc.message)
             return
-        down = await self._outage(claim, target) if isinstance(target, _CopyTarget) else None
-        if isinstance(down, IngestionRateLimitedError):
-            await self._retry_or_fail(claim, target, down)
-        elif down is not None:
-            await self._refused(claim, target, down)
+        if isinstance(target, _CopyTarget):
+            await self._leave_out_if_others_pass(claim, target, exc.message)
         else:
             await self._leave_out(claim, target, exc.message)
 
@@ -419,12 +424,28 @@ class _FileCopies(VectorStoreIngestion):
         else:
             await self._start_over_later(claim, target, message, wait=_LATE_FILE_WAIT)
 
+    async def _leave_out_if_others_pass(self, claim: _Claim, target: _CopyTarget, message: str) -> None:
+        """Only a real text of another file, embedded now, says that the file is what is wrong."""
+        try:
+            down = await self._outage(claim, target)
+        except _Lost:
+            await self._on_lost(claim, target)
+        except _IndexMoved:
+            await self._hand_back(claim)
+        else:
+            if isinstance(down, IngestionRateLimitedError):
+                await self._retry_or_fail(claim, target, down)
+            elif down is not None:
+                await self._refused(claim, target, down)
+            else:
+                await self._leave_out(claim, target, message)
+
     async def _outage(
         self, claim: _Claim, target: _CopyTarget
     ) -> IngestionRefusedError | IngestionRateLimitedError | None:
         """What fails for every file and not this one alone. The new index is given a point of no generation a search
-        reads, which goes at once. The model is given text of other files, since one can answer a tiny text and fail
-        on every real one.
+        reads, which goes at once. The model is given text of other files as this file's own would be, and is down
+        unless it answers one of them.
         """
         assert target.dimension is not None
         probe = str(uuid.uuid4())
@@ -444,22 +465,31 @@ class _FileCopies(VectorStoreIngestion):
             logger.warning("The database of a re-index is down: %s", type(exc).__name__)
             return _down(VectorStoreReindexReason.VECTOR_DATABASE)
 
+        payer = target.payer
         try:
             samples = await self._text_of_others(claim, target)
-        except (IngestionRefusedError, IngestionRetryableError):
+            target.acting = await self._embedder.identify(payer.api_key_id, target.workspace_id, payer.user_id)
+        except IngestionRefusedError as exc:
+            return exc
+        except IngestionRetryableError:
             return _down(VectorStoreReindexReason.VECTOR_DATABASE)
-        failure: IngestionRefusedError | IngestionRateLimitedError | None = None
-        for texts in samples or [[_WORDS]]:
-            failure = await self._model_fails(target, texts)
-            if failure is None or failure.reason != VectorStoreReindexReason.EMBEDDING_MODEL:
-                break
-            if isinstance(failure, IngestionRateLimitedError):
-                break
-        return failure
+        for pieces in samples:
+            try:
+                await asyncio.to_thread(_check_vectors, target, await self._embed(claim, target, pieces))
+            except IngestionRateLimitedError as exc:
+                return exc
+            except IngestionRefusedError as exc:
+                if exc.reason not in (None, VectorStoreReindexReason.EMBEDDING_MODEL):
+                    return exc
+            except IngestionRetryableError:
+                pass
+            else:
+                return None
+        return _down(VectorStoreReindexReason.EMBEDDING_MODEL)
 
-    async def _text_of_others(self, claim: _Claim, target: _CopyTarget) -> list[list[str]]:
-        """One call's worth of a file the new index has, which the model is known to take; of a few files the store
-        still serves from its old one, while the new index has none.
+    async def _text_of_others(self, claim: _Claim, target: _CopyTarget) -> list[list[_Piece]]:
+        """One call's worth of each of a few files the new index has, which the model is known to take; of files the
+        store still serves from its old one, while the new index has none.
         """
         most = min(self._limits.batch, _READ_BATCH)
         async with self._tx() as repos:
@@ -467,7 +497,7 @@ class _FileCopies(VectorStoreIngestion):
             if store is None:
                 return []
             version, besides = target.index_version, claim.file_id
-            others = await repos.files.largest_served(store.id, version, besides=besides, limit=1)
+            others = await repos.files.largest_served(store.id, version, besides=besides, limit=_OTHERS_TRIED)
             if not others:
                 version = store.index_version
                 others = await repos.files.largest_served(store.id, version, besides=besides, limit=_OTHERS_TRIED)
@@ -485,35 +515,8 @@ class _FileCopies(VectorStoreIngestion):
             except (AnyVectorError, ValueError, TimeoutError) as exc:
                 raise self._database_failure(exc) from None
             if pieces:
-                samples.append([piece.text for piece in pieces[:most]])
+                samples.append(pieces[:most])
         return samples
-
-    async def _model_fails(
-        self, target: _CopyTarget, texts: list[str]
-    ) -> IngestionRefusedError | IngestionRateLimitedError | None:
-        async def always() -> None: ...
-
-        try:
-            acting = await self._embedder.identify(target.payer.api_key_id, target.workspace_id, target.payer.user_id)
-            await _detachable(
-                self._embedder.embed(
-                    acting,
-                    target.model,
-                    texts,
-                    target.country,
-                    target.requested_dimension,
-                    before_sending=always,
-                )
-            )
-        except IngestionRateLimitedError as exc:
-            return exc
-        except IngestionRefusedError as exc:
-            return exc if exc.reason is not None else _down(VectorStoreReindexReason.EMBEDDING_MODEL)
-        except EmbeddingInputTooLongError:
-            return None
-        except (IngestionRetryableError, EmbeddingTargetMovedError):
-            return _down(VectorStoreReindexReason.EMBEDDING_MODEL)
-        return None
 
     async def _end(self, claim: _Claim) -> bool:
         """Fail the run, whose new index is gone. False for one that ended: the store uses that index."""
@@ -570,7 +573,7 @@ class _FileCopies(VectorStoreIngestion):
             if run is None:
                 return None
             status = run.status
-            outdated = isinstance(target, _CopyTarget) and target.payer.api_key_id != run.api_key_id
+            outdated = isinstance(target, _CopyTarget) and target.payer != _payer_of(run)
             if status == VectorStoreReindexStatus.IN_PROGRESS and not outdated:
                 await _pause(repos, run, reason)
             return status
@@ -934,16 +937,18 @@ class VectorStoreReindexing(VectorStoreIngestion):
     ) -> list[list[float]] | None:
         """None when the model says the texts are too long."""
         try:
-            vectors = await _detachable(
-                self._embedder.embed(
-                    acting,
-                    model,
-                    texts,
-                    run.client_country,
-                    run.to_embedding_dimension if run.to_dimension_requested else None,
-                    before_sending=lambda: self._still_queued(step),
+            vectors: list[list[float]] = []
+            for start in range(0, len(texts), self._limits.batch):
+                vectors += await _detachable(
+                    self._embedder.embed(
+                        acting,
+                        model,
+                        texts[start : start + self._limits.batch],
+                        run.client_country,
+                        run.to_embedding_dimension if run.to_dimension_requested else None,
+                        before_sending=lambda: self._still_queued(step),
+                    )
                 )
-            )
         except EmbeddingInputTooLongError:
             return None
         except EmbeddingTargetMovedError:
@@ -988,10 +993,12 @@ class VectorStoreReindexing(VectorStoreIngestion):
             left = _unfinished(tally)
             if left <= _MAX_WAITING // 2:
                 left += await self._queue_missing(repos, store, run, limit=_MAX_WAITING - left, now=now)
-            failed = tally.get(VectorStoreJobStatus.FAILED, 0)
-            total = await repos.files.count_completed(store.id) if failed else 0
-            accepted = _failures_accepted(run, total)
-            if failed > accepted and (left == 0 or (failed > _MANY_FAILURES and failed > total // 10)):
+            unwaived, total, accepted = 0, 0, True
+            if tally.get(VectorStoreJobStatus.FAILED, 0):
+                failed, unwaived = await repos.files.count_failed(store.id, run.to_index_version, run.id)
+                total = await repos.files.count_completed(store.id)
+                accepted = _accepted(run, failed, unwaived, total)
+            if not accepted and (left == 0 or (unwaived > _MANY_FAILURES and unwaived > total // 10)):
                 await _pause(repos, run, VectorStoreReindexReason.FILES_FAILED)
                 return timedelta(0)
             if left > 0:
@@ -1039,9 +1046,10 @@ class VectorStoreReindexing(VectorStoreIngestion):
             await repos.files.record_publications(store.id, store.index_version)
             tally = await repos.jobs.reindex_tally(run.id)
             missing = await repos.files.count_missing(store.id, run.to_index_version)
-            if _unfinished(tally) or missing > tally.get(VectorStoreJobStatus.FAILED, 0):
+            failed, unwaived = await repos.files.count_failed(store.id, run.to_index_version, run.id)
+            if _unfinished(tally) or missing > failed:
                 return False
-            if missing > _failures_accepted(run, await repos.files.count_completed(store.id)):
+            if not _accepted(run, failed, unwaived, await repos.files.count_completed(store.id)):
                 return False
             await repos.reindexes.change(
                 run,
@@ -1230,8 +1238,8 @@ def _unfinished(tally: dict[str, int]) -> int:
     return tally.get(VectorStoreJobStatus.QUEUED, 0) + tally.get(VectorStoreJobStatus.RUNNING, 0)
 
 
-def _failures_accepted(run: VectorStoreReindex, total: int) -> int:
-    return max(run.failures_accepted, total // 10 if run.skip_failed_files else 0)
+def _accepted(run: VectorStoreReindex, failed: int, unwaived: int, total: int) -> bool:
+    return unwaived == 0 or (run.skip_failed_files and failed <= total // 10)
 
 
 def _queued_again(run_after: datetime, now: datetime) -> dict[str, object]:
@@ -1242,6 +1250,18 @@ def _queued_again(run_after: datetime, now: datetime) -> dict[str, object]:
         "heartbeat_at": None,
         "updated_at": now,
     }
+
+
+def _payer_of(run: VectorStoreReindex) -> ReindexPayer:
+    return ReindexPayer(run.api_key_id, run.user_id, run.client_country)
+
+
+def _content_of(pieces: Sequence[_Piece]) -> str:
+    """The same for passages read back and for the file cut again, so a try carries on whichever it reads."""
+    content = hashlib.sha256()
+    for piece in pieces:
+        content.update(json.dumps([piece.chunk.ordinal, piece.part, piece.start, piece.end, piece.text]).encode())
+    return content.hexdigest()
 
 
 def _piece_of(ordinal: int, record: Record) -> _Piece:

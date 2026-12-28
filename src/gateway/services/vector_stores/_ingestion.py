@@ -190,6 +190,10 @@ class FilesNotHandedBackError(Exception):
     """A stop left a file claimed: it waits for its lease to run out, and the try counts."""
 
 
+class TextRefusedError(IngestionRefusedError):
+    """The provider refused the call for what was in it, which can be the text or how the model is set up."""
+
+
 class IngestionRetryableError(Exception):
     def __init__(self, message: str, *, reason: VectorStoreReindexReason | None = None) -> None:
         super().__init__(message)
@@ -382,7 +386,7 @@ class _Piece:
             return [self]
         halves = self.halves()
         if halves is None:
-            raise _too_long()
+            raise IngestionRefusedError("invalid_file", _TOO_LONG)
         return [part for half in halves for part in half.fitting(limit)]
 
     def halves(self) -> "tuple[_Piece, _Piece] | None":
@@ -408,10 +412,7 @@ class _Piece:
         )
 
 
-def _too_long() -> IngestionRefusedError:
-    return IngestionRefusedError(
-        "invalid_file", "Part of the file is longer than the embedding model takes, even cut small."
-    )
+_TOO_LONG = "Part of the file is longer than the embedding model takes, even cut small."
 
 
 def _fitting(target: "_Target", pieces: Sequence[_Piece]) -> list[_Piece]:
@@ -1280,7 +1281,7 @@ class VectorStoreIngestion:
                 ]
             halves = pieces[0].halves()
             if halves is None:
-                raise _too_long() from None
+                raise TextRefusedError("invalid_file", _TOO_LONG) from None
             return [*await self._embed(claim, target, [halves[0]]), *await self._embed(claim, target, [halves[1]])]
         if len(vectors) != len(pieces):
             raise IngestionRetryableError("The embedding model answered with the wrong number of vectors.")

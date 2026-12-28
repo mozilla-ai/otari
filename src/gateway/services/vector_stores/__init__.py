@@ -15,6 +15,7 @@ from gateway.services.vector_stores._ingestion import (
     IngestionRateLimitedError,
     IngestionRefusedError,
     IngestionRetryableError,
+    TextRefusedError,
     VectorStoreIngestion,
 )
 from gateway.services.vector_stores._membership import VectorStoreMembershipListener
@@ -46,6 +47,7 @@ from gateway.services.vector_stores._service import (
 )
 
 __all__ = [
+    "TextRefusedError",
     "VectorStoreCreators",
     "ActingKey",
     "AnyVectorDatabases",

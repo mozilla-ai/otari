@@ -17,7 +17,6 @@ from gateway.models.vector_stores import (
     ACTIVE_REINDEX,
     VectorStore,
     VectorStoreJobKind,
-    VectorStoreJobStatus,
     VectorStoreReindex,
     VectorStoreReindexReason,
     VectorStoreReindexStatus,
@@ -56,8 +55,12 @@ async def start_reindex(
     current = store.embedding_dimension if store.embedding_dimension_requested else None
     if model == store.embedding_model and dimension in (current, store.embedding_dimension):
         raise ReindexUnnecessaryError(model)
-    # Never one a run had before: a late write to an index that was dropped must not land in another.
+    # Never one a run had before: a late write to an index that was dropped must not land in another. A downgrade
+    # forgets the runs, but not the removals, which drop a collection by its name.
     version = max(store.index_version, await repos.reindexes.highest_version(store.id)) + 1
+    named = await repos.leftovers.collections_named(store.id) | await repos.forgotten.collections_named(store.id)
+    while collection_name_for(store.id, version) in named:
+        version += 1
     run = await repos.reindexes.add(
         vector_store_id=store.id,
         workspace_id=store.workspace_id,
@@ -107,7 +110,6 @@ async def resume_reindex(
     """
     if run.status != VectorStoreReindexStatus.PAUSED:
         raise ReindexNotPausedError(run.status)
-    failed = (await repos.jobs.reindex_tally(run.id)).get(VectorStoreJobStatus.FAILED, 0)
     prepared = run.to_embedding_target is not None
     await repos.reindexes.change(
         run,
@@ -118,13 +120,14 @@ async def resume_reindex(
             "api_key_id": payer.api_key_id,
             "user_id": payer.user_id,
             "client_country": payer.client_country,
-            "failures_accepted": failed if skip_failed_files else 0,
             "wait_until": None,
             "rate_limited_since": None,
             "close_after": None,
         },
     )
     repos.jobs.after_commit(work_queued.raise_)
+    if skip_failed_files:
+        await repos.jobs.waive_failures(run.id)
     await repos.jobs.requeue_reindex(run.id, now, failed_too=not skip_failed_files)
     await repos.jobs.wake_reindex(run.id, now)
     return run

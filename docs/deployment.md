@@ -753,6 +753,16 @@ or while an old index is still kept, since the earlier version would neither
 finish the one nor delete the other. Cancel what runs and let the kept indexes
 expire (`vector_store_reindex_kept_index_days`) first.
 
+A downgrade also forgets how much text a store's new model takes at once
+(`vector_stores.embedding_text_limit`). A model that ignores the end of a long
+text without saying so then gets whole passages from the earlier version, and
+the end of each is not searchable. Upgrading again does not bring the limit back,
+so this holds for later uploads too. Before you downgrade, note the stores where
+that column is set. Upload to them with a smaller `max_chunk_size_tokens` from
+then on, and remove and attach again the files that were attached without it. Or,
+once you have upgraded again, re-index them to another model: that measures its
+limit.
+
 ## The country file
 
 A provider that serves only some countries needs each request's country

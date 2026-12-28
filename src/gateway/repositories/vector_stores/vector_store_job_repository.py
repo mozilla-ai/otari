@@ -11,10 +11,12 @@ from sqlalchemy import (
     SQLColumnExpression,
     Subquery,
     and_,
+    case,
     delete,
     exists,
     false,
     func,
+    literal,
     literal_column,
     or_,
     select,
@@ -81,6 +83,23 @@ def in_a_run(
     )
 
 
+def failed_in_run(
+    reindex_id: str,
+    store_id: SQLColumnExpression[str],
+    file_id: SQLColumnExpression[str],
+    *,
+    waived: bool | None = None,
+) -> ColumnElement[bool]:
+    """Whether the run failed on this file, and with ``waived`` whether that was agreed to or not."""
+    failed = exists().where(
+        VectorStoreJob.vector_store_id == store_id,
+        VectorStoreJob.file_id == file_id,
+        VectorStoreJob.reindex_id == reindex_id,
+        VectorStoreJob.status == VectorStoreJobStatus.FAILED,
+    )
+    return failed if waived is None else failed.where(VectorStoreJob.waived.is_(waived))
+
+
 class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
     """SQLite has no row locks, so each locking read first runs a write that matches no row, holding
     the engine's one write lock until commit.
@@ -137,6 +156,15 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         return result.scalars().all()
 
     @staticmethod
+    def _startable(kind: VectorStoreJobKind, now: datetime) -> list[ColumnElement[bool]]:
+        """What the store's re-index asks of a job before a worker may take it."""
+        if kind == VectorStoreJobKind.INGEST_FILE:
+            return [VectorStoreJob.vector_store_id.not_in(stores_closing(now))]
+        if kind == VectorStoreJobKind.REINDEX_FILE:
+            return [VectorStoreJob.reindex_id.in_(claimable_reindexes(now))]
+        return []
+
+    @staticmethod
     def claim_probe(
         status: VectorStoreJobStatus,
         *,
@@ -149,11 +177,8 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         is_status = VectorStoreJob.status == literal_column(f"'{status.value}'")
         since = _READY_SINCE[status]
         ready = since <= now if status == VectorStoreJobStatus.QUEUED else since < lease_expired_before
-        query = select(VectorStoreJob).where(is_status, ready, VectorStoreJob.kind == kind)
-        if kind == VectorStoreJobKind.INGEST_FILE:
-            query = query.where(VectorStoreJob.vector_store_id.not_in(stores_closing(now)))
-        elif kind == VectorStoreJobKind.REINDEX_FILE:
-            query = query.where(VectorStoreJob.reindex_id.in_(claimable_reindexes(now)))
+        startable = VectorStoreJobRepository._startable(kind, now)
+        query = select(VectorStoreJob).where(is_status, ready, VectorStoreJob.kind == kind, *startable)
         if below_cap > 0:
             running = aliased(VectorStoreJob)
             full = (
@@ -228,11 +253,9 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             )
 
         heartbeat = VectorStoreJob.heartbeat_at
-        startable = (
-            [VectorStoreJob.reindex_id.in_(claimable_reindexes(now))] if kind == VectorStoreJobKind.REINDEX_FILE else []
-        )
+        startable = self._startable(kind, now)
         queued = counted(VectorStoreJobStatus.QUEUED, VectorStoreJob.run_after <= now, *startable)
-        abandoned = counted(VectorStoreJobStatus.RUNNING, heartbeat < stale)
+        abandoned = counted(VectorStoreJobStatus.RUNNING, heartbeat < stale, *startable)
         running = counted(VectorStoreJobStatus.RUNNING, heartbeat >= stale)
         # One statement reads one snapshot, so a file claimed meanwhile is not counted twice.
         result = await self.db.execute(
@@ -358,7 +381,10 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         )
 
     async def requeue_reindex(self, reindex_id: str, now: datetime, *, failed_too: bool) -> None:
-        """The run's files that wait are due now, with all their tries; with ``failed_too``, those that failed too."""
+        """The run's files that wait are due now, with all their tries; with ``failed_too``, those that failed too.
+        One tried before comes after the others, or the file that paused the run would do it again at once.
+        """
+        due = VectorStoreJob.run_after.type
         statuses = [VectorStoreJobStatus.QUEUED, *([VectorStoreJobStatus.FAILED] if failed_too else [])]
         await self.db.execute(
             update(VectorStoreJob)
@@ -370,12 +396,29 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             .values(
                 status=VectorStoreJobStatus.QUEUED,
                 uncounted_attempts=VectorStoreJob.attempts,
-                run_after=now,
+                run_after=case(
+                    (VectorStoreJob.attempts > 0, literal(now + timedelta(milliseconds=1), due)),
+                    else_=literal(now, due),
+                ),
                 claimed_by=None,
                 heartbeat_at=None,
                 last_error=None,
+                waived=False,
                 updated_at=now,
             )
+            .execution_options(synchronize_session=False)
+        )
+
+    async def waive_failures(self, reindex_id: str) -> None:
+        """The run may end without the files that failed so far."""
+        await self.db.execute(
+            update(VectorStoreJob)
+            .where(
+                VectorStoreJob.reindex_id == reindex_id,
+                VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE,
+                VectorStoreJob.status == VectorStoreJobStatus.FAILED,
+            )
+            .values(waived=True)
             .execution_options(synchronize_session=False)
         )
 

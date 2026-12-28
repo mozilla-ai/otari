@@ -57,6 +57,7 @@ from gateway.services.vector_stores import (
     IngestionRefusedError,
     IngestionRetryableError,
     ReindexSlots,
+    TextRefusedError,
     VectorStoreIngestion,
     VectorStoreReindexing,
 )
@@ -219,16 +220,14 @@ def _refusal(exc: HTTPException, country: str | None) -> Exception:
             reason=VectorStoreReindexReason.EMBEDDING_MODEL,
         )
     # The provider refused these inputs rather than the caller: a content filter does, for one file's text.
-    about_the_text = code in (
+    message = f"The embedding call was refused (HTTP {code})."
+    if code in (
         status.HTTP_400_BAD_REQUEST,
         status.HTTP_413_CONTENT_TOO_LARGE,
         status.HTTP_422_UNPROCESSABLE_CONTENT,
-    )
-    return IngestionRefusedError(
-        "server_error",
-        f"The embedding call was refused (HTTP {code}).",
-        reason=None if about_the_text else VectorStoreReindexReason.EMBEDDING_MODEL,
-    )
+    ):
+        return TextRefusedError("server_error", message)
+    return IngestionRefusedError("server_error", message, reason=VectorStoreReindexReason.EMBEDDING_MODEL)
 
 
 def _key_refused(message: str) -> IngestionRefusedError:
