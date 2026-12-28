@@ -20,6 +20,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import column, event, inspect, literal, select, table
 from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import (
+    ArgumentError,
     DataError,
     DisconnectionError,
     IntegrityError,
@@ -32,6 +33,7 @@ from sqlalchemy.util import asbool
 
 from gateway.core.change_audit import install_change_audit
 from gateway.core.config import GatewayConfig
+from gateway.core.endpoint_urls import redact_url_secrets
 from gateway.core.lock_tracking import install_lock_tracking
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Collector, GaugeMetricFamily
@@ -173,6 +175,20 @@ def to_sync_url(database_url: str) -> str:
             if async_name in query:
                 query[libpq_name] = query.pop(async_name)
     return url.set(drivername=sync_drivername, query=query).render_as_string(hide_password=False)
+
+
+def redact_database_url(database_url: str) -> str:
+    """Mask a database URL's password and query values for a diagnostic.
+
+    urlsplit reads a "#" or "?" in an unquoted password as the start of the fragment or query and
+    leaves the rest of the password in clear, so the URL is rendered from the parts SQLAlchemy
+    parses the way the engine does before the generic redaction masks the query.
+    """
+    try:
+        rendered = make_url(database_url).render_as_string(hide_password=True)
+    except (ArgumentError, ValueError):
+        return redact_url_secrets(database_url)
+    return redact_url_secrets(rendered)
 
 
 def _sqlite_uri_file(database_url: str) -> Path | None:

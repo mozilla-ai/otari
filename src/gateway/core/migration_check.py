@@ -24,15 +24,14 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
-from gateway.core.database import shipped_alembic_dir, to_sync_url
+from gateway.core.database import redact_database_url, shipped_alembic_dir, sqlite_database_file, to_sync_url
 from gateway.core.migration_chain import tables_the_chain_creates
-from gateway.services.url_safety import redact_url_secrets
 
 _URL_PATTERN = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'<>]+")
 
 
 def _redact_urls_in_text(text: str) -> str:
-    return _URL_PATTERN.sub(lambda match: redact_url_secrets(match.group(0)), text)
+    return _URL_PATTERN.sub(lambda match: redact_database_url(match.group(0)), text)
 
 
 class MigrationState(StrEnum):
@@ -84,26 +83,41 @@ def resolve_target_revisions(scripts: ScriptDirectory, revision: str = "head") -
     return resolved
 
 
-def _connect_args(database_url: str, connect_timeout_s: float | None) -> dict[str, Any]:
-    """A connect timeout, so an unreachable host cannot outlast ``--timeout``.
+def _connect_args(database_url: str, timeout_s: float | None) -> dict[str, Any]:
+    """Bound one attempt at the database by ``timeout_s``, so a stalled host cannot outlast
+    ``--timeout``.
 
-    psycopg2 takes whole seconds; SQLite connects to a file and has no equivalent.
+    psycopg2 takes whole seconds for the connection and milliseconds for the server-side statement
+    timeout; SQLite connects to a file and has no equivalent.
     """
-    if connect_timeout_s is None:
+    if timeout_s is None:
         return {}
     if not make_url(to_sync_url(database_url)).drivername.startswith("postgresql"):
         return {}
-    return {"connect_args": {"connect_timeout": max(1, math.ceil(connect_timeout_s))}}
+    seconds = max(1, math.ceil(timeout_s))
+    # statement_timeout is the Gateway's own server-side backstop (db_statement_timeout_ms), so a
+    # stalled catalog read cannot outlive the check either.
+    return {
+        "connect_args": {
+            "connect_timeout": seconds,
+            "options": f"-c statement_timeout={seconds * 1000}",
+        }
+    }
 
 
-def read_database_state(database_url: str, *, connect_timeout_s: float | None = None) -> DatabaseState:
+def read_database_state(database_url: str, *, timeout_s: float | None = None) -> DatabaseState:
     """Read the stamped revision heads and the table names over a short-lived connection."""
+    sqlite_file = sqlite_database_file(database_url)
+    # Opening a SQLite URL creates the file, and the init container must not become the first
+    # writer of the database the migration Job owns.
+    if sqlite_file is not None and sqlite_file.parent.is_dir() and not sqlite_file.exists():
+        return DatabaseState()
     # NullPool avoids holding idle connections across init-container poll intervals
     # and stays friendly to PgBouncer transaction pooling.
     engine = create_engine(
         to_sync_url(database_url),
         poolclass=NullPool,
-        **_connect_args(database_url, connect_timeout_s),
+        **_connect_args(database_url, timeout_s),
     )
     try:
         with engine.connect() as connection:
@@ -183,6 +197,15 @@ def assess_migrations(
     )
 
 
+def _attempt_timeout(connect_timeout_s: float | None, remaining_s: float | None) -> float | None:
+    """What one attempt may take: the configured connect timeout, capped by the check's budget."""
+    if remaining_s is None:
+        return connect_timeout_s
+    if connect_timeout_s is None:
+        return remaining_s
+    return min(connect_timeout_s, remaining_s)
+
+
 def wait_for_migrations(
     database_url: str,
     *,
@@ -191,21 +214,27 @@ def wait_for_migrations(
     interval_s: float = 5.0,
     connect_timeout_s: float | None = None,
     scripts: ScriptDirectory | None = None,
-    read_state: Callable[[], DatabaseState] | None = None,
+    read_state: Callable[[float | None], DatabaseState] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
     on_wait: Callable[[MigrationCheckOutcome], None] | None = None,
 ) -> MigrationCheckOutcome:
-    """Poll until the database reaches ``revision`` or ``timeout_s`` elapses."""
+    """Poll until the database reaches ``revision`` or ``timeout_s`` elapses.
+
+    Each attempt is bounded by what is left of the budget, so ``timeout_s`` limits the whole check
+    rather than only the sleeps between attempts. ``timeout_s=0`` checks once.
+    """
     script_dir = scripts or alembic_script_directory()
     # Validate the requested target revision before opening any database connection.
     resolve_target_revisions(script_dir, revision)
-    reader = read_state or (lambda: read_database_state(database_url, connect_timeout_s=connect_timeout_s))
+    reader = read_state or (lambda attempt_timeout: read_database_state(database_url, timeout_s=attempt_timeout))
 
     start = monotonic()
     while True:
+        remaining = None if timeout_s <= 0 else max(0.0, timeout_s - (monotonic() - start))
+        attempt_timeout = _attempt_timeout(connect_timeout_s, remaining)
         try:
-            outcome = assess_migrations(reader(), script_dir, revision)
+            outcome = assess_migrations(reader(attempt_timeout), script_dir, revision)
         except (SQLAlchemyError, OSError) as exc:
             first_line = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
             outcome = MigrationCheckOutcome(
@@ -224,5 +253,4 @@ def wait_for_migrations(
         if on_wait is not None:
             on_wait(outcome)
 
-        remaining = timeout_s - elapsed
-        sleep(min(interval_s, max(0.0, remaining)))
+        sleep(min(interval_s, max(0.0, timeout_s - elapsed)))

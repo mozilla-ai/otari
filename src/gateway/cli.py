@@ -19,9 +19,8 @@ from sqlalchemy.exc import SAWarning
 from uvicorn.config import logger
 
 from gateway.core.config import API_ROOT, GatewayConfig, load_config
-from gateway.core.database import schema_problem
+from gateway.core.database import redact_database_url, schema_problem
 from gateway.log_config import setup_logger, uvicorn_log_config
-from gateway.services.url_safety import redact_url_secrets
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -334,7 +333,7 @@ def init_db(config: str | None, database_url: str | None) -> None:
     if database_url:
         gateway_config.database_url = database_url
 
-    click.echo(f"Initializing database: {redact_url_secrets(gateway_config.database_url)}")
+    click.echo(f"Initializing database: {redact_database_url(gateway_config.database_url)}")
 
     db_init(gateway_config)
 
@@ -409,7 +408,7 @@ def migrate(
 
         from gateway.core.migration_check import MigrationState, wait_for_migrations
 
-        click.echo(f"Checking migrations on: {redact_url_secrets(gateway_config.database_url)}")
+        click.echo(f"Checking migrations on: {redact_database_url(gateway_config.database_url)}")
         try:
             outcome = wait_for_migrations(
                 gateway_config.database_url,
@@ -437,7 +436,7 @@ def migrate(
         click.echo("alembic command not found in PATH", err=True)
         sys.exit(1)
 
-    click.echo(f"Running migrations on: {redact_url_secrets(gateway_config.database_url)}")
+    click.echo(f"Running migrations on: {redact_database_url(gateway_config.database_url)}")
     click.echo(f"Target revision: {revision}")
 
     env = os.environ.copy()

@@ -130,7 +130,7 @@ def test_wait_for_migrations_polls_until_ready(tmp_path: Path) -> None:
     slept: list[float] = []
     waits: list[MigrationCheckOutcome] = []
 
-    def reader() -> DatabaseState:
+    def reader(_attempt_timeout: float | None) -> DatabaseState:
         item = responses.pop(0)
         if isinstance(item, Exception):
             raise item
@@ -167,7 +167,7 @@ def test_wait_for_migrations_returns_at_once_for_a_foreign_database(tmp_path: Pa
         timeout_s=30.0,
         interval_s=5.0,
         scripts=scripts,
-        read_state=lambda: DatabaseState(current_heads=("foreign_rev",), tables=frozenset({"other"})),
+        read_state=lambda _attempt_timeout: DatabaseState(current_heads=("foreign_rev",), tables=frozenset({"other"})),
         sleep=slept.append,
         monotonic=lambda: 0.0,
     )
@@ -179,7 +179,7 @@ def test_wait_for_migrations_returns_at_once_for_a_foreign_database(tmp_path: Pa
 def test_wait_for_migrations_does_not_mask_unexpected_errors(tmp_path: Path) -> None:
     scripts = _make_scripts(tmp_path)
 
-    def broken_reader() -> DatabaseState:
+    def broken_reader(_attempt_timeout: float | None) -> DatabaseState:
         raise RuntimeError("a bug in the check, not a database outage")
 
     with pytest.raises(RuntimeError):
@@ -206,7 +206,7 @@ def test_wait_for_migrations_times_out_when_still_pending(tmp_path: Path) -> Non
         timeout_s=12.0,
         interval_s=5.0,
         scripts=scripts,
-        read_state=lambda: DatabaseState(current_heads=("rev1",)),
+        read_state=lambda _attempt_timeout: DatabaseState(current_heads=("rev1",)),
         sleep=fake_sleep,
         monotonic=lambda: now[0],
     )
@@ -216,7 +216,7 @@ def test_wait_for_migrations_times_out_when_still_pending(tmp_path: Path) -> Non
     assert slept == [5.0, 5.0, 2.0]
 
 
-def test_read_database_state_passes_a_connect_timeout_for_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_read_database_state_bounds_the_postgres_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
 
     def fake_create_engine(url: object, **kwargs: object) -> object:
@@ -227,8 +227,8 @@ def test_read_database_state_passes_a_connect_timeout_for_postgres(monkeypatch: 
     monkeypatch.setattr("gateway.core.migration_check.create_engine", fake_create_engine)
 
     with pytest.raises(OSError):
-        read_database_state("postgresql+asyncpg://user:pw@localhost:5432/otari", connect_timeout_s=10.0)
-    assert seen["connect_args"] == {"connect_timeout": 10}
+        read_database_state("postgresql+asyncpg://user:pw@localhost:5432/otari", timeout_s=10.0)
+    assert seen["connect_args"] == {"connect_timeout": 10, "options": "-c statement_timeout=10000"}
 
 
 def test_read_database_state_with_async_sqlite_url(tmp_path: Path) -> None:
@@ -381,3 +381,80 @@ def test_cli_migrate_rejects_timing_flags_without_check(monkeypatch: pytest.Monk
     result = CliRunner().invoke(gateway_cli.migrate, [flag, "30"])
     assert result.exit_code != 0
     assert "only applies with --check" in result.output
+
+
+def test_wait_for_migrations_bounds_each_attempt_by_the_remaining_budget(tmp_path: Path) -> None:
+    scripts = _make_scripts(tmp_path)
+    now = [0.0]
+    attempts: list[float | None] = []
+
+    def reader(attempt_timeout: float | None) -> DatabaseState:
+        attempts.append(attempt_timeout)
+        now[0] += 4.0
+        return DatabaseState(current_heads=("rev1",))
+
+    def fake_sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    outcome = wait_for_migrations(
+        "sqlite:///unused.db",
+        timeout_s=10.0,
+        interval_s=5.0,
+        connect_timeout_s=10.0,
+        scripts=scripts,
+        read_state=reader,
+        sleep=fake_sleep,
+        monotonic=lambda: now[0],
+    )
+
+    assert outcome.state is MigrationState.PENDING
+    # The first attempt gets the configured connect timeout; the slow read and the sleep leave the
+    # second only the last second of the budget.
+    assert attempts == [10.0, 1.0]
+
+
+def test_wait_for_migrations_single_check_keeps_the_configured_connect_timeout(tmp_path: Path) -> None:
+    scripts = _make_scripts(tmp_path)
+    attempts: list[float | None] = []
+
+    def reader(attempt_timeout: float | None) -> DatabaseState:
+        attempts.append(attempt_timeout)
+        return DatabaseState(current_heads=("rev1",))
+
+    outcome = wait_for_migrations(
+        "sqlite:///unused.db",
+        timeout_s=0.0,
+        scripts=scripts,
+        connect_timeout_s=10.0,
+        read_state=reader,
+        sleep=lambda _seconds: pytest.fail("a single check must not sleep"),
+        monotonic=lambda: 0.0,
+    )
+
+    assert outcome.state is MigrationState.PENDING
+    assert attempts == [10.0]
+
+
+def test_read_database_state_does_not_create_a_missing_sqlite_file(tmp_path: Path) -> None:
+    db_file = tmp_path / "absent.db"
+
+    assert read_database_state(f"sqlite:///{db_file}") == DatabaseState()
+    assert not db_file.exists()
+
+
+def test_cli_migrate_check_masks_a_password_urlsplit_misreads(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        gateway_cli,
+        "load_config",
+        lambda _path=None: GatewayConfig(database_url="postgresql://user:fake#pass@db:5432/otari?sslmode=require"),
+    )
+    monkeypatch.setattr(
+        "gateway.core.migration_check.wait_for_migrations",
+        lambda *_args, **_kwargs: MigrationCheckOutcome(state=MigrationState.READY, message="up to date"),
+    )
+
+    result = CliRunner().invoke(gateway_cli.migrate, ["--check"])
+
+    assert result.exit_code == 0, result.output
+    assert "fake#pass" not in result.output
+    assert "Checking migrations on: postgresql://user:***@db:5432/otari?sslmode=***" in result.output

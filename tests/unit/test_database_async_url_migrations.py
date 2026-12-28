@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import text
 
 from gateway.core.config import GatewayConfig
-from gateway.core.database import create_session, init_db, reset_db, to_sync_url
+from gateway.core.database import create_session, init_db, redact_database_url, reset_db, to_sync_url
 
 
 @pytest.mark.parametrize(
@@ -49,6 +49,24 @@ def test_to_sync_url_drops_options_only_asyncpg_understands() -> None:
     )
     assert "prepared_statement_cache_size" not in url
     assert "application_name=otari" in url
+
+
+@pytest.mark.parametrize(
+    ("database_url", "expected"),
+    [
+        # urlsplit reads the "#" as a fragment, leaving the rest of the password in clear.
+        ("postgresql://user:fake#pass@db/otari", "postgresql://user:***@db/otari"),
+        (
+            "postgresql+asyncpg://u:s3cret@host:5432/db?sslmode=require",
+            "postgresql+asyncpg://u:***@host:5432/db?sslmode=***",
+        ),
+        ("sqlite:////data/otari.db", "sqlite:////data/otari.db"),
+        # A port SQLAlchemy cannot read keeps the host for the diagnostic; urlsplit still masks it.
+        ("postgresql://user:pw@db:notaport/otari", "postgresql://user:***@db:notaport/otari"),
+    ],
+)
+def test_redact_database_url(database_url: str, expected: str) -> None:
+    assert redact_database_url(database_url) == expected
 
 
 @pytest.mark.asyncio
