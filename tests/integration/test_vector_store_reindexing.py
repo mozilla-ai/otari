@@ -2075,7 +2075,7 @@ def _only_tiny_texts(model: str, texts: list[str]) -> Exception | None:
     return ProviderError("overloaded", provider_name="openai") if real else None
 
 
-def test_a_model_that_fails_one_file_after_another_is_down_whatever_a_tiny_text_says(
+def test_a_model_that_fails_every_real_text_is_down_whatever_a_tiny_one_says(
     client: TestClient,
     api_key_header: dict[str, str],
     api_key_obj: dict[str, Any],
@@ -2104,7 +2104,11 @@ def test_a_model_that_fails_one_file_after_another_is_down_whatever_a_tiny_text_
     assert client.get(f"{_STORES}/{ready}", headers=api_key_header).json()["file_counts"]["failed"] == 0
 
 
-def test_files_the_model_really_fails_on_can_still_be_left_out_together(
+def _fails_on_poison(model: str, texts: list[str]) -> Exception | None:
+    return ProviderError("crashed", provider_name="openai") if model == _LARGE and "poison" in " ".join(texts) else None
+
+
+def test_bad_files_that_fail_together_are_skipped_by_a_run_told_to_skip_them(
     client: TestClient,
     api_key_header: dict[str, str],
     api_key_obj: dict[str, Any],
@@ -2115,21 +2119,108 @@ def test_files_the_model_really_fails_on_can_still_be_left_out_together(
     clock: Clock,
     test_db: Session,
 ) -> None:
+    for number in range(40):
+        _attach(client, api_key_header, ready, content=f"Harbor note number {number}.".encode())
     bad = {_attach(client, api_key_header, ready, content=f"A poison note, {n}.".encode()) for n in range(3)}
     _work(client, worker)
-    embeddings.fails = lambda model, texts: (
-        ProviderError("crashed", provider_name="openai") if model == _LARGE and "poison" in " ".join(texts) else None
-    )
-    run_id = _start(client, ready, api_key_obj)
+    embeddings.fails = _fails_on_poison
+    run_id = _start(client, ready, api_key_obj, skip_failed_files=True)
     for _ in range(8):
         _drive(client, worker, clock, rounds=1)
         clock.now += timedelta(minutes=16)
-    assert (_run(test_db, run_id).status, _run(test_db, run_id).reason) == ("paused", "embedding_model")
+    _drive(client, worker, clock, rounds=2)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("completed", None)
+    assert {file_id for file_id in bad if _file(client, api_key_header, ready, file_id)["status"] == "failed"} == bad
+    assert client.get(f"{_STORES}/{ready}", headers=api_key_header).json()["file_counts"]["failed"] == 3
+
+
+def test_an_outage_with_one_file_left_pauses_a_run_told_to_skip_failures(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    for number in range(12):
+        _attach(client, api_key_header, ready, content=f"Harbor note number {number}.".encode())
+    _work(client, worker)
+    run_id = _start(client, ready, api_key_obj, skip_failed_files=True)
+    _steer(client, worker)
+    _steer(client, worker)
+    last = update(VectorStoreJob).where(VectorStoreJob.kind == "reindex_file", VectorStoreJob.file_id == filled[1])
+    test_db.execute(last.values(run_after=clock() + timedelta(minutes=5)))
+    test_db.commit()
+    assert _work(client, worker) == 13
+    embeddings.fails = _only_tiny_texts
+    for _ in range(8):
+        clock.now += timedelta(minutes=16)
+        _drive(client, worker, clock, rounds=1)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "embedding_model")
+    embeddings.fails = lambda _model, _texts: None
     _resume(client, ready, run_id, api_key_obj, clock, skip_failed_files=True)
     _drive(client, worker, clock)
     assert _run(test_db, run_id).status == "completed"
-    assert {file_id for file_id in bad if _file(client, api_key_header, ready, file_id)["status"] == "failed"} == bad
-    assert _search(client, api_key_header, ready)[1] >= set(filled)
+    assert _file(client, api_key_header, ready, filled[1])["status"] == "completed"
+
+
+def test_a_late_file_outlasts_a_model_that_only_answers_tiny_texts(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    late = _attach(client, api_key_header, ready, content=b"A late harbor note.")
+    _work(client, worker)
+    _ends_late(test_db, late, completed=False)
+    _start(client, ready, api_key_obj)
+    _drive(client, worker, clock)
+    _ends_late(test_db, late, completed=True)
+    embeddings.fails = _only_tiny_texts
+    for _ in range(40):
+        clock.now += timedelta(minutes=16)
+        _drive(client, worker, clock, rounds=1)
+    assert _file(client, api_key_header, ready, late)["status"] == "completed"
+    embeddings.fails = lambda _model, _texts: None
+    clock.now += timedelta(hours=1)
+    _drive(client, worker, clock, rounds=1)
+    assert late in _search(client, api_key_header, ready)[1]
+
+
+def test_a_refusal_of_length_and_then_an_unclear_failure_still_let_a_store_move(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    def answers(model: str, texts: list[str]) -> Exception | None:
+        longest = max(len(text) for text in texts) if model == _LARGE else 0
+        if longest > 15_000:
+            return ContextLengthExceededError("maximum context length", provider_name="openai")
+        return ProviderError("batch too large", provider_name="openai") if longest > 5_000 else None
+
+    embeddings.fails = answers
+    run_id = _start(client, ready, api_key_obj)
+    for _ in range(5):
+        _drive(client, worker, clock)
+        clock.now += timedelta(minutes=16)
+    assert _run(test_db, run_id).status == "completed"
+    # Between what was refused and what passed, nothing says where the model's limit is.
+    assert _store_row(test_db, ready).embedding_text_limit is None
 
 
 @pytest.mark.parametrize("copied", [False, True])

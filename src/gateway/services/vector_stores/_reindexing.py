@@ -61,6 +61,7 @@ from gateway.services.vector_stores._ingestion import (
     _Claim,
     _collection_missing,
     _detachable,
+    _fitting,
     _IndexMoved,
     _Lost,
     _now,
@@ -103,8 +104,8 @@ _LONGEST_RATE_LIMITED = timedelta(hours=1)
 # left out after a day of it.
 _LATE_FILE_WAIT = timedelta(hours=1)
 _LATE_FILE_FOR = timedelta(days=1)
-# Files the model fails on one after another before it is the model that is down.
-_MODEL_FAILURES = 3
+# Other files whose text the model is tried on, while the run has brought none over, before it is held to be down.
+_OTHERS_TRIED = 3
 # Times a sample text is sent before a failure that does not name its length is believed.
 _UNCLEAR_TRIES = 3
 # How long a file of a run waits, while uploads keep coming, before one goes ahead of them.
@@ -342,10 +343,8 @@ class _FileCopies(VectorStoreIngestion):
             raise _IndexMoved
 
     async def _publish(self, claim: _Claim, target: _CopyTarget, source: _Source) -> None:
-        assert claim.reindex_id is not None
         async with self._tx() as repos:
             _store, row, _job = await self._held(repos, claim, target)
-            run = await repos.reindexes.by_id(claim.reindex_id)
             await repos.files.publish(
                 row,
                 index_version=target.index_version,
@@ -365,8 +364,6 @@ class _FileCopies(VectorStoreIngestion):
                 index_version=target.index_version,
             )
         self._OUTCOMES.labels(outcome="completed").inc()
-        if run is not None and run.model_failures:
-            await self._model_answered(claim.reindex_id)
         if superseded:
             await self._delete_chunks(claim, target, superseded)
 
@@ -404,8 +401,6 @@ class _FileCopies(VectorStoreIngestion):
             await self._refused(claim, target, down)
         else:
             await self._leave_out(claim, target, exc.message)
-            if exc.reason == VectorStoreReindexReason.EMBEDDING_MODEL:
-                await self._model_failed(claim.reindex_id)
 
     async def _late_too_long(self, claim: _Claim) -> bool:
         """Whether this file of a run that ended was tried for long enough."""
@@ -424,27 +419,12 @@ class _FileCopies(VectorStoreIngestion):
         else:
             await self._start_over_later(claim, target, message, wait=_LATE_FILE_WAIT)
 
-    async def _model_failed(self, reindex_id: str) -> None:
-        """A model can answer a tiny text and fail on every real one."""
-        async with self._tx() as repos:
-            run = await repos.reindexes.locked(reindex_id)
-            if run is None or run.status != VectorStoreReindexStatus.IN_PROGRESS:
-                return
-            await repos.reindexes.change(run, {"model_failures": run.model_failures + 1})
-            if run.model_failures >= _MODEL_FAILURES:
-                await _pause(repos, run, VectorStoreReindexReason.EMBEDDING_MODEL)
-
-    async def _model_answered(self, reindex_id: str) -> None:
-        async with self._tx() as repos:
-            run = await repos.reindexes.locked(reindex_id)
-            if run is not None:
-                await repos.reindexes.change(run, {"model_failures": 0})
-
     async def _outage(
         self, claim: _Claim, target: _CopyTarget
     ) -> IngestionRefusedError | IngestionRateLimitedError | None:
-        """What fails for every file and not this one alone: the new index and the model are each given something
-        tiny. The point is of no generation a search reads, and goes at once.
+        """What fails for every file and not this one alone. The new index is given a point of no generation a search
+        reads, which goes at once. The model is given text of other files, since one can answer a tiny text and fail
+        on every real one.
         """
         assert target.dimension is not None
         probe = str(uuid.uuid4())
@@ -464,6 +444,53 @@ class _FileCopies(VectorStoreIngestion):
             logger.warning("The database of a re-index is down: %s", type(exc).__name__)
             return _down(VectorStoreReindexReason.VECTOR_DATABASE)
 
+        try:
+            samples = await self._text_of_others(claim, target)
+        except (IngestionRefusedError, IngestionRetryableError):
+            return _down(VectorStoreReindexReason.VECTOR_DATABASE)
+        failure: IngestionRefusedError | IngestionRateLimitedError | None = None
+        for texts in samples or [[_WORDS]]:
+            failure = await self._model_fails(target, texts)
+            if failure is None or failure.reason != VectorStoreReindexReason.EMBEDDING_MODEL:
+                break
+            if isinstance(failure, IngestionRateLimitedError):
+                break
+        return failure
+
+    async def _text_of_others(self, claim: _Claim, target: _CopyTarget) -> list[list[str]]:
+        """One call's worth of a file the new index has, which the model is known to take; of a few files the store
+        still serves from its old one, while the new index has none.
+        """
+        most = min(self._limits.batch, _READ_BATCH)
+        async with self._tx() as repos:
+            store = await repos.stores.by_id(claim.store_id)
+            if store is None:
+                return []
+            version, besides = target.index_version, claim.file_id
+            others = await repos.files.largest_served(store.id, version, besides=besides, limit=1)
+            if not others:
+                version = store.index_version
+                others = await repos.files.largest_served(store.id, version, besides=besides, limit=_OTHERS_TRIED)
+            collection = (await collections_by_version(repos, store.id))[version]
+            chunks = [(await repos.chunks.in_order(store.id, *other))[:most] for other in others]
+        samples = []
+        for wanted in chunks:
+            ordinals = {chunk_id: ordinal for ordinal, chunk_id in wanted}
+            try:
+                async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
+                    read = await client.fetch(collection, list(ordinals))
+                pieces = _fitting(target, [_piece_of(ordinals[record.id], record) for record in read if record.text])
+            except (NotFoundError, IngestionRefusedError):
+                continue
+            except (AnyVectorError, ValueError, TimeoutError) as exc:
+                raise self._database_failure(exc) from None
+            if pieces:
+                samples.append([piece.text for piece in pieces[:most]])
+        return samples
+
+    async def _model_fails(
+        self, target: _CopyTarget, texts: list[str]
+    ) -> IngestionRefusedError | IngestionRateLimitedError | None:
         async def always() -> None: ...
 
         try:
@@ -472,7 +499,7 @@ class _FileCopies(VectorStoreIngestion):
                 self._embedder.embed(
                     acting,
                     target.model,
-                    [_WORDS],
+                    texts,
                     target.country,
                     target.requested_dimension,
                     before_sending=always,
@@ -482,7 +509,9 @@ class _FileCopies(VectorStoreIngestion):
             return exc
         except IngestionRefusedError as exc:
             return exc if exc.reason is not None else _down(VectorStoreReindexReason.EMBEDDING_MODEL)
-        except (IngestionRetryableError, EmbeddingInputTooLongError, EmbeddingTargetMovedError):
+        except EmbeddingInputTooLongError:
+            return None
+        except (IngestionRetryableError, EmbeddingTargetMovedError):
             return _down(VectorStoreReindexReason.EMBEDDING_MODEL)
         return None
 
@@ -854,6 +883,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
         A provider can ignore the end of a long text and answer as if it had read it, so two texts that differ only
         at their end are compared. The model catalog alone does not settle it: a local server is often set to less
         than its model takes. Only a refusal that names the length, or an end that was ignored, lowers the limit.
+        After any other failure the catalog's limit stands, or none.
         """
         known = safe_text_limit(self._embedder.text_limit(model))
         length = _LONGEST_PASSAGE if known is None else min(_LONGEST_PASSAGE, known)
@@ -866,12 +896,12 @@ class VectorStoreReindexing(VectorStoreIngestion):
                 unclear = exc.reason == VectorStoreReindexReason.EMBEDDING_MODEL and not isinstance(
                     exc, IngestionRateLimitedError
                 )
-                if not unclear or refused is not None or length <= longest:
+                if not unclear or length <= longest:
                     raise
                 if step.spent < min(_UNCLEAR_TRIES, self._limits.max_attempts):
                     raise IngestionRetryableError(exc.message, reason=exc.reason) from None
                 # Some servers answer 500 to a long text. The store's own passages are all that has to fit.
-                length = longest
+                refused, length = None, longest
                 continue
             if vectors is not None and _told_apart(*vectors):
                 width = len(vectors[0])

@@ -449,8 +449,6 @@ class VectorStoreReindex(Base):
     to_text_limit: Mapped[int | None] = mapped_column(Integer, default=None)
     skip_failed_files: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     failures_accepted: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    # Files the new model failed on one after another, none passing in between.
-    model_failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     closing_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     wait_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     rate_limited_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)

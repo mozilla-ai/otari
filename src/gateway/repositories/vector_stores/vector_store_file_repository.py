@@ -325,6 +325,19 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
             served[row.index_version] = row.published_generation
         return served
 
+    async def largest_served(
+        self, vector_store_id: str, index_version: int, *, besides: str, limit: int
+    ) -> list[tuple[str, uuid.UUID]]:
+        """Other files this index serves, those of most chunks first, with their generation in it."""
+        generation = _generation_in(index_version)
+        result = await self.db.execute(
+            select(VectorStoreFile.file_id, generation)
+            .where(*_published(vector_store_id, index_version), VectorStoreFile.file_id != besides)
+            .order_by(VectorStoreFile.chunk_count.desc(), VectorStoreFile.file_id)
+            .limit(limit)
+        )
+        return [(file_id, served) for file_id, served in result.all() if served is not None]
+
     async def record_publications(self, vector_store_id: str, index_version: int) -> None:
         """Record what the files' own rows say this index serves, where an older instance wrote only those. Each
         insert locks its file, so they go in the order a purge locks files.

@@ -119,7 +119,6 @@ async def resume_reindex(
             "user_id": payer.user_id,
             "client_country": payer.client_country,
             "failures_accepted": failed if skip_failed_files else 0,
-            "model_failures": 0,
             "wait_until": None,
             "rate_limited_since": None,
             "close_after": None,
