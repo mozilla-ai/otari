@@ -262,6 +262,16 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         )
         await self.db.flush()
 
+    async def served_generations(self, vector_store_id: str, file_id: str) -> list[uuid.UUID]:
+        """The generations of the file that an index of its store serves, which no cleanup may delete."""
+        result = await self.db.execute(
+            select(VectorStoreFilePublication.generation).where(
+                VectorStoreFilePublication.vector_store_id == vector_store_id,
+                VectorStoreFilePublication.file_id == file_id,
+            )
+        )
+        return list(result.scalars())
+
     async def remove(self, row: VectorStoreFile) -> None:
         await self.delete(row)
 

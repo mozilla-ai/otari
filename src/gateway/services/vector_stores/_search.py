@@ -6,8 +6,8 @@ query cost, so the search route and a model's file search tool share it. The
 embedder decides how that usage is charged; this module only reports it.
 
 A hit counts only when its generation (the chunk's ``ingestion_id``) is the
-published one of its file, and that file is completed on the store's current
-index, not being removed, and still served by the Files API (neither deleted
+published one of its file, and that file is completed in the index the
+search started on, not being removed, and still served by the Files API (neither deleted
 nor expired). Any other chunk in the tenant's database can look like a good
 one: a failed file's, a superseded attempt's, a late write's. So the database
 is asked for the live generations only, unless there are more than

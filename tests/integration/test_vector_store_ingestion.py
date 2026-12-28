@@ -5440,6 +5440,18 @@ def test_a_completed_file_is_recorded_for_the_index_it_was_written_to(
 ) -> None:
     file_id = _attach(client, api_key_header, ready)
     assert _publications(test_db, file_id) == []
+    # Whatever this index was recorded as serving before is replaced.
+    test_db.add(
+        VectorStoreFilePublication(
+            vector_store_id=ready,
+            file_id=file_id,
+            index_version=1,
+            generation=uuid.uuid4(),
+            chunk_count=9,
+            usage_bytes=9,
+        )
+    )
+    test_db.commit()
     assert _run(client, _worker(client, fake_db)) is True
 
     row = test_db.get(VectorStoreFile, (ready, file_id))
@@ -5496,6 +5508,13 @@ def test_a_failed_files_chunks_are_deleted_from_each_index_that_holds_them(
     """A file part way into one index when the store moved to the next, where it then fails for good."""
     file_id = _attach(client, api_key_header, ready)
     _other_index(test_db, fake_db, ready, file_id, version=1)
+    # Another index serves this one, so it stands.
+    served = _other_index(test_db, fake_db, ready, file_id, version=3)
+    test_db.add(
+        VectorStoreFilePublication(
+            vector_store_id=ready, file_id=file_id, index_version=3, generation=served, chunk_count=2, usage_bytes=20
+        )
+    )
     _move_store(test_db, fake_db, ready, 2)
     if not by_filter:
         fake_db.state.capabilities -= {Capability.DELETE_BY_FILTER}
@@ -5507,6 +5526,38 @@ def test_a_failed_files_chunks_are_deleted_from_each_index_that_holds_them(
 
     assert _file(client, api_key_header, ready, file_id)["status"] == "failed"
     assert _points(fake_db, ready) == {}
+    assert len(fake_db.state.collections[f"otari_{ready}_v3"]) == 2
+
+
+def test_a_worker_that_loses_its_claim_while_failing_leaves_the_files_next_attachment_alone(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    drop_checkpoint = VectorStoreIngestion._drop_checkpoint
+    later: list[uuid.UUID] = []
+
+    def attach_again() -> None:
+        assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+        again = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
+        assert again.status_code == 200, again.text
+        later.append(_other_index(test_db, fake_db, ready, file_id, version=1))
+
+    async def then_attach_again(self: VectorStoreIngestion, claim: Any) -> uuid.UUID:
+        dropped = await drop_checkpoint(self, claim)
+        await asyncio.to_thread(attach_again)
+        return dropped
+
+    monkeypatch.setattr(VectorStoreIngestion, "_drop_checkpoint", then_attach_again)
+    embeddings.error = ProviderError("refused", provider_name="openai", status_code=400)
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert {point.metadata["ingestion_id"] for point in _points(fake_db, ready).values()} == {str(later[0])}
 
 
 @pytest.mark.parametrize("old_index_gone", [False, True])
@@ -5534,6 +5585,7 @@ def test_kept_chunks_are_swept_from_the_index_they_were_written_to(
     assert _run(client, worker) is True
     assert len(_points(fake_db, ready)) == 1
     _move_store(test_db, fake_db, ready, 2)
+    _other_index(test_db, fake_db, ready, file_id, version=2)
     if old_index_gone:
         del fake_db.state.collections[f"otari_{ready}_v1"]
 
@@ -5541,6 +5593,7 @@ def test_kept_chunks_are_swept_from_the_index_they_were_written_to(
     assert _sweep(client, worker) is True
 
     assert _points(fake_db, ready) == {}
+    assert fake_db.state.collections[f"otari_{ready}_v2"] == {}
     test_db.expire_all()
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
     # A collection missing under a store that remains is not proof its chunks are gone, so the sweep comes back.

@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Never
 
@@ -43,31 +43,28 @@ class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never])
         vector_store_id: str,
         file_id: str,
         *,
+        besides: Collection[uuid.UUID],
         index_version: int | None = None,
-        only: uuid.UUID | None = None,
-        besides: uuid.UUID | None = None,
+        generation: uuid.UUID | None = None,
     ) -> dict[int, WrittenChunks]:
-        """The file's recorded chunks, by the version of the index that holds them. ``only`` and ``besides``
-        name a generation to keep to or to leave out.
-        """
+        """The file's recorded chunks, less the generations ``besides``, by the version of the index that holds them."""
         query = select(VectorStoreChunk.index_version, VectorStoreChunk.generation, VectorStoreChunk.chunk_id).where(
             VectorStoreChunk.vector_store_id == vector_store_id,
             VectorStoreChunk.file_id == file_id,
             VectorStoreChunk.generation.is_not(None),
+            VectorStoreChunk.generation.not_in(besides),
         )
         if index_version is not None:
             query = query.where(VectorStoreChunk.index_version == index_version)
-        if only is not None:
-            query = query.where(VectorStoreChunk.generation == only)
-        if besides is not None:
-            query = query.where(VectorStoreChunk.generation != besides)
+        if generation is not None:
+            query = query.where(VectorStoreChunk.generation == generation)
         written: dict[int, WrittenChunks] = {}
-        for version, generation, chunk_id in await self.db.execute(
+        for version, written_as, chunk_id in await self.db.execute(
             query.order_by(VectorStoreChunk.index_version, VectorStoreChunk.ordinal)
         ):
             chunks = written.setdefault(version, WrittenChunks())
-            if generation is not None:
-                chunks.generations.add(generation)
+            if written_as is not None:
+                chunks.generations.add(written_as)
             chunks.ids.append(chunk_id)
         return written
 

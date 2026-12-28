@@ -1311,7 +1311,10 @@ class VectorStoreIngestion:
             )
             # Of this index alone: another one's chunks may be what it serves.
             superseded = await repos.chunks.written(
-                claim.store_id, claim.file_id, index_version=target.index_version, besides=target.generation
+                claim.store_id,
+                claim.file_id,
+                besides=await repos.files.served_generations(claim.store_id, claim.file_id),
+                index_version=target.index_version,
             )
         INGESTED_FILES.labels(outcome="completed").inc()
         if superseded:
@@ -1481,7 +1484,8 @@ class VectorStoreIngestion:
             )
             # Read with the job, while the attachment is still the one that failed: a re-attached
             # file records generations this sweep must never delete.
-            written = await repos.chunks.written(claim.store_id, claim.file_id)
+            served = await repos.files.served_generations(claim.store_id, claim.file_id)
+            written = await repos.chunks.written(claim.store_id, claim.file_id, besides=served)
             last_index = int((claim.checkpoint or {}).get("index_version", store.index_version))
             written.setdefault(last_index, WrittenChunks()).generations.add(claim.generation)
             try:
@@ -1597,7 +1601,10 @@ class VectorStoreIngestion:
         async with self._tx() as repos:
             _store, _row, job = await self._hold(repos, claim)
             written = await repos.chunks.written(
-                claim.store_id, claim.file_id, only=target.generation if job is None else None
+                claim.store_id,
+                claim.file_id,
+                besides=await repos.files.served_generations(claim.store_id, claim.file_id),
+                generation=target.generation if job is None else None,
             )
         here = written.setdefault(target.index_version, WrittenChunks())
         here.generations.add(target.generation)
