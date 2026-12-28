@@ -85,6 +85,27 @@ class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never])
         )
         return result.scalars().all()
 
+    async def in_order(self, vector_store_id: str, file_id: str, generation: uuid.UUID) -> list[tuple[int, str]]:
+        """The ordinal and id of every chunk recorded under the generation. A chunk cut in parts has several ids."""
+        result = await self.db.execute(
+            select(VectorStoreChunk.ordinal, VectorStoreChunk.chunk_id)
+            .where(
+                VectorStoreChunk.vector_store_id == vector_store_id,
+                VectorStoreChunk.file_id == file_id,
+                VectorStoreChunk.generation == generation,
+            )
+            .order_by(VectorStoreChunk.ordinal, VectorStoreChunk.chunk_id)
+        )
+        return [(ordinal, chunk_id) for ordinal, chunk_id in result.all()]
+
+    async def forget_index(self, vector_store_id: str, index_version: int) -> None:
+        """Forget every chunk recorded in this index, once it is being dropped."""
+        await self.db.execute(
+            delete(VectorStoreChunk)
+            .where(VectorStoreChunk.vector_store_id == vector_store_id, VectorStoreChunk.index_version == index_version)
+            .execution_options(synchronize_session=False)
+        )
+
     async def ids_from_ordinal(
         self, vector_store_id: str, file_id: str, generation: uuid.UUID, ordinal: int
     ) -> list[tuple[str, int]]:

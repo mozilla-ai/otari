@@ -38,6 +38,7 @@ from gateway.models.vector_stores import (
     VectorStoreChunk,
     VectorStoreJob,
     VectorStoreLeftover,
+    VectorStoreReindex,
 )
 from gateway.repositories.vector_stores import (
     vector_database_connection_repository as connection_repository_module,
@@ -612,9 +613,20 @@ def test_a_store_holds_a_reindex_job_and_a_second_index_beside_the_first(
 ) -> None:
     _connect(client, master_key_header, workspace_id)
     store_id = client.post(_STORES, json={}, headers=api_key_header).json()["id"]
-    test_db.add(VectorStoreJob(vector_store_id=store_id, file_id=None, kind="reindex_store"))
     row = test_db.get(VectorStore, store_id)
     assert row is not None
+    run = VectorStoreReindex(
+        vector_store_id=store_id,
+        workspace_id=row.workspace_id,
+        from_index_version=1,
+        from_collection=row.collection_name,
+        from_embedding_model=row.embedding_model,
+        to_index_version=2,
+        to_embedding_model="openai:text-embedding-3-large",
+    )
+    test_db.add(run)
+    test_db.flush()
+    test_db.add(VectorStoreJob(vector_store_id=store_id, file_id=None, kind="reindex_store", reindex_id=run.id))
     row.next_index_version = 2
     row.next_embedding_model = "openai:text-embedding-3-large"
     row.next_embedding_dimension = 16

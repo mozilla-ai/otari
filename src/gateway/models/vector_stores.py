@@ -3,7 +3,7 @@ vector.
 """
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
@@ -92,6 +92,22 @@ class VectorStoreReindexStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class VectorStoreReindexReason(StrEnum):
+    """Why a run is paused or failed."""
+
+    API_KEY = "api_key"
+    BUDGET = "budget"
+    ACCESS = "access"
+    EMBEDDING_MODEL = "embedding_model"
+    EMBEDDING_DIMENSION = "embedding_dimension"
+    VECTOR_DATABASE = "vector_database"
+    FILES_FAILED = "files_failed"
+    NOTHING_TO_CHANGE = "nothing_to_change"
+    UNEXPECTED = "unexpected"
+
+
+# How long uploads to a store wait, at most, for the last files of a run.
+LONGEST_CLOSING = timedelta(minutes=5)
 ACTIVE_REINDEX = (
     VectorStoreReindexStatus.QUEUED,
     VectorStoreReindexStatus.IN_PROGRESS,
@@ -375,9 +391,10 @@ class VectorStoreReindex(Base):
     """One run moving a store to another embedding model: the next index is built beside the one searched, then the
     store's row names it. ``api_key_id`` is the key that pays, and acts for every file.
 
-    ``wait_until`` holds the run's files back after a rate limit. ``last_progress_at`` tells a file's own failure from
-    one that stops them all. While ``closing_since`` is set, uploads to the store wait so the last files can catch up.
-    The old index stays until ``old_index_kept_until``.
+    ``wait_until`` holds the run's files back after a rate limit. While ``closing_since`` is set, uploads to the store
+    wait so the last files can catch up; ``close_after`` is the earliest it may be set again. ``failures_accepted`` is
+    how many failed files whoever resumed the run agreed to leave out. The old index stays until
+    ``old_index_kept_until``.
     """
 
     __tablename__ = "vector_store_reindexes"
@@ -418,7 +435,10 @@ class VectorStoreReindex(Base):
     from_index_version: Mapped[int] = mapped_column(Integer, nullable=False)
     from_collection: Mapped[str] = mapped_column(String(255), nullable=False)
     from_embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    from_embedding_target: Mapped[str | None] = mapped_column(String(), default=None)
     from_embedding_dimension: Mapped[int | None] = mapped_column(Integer, default=None)
+    from_dimension_requested: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    from_text_limit: Mapped[int | None] = mapped_column(Integer, default=None)
     to_index_version: Mapped[int] = mapped_column(Integer, nullable=False)
     to_embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
     to_embedding_target: Mapped[str | None] = mapped_column(String(), default=None)
@@ -429,7 +449,8 @@ class VectorStoreReindex(Base):
     failures_accepted: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     closing_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     wait_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
-    last_progress_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    close_after: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    completed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     old_index_kept_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     old_index_removed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())

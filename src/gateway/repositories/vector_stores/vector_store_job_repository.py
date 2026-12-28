@@ -5,7 +5,22 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, Select, Subquery, delete, false, func, literal_column, or_, select, true, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    SQLColumnExpression,
+    Subquery,
+    and_,
+    delete,
+    exists,
+    false,
+    func,
+    literal_column,
+    or_,
+    select,
+    true,
+    update,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
@@ -14,6 +29,11 @@ from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreJob, VectorStoreJobKind, VectorStoreJobStatus
 from gateway.repositories.base_repository import BaseRepository
+from gateway.repositories.vector_stores.vector_store_reindex_repository import (
+    claimable_reindexes,
+    open_reindexes,
+    stores_closing,
+)
 from gateway.repositories.vector_stores.vector_store_repository import FOREIGN_KEY_VIOLATION, CallerGone, stores_on
 
 # Since when a job of each claimable status has been ready. A stale one counts from its last report.
@@ -46,6 +66,20 @@ async def _naming_the_caller() -> AsyncIterator[None]:
         raise
 
 
+def in_a_run(
+    reindex_id: str, store_id: SQLColumnExpression[str], file_id: SQLColumnExpression[str]
+) -> ColumnElement[bool]:
+    """Whether the run has a job for this file, one that ended well aside: such a file, if it is missing again, is
+    to be brought over again.
+    """
+    return exists().where(
+        VectorStoreJob.vector_store_id == store_id,
+        VectorStoreJob.file_id == file_id,
+        VectorStoreJob.reindex_id == reindex_id,
+        VectorStoreJob.status != VectorStoreJobStatus.SUCCEEDED,
+    )
+
+
 class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
     """SQLite has no row locks, so each locking read first runs a write that matches no row, holding
     the engine's one write lock until commit.
@@ -59,11 +93,12 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         *,
         vector_store_id: str,
         workspace_id: uuid.UUID,
-        file_id: str,
+        file_id: str | None,
         kind: VectorStoreJobKind,
         api_key_id: str | None,
         user_id: str | None,
         client_country: str | None = None,
+        reindex_id: str | None = None,
     ) -> VectorStoreJob:
         """Its first generation is its own id; a new one is drawn only when what was written under
         it is abandoned.
@@ -79,6 +114,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             api_key_id=api_key_id,
             user_id=user_id,
             client_country=client_country,
+            reindex_id=reindex_id,
         )
         self.db.add(row)
         async with _naming_the_caller():
@@ -87,9 +123,14 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         return row
 
     async def for_file(self, vector_store_id: str, file_id: str) -> Sequence[VectorStoreJob]:
+        """The jobs ingesting the file, not those bringing it to another index."""
         result = await self.db.execute(
             select(VectorStoreJob)
-            .where(VectorStoreJob.vector_store_id == vector_store_id, VectorStoreJob.file_id == file_id)
+            .where(
+                VectorStoreJob.vector_store_id == vector_store_id,
+                VectorStoreJob.file_id == file_id,
+                VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
+            )
             .order_by(VectorStoreJob.created_at, VectorStoreJob.id)
         )
         return result.scalars().all()
@@ -101,12 +142,17 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         now: datetime,
         lease_expired_before: datetime,
         below_cap: int = 0,
+        kind: VectorStoreJobKind = VectorStoreJobKind.INGEST_FILE,
     ) -> Select[Any]:
         # Written into the statement: a partial index is used only where the planner can see its condition holds.
         is_status = VectorStoreJob.status == literal_column(f"'{status.value}'")
         since = _READY_SINCE[status]
         ready = since <= now if status == VectorStoreJobStatus.QUEUED else since < lease_expired_before
-        query = select(VectorStoreJob).where(is_status, ready, VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE)
+        query = select(VectorStoreJob).where(is_status, ready, VectorStoreJob.kind == kind)
+        if kind == VectorStoreJobKind.INGEST_FILE:
+            query = query.where(VectorStoreJob.vector_store_id.not_in(stores_closing(now)))
+        elif kind == VectorStoreJobKind.REINDEX_FILE:
+            query = query.where(VectorStoreJob.reindex_id.in_(claimable_reindexes(now)))
         if below_cap > 0:
             running = aliased(VectorStoreJob)
             full = (
@@ -115,6 +161,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                     running.status == literal_column(f"'{VectorStoreJobStatus.RUNNING.value}'"),
                     running.heartbeat_at >= lease_expired_before,
                     running.workspace_id.is_not(None),
+                    running.kind == VectorStoreJobKind.INGEST_FILE,
                 )
                 .group_by(running.workspace_id)
                 .having(func.count() >= below_cap)
@@ -122,22 +169,36 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             query = query.where(or_(VectorStoreJob.workspace_id.is_(None), VectorStoreJob.workspace_id.not_in(full)))
         return query.order_by(since, VectorStoreJob.id).limit(1)
 
-    async def any_ready(self, *, now: datetime, lease_expired_before: datetime) -> bool:
+    async def any_ready(
+        self,
+        *,
+        now: datetime,
+        lease_expired_before: datetime,
+        kind: VectorStoreJobKind = VectorStoreJobKind.INGEST_FILE,
+    ) -> bool:
         waiting = (
-            self.claim_probe(status, now=now, lease_expired_before=lease_expired_before).exists()
+            self.claim_probe(status, now=now, lease_expired_before=lease_expired_before, kind=kind).exists()
             for status in _READY_SINCE
         )
         result = await self.db.execute(select(or_(*waiting)))
         return bool(result.scalar_one())
 
     async def any_unfinished(self) -> bool:
-        """Whether any job is queued, waiting for its next try, or running in some process."""
+        """Whether any job is queued, waiting for its next try, or running in some process. One steering a re-index
+        does not count, since it waits by its own clock, nor does a file of a paused one.
+        """
         # Written into the statement, as in ``claim_probe``, so the partial indexes serve it.
         waiting = (
             select(VectorStoreJob.id)
             .where(
                 VectorStoreJob.status == literal_column(f"'{status.value}'"),
-                VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
+                or_(
+                    VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
+                    and_(
+                        VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE,
+                        VectorStoreJob.reindex_id.in_(open_reindexes()),
+                    ),
+                ),
             )
             .exists()
             for status in _READY_SINCE
@@ -145,7 +206,9 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         result = await self.db.execute(select(or_(*waiting)))
         return bool(result.scalar_one())
 
-    async def backlog(self, *, now: datetime, lease: timedelta) -> JobBacklog:
+    async def backlog(
+        self, *, now: datetime, lease: timedelta, kind: VectorStoreJobKind = VectorStoreJobKind.INGEST_FILE
+    ) -> JobBacklog:
         """Waiting is what ``claim_next`` could take: a running job past its lease counts there, not as running,
         and one waiting out a retry counts nowhere.
         """
@@ -157,14 +220,17 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 select(func.count().label("jobs"), func.min(_READY_SINCE[status]).label("since"))
                 .where(
                     VectorStoreJob.status == literal_column(f"'{status.value}'"),
-                    VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
+                    VectorStoreJob.kind == kind,
                     *where,
                 )
                 .subquery()
             )
 
         heartbeat = VectorStoreJob.heartbeat_at
-        queued = counted(VectorStoreJobStatus.QUEUED, VectorStoreJob.run_after <= now)
+        startable = (
+            [VectorStoreJob.reindex_id.in_(claimable_reindexes(now))] if kind == VectorStoreJobKind.REINDEX_FILE else []
+        )
+        queued = counted(VectorStoreJobStatus.QUEUED, VectorStoreJob.run_after <= now, *startable)
         abandoned = counted(VectorStoreJobStatus.RUNNING, heartbeat < stale)
         running = counted(VectorStoreJobStatus.RUNNING, heartbeat >= stale)
         # One statement reads one snapshot, so a file claimed meanwhile is not counted twice.
@@ -179,12 +245,14 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         return JobBacklog(waiting + dead, alive, min((since for since in ready if since), default=None))
 
     async def _longest_ready(
-        self, *, now: datetime, lease_expired_before: datetime, below_cap: int
+        self, *, now: datetime, lease_expired_before: datetime, below_cap: int, kind: VectorStoreJobKind
     ) -> VectorStoreJob | None:
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(VectorStoreJob).where(false()))
         probes = {
-            status: self.claim_probe(status, now=now, lease_expired_before=lease_expired_before, below_cap=below_cap)
+            status: self.claim_probe(
+                status, now=now, lease_expired_before=lease_expired_before, below_cap=below_cap, kind=kind
+            )
             for status in _READY_SINCE
         }
         # Read first without a lock: locking both heads would hide the one not taken from other workers.
@@ -202,7 +270,13 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         return None
 
     async def claim_next(
-        self, *, worker: str, now: datetime, lease_expired_before: datetime, workspace_cap: int = 0
+        self,
+        *,
+        worker: str,
+        now: datetime,
+        lease_expired_before: datetime,
+        workspace_cap: int = 0,
+        kind: VectorStoreJobKind = VectorStoreJobKind.INGEST_FILE,
     ) -> VectorStoreJob | None:
         """The checkpoint's ``claim`` is the last attempt this version made. A running job whose last attempt
         was another's died under an older version, whose delete may still land, so it starts over in a new
@@ -212,7 +286,9 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             row = None
             # A preference, not a limit: with nothing waiting below the cap, any waiting job will do.
             for below_cap in (workspace_cap, 0) if workspace_cap > 0 else (0,):
-                row = await self._longest_ready(now=now, lease_expired_before=lease_expired_before, below_cap=below_cap)
+                row = await self._longest_ready(
+                    now=now, lease_expired_before=lease_expired_before, below_cap=below_cap, kind=kind
+                )
                 if row is not None:
                     break
             if row is None:
@@ -253,6 +329,113 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         if file_id is not None:
             query = query.where(VectorStoreJob.file_id == file_id)
         await self.db.execute(query.values(status=VectorStoreJobStatus.CANCELLED, updated_at=now))
+
+    async def ready_since(self, *, now: datetime, kind: VectorStoreJobKind) -> datetime | None:
+        """Since when the job of this kind that waited longest has been ready."""
+        probe = self.claim_probe(VectorStoreJobStatus.QUEUED, now=now, lease_expired_before=now, kind=kind)
+        result = await self.db.execute(probe.with_only_columns(VectorStoreJob.run_after))
+        return result.scalar_one_or_none()
+
+    async def reindex_tally(self, reindex_id: str) -> dict[str, int]:
+        """How many of the run's files are in each state."""
+        result = await self.db.execute(
+            select(VectorStoreJob.status, func.count())
+            .where(VectorStoreJob.reindex_id == reindex_id, VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE)
+            .group_by(VectorStoreJob.status)
+        )
+        return {status: int(count) for status, count in result.all()}
+
+    async def cancel_reindex(self, reindex_id: str, now: datetime) -> None:
+        await self.db.execute(
+            update(VectorStoreJob)
+            .where(
+                VectorStoreJob.reindex_id == reindex_id,
+                VectorStoreJob.status.in_((VectorStoreJobStatus.QUEUED, VectorStoreJobStatus.RUNNING)),
+            )
+            .values(status=VectorStoreJobStatus.CANCELLED, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def requeue_reindex(self, reindex_id: str, now: datetime, *, failed_too: bool) -> None:
+        """The run's files that wait are due now, with all their tries; with ``failed_too``, those that failed too."""
+        statuses = [VectorStoreJobStatus.QUEUED, *([VectorStoreJobStatus.FAILED] if failed_too else [])]
+        await self.db.execute(
+            update(VectorStoreJob)
+            .where(
+                VectorStoreJob.reindex_id == reindex_id,
+                VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE,
+                VectorStoreJob.status.in_(statuses),
+            )
+            .values(
+                status=VectorStoreJobStatus.QUEUED,
+                uncounted_attempts=VectorStoreJob.attempts,
+                run_after=now,
+                claimed_by=None,
+                heartbeat_at=None,
+                last_error=None,
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+
+    async def wake_reindex(self, reindex_id: str, now: datetime) -> None:
+        """The job steering the run is due now."""
+        await self.db.execute(
+            update(VectorStoreJob)
+            .where(
+                VectorStoreJob.reindex_id == reindex_id,
+                VectorStoreJob.kind == VectorStoreJobKind.REINDEX_STORE,
+                VectorStoreJob.status == VectorStoreJobStatus.QUEUED,
+            )
+            .values(run_after=now)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def any_done_since(self, reindex_id: str, since: datetime) -> bool:
+        """Whether a file of the run was brought over since then."""
+        result = await self.db.execute(
+            select(VectorStoreJob.id)
+            .where(
+                VectorStoreJob.reindex_id == reindex_id,
+                VectorStoreJob.status == VectorStoreJobStatus.SUCCEEDED,
+                VectorStoreJob.updated_at >= since,
+            )
+            .limit(1)
+        )
+        return result.scalar_one_or_none() is not None
+
+    async def kept_on(self, vector_store_id: str) -> Sequence[VectorStoreJob]:
+        """The store's failed files whose chunks are kept for another try."""
+        result = await self.db.execute(
+            select(VectorStoreJob).where(
+                VectorStoreJob.vector_store_id == vector_store_id,
+                VectorStoreJob.status == VectorStoreJobStatus.FAILED,
+                VectorStoreJob.kept_until.is_not(None),
+            )
+        )
+        return result.scalars().all()
+
+    async def queue_files(
+        self, reindex_id: str, vector_store_id: str, workspace_id: uuid.UUID, file_ids: Collection[str], now: datetime
+    ) -> None:
+        """Queue these files of the run, which the caller holds. The run says whose key pays, so a resumed one can
+        change it for all of them.
+        """
+        for file_id in file_ids:
+            job_id = uuid.uuid4()
+            self.db.add(
+                VectorStoreJob(
+                    id=job_id,
+                    generation=job_id,
+                    vector_store_id=vector_store_id,
+                    workspace_id=workspace_id,
+                    file_id=file_id,
+                    kind=VectorStoreJobKind.REINDEX_FILE,
+                    reindex_id=reindex_id,
+                    run_after=now,
+                )
+            )
+        await self.db.flush()
 
     async def ids_for_file(self, vector_store_id: str, file_id: str) -> set[uuid.UUID]:
         result = await self.db.execute(
