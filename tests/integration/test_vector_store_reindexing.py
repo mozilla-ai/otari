@@ -1495,7 +1495,10 @@ def test_recording_publications_and_purging_files_lock_them_in_one_order(
         async def record() -> None:
             await held.wait()
             async with create_unit_of_work() as uow, uow:
-                await VectorStoreRepositories.on(uow).files.record_publications(ready, 1)
+                repos = VectorStoreRepositories.on(uow)
+                for plan in ("indexscan", "indexonlyscan", "bitmapscan"):
+                    await repos.files.db.execute(text(f"SET LOCAL enable_{plan} = off"))
+                await repos.files.record_publications(ready, 1)
 
         await asyncio.gather(purge(), record())
 
