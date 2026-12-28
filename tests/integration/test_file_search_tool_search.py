@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -29,6 +30,7 @@ from gateway.core.config import API_ROOT
 from gateway.core.database import create_session
 from gateway.models.api_keys import APIKey
 from gateway.models.budgets import RESERVATION_ACTIVE, BudgetReservation
+from gateway.models.traces import TraceSpan
 from gateway.models.usage import FILE_SEARCH_EMBEDDING_ENDPOINT, UsageLog
 from gateway.models.users import User
 from gateway.models.vector_stores import VectorStore
@@ -41,6 +43,7 @@ from .test_file_search_tool import (
     _call,
     _completed,
     _events,
+    _expire_deadline_on_call,
     _outputs,
     _response,
     _scripted,
@@ -693,6 +696,42 @@ def test_usage_totals_count_the_embedding_as_main_counts_a_side_call_row(
     assert totals["cost"] == pytest.approx(float(sum(row.cost or 0 for row in rows)))
 
 
+def test_the_embeddings_trace_span_carries_the_rates_it_was_priced_at(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    priced = client.post(
+        f"{API_ROOT}/pricing",
+        json={
+            "model_key": "openai:text-embedding-3-small",
+            "input_price_per_million": 1.0,
+            "output_price_per_million": 0.0,
+        },
+        headers=master_key_header,
+    )
+    assert priced.status_code == 200, priced.text
+
+    with _scripted([_response([_call({"query": _QUERY})]), _response([])]):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    deadline = time.monotonic() + 10
+    rated: list[dict[str, Any]] = []
+    while not rated and time.monotonic() < deadline:
+        test_db.expire_all()
+        spans = test_db.execute(select(TraceSpan).where(TraceSpan.kind == "llm")).scalars()
+        rated = [s.attributes for s in spans if s.model == "text-embedding-3-small" and s.attributes]
+        time.sleep(0.05)
+    (attributes,) = rated
+    assert attributes["otari.llm.rate.input"] == "1"
+
+
 def test_a_request_budget_counts_the_request_once_and_each_embedding_is_still_charged(
     client: TestClient,
     master_key_header: dict[str, str],
@@ -746,10 +785,11 @@ def test_an_embedding_the_deadline_overtakes_is_finished_and_charged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
-    monkeypatch.setattr(client.app.state.config, "file_search_call_timeout", 0.2)  # type: ignore[attr-defined]
+    expire = _expire_deadline_on_call(monkeypatch)
 
     async def slow(**kwargs: Any) -> Any:
-        await asyncio.sleep(0.6)
+        expire()
+        await asyncio.sleep(0)
         return await embeddings(**kwargs)
 
     with (
@@ -784,11 +824,12 @@ def test_an_embedding_that_fails_after_the_deadline_ends_the_call_with_every_sto
         update(VectorStore).where(VectorStore.id == other).values(embedding_target="openai:text-embedding-3-large")
     )
     test_db.commit()
-    monkeypatch.setattr(client.app.state.config, "file_search_call_timeout", 0.2)  # type: ignore[attr-defined]
+    expire = _expire_deadline_on_call(monkeypatch)
 
     async def slow_then_fails(**kwargs: Any) -> Any:
         embeddings.inputs.append([str(kwargs["inputs"])])
-        await asyncio.sleep(0.6)
+        expire()
+        await asyncio.sleep(0)
         raise RuntimeError("provider failed")
 
     with (
@@ -818,11 +859,12 @@ def test_an_embedding_the_deadline_overtakes_while_it_is_prepared_is_never_sent_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
-    monkeypatch.setattr(client.app.state.config, "file_search_call_timeout", 0.2)  # type: ignore[attr-defined]
+    expire = _expire_deadline_on_call(monkeypatch)
     real = reserve_budget
 
     async def slow_reservation(*args: Any, **kwargs: Any) -> Any:
-        await asyncio.sleep(0.6)
+        expire()
+        await asyncio.sleep(0)
         return await real(*args, **kwargs)
 
     with (

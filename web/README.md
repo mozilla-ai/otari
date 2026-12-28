@@ -93,6 +93,7 @@ builds on every change under `web/`.
 
 The gateway serves `index.html` at `/` and the hashed assets under `/assets`
 (see `src/gateway/main.py` and `src/gateway/dashboard.py`). The app routes on
-hash history (`/#/models`, `/#/usage`), so no server-side catch-all route is
-needed. Without a built bundle the root falls back to the
-get-started tutorial.
+browser history (`/models`, `/usage`). The gateway answers a browser opening any
+other path with `index.html`, except under `/api` and `/otlp`, so reloading or
+opening a page link works; the dashboard moves old `/#/` links to their path.
+Without a built bundle the root falls back to the get-started tutorial.
