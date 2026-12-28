@@ -232,15 +232,36 @@ class StoreSearchResult:
 
 
 @dataclass(frozen=True)
-class _Target:
-    store_id: str
+class _Index:
+    """The store's current index when the search began. The search keeps to it if the store moves to another."""
+
     collection: str
-    index_version: int
+    version: int
     # What the store calls its model, for messages, and the ``instance:model`` its chunks were embedded with.
     model_name: str
     embedding_target: str
     embedding_dimension: int | None
     dimension_requested: bool
+
+    @classmethod
+    def of(cls, store: VectorStore) -> "_Index | None":
+        # The pin is written before the first chunk is, so a store without one holds none.
+        if not store.collection_created or store.embedding_target is None:
+            return None
+        return cls(
+            collection=store.collection_name,
+            version=store.index_version,
+            model_name=store.embedding_model,
+            embedding_target=store.embedding_target,
+            embedding_dimension=store.embedding_dimension,
+            dimension_requested=store.embedding_dimension_requested,
+        )
+
+
+@dataclass(frozen=True)
+class _Target:
+    store_id: str
+    index: _Index
     database: ResolvedDatabase
     # The live generation of each file the search is for, by file id, or None when there were too many to name.
     named: Mapping[str, str] | None
@@ -488,7 +509,7 @@ class VectorStoreSearch:
         if target is None:
             SEARCHES.labels(outcome="empty", mode="none").inc()
             return StoreSearchResult(hits=[], mode=None, usage=None)
-        if not await embedder.resolves(target.embedding_target):
+        if not await embedder.resolves(target.index.embedding_target):
             SEARCHES.labels(outcome="refused", mode="none").inc()
             raise self._model_gone(target)
 
@@ -547,9 +568,9 @@ class VectorStoreSearch:
                 raise
 
         try:
-            dimensions = target.embedding_dimension if target.dimension_requested else None
+            dimensions = target.index.embedding_dimension if target.index.dimension_requested else None
             embedded = await embedder.embed_query(
-                target.embedding_target, text, dimensions=dimensions, before_sending=prepare
+                target.index.embedding_target, text, dimensions=dimensions, before_sending=prepare
             )
         except EmbeddingTargetMovedError:
             _outcome(span, "refused", opened.mode)
@@ -573,7 +594,7 @@ class VectorStoreSearch:
             empty = QueryEmbeddingEmptyError()
             empty.charged = usage
             raise empty
-        if target.embedding_dimension is not None and len(embedded.vector) != target.embedding_dimension:
+        if target.index.embedding_dimension is not None and len(embedded.vector) != target.index.embedding_dimension:
             raise _mismatched(span, mode, usage)
         try:
             return await self._gather(client, deadline, caller, target, embedded, text, opened, options)
@@ -594,7 +615,7 @@ class VectorStoreSearch:
                 mode = await self._mode(client, options)
                 # Qdrant in strict mode refuses a filter on a key it does not index, and a collection made before
                 # chunks carried a generation may not index it. A missing collection is found here too, unbilled.
-                await client.ensure_indexes(target.collection, [GENERATION_KEY])
+                await client.ensure_indexes(target.index.collection, [GENERATION_KEY])
         except VectorStoreSearchRefusedError:
             _outcome(span, "refused", None)
             raise
@@ -609,8 +630,10 @@ class VectorStoreSearch:
     @staticmethod
     def _model_gone(target: _Target) -> VectorStoreModelUnavailableError:
         # The caller is told the store's own name for the model; only the log names the provider instance.
-        logger.debug("The embedding model %s a vector store is pinned to no longer resolves", target.embedding_target)
-        return VectorStoreModelUnavailableError(target.model_name)
+        logger.debug(
+            "The embedding model %s a vector store is pinned to no longer resolves", target.index.embedding_target
+        )
+        return VectorStoreModelUnavailableError(target.index.model_name)
 
     async def _reached(self, caller: StoreCaller, store_id: str) -> VectorStore:
         """The store as it is now, read inside a block, if the caller still reaches it and it is not being deleted."""
@@ -633,14 +656,15 @@ class VectorStoreSearch:
         examined = 0
         spent = 0.0
         after: str | None = None
+        index: _Index | None = None
         while True:
             async with self._uow:
                 started = self._clock()
                 store = await self._reached(caller, store_id)
-                # The pin is written before the first chunk is, so a store without one holds none.
-                if not store.collection_created or store.embedding_target is None:
+                index = index or _Index.of(store)
+                if index is None:
                     return None
-                page, live = await self._page(store, matching, after)
+                page, live = await self._page(store, index, matching, after)
                 generations.update(live)
                 examined += len(page)
                 too_many = len(generations) > MAX_GENERATIONS
@@ -651,15 +675,15 @@ class VectorStoreSearch:
                 # A page is not cut short, so the walk can run past its budget by the page it is reading.
                 if too_many or last or examined >= MAX_FILES_EXAMINED or spent >= MAX_WALK_SECONDS:
                     named = generations if last and not too_many else None
-                    return await self._target_of(store, store.embedding_target, named, matching)
+                    return await self._target_of(store, index, named, matching)
                 after = page[-1].file_id
 
     async def _page(
-        self, store: VectorStore, matching: SearchFilter | None, after: str | None
+        self, store: VectorStore, index: _Index, matching: SearchFilter | None, after: str | None
     ) -> tuple[Sequence[PublishedFile], dict[str, str]]:
         """A page of the store's published files, and the live generation of each that matches, by file id."""
         page = await self._repos.files.published(
-            store.id, store.index_version, matching=matching, after=after, limit=_FILES_PAGE
+            store.id, index.version, matching=matching, after=after, limit=_FILES_PAGE
         )
         matches = {row.file_id: str(row.published_generation) for row in page if row.matches}
         live = await self._files.live_among(matches, workspace_id=store.workspace_id) if matches else set()
@@ -668,7 +692,7 @@ class VectorStoreSearch:
     async def _target_of(
         self,
         store: VectorStore,
-        embedding_target: str,
+        index: _Index,
         named: Mapping[str, str] | None,
         matching: SearchFilter | None,
     ) -> _Target:
@@ -677,12 +701,7 @@ class VectorStoreSearch:
             connection = await self._repos.connections.in_workspace(store.connection_id, store.workspace_id)
         return _Target(
             store_id=store.id,
-            collection=store.collection_name,
-            index_version=store.index_version,
-            model_name=store.embedding_model,
-            embedding_target=embedding_target,
-            embedding_dimension=store.embedding_dimension,
-            dimension_requested=store.embedding_dimension_requested,
+            index=index,
             database=database_of_store(self._config, store, connection),
             named=named,
             matching=matching,
@@ -777,9 +796,9 @@ class VectorStoreSearch:
             async with deadline.running():
                 if mode == "hybrid":
                     return await client.hybrid_search(
-                        target.collection, vector, text, limit=limit, filter=search_filter
+                        target.index.collection, vector, text, limit=limit, filter=search_filter
                     )
-                return await client.search(target.collection, vector, limit=limit, filter=search_filter)
+                return await client.search(target.index.collection, vector, limit=limit, filter=search_filter)
         except ValueError:
             # any-vector refuses a malformed argument before sending anything.
             raise _CallRefusedError from None
@@ -804,7 +823,7 @@ class VectorStoreSearch:
             files = await self._repos.files.published_among(
                 target.store_id,
                 {file_id for _hit, file_id, _generation in claimed} | set(target.named or ()),
-                target.index_version,
+                target.index.version,
                 matching=target.matching,
             )
             live = await self._files.live_among(set(files), workspace_id=store.workspace_id) if files else set()

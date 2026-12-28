@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from typing import Never
 
 from sqlalchemy import delete, select
@@ -11,6 +12,14 @@ from gateway.repositories.base_repository import BaseRepository
 # Well under SQLite's 32,766 bound parameters, so a batch of 2,048 chunks cut into up to 16 parts
 # each is deleted in several statements.
 _IDS_PER_STATEMENT = 1000
+
+
+@dataclass
+class WrittenChunks:
+    """Chunks of one file in one index, by generation and by id: a database deletes by one or the other."""
+
+    generations: set[uuid.UUID] = field(default_factory=set)
+    ids: list[str] = field(default_factory=list)
 
 
 class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never]):
@@ -28,6 +37,39 @@ class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never])
             .distinct()
         )
         return [generation for generation in result.scalars().all() if generation is not None]
+
+    async def written(
+        self,
+        vector_store_id: str,
+        file_id: str,
+        *,
+        index_version: int | None = None,
+        only: uuid.UUID | None = None,
+        besides: uuid.UUID | None = None,
+    ) -> dict[int, WrittenChunks]:
+        """The file's recorded chunks, by the version of the index that holds them. ``only`` and ``besides``
+        name a generation to keep to or to leave out.
+        """
+        query = select(VectorStoreChunk.index_version, VectorStoreChunk.generation, VectorStoreChunk.chunk_id).where(
+            VectorStoreChunk.vector_store_id == vector_store_id,
+            VectorStoreChunk.file_id == file_id,
+            VectorStoreChunk.generation.is_not(None),
+        )
+        if index_version is not None:
+            query = query.where(VectorStoreChunk.index_version == index_version)
+        if only is not None:
+            query = query.where(VectorStoreChunk.generation == only)
+        if besides is not None:
+            query = query.where(VectorStoreChunk.generation != besides)
+        written: dict[int, WrittenChunks] = {}
+        for version, generation, chunk_id in await self.db.execute(
+            query.order_by(VectorStoreChunk.index_version, VectorStoreChunk.ordinal)
+        ):
+            chunks = written.setdefault(version, WrittenChunks())
+            if generation is not None:
+                chunks.generations.add(generation)
+            chunks.ids.append(chunk_id)
+        return written
 
     async def ids_for_generations(
         self, vector_store_id: str, file_id: str, generations: Iterable[uuid.UUID]
