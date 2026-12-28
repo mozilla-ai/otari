@@ -58,7 +58,13 @@ from gateway.models.files import FileObject, new_file_id
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
-from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreFile, VectorStoreJob
+from gateway.models.vector_stores import (
+    VectorDatabaseConnection,
+    VectorStore,
+    VectorStoreFile,
+    VectorStoreFilePublication,
+    VectorStoreJob,
+)
 from gateway.rate_limit import UserRateLimiter
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
@@ -339,8 +345,9 @@ def _write_chunks(
     *,
     attributes: dict[str, Any] | None = None,
     filename: str = "handbook.txt",
+    index_version: int = 1,
 ) -> None:
-    collection = databases.state.collections[f"otari_{store_id}_v1"]
+    collection = databases.state.collections[f"otari_{store_id}_v{index_version}"]
     for index, chunk in enumerate(chunks):
         point_id = f"{file_id}/{generation}/{index}"
         collection[point_id] = Point(
@@ -533,6 +540,106 @@ def test_a_published_generation_counts_only_on_the_stores_index(
     row.index_version = 2
     test_db.commit()
     assert _search(client, api_key_header, store).json()["data"] == []
+
+
+def _build_next_index(
+    test_db: Session, databases: SearchFakeDatabases, store_id: str, file_id: str, chunks: list[Chunk]
+) -> uuid.UUID:
+    """The file, ready in the store's next index while its own row still names the first."""
+    generation = uuid.uuid4()
+    databases.state.collections[f"otari_{store_id}_v2"] = {}
+    _write_chunks(databases, store_id, file_id, generation, chunks, index_version=2)
+    test_db.add(
+        VectorStoreFilePublication(
+            vector_store_id=store_id,
+            file_id=file_id,
+            index_version=2,
+            generation=generation,
+            chunk_count=len(chunks),
+            usage_bytes=10,
+        )
+    )
+    test_db.commit()
+    return generation
+
+
+def _switch(test_db: Session, store_id: str) -> None:
+    row = test_db.get(VectorStore, store_id)
+    assert row is not None
+    row.index_version, row.collection_name = 2, f"otari_{store_id}_v2"
+    test_db.commit()
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_file_ready_in_the_next_index_is_served_from_it_once_the_store_moves_and_not_before(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    named: bool,
+) -> None:
+    if not named:
+        monkeypatch.setattr(_search_module, "MAX_GENERATIONS", 0)
+    file_id, _ = _add_file(test_db, fake_db, store, [Chunk("first index", 0.9)])
+    _build_next_index(test_db, fake_db, store, file_id, [Chunk("next index", 0.9)])
+
+    def texts() -> list[str]:
+        response = _search(client, api_key_header, store)
+        assert response.status_code == 200, response.text
+        return [result["content"][0]["text"] for result in response.json()["data"]]
+
+    assert texts() == ["first index"]
+    _switch(test_db, store)
+    assert texts() == ["next index"]
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_search_under_way_when_the_store_moves_finishes_on_the_index_it_started_on(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    named: bool,
+) -> None:
+    if not named:
+        monkeypatch.setattr(_search_module, "MAX_GENERATIONS", 0)
+    file_id, _ = _add_file(test_db, fake_db, store, [Chunk("first index", 0.9)])
+    _build_next_index(test_db, fake_db, store, file_id, [Chunk("next index", 0.9)])
+    embeddings.meanwhile = lambda: _switch(test_db, store)
+
+    page = _search(client, api_key_header, store).json()
+
+    assert [result["content"][0]["text"] for result in page["data"]] == ["first index"]
+
+
+def test_what_an_earlier_version_published_counts_over_an_older_record_of_the_same_index(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    """An instance of the version before the publications table writes the file's row alone."""
+    file_id, _ = _add_file(test_db, fake_db, store, [Chunk("as the file says", 0.9)])
+    stale = uuid.uuid4()
+    _write_chunks(fake_db, store, file_id, stale, [Chunk("stale", 0.99)])
+    test_db.add(
+        VectorStoreFilePublication(
+            vector_store_id=store, file_id=file_id, index_version=1, generation=stale, chunk_count=1, usage_bytes=5
+        )
+    )
+    test_db.commit()
+
+    page = _search(client, api_key_header, store).json()
+
+    assert [result["content"][0]["text"] for result in page["data"]] == ["as the file says"]
 
 
 def test_over_fetching_stops_at_its_bound(

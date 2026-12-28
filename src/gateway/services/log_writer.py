@@ -348,6 +348,7 @@ def _llm_call(log: UsageLog) -> LlmCall:
         routing_reason=planned.reason if planned is not None else None,
         routing_move=outcome.move,
         first_choice_cost=outcome.first_choice_cost,
+        token_rates=log.token_rates or {},
         rates=_rates(planned.rates if planned is not None else None),
         first_choice_rates=_rates(plan.first_choice_rates if plan is not None else None),
         error_code=log.error_code,
