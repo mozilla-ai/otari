@@ -1,23 +1,16 @@
 from datetime import datetime
 from typing import Literal
 
-from gateway.core.error_codes import KEY_SCOPE_MISSING, error_headers
+from gateway.core.error_codes import KEY_SCOPE_MISSING
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyForbiddenError,
     TenancyNotFoundError,
     TenancyValidationError,
+    scope_challenge,
 )
 from gateway.models.api_keys import DisabledReason
 from gateway.types.key_scope import KeyScope
-
-
-def scope_challenge(scope: KeyScope) -> dict[str, str]:
-    """The ``WWW-Authenticate`` header naming the scope, as RFC 6750 section 3.1 shapes it.
-
-    NOTE: the value is quoted, which is safe only while every scope is drawn from ``KeyScope``.
-    """
-    return {"WWW-Authenticate": f'Bearer error="insufficient_scope", scope="{scope.value}"'}
 
 
 class DeclaredKeySecretInUseError(TenancyConflictError):
@@ -42,10 +35,6 @@ class KeyScopeMissingError(TenancyForbiddenError):
     @property
     def challenge(self) -> dict[str, str]:
         return scope_challenge(self.scope)
-
-    @property
-    def headers(self) -> dict[str, str]:
-        return {**error_headers(KEY_SCOPE_MISSING), **self.challenge}
 
 
 class FederationIssuerNotAllowedError(TenancyValidationError):

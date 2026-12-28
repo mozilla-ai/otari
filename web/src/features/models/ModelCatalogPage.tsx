@@ -33,9 +33,11 @@ import {
   activeFilterCount,
   CAPABILITY_FILTERS,
   CATALOG_URL_DEFAULTS,
+  CATALOG_VIEW_OPTIONS,
   type CatalogFilters,
   type CatalogListState,
   type CatalogSortColumn,
+  type CatalogView,
   CONTEXT_OPTIONS,
   catalogListFromUrl,
   catalogRequest,
@@ -43,6 +45,7 @@ import {
   dataLocationOptions,
   EMPTY_FILTERS,
   hostedInLabel,
+  isCatalogView,
   listedPrices,
   listedRate,
   MODALITIES,
@@ -54,9 +57,11 @@ import {
   PRICING_OPTIONS,
   providerOptions,
   RELEASE_OPTIONS,
+  readStoredView,
   SEARCH_MAX_LENGTH,
   SORT_OPTIONS,
   SOURCE_OPTIONS,
+  storeCatalogView,
   vendorOptions,
 } from "@/features/models/catalog"
 import { FILTERED_INK } from "@/features/models/filterNotes"
@@ -652,36 +657,10 @@ const tableColumns = (
   },
 ]
 
-const CATALOG_VIEWS = ["list", "table"] as const
-type CatalogView = (typeof CATALOG_VIEWS)[number]
-
-const VIEW_OPTIONS = [
-  { value: "list", label: "List" },
-  { value: "table", label: "Table" },
-] as const satisfies { value: CatalogView; label: string }[]
-
-function isCatalogView(value: string | null): value is CatalogView {
-  return (CATALOG_VIEWS as readonly string[]).includes(value ?? "")
-}
-
 // Hoisted beside the columns: DataTable caches its rendered rows on these two,
 // and an inline arrow would rebuild every row on each render.
 const rowKey = (row: CatalogModelSummary) => row.id
 const mutedRow = () => FILTERED_INK
-
-const VIEW_STORAGE_KEY = "otari.dashboard.modelsView"
-
-export function readStoredView(): CatalogView {
-  if (typeof window === "undefined") return "list"
-  try {
-    const stored = window.localStorage.getItem(VIEW_STORAGE_KEY)
-    return isCatalogView(stored) ? stored : "list"
-  } catch {
-    // Private-mode Safari and a disabled-storage policy both throw. The list is
-    // the view a first visit gets, so it is what a blocked read falls back to.
-    return "list"
-  }
-}
 
 /** The banner where the organization's lists are not spelled out. */
 function hiddenSummary(
@@ -727,11 +706,7 @@ export function ModelCatalogView({
     const chosen = isCatalogView(next) ? next : "list"
     setView(chosen)
     update({ page: 0 })
-    try {
-      window.localStorage.setItem(VIEW_STORAGE_KEY, chosen)
-    } catch {
-      // Keep the control usable when browser storage is unavailable.
-    }
+    storeCatalogView(chosen)
   }
   const [railOpen, setRailOpen] = useState(false)
 
@@ -950,7 +925,7 @@ export function ModelCatalogView({
             ) : null}
             <Segmented
               label="View"
-              options={VIEW_OPTIONS}
+              options={CATALOG_VIEW_OPTIONS}
               value={view}
               onChange={changeView}
             />

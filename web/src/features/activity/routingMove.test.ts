@@ -9,7 +9,6 @@ import {
   describePlanReason,
   describeRecoveredSentence,
   findFailedAttempt,
-  formatRates,
   splitSelector,
 } from "./routingMove"
 
@@ -345,11 +344,6 @@ describe("plan vocabulary", () => {
     expect(describePlanReason("own_key")).toBe("your own key goes first")
     expect(describePlanReason("slow_first_token")).toBe("slow first token")
     expect(describePlanReason(null)).toBe(null)
-  })
-
-  it("prints rates per million, and no price when none is on file", () => {
-    expect(formatRates(deepseekRates)).toBe("$0.28 / $0.42")
-    expect(formatRates(null)).toBe("no price")
   })
 
   it("splits a selector on its first colon only", () => {

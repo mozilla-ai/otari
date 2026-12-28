@@ -2,10 +2,10 @@ import { breakdownCut } from "@/features/home/breakdownCut"
 import {
   useOperatorNeedsSetup,
   useOrganizationNeedsSetup,
-} from "@/features/home/FirstRunStrip"
+} from "@/features/home/firstRunSetup"
 import { useHomeAccount } from "@/features/home/overlayHomeAccount"
 import { readRememberedPeriod } from "@/features/home/rememberedPeriod"
-import { TOP_ROWS } from "@/features/home/TeamHome"
+import { TOP_ROWS } from "@/features/home/teamHomeModel"
 import {
   useIsOrganizationManager,
   useIsRoleSettled,

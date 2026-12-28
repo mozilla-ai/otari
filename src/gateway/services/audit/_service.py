@@ -1,6 +1,5 @@
 import uuid
-from collections.abc import AsyncIterator, Collection, Sequence
-from dataclasses import replace
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Protocol
 
@@ -41,16 +40,6 @@ class AuditService:
             for event in events[:limit]
         ]
         return AuditPage(entries=entries, next_cursor=entries[-1].event.id if len(events) > limit else None)
-
-    async def export(self, query: AuditQuery) -> AsyncIterator[Sequence[AuditEntry]]:
-        """Every matching event, newest first, a batch at a time."""
-        while True:
-            page = await self.page(query, limit=EXPORT_BATCH_SIZE)
-            if page.entries:
-                yield page.entries
-            if page.next_cursor is None:
-                return
-            query = replace(query, before_id=page.next_cursor)
 
     async def purge(self, *, before: datetime, batch: int) -> int:
         async with self._uow:

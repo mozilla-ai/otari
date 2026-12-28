@@ -73,19 +73,27 @@ def own_key_start(chat: Catalog) -> str | None:
     )
 
 
+def _chosen_by_person(manifest: dict[str, Any], model: str) -> bool:
+    return bool(manifest.get("model_picked")) or model in manifest.get("model_preferences", {}).get("added", [])
+
+
 def saved_start(manifest: dict[str, Any]) -> str | None:
     """The saved model, unless it is one setup chose by itself and no longer starts on."""
     model = manifest.get("model")
     if not isinstance(model, str):
         return None
-    kept = manifest.get("model_picked") or model in manifest.get("model_preferences", {}).get("added", [])
-    return model if kept or model != RETIRED_START else None
+    return model if _chosen_by_person(manifest, model) or model != RETIRED_START else None
+
+
+def on_retired_start(manifest: dict[str, Any]) -> bool:
+    """Whether setup put the manifest on the retired start and nobody chose it."""
+    return manifest.get("model") == RETIRED_START and not _chosen_by_person(manifest, RETIRED_START)
 
 
 def with_own_start(chat: Catalog, manifest: dict[str, Any], preferences: dict[str, Any]) -> dict[str, Any]:
     """Whoever leaves the retired start gets their own key's model, even one the picker does not call coding."""
     own = own_key_start(chat)
-    if own is None or manifest.get("model") != RETIRED_START or saved_start(manifest) is not None:
+    if own is None or not on_retired_start(manifest):
         return preferences
     return {**preferences, "added": [*preferences.get("added", []), own]}
 
