@@ -33,10 +33,11 @@ on:
   schedule:
     - cron: '0 7 * * 1'
 
-# One live run per ref at a time: two concurrent runs double the spend for no extra signal.
+# One live run per ref at a time: two concurrent runs double the spend for no extra signal. Only a pull request's is
+# cancelled for a newer one: the others may be using the Pinecone project.
 concurrency:
   group: otari-libs-live-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -295,10 +296,33 @@ jobs:
         ANY_VECTOR_QDRANT_URL: http://127.0.0.1:6334
       run: uv run pytest -v -rs any-vector/tests
 
-    # Not on pull requests: runs share one project, which may hold only a few indexes, and each run deletes
-    # the ones it finds. The project holds no Pinecone key yet, so without one the step does nothing.
+  # Not on pull requests. Runs share one project, which may hold only a few indexes, and each run deletes the ones
+  # it finds, so one runs at a time whatever its ref, and none is cancelled. The project holds no Pinecone key yet,
+  # so without one the job does nothing.
+  pinecone-live:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: otari-libs-live-pinecone
+      cancel-in-progress: false
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
+        python-version: 3.14
+        activate-environment: true
+
+    - name: Install dependencies
+      run: uv sync --dev --frozen
+
     - name: Live vector database, Pinecone
-      if: ${{ !cancelled() && github.event_name != 'pull_request' }}
       env:
         ANY_VECTOR_PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
       run: |

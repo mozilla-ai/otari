@@ -130,10 +130,15 @@ POINTS = [
 ]
 
 
+# Filled once a test opens the real Pinecone project, so a run on the fakes alone never calls it.
+_opened_live: list[str] = []
+
+
 @pytest.fixture(scope="module", autouse=True)
 def pinecone_left_clean() -> Iterator[None]:
     yield
-    pinecone_live.delete_indexes()
+    if _opened_live:
+        pinecone_live.delete_indexes()
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -171,6 +176,8 @@ async def _store(
             url = os.environ[scenario.live_url_env] if scenario.live_url_env else None
             settings = {"api_base": url, "api_key": os.environ.get(scenario.live_key_env) or None}
             settings |= {**scenario.live_settings, **kwargs}
+            if provider == "pinecone":
+                _opened_live.append(provider)
         yield await stack.enter_async_context(AnyVector.create(provider, **settings))
 
 

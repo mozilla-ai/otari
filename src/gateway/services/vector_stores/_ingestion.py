@@ -76,7 +76,7 @@ from gateway.services.vector_stores._database import (
     tenant_database,
 )
 from gateway.services.vector_stores._idle import IdlePoll, work_queued
-from gateway.services.vector_stores._removals import DATABASE_WIDE, VectorStoreRemovals, stage_former_collection
+from gateway.services.vector_stores._removals import DATABASE_WIDE, VectorStoreRemovals, stage_abandoned_collection
 
 _RESERVED_KEYS = frozenset(
     {FILE_ID_KEY, GENERATION_KEY, "vector_store_id", "chunk_index", "chunk_part", "start_char", "end_char", "filename"}
@@ -346,6 +346,8 @@ class _Piece:
     text: str
     start: int
     end: int
+    # How many of the halvings were for the database's sake, which the model's own limit on them does not count.
+    fitted: int = 0
 
     @classmethod
     def whole(cls, chunk: Chunk) -> "_Piece":
@@ -355,17 +357,22 @@ class _Piece:
         """The piece in parts of at most ``most_bytes``, which a chunk of few tokens can pass on padding alone."""
         if len(self.text.encode()) <= most_bytes:
             return [self]
-        halves = self.halves()
+        halves = self._cut() if len(self.text) >= _MIN_SPLIT_CHARS else None
         if halves is None:
             raise IngestionRefusedError(
                 "invalid_file", "Part of the file is longer than the vector database takes, even cut small."
             )
-        return [part for half in halves if half.text for part in half.fitting(most_bytes)]
+        return [
+            part for half in halves if half.text for part in replace(half, fitted=len(half.part)).fitting(most_bytes)
+        ]
 
     def halves(self) -> "tuple[_Piece, _Piece] | None":
-        text = self.text
-        if len(text) < _MIN_SPLIT_CHARS or len(self.part) >= _MAX_SPLIT_DEPTH:
+        if len(self.text) < _MIN_SPLIT_CHARS or len(self.part) - self.fitted >= _MAX_SPLIT_DEPTH:
             return None
+        return self._cut()
+
+    def _cut(self) -> "tuple[_Piece, _Piece]":
+        text = self.text
         middle = len(text) // 2
         cut = middle
         for distance in range(middle // 2):
@@ -380,8 +387,8 @@ class _Piece:
         right = right_raw.lstrip()
         right_start = self.start + cut + (len(right_raw) - len(right))
         return (
-            _Piece(self.chunk, self.part + "0", left, self.start, self.start + len(left)),
-            _Piece(self.chunk, self.part + "1", right, right_start, right_start + len(right)),
+            _Piece(self.chunk, self.part + "0", left, self.start, self.start + len(left), self.fitted),
+            _Piece(self.chunk, self.part + "1", right, right_start, right_start + len(right), self.fitted),
         )
 
 
@@ -467,6 +474,10 @@ def _fingerprint(text_hash: str, target: "_Target") -> str:
         sorted(target.attributes.items()),
     ]
     return hashlib.sha256(json.dumps(facts, default=str).encode()).hexdigest()
+
+
+def _connection_changed() -> IngestionRetryableError:
+    return IngestionRetryableError("The store's vector database connection changed while the file was ingested.")
 
 
 def _being_stopped() -> bool:
@@ -1167,7 +1178,7 @@ class VectorStoreIngestion:
             return
 
         await self._still_current(claim)
-        await self._settle_region(claim, target)
+        await self._settle_collection(claim, target)
         try:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                 await client.create_collection(
@@ -1178,7 +1189,7 @@ class VectorStoreIngestion:
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             if failure_tag(exc) == "region_refused" and target.database.region is not None:
                 async with self._tx() as repos:
-                    await repos.stores.release_region(claim.store_id, target.database.region)
+                    await repos.stores.release_region(claim.store_id, target.collection, target.database.region)
             raise self._database_failure(exc) from None
         # Set before it is recorded, so a store deleted meanwhile has this collection dropped.
         target.collection_created = True
@@ -1198,8 +1209,9 @@ class VectorStoreIngestion:
             store, _row, job = await self._hold(repos, claim)
             recorded = False
             if store is not None and store.removing_at is None and not moved:
-                recorded = await repos.stores.record_collection(claim.store_id, dimension)
+                recorded = await repos.stores.record_collection(claim.store_id, target.collection, dimension)
                 store = await repos.stores.by_id(claim.store_id)
+                moved = store is not None and store.collection_name != target.collection
         if moved:
             raise await self._moved(claim, target)
         if job is None or store is None:
@@ -1210,17 +1222,28 @@ class VectorStoreIngestion:
             logger.info("Created the collection of vector store %s with dimension %d", claim.store_id, dimension)
         target.dimension = dimension
 
-    async def _settle_region(self, claim: _Claim, target: _Target) -> None:
-        """One region for all of a store's files, whatever the setting becomes: two that each made the collection in
-        another region's index would leave searches seeing one of them."""
+    async def _settle_collection(self, claim: _Claim, target: _Target) -> None:
+        """One name and region for all of a store's files. Two that each made the collection in another region's index
+        would leave searches seeing one of them, and one made with a former key must never be taken up again."""
         asked = target.database.region or AnyVector.get_provider_metadata(target.database.provider).default_region
         if asked is None:
             return
-        async with self._tx() as repos:
-            region = await repos.stores.pin_region(claim.store_id, asked)
-        if region is None:
-            raise _Lost
-        target.database = replace(target.database, region=region)
+        async with self._units() as uow, uow:
+            repos = VectorStoreRepositories.on(uow)
+            revision = None
+            if target.database.connection_id is not None:
+                if await self._new_database(repos, target, lock=True) is not None:
+                    raise _connection_changed()
+                connection = await repos.connections.for_workspace(target.workspace_id)
+                revision = None if connection is None else connection.revision
+            store, given_up = await repos.stores.settle_collection(claim.store_id, revision=revision, region=asked)
+            if store is None:
+                raise _Lost
+            if given_up is not None:
+                # A worker that stopped may have made it. Another account answers that it has none.
+                await self._stage_abandoned(uow, claim, target, given_up)
+            target.collection = store.collection_name
+            target.database = replace(target.database, region=store.collection_region or asked)
 
     async def _new_database(
         self, repos: VectorStoreRepositories, target: _Target, *, lock: bool = False
@@ -1262,31 +1285,35 @@ class VectorStoreIngestion:
     async def _moved(self, claim: _Claim, target: _Target) -> IngestionRetryableError:
         target.collection_created = target.created_here = False
         await self._leave_to_a_removal(claim, target)
-        return IngestionRetryableError("The store's vector database connection changed while the file was ingested.")
+        return _connection_changed()
 
     async def _leave_to_a_removal(self, claim: _Claim, target: _Target) -> None:
-        """Never dropped here: the user may go back to the key, and another worker fill the collection meanwhile."""
+        """Never dropped here: another worker may have recorded the collection. Otherwise the store takes another
+        name first, so nothing can be writing to this one by the time it is dropped."""
         async with self._units() as uow, uow:
-            organization_id = await WorkspaceRepository(uow).get_organization_id(target.workspace_id)
-            if organization_id is None:
-                logger.warning(
-                    "The collection of vector store %s was left behind: its workspace is gone", claim.store_id
-                )
-                return
             repos = VectorStoreRepositories.on(uow)
-            if await repos.stores.by_id_held(claim.store_id) is None and not await repos.leftovers.store_was_deleted(
+            if not await repos.stores.abandon_collection(claim.store_id, target.collection):
+                return
+            if await repos.stores.by_id(claim.store_id) is None and not await repos.leftovers.store_was_deleted(
                 claim.store_id
             ):
                 return  # Forgotten, so its data stays.
-            await stage_former_collection(
-                repos,
-                workspace_id=target.workspace_id,
-                organization_id=organization_id,
-                store_id=claim.store_id,
-                collection=target.collection,
-                now=self._clock(),
-                database=kept_values(target.database),
-            )
+            await self._stage_abandoned(uow, claim, target, target.collection)
+
+    async def _stage_abandoned(self, uow: UnitOfWork, claim: _Claim, target: _Target, collection: str) -> None:
+        organization_id = await WorkspaceRepository(uow).get_organization_id(target.workspace_id)
+        if organization_id is None:
+            logger.warning("The collection of vector store %s was left behind: its workspace is gone", claim.store_id)
+            return
+        await stage_abandoned_collection(
+            VectorStoreRepositories.on(uow),
+            workspace_id=target.workspace_id,
+            organization_id=organization_id,
+            store_id=claim.store_id,
+            collection=collection,
+            now=self._clock(),
+            database=kept_values(target.database),
+        )
 
     async def _write(
         self, claim: _Claim, target: _Target, pieces: Sequence[tuple[_Piece, list[float]]], filename: str | None

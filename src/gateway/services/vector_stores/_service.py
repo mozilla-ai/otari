@@ -775,7 +775,6 @@ class VectorStoreService:
                 visibility=store.visibility,
                 **where,
             )
-            await self._repos.leftovers.cancel_former_collections(store.id)
             await self._repos.stores.remove(store)
             logger.info(
                 "Vector store %s forgotten in workspace %s by user %s", store_id, manager.workspace_id, manager.user_id

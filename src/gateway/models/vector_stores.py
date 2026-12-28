@@ -159,6 +159,9 @@ class VectorStore(Base):
     collection_created: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     # Where ingestion makes the collection, at a provider with regions.
     collection_region: Mapped[str | None] = mapped_column(String(64), default=None)
+    # The connection's ``revision`` that ``collection_name`` was chosen under, at a hosted provider. Under another,
+    # maybe another account's, a collection not recorded yet gets a new name.
+    collection_revision: Mapped[int | None] = mapped_column(Integer, default=None)
     embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
     embedding_target: Mapped[str | None] = mapped_column(String(), default=None)
     # Set when a delete of the store starts. From then on no worker sends it anything; the row goes once its
@@ -400,6 +403,8 @@ class VectorStoreLeftover(Base):
     deleted_once: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     # Whether the store's collection was known to exist, so that not finding it is no proof it was deleted.
     collection_created: Mapped[bool | None] = mapped_column(default=None)
+    # A collection its store was moved off before anything was written to it, not a deleted store's.
+    abandoned: Mapped[bool | None] = mapped_column(default=None)
     last_error: Mapped[str | None] = mapped_column(String(64), default=None)
     # The store's, as it was removed, for the record a removal given up leaves: who may read it.
     visibility: Mapped[str] = mapped_column(

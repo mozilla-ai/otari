@@ -101,8 +101,7 @@ delete them in Pinecone's console if you want them gone.
 
 **`region` says where new indexes go**, as `cloud/region`. Left out, it is
 `aws/us-east-1`, the only region Pinecone's free plan offers. Changing it moves
-nothing: a store stays in the region its first file started in, and keeps
-working.
+nothing: a store with data stays where it is and keeps working.
 
 **Your plan's limits apply.** On the free plan that is 5 indexes, so stores of at
 most 5 different vector widths, and 100 stores in each. Past a limit, a file
@@ -128,6 +127,18 @@ was left.
 **A file is completed once searches find it.** Pinecone's searches see a write a
 moment after it is made, usually under a second. Otari waits for that, for at
 most two minutes, then completes the file anyway and logs a warning.
+
+**Removed chunks go a moment after Pinecone accepts the delete.** A removal
+counts as finished once Pinecone has taken it. Someone searching the project
+directly can still see the chunks until its searches catch up, usually under a
+second. Otari's own search leaves them out from the start.
+
+**A key change while a first file is ingested leaves an empty namespace, for a
+while.** The store then takes a new name for its collection, such as
+`otari_<store id>_v1_1a2b3c4d`, and a worker deletes the old namespace with the
+key it was made with. The store never goes back to the old name, so this is safe
+even if you put the old key back. If it cannot be deleted for a day, it is
+listed with the forgotten stores under its own name.
 
 **Upgrade first.** Connect Pinecone only once every instance and worker runs a
 version that supports it: an older one cannot ingest into it or delete from it.
@@ -455,7 +466,7 @@ it left and its workspace:
   be gone.
 - "whether a store owns it is unknown": Otari could not check in time whether
   the store was saved after all, so it did not try to drop the collection. Check
-  before dropping it by hand: its name is `otari_<store id>_v1`, and if that
+  before dropping it by hand: its name starts with `otari_<store id>_v1`, and if that
   store exists (`GET /api/v1/vector_stores/<store id>` with a key of the
   workspace), the collection is the store's and must stay.
 

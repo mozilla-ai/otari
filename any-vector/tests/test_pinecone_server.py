@@ -56,7 +56,7 @@ async def test_the_most_the_adapter_lets_through_is_taken() -> None:
         "wide": "漢" * 8_000,
     }
     points = [Point(id=id, vector=[1.0, 0.5], text=text) for id, text in texts.items()]
-    points.append(Point(id="metadata", vector=[1.0, 0.5], metadata={"kept_once": "é" * 20_000}))
+    points.append(Point(id="metadata", vector=[1.0, 0.5], metadata={"kept_once": "é" * 20_000, "page": 2**53 + 1}))
     points.append(Point(id="twice", vector=[1.0, 0.5], metadata={"kept_twice": "é" * 10_000}))
     async with _docs() as (store, name):
         await _seen(store, name, await store.upsert(name, points))

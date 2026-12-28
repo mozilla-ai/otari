@@ -822,3 +822,57 @@ async def test_an_account_is_remembered_by_a_digest_only_this_process_can_make(m
     assert await account("another-key") != here
     monkeypatch.setattr(pinecone, "_ACCOUNT_SECRET", b"another process")
     assert await account(KEY) != here
+
+
+@pytest.mark.asyncio
+async def test_a_large_integer_is_kept_exactly_on_a_record_too_large_for_its_copy() -> None:
+    metadata: dict[str, Any] = {"page": 9007199254740993, "low": -(2**63) + 1, "small": 7, "padding": "é" * 11_000}
+    async with _store(FakePinecone(lag=0)) as store:
+        await store.create_collection("docs", dimension=2)
+        await store.upsert("docs", [Point(id="a", vector=[1.0, 0.0], text="words", metadata=metadata)])
+        [record] = await store.fetch("docs", ["a"])
+        [hit] = await store.search("docs", [1.0, 0.0], limit=1)
+    assert record.metadata == hit.metadata == metadata
+
+
+@pytest.mark.parametrize("state", ["Disabled", "incompatible"])
+@pytest.mark.asyncio
+async def test_a_collection_is_not_made_while_an_index_that_may_hold_it_cannot_be_asked(state: str) -> None:
+    service = FakePinecone()
+    async with _store(service) as store:
+        await store.create_collection("docs", dimension=2)
+    [(name, index)] = service.indexes.items()
+    asked: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        if state == "incompatible" and request.url.path == "/indexes" and request.method == "GET":
+            return httpx.Response(200, json={"indexes": [], "incompatible_indexes": [{"name": name}]})
+        return service.handle(request)
+
+    if state != "incompatible":
+        index.model["status"] = {"ready": False, "state": state}
+    pinecone._locations = pinecone._Locations()
+    async with _store(handle) as store:
+        with pytest.raises(ProviderError) as caught:
+            await store.create_collection("docs", dimension=3)
+    assert caught.value.tag == ("index_unreadable" if state == "incompatible" else "index_not_ready")
+    assert [request.method for request in asked] == ["GET"]
+
+
+@pytest.mark.asyncio
+async def test_a_search_finds_an_index_made_again_after_one_failure() -> None:
+    service = FakePinecone(lag=0)
+    async with _store(service) as store:
+        for call in (
+            lambda: store.search("docs", [1.0, 0.0], limit=1),
+            lambda: store.is_searchable("docs", "1"),
+        ):
+            await store.create_collection("docs", dimension=2)
+            await store.upsert("docs", [_point()])
+            [index] = service.indexes.values()
+            index.model["host"] = f"again-{index.model['host']}"
+            with pytest.raises(ProviderError) as caught:
+                await call()
+            assert caught.value.tag == "network"
+            assert await call()

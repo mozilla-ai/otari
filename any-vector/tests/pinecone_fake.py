@@ -85,6 +85,8 @@ class FakePinecone:
         self.ready_after = ready_after
         self.max_indexes = max_indexes
         self.max_namespaces = max_namespaces
+        # What a free plan offers; a test may add others.
+        self.regions = {"us-east-1"}
         self.indexes: dict[str, _Index] = {}
         self.requests: list[httpx.Request] = []
 
@@ -138,7 +140,7 @@ class FakePinecone:
         where = f"cloud: {deployment['cloud']} region: {deployment['region']}"
         if deployment["region"] == "nowhere-1":
             return _fail(404, "NOT_FOUND", f"Resource {where} not found")
-        if deployment["region"] != "us-east-1":
+        if deployment["region"] not in self.regions:
             return _fail(400, "INVALID_ARGUMENT", "Bad request: Your free plan does not support indexes in the region.")
         if len(self.indexes) >= self.max_indexes:
             message = f"You've reached the max serverless indexes allowed in project Default ({self.max_indexes})."

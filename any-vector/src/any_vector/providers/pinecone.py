@@ -22,7 +22,8 @@ import secrets
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,6 +69,8 @@ BREAKS_FIELD = "breaks-"
 # The metadata whole, as JSON. A search can ask for named fields or for all of them, vector included, so this is
 # what lets it leave the vector out. It also keeps integers, which Pinecone stores as floats.
 RECORD_FIELD = "record-"
+# The numbers Pinecone would change, as JSON, on a record too large for the copy of it all.
+EXACT_FIELD = "exact-"
 _HIT_FIELDS = [TEXT_FIELD, ID_FIELD, BREAKS_FIELD, RECORD_FIELD]
 _RENAMED = {TEXT_FIELD: f"{TEXT_FIELD}-", VECTOR_FIELD: f"{VECTOR_FIELD}-"}
 _ORIGINAL = {stored: key for key, stored in _RENAMED.items()}
@@ -245,7 +248,9 @@ def _document(point: Point) -> bytes:
     whole = {**metadata, RECORD_FIELD: _encoded(point.metadata).decode()}
     if len(_encoded(whole)) <= MAX_METADATA_BYTES:
         metadata = whole
-    elif len(_encoded(metadata)) > MAX_METADATA_BYTES:
+    elif changed := {key: value for key, value in point.metadata.items() if not _survives(value)}:
+        metadata[EXACT_FIELD] = _encoded(changed).decode()
+    if len(_encoded(metadata)) > MAX_METADATA_BYTES:
         raise ValueError(f"{NAME} holds at most {MAX_METADATA_BYTES} bytes of metadata per record")
     return _encoded({"_id": point_id(point.id), VECTOR_FIELD: point.vector, TEXT_FIELD: text, **metadata})
 
@@ -421,13 +426,8 @@ class PineconeProvider(AnyVector):
         """The collection's index and its count, read now: a remembered index is asked before it is believed."""
         remembered = _locations.get(self._account, name)
         if remembered is not None:
-            try:
+            with self._forgetting_a_lost_host(name):
                 count = await self._namespace(remembered, name)
-            except ProviderError as exc:
-                if exc.tag == "network":
-                    # An index deleted and made again has another host.
-                    _locations.forget(self._account, name)
-                raise
             if count is not None:
                 return remembered, count
             _locations.forget(self._account, name)
@@ -438,6 +438,16 @@ class PineconeProvider(AnyVector):
             raise NotFoundError(NAME, 404)
         _locations.keep(self._account, name, holding[0][0])
         return holding[0]
+
+    @contextmanager
+    def _forgetting_a_lost_host(self, name: str) -> Iterator[None]:
+        """An index deleted and made again has another host."""
+        try:
+            yield
+        except ProviderError as exc:
+            if exc.tag == "network":
+                _locations.forget(self._account, name)
+            raise
 
     async def _index_of(self, name: str) -> _Index:
         return _locations.get(self._account, name) or (await self._located(name))[0]
@@ -479,13 +489,15 @@ class PineconeProvider(AnyVector):
         return CollectionInfo(name=name, dimension=dimension, distance=distance, count=0)
 
     async def _existing(self, name: str, dimension: int, distance: Distance) -> CollectionInfo | None:
-        for index, count in await self._holding(await self._indexes(), name):
+        indexes = await self._indexes()
+        for index, count in await self._holding(indexes, name):
             if index.dimension != dimension:
                 raise DimensionMismatchError(NAME, None, expected=index.dimension, actual=dimension)
             if index.distance != distance:
                 raise DistanceMismatchError(NAME, expected=index.distance.value, actual=distance.value)
             _locations.keep(self._account, name, index)
             return CollectionInfo(name=name, dimension=dimension, distance=distance, count=count)
+        _refuse_unknown(indexes)
         return None
 
     async def _ensure_indexes(self, name: str, keys: list[str]) -> None:
@@ -539,12 +551,9 @@ class PineconeProvider(AnyVector):
         index = await self._index_of(collection)
         # Both kinds of search, so neither is still behind.
         score_by = [_nearest([1.0] * index.dimension), _wording("a")]
-        _, response = await self._call(
-            index,
-            "POST",
-            f"/namespaces/{collection}/documents/search",
-            json={"score_by": score_by, "fusion": {"type": "rrf"}, "top_k": 1},
-        )
+        body = {"score_by": score_by, "fusion": {"type": "rrf"}, "top_k": 1}
+        with self._forgetting_a_lost_host(collection):
+            _, response = await self._call(index, "POST", f"/namespaces/{collection}/documents/search", json=body)
         read = response.headers.get("x-pinecone-max-indexed-lsn", "")
         return read.isdecimal() and int(read) >= int(marker)
 
@@ -617,7 +626,8 @@ class PineconeProvider(AnyVector):
             body["fusion"] = {"type": "rrf", "rank_constant": _RRF_CONSTANT}
         if filter is not None:
             body["filter"] = to_pinecone_filter(filter)
-        answer, _ = await self._call(index, "POST", f"/namespaces/{collection}/documents/search", json=body)
+        with self._forgetting_a_lost_host(collection):
+            answer, _ = await self._call(index, "POST", f"/namespaces/{collection}/documents/search", json=body)
         matches = answer.get("matches")
         if not isinstance(matches, list):
             raise ProviderError(NAME, 200, "unexpected_response")
@@ -757,19 +767,34 @@ def _read(document: Any) -> tuple[str, str, dict[str, MetadataValue]]:
         except (AttributeError, ValueError):
             raise ProviderError(NAME, 200, "foreign_point") from None
     if RECORD_FIELD in document:
-        try:
-            metadata = json.loads(document[RECORD_FIELD])
-        except (TypeError, ValueError):
-            metadata = None
-        if not isinstance(metadata, dict):
-            raise ProviderError(NAME, 200, "foreign_point")
-        return id, text, metadata
-    ours = {"_id", "_score", ID_FIELD, BREAKS_FIELD, TEXT_FIELD, VECTOR_FIELD}
-    return id, text, {_key_of(field): _value(value) for field, value in document.items() if field not in ours}
+        return id, text, _object(document[RECORD_FIELD])
+    ours = {"_id", "_score", ID_FIELD, BREAKS_FIELD, EXACT_FIELD, TEXT_FIELD, VECTOR_FIELD}
+    metadata = {_key_of(field): _value(value) for field, value in document.items() if field not in ours}
+    return id, text, metadata | _object(document.get(EXACT_FIELD, "{}"))
+
+
+def _object(text: Any) -> dict[str, Any]:
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError):
+        value = None
+    if not isinstance(value, dict):
+        raise ProviderError(NAME, 200, "foreign_point")
+    return value
 
 
 def _value(value: Any) -> Any:
     return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
+def _survives(value: Any) -> bool:
+    """Whether a value is itself again after Pinecone, which keeps every number as a double."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return True
+    try:
+        return int(float(value)) == value
+    except OverflowError:
+        return False
 
 
 def _hit(match: Any) -> Hit:

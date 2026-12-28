@@ -98,24 +98,14 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
     async def store_was_deleted(self, store_id: str) -> bool:
         result = await self.db.execute(
             select(VectorStoreLeftover.id)
-            .where(VectorStoreLeftover.vector_store_id == store_id, VectorStoreLeftover.file_id.is_(None))
-            .limit(1)
-        )
-        return result.scalar_one_or_none() is not None
-
-    async def cancel_former_collections(self, store_id: str) -> None:
-        """Of a store being forgotten, whose data stays: while the store stands, a record naming no file and a kept
-        database is of a collection left on a former key."""
-        result = await self.db.execute(
-            delete(VectorStoreLeftover)
             .where(
                 VectorStoreLeftover.vector_store_id == store_id,
                 VectorStoreLeftover.file_id.is_(None),
-                VectorStoreLeftover.kept_database_id.is_not(None),
+                VectorStoreLeftover.abandoned.is_not(True),
             )
-            .returning(VectorStoreLeftover.kept_database_id)
+            .limit(1)
         )
-        await self.erase_unused({kept_id for kept_id in result.scalars() if kept_id is not None})
+        return result.scalar_one_or_none() is not None
 
     async def any_due(self, now: datetime, *, busy: Collection[RemovalDatabase] = ()) -> bool:
         result = await self.db.execute(

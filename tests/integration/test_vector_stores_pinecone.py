@@ -558,6 +558,7 @@ def _set_key(test_db: Session, key: str) -> None:
 
     row = test_db.execute(select(VectorDatabaseConnection)).scalar_one()
     row.encrypted_api_key = encrypt_secret(key)
+    row.revision += 1
     test_db.commit()
 
 
@@ -606,7 +607,7 @@ def test_a_key_changed_and_changed_back_loses_nothing_another_worker_wrote(
     assert test_db.execute(select(VectorStoreRemovalDatabase)).first() is None
 
 
-def test_a_collection_left_in_doubt_is_kept_for_a_store_that_came_to_use_it(
+def test_a_store_moves_off_a_collection_left_in_doubt_before_it_is_dropped(
     client: TestClient,
     api_key_header: dict[str, str],
     connected: dict[str, Any],
@@ -631,19 +632,21 @@ def test_a_collection_left_in_doubt_is_kept_for_a_store_that_came_to_use_it(
     clock = Clock()
     worker = _worker(client, AnyVectorDatabases(), clock=clock)
     _run(client, worker)
+    [left] = _namespaces(service.mine)
     run_removals(client, AnyVectorDatabases())
-    assert len(_namespaces(service.mine)) == 1
+    assert _namespaces(service.mine) == []
     service.before = None
     clock.now += timedelta(minutes=5)
     _run(client, worker)
     assert _file(client, api_key_header, store_id, file_id)["status"] == "completed"
+    assert left not in _namespaces(service.mine)
     run_removals(client, AnyVectorDatabases(), later=timedelta(hours=2))
     assert _documents(service.mine) > 0
     test_db.expire_all()
     assert test_db.execute(select(VectorStoreLeftover)).first() is None
 
 
-def test_a_collection_left_in_doubt_for_a_day_is_not_listed_to_be_deleted_by_hand(
+def test_an_abandoned_collection_that_could_not_be_dropped_is_listed_under_its_own_name(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -653,6 +656,7 @@ def test_a_collection_left_in_doubt_for_a_day_is_not_listed_to_be_deleted_by_han
     test_db: Session,
     embeddings: Embeddings,  # noqa: F811
 ) -> None:
+    project = service.mine
     store_id = _store(client, api_key_header)
     _attach(client, api_key_header, store_id)
 
@@ -662,11 +666,14 @@ def test_a_collection_left_in_doubt_for_a_day_is_not_listed_to_be_deleted_by_han
 
     service.before = revoke
     _run(client, _worker(client, AnyVectorDatabases()))
+    del service.projects[_KEY]
     run_removals(client, AnyVectorDatabases(), later=timedelta(hours=25))
     test_db.expire_all()
     assert test_db.execute(select(VectorStoreLeftover)).first() is None
-    assert len(_namespaces(service.mine)) == 1
-    assert _listed(client, master_key_header, workspace_id) == []
+    [listed] = _listed(client, master_key_header, workspace_id)
+    assert listed["collection_names"] == _namespaces(project)
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None and store.collection_name not in listed["collection_names"]
 
 
 @pytest.mark.parametrize("same_project", [True, False])
@@ -868,7 +875,7 @@ def test_a_hosted_deployment_database_must_be_named() -> None:
 
 
 @pytest.mark.parametrize("forgotten_first", [True, False])
-def test_forgetting_a_store_keeps_a_collection_left_in_doubt(
+def test_forgetting_a_store_leaves_its_data_and_only_abandoned_collections_are_dropped(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -906,7 +913,7 @@ def test_forgetting_a_store_keeps_a_collection_left_in_doubt(
     assert changed
     assert test_db.execute(select(VectorStoreLeftover)).first() is None
     assert test_db.execute(select(VectorStoreRemovalDatabase)).first() is None
-    assert len(_namespaces(service.mine)) == 1
+    assert len(_namespaces(service.mine)) == (1 if forgotten_first else 0)
 
 
 def _remove_store_row(test_db: Session, store_id: str) -> None:
@@ -937,6 +944,10 @@ def test_a_new_key_is_taken_when_only_the_oldest_of_many_stores_is_still_there(
     assert taken.status_code == 200, taken.text
 
 
+@pytest.mark.parametrize(
+    ("replaced", "holding"),
+    [(False, "otari-8-cosine-aws-us-east-1"), (True, "otari-8-cosine-aws-eu-west-1")],
+)
 def test_a_stores_files_share_one_index_when_the_region_changes_while_it_is_made(
     client: TestClient,
     master_key_header: dict[str, str],
@@ -945,6 +956,8 @@ def test_a_stores_files_share_one_index_when_the_region_changes_while_it_is_made
     connected: dict[str, Any],
     service: Service,
     embeddings: Embeddings,  # noqa: F811
+    replaced: bool,
+    holding: str,
 ) -> None:
     store_id = _store(client, api_key_header)
     files = [_attach(client, api_key_header, store_id) for _ in range(2)]
@@ -953,18 +966,23 @@ def test_a_stores_files_share_one_index_when_the_region_changes_while_it_is_made
         if request.method == "POST" and request.url.path == "/namespaces":
             raise httpx.ConnectError("down", request=request)
 
+    service.mine.regions.add("eu-west-1")
     service.before = stop_before_the_namespace
     clock = Clock()
     worker = _worker(client, AnyVectorDatabases(), clock=clock)
     _run(client, worker)
     service.before = None
-    assert _connect(client, master_key_header, workspace_id, region="aws/eu-west-1").status_code == 200
+    if replaced:
+        changed = _connect(client, master_key_header, workspace_id, region="aws/eu-west-1").status_code
+    else:
+        url = _url(workspace_id)
+        changed = client.patch(url, json={"region": "aws/eu-west-1"}, headers=master_key_header).status_code
+    assert changed == 200
     clock.now += timedelta(minutes=5)
     for _ in files:
         _run(client, worker)
     assert [_file(client, api_key_header, store_id, file)["status"] for file in files] == ["completed"] * 2
-    [holding] = [name for name, index in service.mine.indexes.items() if index.namespaces]
-    assert holding.endswith("aws-us-east-1")
+    assert [index for index, held in service.mine.indexes.items() if held.namespaces] == [holding]
 
 
 def test_a_store_whose_region_was_refused_takes_the_corrected_one(
@@ -1017,3 +1035,169 @@ def test_a_wait_that_only_met_passing_errors_completes_the_file_and_says_so(
     assert len(waits) == 5
     assert _file(client, api_key_header, store_id, file_id)["status"] == "completed"
     assert "before searches were seen to find it: timeout" in caplog.text
+
+
+def _makes_namespace(request: httpx.Request) -> bool:
+    return request.method == "POST" and request.url.path == "/namespaces"
+
+
+def test_a_drop_that_lands_after_the_key_was_changed_back_finds_nothing_in_use(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    connected: dict[str, Any],
+    service: Service,
+    test_db: Session,
+    embeddings: Embeddings,  # noqa: F811
+) -> None:
+    store_id = _store(client, api_key_header)
+    file_id = _attach(client, api_key_header, store_id)
+
+    def change_the_key(request: httpx.Request) -> None:
+        if _makes_namespace(request):
+            service.before = None
+            _set_key(test_db, _OTHER_KEY)
+
+    service.before = change_the_key
+    clock = Clock()
+    worker = _worker(client, AnyVectorDatabases(), clock=clock)
+    _run(client, worker)
+    late: list[httpx.Request] = []
+
+    def hold_the_drop(request: httpx.Request) -> None:
+        if request.method == "DELETE":
+            late.append(request)
+            raise httpx.ReadTimeout("no answer yet", request=request)
+
+    service.before = hold_the_drop
+    run_removals(client, AnyVectorDatabases())
+    service.before = None
+    [drop] = late
+
+    _set_key(test_db, _KEY)
+    clock.now += timedelta(minutes=5)
+    _run(client, worker)
+    assert _file(client, api_key_header, store_id, file_id)["status"] == "completed"
+    written = _documents(service.mine)
+    assert written > 0
+    assert service.mine.handle(drop).status_code == 200
+    run_removals_to_the_end(client, AnyVectorDatabases())
+    assert _documents(service.mine) == written
+    test_db.expire_all()
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None and _namespaces(service.mine) == [store.collection_name]
+
+
+def test_a_collection_a_stopped_worker_made_before_a_new_key_of_the_same_project_is_dropped(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    connected: dict[str, Any],
+    service: Service,
+    test_db: Session,
+    embeddings: Embeddings,  # noqa: F811
+) -> None:
+    rotated = "rotated-key-for-the-same"
+    service.projects[rotated] = service.mine
+    store_id = _store(client, api_key_header)
+    file_id = _attach(client, api_key_header, store_id)
+
+    def make_it_and_stop(request: httpx.Request) -> None:
+        if _makes_namespace(request):
+            assert service.mine.handle(request).status_code == 200
+            raise httpx.ReadTimeout("stopped", request=request)
+
+    service.before = make_it_and_stop
+    clock = Clock()
+    worker = _worker(client, AnyVectorDatabases(), clock=clock)
+    _run(client, worker)
+    service.before = None
+    assert len(_namespaces(service.mine)) == 1
+    _set_key(test_db, rotated)
+    clock.now += timedelta(minutes=5)
+    _run(client, worker)
+    assert _file(client, api_key_header, store_id, file_id)["status"] == "completed"
+    run_removals_to_the_end(client, AnyVectorDatabases())
+    test_db.expire_all()
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None and _namespaces(service.mine) == [store.collection_name]
+    assert test_db.execute(select(VectorStoreLeftover)).first() is None
+
+
+def test_a_store_forgotten_after_a_key_change_is_not_taken_for_a_deleted_one(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    connected: dict[str, Any],
+    service: Service,
+    test_db: Session,
+    embeddings: Embeddings,  # noqa: F811
+) -> None:
+    store_id = _store(client, api_key_header)
+    _attach(client, api_key_header, store_id)
+
+    def change_the_key(request: httpx.Request) -> None:
+        if _makes_namespace(request):
+            _set_key(test_db, _OTHER_KEY)
+
+    def forget(request: httpx.Request) -> None:
+        if _makes_namespace(request):
+            _remove_store_row(test_db, store_id)
+
+    clock = Clock()
+    worker = _worker(client, AnyVectorDatabases(), clock=clock)
+    service.before = change_the_key
+    _run(client, worker)
+    service.before = forget
+    clock.now += timedelta(minutes=5)
+    _run(client, worker)
+    service.before = None
+    assert test_db.execute(select(VectorStoreLeftover.abandoned)).scalars().all() == [True]
+    assert len(_namespaces(service.other)) == 1
+    run_removals_to_the_end(client, AnyVectorDatabases())
+    assert _namespaces(service.mine) == []
+    assert len(_namespaces(service.other)) == 1
+
+
+def test_a_region_refused_by_a_former_project_stays_settled_for_the_new_one(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    connected: dict[str, Any],
+    service: Service,
+    test_db: Session,
+    embeddings: Embeddings,  # noqa: F811
+) -> None:
+    row = test_db.execute(select(VectorDatabaseConnection)).scalar_one()
+    row.region = "aws/nowhere-1"
+    test_db.commit()
+    store_id = _store(client, api_key_header)
+    _attach(client, api_key_header, store_id)
+
+    def another_worker_settles_on_the_new_project(request: httpx.Request) -> None:
+        if request.method == "POST" and request.url.path == "/indexes":
+            _set_key(test_db, _OTHER_KEY)
+            test_db.execute(update(VectorStore).values(collection_name="settled-since"))
+            test_db.commit()
+
+    service.before = another_worker_settles_on_the_new_project
+    _run(client, _worker(client, AnyVectorDatabases()))
+    test_db.expire_all()
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None
+    assert (store.collection_name, store.collection_region) == ("settled-since", "aws/nowhere-1")
+
+
+def test_text_that_is_mostly_padding_is_cut_as_often_as_the_database_needs(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    connected: dict[str, Any],
+    service: Service,
+    test_db: Session,
+    embeddings: Embeddings,  # noqa: F811
+) -> None:
+    padded = "\n".join("cell" + " " * 4000 + "cell" + " " * 4000 + "end" for _ in range(300))
+    store_id = _store(client, api_key_header)
+    static = {"type": "static", "static": {"max_chunk_size_tokens": 4096, "chunk_overlap_tokens": 0}}
+    file_id = _attach(client, api_key_header, store_id, content=padded.encode(), chunking=static)
+    embeddings.max_chars = 40_000
+    _run(client, _worker(client, AnyVectorDatabases()))
+    assert _file(client, api_key_header, store_id, file_id)["status"] == "completed"
+    assert embeddings.refused
+    assert _documents(service.mine) > 32
