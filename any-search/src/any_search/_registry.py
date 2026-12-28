@@ -16,6 +16,7 @@ def _providers() -> dict[str, type["AnySearch"]]:
     from any_search.providers.firecrawl import FirecrawlProvider
     from any_search.providers.keenable import KeenableProvider
     from any_search.providers.mojeek import MojeekProvider
+    from any_search.providers.olostep import OlostepProvider
     from any_search.providers.perplexity import PerplexityProvider
     from any_search.providers.searchapi import SearchApiProvider
     from any_search.providers.searxng import SearxngProvider
@@ -35,6 +36,7 @@ def _providers() -> dict[str, type["AnySearch"]]:
             FirecrawlProvider,
             KeenableProvider,
             MojeekProvider,
+            OlostepProvider,
             PerplexityProvider,
             SearchApiProvider,
             SearxngProvider,

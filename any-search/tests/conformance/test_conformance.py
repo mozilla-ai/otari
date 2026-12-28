@@ -94,6 +94,11 @@ SCENARIOS: dict[str, dict[Case, Scenario]] = {
         "error": Scenario(handler=_replay("mojeek", "error")),
         "in_body_error": Scenario(handler=_replay("mojeek", "in_body_error")),
     },
+    "olostep": {
+        "normal": Scenario(handler=_replay("olostep", "normal")),
+        "empty": Scenario(handler=_replay("olostep", "empty")),
+        "error": Scenario(handler=_replay("olostep", "error")),
+    },
     "perplexity": {
         "normal": Scenario(handler=_replay("perplexity", "normal")),
         "empty": Scenario(handler=_replay("perplexity", "empty")),

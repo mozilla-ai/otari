@@ -1,0 +1,37 @@
+{
+  "status": 200,
+  "body": {
+    "id": "scrape_3ns8d1fhkgfp",
+    "object": "scrape",
+    "created": 1798421000,
+    "url": "https://example.com/",
+    "retrieve_id": "3ns8d1fhkgfp",
+    "from_cache": false,
+    "cache": {
+      "from_cache": false,
+      "cached": null
+    },
+    "result": {
+      "html_content": null,
+      "markdown_content": "This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.\n\nهذا النطاق مُخصص للاستخدام في أمثلة التوثيق دون الحاجة إلى إذن. هذه ليست خدمة، يُرجى تجنب الاعتماد عليها لأغراض الاختبار والمراقبة.\n\n该域名仅用于文档示例，无需获得许可。这并非一项服务，请勿将其用于测试和监控目的。\n\nL’usage de ce domaine est réservé à des exemples de documentation, sans autorisation préalable. Il ne s’agit pas d’un service ; son utilisation à des fins de test ou de surveillance est à éviter.\n\nДанный домен предназначен для использования в примерах документации без необходимости получения предварительного разрешения. Это не сервис; не рекомендуется его использование для тестирования и мониторинга.\n\nEste dominio está destinado al uso en ejemplos de documentación sin necesidad de permiso. Esto no es un servicio; evitar utilizarlo para realizar pruebas o monitoreos.\n\n[Learn more](https://iana.org/help/example-domains)",
+      "text_content": null,
+      "json_content": null,
+      "html_hosted_url": null,
+      "markdown_hosted_url": "https://olostep-storage.s3.us-east-1.amazonaws.com/markDown_3ns8d1fhkgfp.txt",
+      "text_hosted_url": null,
+      "json_hosted_url": null,
+      "links_on_page": [],
+      "network_calls": null,
+      "screenshot_hosted_url": null,
+      "image_queued": null,
+      "page_metadata": {
+        "status_code": 200
+      },
+      "size_exceeded": false,
+      "file_hosted_url": null
+    },
+    "credits_consumed": 1,
+    "metadata": {},
+    "cost_usd": 0.000399
+  }
+}

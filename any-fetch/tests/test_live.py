@@ -47,6 +47,8 @@ EXPECTED: dict[str, Expected] = {
     "exa": Expected(titles=True, missing_page="in_body_error"),
     # Firecrawl returns the site's error page, with the site's status in metadata.statusCode.
     "firecrawl": Expected(titles=True, missing_page="site_page"),
+    # Olostep returns no title.
+    "olostep": Expected(titles=False, missing_page="site_page"),
     "tabstack": Expected(titles=True, missing_page="site_page"),
     "youdotcom": Expected(titles=True, missing_page="site_page"),
 }

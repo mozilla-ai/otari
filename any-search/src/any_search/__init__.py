@@ -1,5 +1,5 @@
 # Set before the imports: ``_http`` reads it while this package is still importing.
-__version__ = "0.12.2"
+__version__ = "0.13.0"
 
 from any_search._api import DEFAULT_TIMEOUT, SHARED_PARAMETERS, AnySearch, asearch, shared_parameter_problems
 from any_search._errors import (

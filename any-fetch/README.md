@@ -225,6 +225,35 @@ answer without `data.markdown` as a string or `data.metadata.url` as a non-empty
 a string nor a list of strings, or a `metadata.contentType` that is not a string. Fields the
 adapter does not read are ignored.
 
+## Olostep
+
+`olostep` calls Olostep's [Scrape API](https://docs.olostep.com/features/scrapes),
+`POST /v1/scrapes`, with the key as a Bearer token, read from `OLOSTEP_API_KEY` when not passed.
+Its base URL is `https://api.olostep.com`.
+
+It fetches one page per call, a web page or a PDF, and returns it as Markdown, rendering the page's
+scripts. It always asks for `formats` `["markdown"]`, so `formats` is not an option. Olostep has no
+length cap, so `max_chars` cuts the text and sets `text_truncated`. The native options are Olostep's
+own: `wait_before_scraping` (milliseconds), `country`, `transformer` (`postlight` or `none`) and
+`remove_images`; `--describe olostep` lists them, and `None` counts as not passed. `parser` and
+`llm_extract`, which turn a page into JSON for more credits, are not offered. Olostep may spend about
+55 seconds on a page before it answers with a 504, so pass a `timeout` of 60 for slow pages.
+
+`final_url` is the URL as asked, since Olostep follows a redirect without saying where it led, so
+`reports_final_url` is false. `title` and `content_type` are empty and `published` is `None`: Olostep
+returns none of them. It reports Olostep credits (`credits_consumed`) and an estimate in dollars
+(`cost_usd`), which stay in `raw`, so it reports no cost.
+
+A page whose site answered with an error status, such as a 404, comes back as the text of that error
+page; `result.page_metadata.status_code` can be 200 for one, so it is not read. A page with an empty
+body comes back as its HTML in a code block.
+
+Any status from 400 raises `ProviderError`, tagged with the body's `code`, such as `invalid_api_key`
+(401), `credits_exhausted` (402) or `invalid_request` (400, for a host that does not resolve or a
+private address), else `http_error`. The `detail` sentence, which can quote the URL, never reaches the
+error. An answer without `result.markdown_content` as a string raises `ProviderError` with the tag
+`unexpected_response`. Fields the adapter does not read are ignored.
+
 ## Tabstack
 
 `tabstack` calls the [`POST /extract/markdown`](https://docs.tabstack.ai/api/resources/extract/methods/markdown)
