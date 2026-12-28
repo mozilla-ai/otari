@@ -64,6 +64,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    if op.get_context().dialect.name == "postgresql":
+    if op.get_context().dialect.name == "sqlite":
+        op.execute("BEGIN IMMEDIATE")
+    elif op.get_context().dialect.name == "postgresql":
         op.execute("LOCK TABLE vector_store_files IN ACCESS EXCLUSIVE MODE")
     op.drop_table(_TABLE)

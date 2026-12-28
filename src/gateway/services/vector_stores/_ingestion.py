@@ -1776,7 +1776,7 @@ class VectorStoreIngestion:
     async def _delete_chunks(self, claim: _Claim, target: _Target, written: Mapping[int, WrittenChunks]) -> str | None:
         """Each index's chunks from the collection that holds them. A generation is never another
         attachment's or a later attempt's, so a delete that lands late removes nothing that stands. None once
-        they are gone, else the first failure's tag.
+        they are gone, else the tag of the failure that ended it: the database's, or the first of one index.
         """
         first: str | None = None
         for version, chunks in written.items():
@@ -1787,9 +1787,9 @@ class VectorStoreIngestion:
             else:
                 continue
             failure = await self._delete_from(claim, target, collection, chunks)
-            first = first or failure
             if failure in DATABASE_WIDE:
-                break
+                return failure
+            first = first or failure
         return first
 
     async def _delete_from(self, claim: _Claim, target: _Target, collection: str, chunks: WrittenChunks) -> str | None:

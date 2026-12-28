@@ -49,6 +49,7 @@ from any_vector import (
     ProviderTimeoutError,
     WriteNotConfirmedError,
 )
+from any_vector import ProviderError as VectorDatabaseError
 from gateway import main
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps import build_vector_store_ingestion
@@ -5598,6 +5599,40 @@ def test_kept_chunks_are_swept_from_the_index_they_were_written_to(
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
     # A collection missing under a store that remains is not proof its chunks are gone, so the sweep comes back.
     assert (job.kept_until is None) is not old_index_gone
+
+
+def test_a_database_that_stops_answering_after_a_missing_index_holds_back_the_other_kept_files(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    clock = Clock()
+    first, _worker_of_first, lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, ready, test_db, clock
+    )
+    lift()
+    other = _store(client, api_key_header)
+    second, _worker_of_second, _lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, other, test_db, clock
+    )
+    for store_id, file_id in ((ready, first), (other, second)):
+        _move_store(test_db, fake_db, store_id, 2)
+        _other_index(test_db, fake_db, store_id, file_id, version=2)
+        # Its chunks go first, by index version, and a missing collection is that index's own trouble.
+        del fake_db.state.collections[f"otari_{store_id}_v1"]
+
+    def unreachable() -> None:
+        raise VectorDatabaseError("fake", None, "network")
+
+    fake_db.state.before_delete = unreachable
+    worker = _worker(client, fake_db, clock=clock)
+    clock.now += timedelta(days=8)
+    assert _sweep(client, worker) is True
+    assert _sweep(client, worker) is False
 
 
 @pytest.mark.parametrize(("dropping", "dropped"), [(1, True), (3, False)])
