@@ -602,3 +602,68 @@ def test_searchable_files_are_recorded_per_index_while_a_worker_is_mid_file_on_p
         with engine.begin() as connection:
             connection.execute(text("DELETE FROM vector_stores WHERE id = 'vs_pub'"))
         command.upgrade(config, "head")
+
+
+@pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
+def test_a_searchable_file_being_removed_does_not_deadlock_the_publications_revision_on_postgresql(
+    test_db: Session, postgres_url: str, direction: str
+) -> None:
+    """A removal locks the file's row, then deletes it. The revision waits for it rather than each for the other."""
+    engine = cast(Engine, test_db.get_bind())
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Removal", organization_id=organization.id)
+    test_db.add(workspace)
+    test_db.commit()
+    workspace_id = workspace.id
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    before = cast(str, ScriptDirectory.from_config(config).get_revision(_PUBLICATIONS_REVISION).down_revision)
+    failures: list[BaseException] = []
+
+    def migrate() -> None:
+        try:
+            if direction == "upgrade":
+                command.upgrade(config, _PUBLICATIONS_REVISION)
+            else:
+                command.downgrade(config, before)
+        except BaseException as exc:  # noqa: BLE001 - reported by the test's own thread
+            failures.append(exc)
+
+    try:
+        command.downgrade(config, before)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO vector_stores (id, workspace_id, metadata, collection_name, embedding_model) "
+                    "VALUES ('vs_pub', :workspace, '{}', 'c', 'm')"
+                ),
+                {"workspace": workspace_id},
+            )
+            for file_id in ("going", "staying"):
+                connection.execute(
+                    text(
+                        "INSERT INTO vector_store_files (vector_store_id, file_id, status, chunking_strategy, "
+                        "published_generation) VALUES ('vs_pub', :file, 'completed', '{}', :generation)"
+                    ),
+                    {"file": file_id, "generation": uuid.uuid4()},
+                )
+        if direction == "downgrade":
+            command.upgrade(config, _PUBLICATIONS_REVISION)
+        migration = threading.Thread(target=migrate)
+        with engine.begin() as removal:
+            removal.execute(text("SELECT 1 FROM vector_store_files WHERE file_id = 'going' FOR UPDATE"))
+            migration.start()
+            asyncio.run(until_a_session_waits_on_a_lock(lambda: Session(engine)))
+            removal.execute(text("DELETE FROM vector_store_files WHERE file_id = 'going'"))
+        migration.join(timeout=60)
+        assert not migration.is_alive()
+        assert failures == []
+        if direction == "upgrade":
+            with engine.connect() as connection:
+                recorded = connection.execute(text("SELECT file_id FROM vector_store_file_publications")).scalars()
+                assert list(recorded) == ["staying"]
+    finally:
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM vector_stores WHERE id = 'vs_pub'"))
+        command.upgrade(config, "head")

@@ -10,8 +10,10 @@ The columns on ``vector_store_files`` stay, and every version keeps writing them
 an instance of the earlier version running beside a new one writes only those,
 and a search reads them first for the index version they name.
 
-On PostgreSQL the foreign key holds off writes to ``vector_store_files``, not
-reads, until the copy is committed.
+On PostgreSQL each direction locks ``vector_store_files`` before anything else:
+a removal that already holds a file's row then finishes first, where the foreign
+key check and the removal would otherwise wait for each other. Upgrading holds
+off writes to the table until the copy is committed, not reads.
 
 Revision ID: a8c3e5f7b1d4
 Revises: b4d6f8a0c2e3
@@ -35,6 +37,8 @@ def upgrade() -> None:
     if op.get_context().dialect.name == "sqlite":
         # The driver commits each schema change by itself until a row is written.
         op.execute("BEGIN IMMEDIATE")
+    elif op.get_context().dialect.name == "postgresql":
+        op.execute("LOCK TABLE vector_store_files IN EXCLUSIVE MODE")
     op.create_table(
         _TABLE,
         sa.Column("vector_store_id", sa.String(length=64), nullable=False),
@@ -60,4 +64,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if op.get_context().dialect.name == "postgresql":
+        op.execute("LOCK TABLE vector_store_files IN ACCESS EXCLUSIVE MODE")
     op.drop_table(_TABLE)
