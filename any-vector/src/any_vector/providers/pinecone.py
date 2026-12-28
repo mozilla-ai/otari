@@ -18,6 +18,7 @@ import hashlib
 import json
 import math
 import re
+import secrets
 import time
 import uuid
 from collections import OrderedDict
@@ -126,6 +127,10 @@ class _Index:
     distance: Distance
     ready: bool
     state: str
+
+
+_ACCOUNT_SECRET = secrets.token_bytes(32)
+"""Makes an account's digest mean nothing outside this process."""
 
 
 class _Locations:
@@ -287,7 +292,7 @@ class PineconeProvider(AnyVector):
         # A name cut to Pinecone's length ends in a digest, maybe with the cloud cut off.
         cut = rf"(?={re.escape(self._label)}-\d+-)[a-z0-9-]{{{MAX_INDEX_NAME - 12},{MAX_INDEX_NAME - 9}}}-[0-9a-f]{{8}}"
         self._ours = re.compile(rf"{made}|{cut}")
-        self._account = hashlib.sha256(account.encode()).hexdigest()
+        self._account = hashlib.blake2b(account.encode(), key=_ACCOUNT_SECRET, digest_size=32).hexdigest()
 
     @classmethod
     def check_region(cls, region: str) -> str:

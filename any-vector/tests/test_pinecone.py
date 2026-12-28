@@ -809,3 +809,16 @@ async def test_a_short_limit_is_waited_out_and_a_used_up_plan_is_not(monkeypatch
                 await store.upsert("docs", [_point()])
             assert caught.value.tag == tag
         assert waits == [2, 3]
+
+
+@pytest.mark.asyncio
+async def test_an_account_is_remembered_by_a_digest_only_this_process_can_make(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def account(key: str) -> str:
+        async with AnyVector.create("pinecone", api_key=key) as store:
+            return cast(pinecone.PineconeProvider, store)._account
+
+    here = await account(KEY)
+    assert await account(KEY) == here
+    assert await account("another-key") != here
+    monkeypatch.setattr(pinecone, "_ACCOUNT_SECRET", b"another process")
+    assert await account(KEY) != here
