@@ -33,6 +33,22 @@ export interface ReceiptFilters {
   workspace_id?: string
 }
 
+/**
+ * The active organization's id, null until it loads, and whether the context
+ * this render read is still the cached one, so a query never runs for an
+ * organization the caller just left.
+ */
+function useActiveOrganization() {
+  const queryClient = useQueryClient()
+  const context = useOrganizationContext().data
+  const organizationId = context?.organization?.id ?? null
+  const isCurrent = () =>
+    organizationId !== null &&
+    queryClient.getQueryData<OrganizationContext>(ORGANIZATION_CONTEXT) ===
+      context
+  return { organizationId, isCurrent }
+}
+
 function paramsOf(filters: ReceiptFilters): URLSearchParams {
   const params = new URLSearchParams({ start_date: filters.start_date })
   if (filters.end_date) params.set("end_date", filters.end_date)
@@ -46,11 +62,9 @@ function paramsOf(filters: ReceiptFilters): URLSearchParams {
  * signed-in person worked on carries their own budget for it.
  */
 export function useReceipts(filters: ReceiptFilters, enabled = true) {
-  const queryClient = useQueryClient()
-  const context = useOrganizationContext().data
-  const organizationId = context?.organization?.id
+  const { organizationId, isCurrent } = useActiveOrganization()
   return useInfiniteQuery({
-    queryKey: [RECEIPTS, organizationId ?? null, filters],
+    queryKey: [RECEIPTS, organizationId, filters],
     initialPageParam: 0,
     queryFn: ({ pageParam }) => {
       const params = paramsOf(filters)
@@ -63,16 +77,10 @@ export function useReceipts(filters: ReceiptFilters, enabled = true) {
     },
     getNextPageParam: (last, pages) =>
       last.has_more ? pages.length * RECEIPTS_PAGE : undefined,
-    enabled: () =>
-      enabled &&
-      organizationId !== undefined &&
-      queryClient.getQueryData<OrganizationContext>(ORGANIZATION_CONTEXT) ===
-        context,
+    enabled: () => enabled && isCurrent(),
     staleTime: 30_000,
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[1] === (organizationId ?? null)
-        ? previous
-        : undefined,
+      previousQuery?.queryKey[1] === organizationId ? previous : undefined,
   })
 }
 
@@ -82,11 +90,9 @@ export interface ReceiptTask {
 }
 
 export function useReceiptDetail(task: ReceiptTask, filters: ReceiptFilters) {
-  const queryClient = useQueryClient()
-  const context = useOrganizationContext().data
-  const organizationId = context?.organization?.id
+  const { organizationId, isCurrent } = useActiveOrganization()
   return useQuery({
-    queryKey: [RECEIPTS, organizationId ?? null, "detail", task, filters],
+    queryKey: [RECEIPTS, organizationId, "detail", task, filters],
     queryFn: () => {
       const params = paramsOf(filters)
       params.set("repo", task.repo)
@@ -95,15 +101,12 @@ export function useReceiptDetail(task: ReceiptTask, filters: ReceiptFilters) {
         `/organizations/me/receipts/detail?${params.toString()}`,
       )
     },
-    enabled: () =>
-      organizationId !== undefined &&
-      queryClient.getQueryData<OrganizationContext>(ORGANIZATION_CONTEXT) ===
-        context,
+    enabled: isCurrent,
     staleTime: 30_000,
     // The same branch of the same organization under another period or scope;
     // never another branch's.
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[1] === (organizationId ?? null) &&
+      previousQuery?.queryKey[1] === organizationId &&
       JSON.stringify(previousQuery?.queryKey[3]) === JSON.stringify(task)
         ? previous
         : undefined,

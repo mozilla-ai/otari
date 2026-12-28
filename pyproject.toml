@@ -297,6 +297,11 @@ constraint-dependencies = [
 # context manager. That API is the same in 4.3. A constraint cannot lift the
 # cap. 4.3.2 is the newest release outside the 7-day publish window. 4.3.0 is
 # the first release that closes the open advisories.
+# e2b declares wcmatch<12 and imports one function from it, glob.glob(path,
+# flags=GLOBSTAR | DOTMATCH, root_dir=...), which is unchanged in 13.0; the
+# release's one breaking change is Windows junctions, and the lock resolves for
+# Linux and macOS only. 13.0.2 is the newest release outside the 7-day publish
+# window. 13.0.0 is the first release that closes GHSA-5fhc-4v76-7q52.
 # orjson has no release outside the four advisories OSV reports for it, and the
 # gateway does not need it. FastAPI is the only locked dependency that imports
 # it, in a try/except ModuleNotFoundError that leaves ORJSONResponse to assert,
@@ -315,6 +320,7 @@ constraint-dependencies = [
 override-dependencies = [
     "packaging>=26.3,<27",
     "filelock>=4.3.2,<4.3.3",
+    "wcmatch>=13.0.2,<14",
     "orjson; python_version < '0'",
 ]
 

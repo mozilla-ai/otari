@@ -176,7 +176,6 @@ async def list_receipts(
         start_date=start_date,
         end_date=end_date,
         user_ids=user_id,
-        workspace_id=None,
         skip=skip,
         limit=limit,
         budget_user_id=str(identity.id) if with_budget else None,
@@ -254,7 +253,6 @@ async def read_receipt(
         start_date=start_date,
         end_date=end_date,
         user_ids=user_id,
-        workspace_id=None,
     )
     if detail is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No receipt for this branch.")
