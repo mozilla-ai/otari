@@ -50,6 +50,8 @@ def _error(code: str, message: str) -> bytes:
 class FakePostgres:
     answer: Callable[[str], None] = lambda _query: None
     refuse_sign_in: Refuse | None = None
+    instead_of_sign_in: bytes | None = None
+    """Said in its place, with nothing after it."""
     tls: ssl.SSLContext | None = None
     ignores_goodbye: bool = False
     port: int = 0
@@ -90,6 +92,12 @@ class FakePostgres:
                 await writer.start_tls(self.tls)
             length = struct.unpack("!i", await reader.readexactly(4))[0]
             await reader.readexactly(length - 4)
+        if self.instead_of_sign_in is not None:
+            writer.write(self.instead_of_sign_in)
+            await writer.drain()
+            self.silent.set()
+            await reader.read()
+            return
         if self.refuse_sign_in is not None:
             writer.write(_error(self.refuse_sign_in.code, self.refuse_sign_in.message))
             await writer.drain()

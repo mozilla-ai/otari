@@ -237,8 +237,7 @@ AnyVector.create("pgvector", api_base="postgresql://user@host:5432/database", ap
   hybrid search reads up to eight per result. More is `reply_too_large`. Everything else is at most
   1 MiB from one call to the next. A server that breaks one of these loses its connection, and so
   does one that is not done by `timeout`, which here is for the whole call, an `upsert` of several
-  batches included. `tests/test_postgres_worst_case.py` measures what calls cost near those
-  limits, on asyncio and uvloop. A statement that takes a parameter or returns
+  batches included. `tests/test_postgres_limits.py` tests these limits. A statement that takes a parameter or returns
   a column of a new type needs that type added there. With `sslmode=disable` nothing is checked, so
   keep that for a server you run.
 - **Many calls at once.** Those bounds are for one call, and calls add up. `max_row_bytes` on
@@ -301,6 +300,14 @@ ANY_VECTOR_PGVECTOR_URL='postgresql://postgres@127.0.0.1:5432/postgres?sslmode=d
 
 The user must be a superuser: the tests make and drop databases and roles of their own, named
 `anyvector_test_<random>`.
+
+What PostgreSQL calls cost near their limits is a benchmark, left out unless asked for, since it
+depends on the machine. It prints how long the event loop was held, the memory added and the time
+taken, on asyncio and uvloop, and compares them with bounds set on a laptop:
+
+```bash
+ANY_VECTOR_POSTGRES_BENCHMARK=1 uv run pytest -v -s any-vector/tests/test_postgres_worst_case.py
+```
 
 ## Adding a database
 

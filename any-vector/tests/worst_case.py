@@ -157,7 +157,7 @@ CASES: dict[str, Case] = {
 }
 
 
-def _certificates(folder: Path, between: int) -> None:
+def make_certificates(folder: Path, between: int) -> None:
     """``server.pem``, signed through ``between`` authorities by the one in ``ca.pem``."""
     now = datetime.datetime.now(datetime.UTC)
     key = ec.generate_private_key(ec.SECP521R1())
@@ -186,9 +186,9 @@ def _certificates(folder: Path, between: int) -> None:
     (folder / "ca.pem").write_bytes(signed("ca0", "ca0", key.public_key(), signs))
 
 
-def _serve(name: str, folder: Path, ready: Connection) -> None:
-    case = CASES[name]
-    _certificates(folder, {"long_chain": 90, "usual_chain": 3}.get(case.stage, 0))
+def listening(case: Case, folder: Path) -> tuple[socket.socket, Callable[[], None]]:
+    """The socket of the case's server, and what serves on it until it is closed."""
+    make_certificates(folder, {"long_chain": 90, "usual_chain": 3}.get(case.stage, 0))
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(folder / "server.pem")
     if case.stage == "old_key_exchange":
@@ -198,9 +198,19 @@ def _serve(name: str, folder: Path, ready: Connection) -> None:
         context.num_tickets = 2_000
     server = _Server(case, context, case.answer())
     listener = socket.create_server(("127.0.0.1", 0), backlog=100)
+
+    def serve() -> None:
+        with contextlib.suppress(OSError):
+            while True:
+                threading.Thread(target=server.meet, args=listener.accept()[:1], daemon=True).start()
+
+    return listener, serve
+
+
+def _serve(name: str, folder: Path, ready: Connection) -> None:
+    listener, serve = listening(CASES[name], folder)
     ready.send(listener.getsockname()[1])
-    while True:
-        threading.Thread(target=server.meet, args=listener.accept()[:1], daemon=True).start()
+    serve()
 
 
 class _Tls:
@@ -350,10 +360,46 @@ def _sockets() -> int:
     return count
 
 
-async def _call(case: Case, port: int, certificate: str) -> dict[str, Any]:
-    async def loopback(_host: str, _port: int) -> list[str]:
-        return ["127.0.0.1"]
+async def _loopback(_host: str, _port: int) -> list[str]:
+    return ["127.0.0.1"]
 
+
+def new_pools() -> PostgresPools:
+    return PostgresPools(resolve=_loopback, verified_only=True, max_row_bytes=SHARED_ROW_BYTES)
+
+
+def new_store(pools: PostgresPools, port: int, folder: Path, *, user: int = 0, timeout: float) -> AnyVector:
+    return AnyVector.create(
+        "pgvector",
+        api_base=f"postgresql://u{user}@{NAME}:{port}/db",
+        api_key="x",
+        ca_certificate=(folder / "ca.pem").read_text(),
+        client=pools,
+        timeout=timeout,
+    )
+
+
+async def outcome(case: Case, store: AnyVector) -> str:
+    """``ok`` and how much one call found, or the tag of its failure."""
+    vector = [1.0, 0.0, 0.0]
+    try:
+        match case.call:
+            case "upsert":
+                points = [Point(id=str(n), vector=vector, text="x" * 60_000) for n in range(256)]
+                await store.upsert("docs", points)
+                return "ok"
+            case "fetch":
+                found: int = len(await store.fetch("docs", [str(n) for n in range(case.limit)]))
+            case "hybrid":
+                found = len(await store.hybrid_search("docs", vector, "word", limit=case.limit))
+            case "search":
+                found = len(await store.search("docs", vector, limit=case.limit))
+    except ProviderError as exc:
+        return exc.tag
+    return f"ok {found}"
+
+
+async def _call(case: Case, port: int, folder: Path) -> dict[str, Any]:
     held = 0.0
     done = asyncio.Event()
 
@@ -364,43 +410,15 @@ async def _call(case: Case, port: int, certificate: str) -> dict[str, Any]:
             await asyncio.sleep(_PROBE_SECONDS)
             held = max(held, time.thread_time() - used)
 
-    pools = PostgresPools(resolve=loopback, verified_only=True, max_row_bytes=SHARED_ROW_BYTES)
-
-    def store(user: int) -> AnyVector:
-        return AnyVector.create(
-            "pgvector",
-            api_base=f"postgresql://u{user}@{NAME}:{port}/db",
-            api_key="x",
-            ca_certificate=certificate,
-            client=pools,
-            timeout=TIMEOUT,
-        )
-
-    async def one(store: AnyVector) -> str:
-        vector = [1.0, 0.0, 0.0]
-        try:
-            match case.call:
-                case "upsert":
-                    await store.upsert("docs", points)
-                    return "ok"
-                case "fetch":
-                    found: int = len(await store.fetch("docs", [str(n) for n in range(case.limit)]))
-                case "hybrid":
-                    found = len(await store.hybrid_search("docs", vector, "word", limit=case.limit))
-                case "search":
-                    found = len(await store.search("docs", vector, limit=case.limit))
-        except ProviderError as exc:
-            return exc.tag
-        return f"ok {found}"
-
-    points = [Point(id=str(n), vector=[1.0, 0.0, 0.0], text="x" * 60_000) for n in range(256)]
+    pools = new_pools()
+    stores = [new_store(pools, port, folder, user=n // 4, timeout=TIMEOUT) for n in range(case.calls)]
     if case.stage == "lost_at_commit":
-        await one(store(0))
+        await outcome(case, stores[0])
     sockets = _sockets()
     watching = asyncio.create_task(probe())
     before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     started = time.perf_counter()
-    outcomes = await asyncio.gather(*(one(store(n // 4)) for n in range(case.calls)))
+    outcomes = await asyncio.gather(*(outcome(case, store) for store in stores))
     took = time.perf_counter() - started
     done.set()
     await watching
@@ -419,7 +437,7 @@ async def _call(case: Case, port: int, certificate: str) -> dict[str, Any]:
 
 
 def _client(name: str, loop: str, port: int, folder: Path, result: Connection) -> None:
-    call = _call(CASES[name], port, (folder / "ca.pem").read_text())
+    call = _call(CASES[name], port, folder)
     if loop == "uvloop":
         import uvloop
 

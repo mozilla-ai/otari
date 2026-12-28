@@ -306,20 +306,6 @@ async def test_a_cancelled_call_closes_its_connection_and_stays_cancelled(silent
         await pools.aclose()
 
 
-@pytest.mark.asyncio
-async def test_a_server_that_never_answers_is_a_timeout() -> None:
-    def answer(query: str) -> None:
-        if query == "SELECT 1":
-            raise Silence
-
-    async with serving(FakePostgres(answer=answer)) as fake:
-        pools = PostgresPools()
-        with pytest.raises(ProviderTimeoutError):
-            await pools.run("p", _server(fake), _select, timeout=0.05)
-        await fake.gone.wait()
-        await pools.aclose()
-
-
 @pytest.mark.parametrize(
     ("code", "error", "tag"),
     [
