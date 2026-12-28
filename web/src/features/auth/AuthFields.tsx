@@ -5,7 +5,7 @@ import { Button } from "@/design-system/actions/Button"
 import { FieldMessages } from "@/design-system/forms/FieldMessages"
 
 /**
- * The three fields the pages in front of a session are built from.
+ * The fields the pages in front of a session are built from.
  *
  * `shared/components/Field` is the general one and does not fit here: it caps
  * itself at `max-w-md` for a settings page and offers no `type="password"` or
@@ -179,36 +179,6 @@ export function AuthPasswordField({
           ) : (
             <Description className="text-muted">{description}</Description>
           )}
-        </FieldMessages>
-      ) : null}
-    </TextField>
-  )
-}
-
-export function AuthTextField({
-  label,
-  value,
-  onChange,
-  autoComplete,
-  description,
-}: {
-  label: string
-  value: string
-  onChange: (next: string) => void
-  autoComplete?: string
-  description?: string
-}) {
-  return (
-    <TextField
-      value={value}
-      onChange={onChange}
-      className="flex flex-col gap-1"
-    >
-      <Label className="text-body">{label}</Label>
-      <Input autoComplete={autoComplete} />
-      {description ? (
-        <FieldMessages>
-          <Description className="text-muted">{description}</Description>
         </FieldMessages>
       ) : null}
     </TextField>

@@ -48,8 +48,6 @@ def _is_any_web_search_tool_type(type_value: Any) -> bool:
     return _is_web_search_tool_type(type_value) or is_provider_web_search_tool_type(type_value)
 
 
-# Anthropic's dated keyword is native on Messages and OpenAI's bare and preview keywords on
-# Responses; any other pairing is unrunnable.
 _ANTHROPIC_WEB_SEARCH_TYPE = re.compile(r"web_search_\d{8}")
 _OPENAI_WEB_SEARCH_PREVIEW_PREFIX = "web_search_preview"
 

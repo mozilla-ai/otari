@@ -64,7 +64,9 @@ def _assert_refused(response: httpx2.Response, path: str) -> None:
         assert response.json()["type"] == "error"
         assert response.json()["error"]["type"] == "request_too_large"
     else:
-        assert response.json() == {"detail": "Request body too large"}
+        payload = response.json()
+        assert payload.pop("error")["message"] == "Request body too large"
+        assert payload == {"detail": "Request body too large"}
 
 
 @pytest.mark.parametrize("path", _BODIES)

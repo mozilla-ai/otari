@@ -1,5 +1,3 @@
-"""Results folded into one line per provider. Pure, so it is tested without a database."""
-
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
@@ -12,7 +10,6 @@ from gateway.schemas.health_checks import ProviderHealthSummary, ProviderHistory
 
 
 def without_model(result: HealthCheckResult) -> str:
-    """The error with the model's id taken out, so one outage reads as one error across models."""
     detail = result.error or ""
     _instance, _, model_id = result.selector.partition(":")
     for spelling in {result.selector, model_id} - {""}:
@@ -31,11 +28,7 @@ def summarize(
     history_runs: Sequence[HealthCheckRun],
     tallies: Mapping[tuple[str, uuid.UUID], tuple[int, int]],
 ) -> list[ProviderHealthSummary]:
-    """One summary per provider in the latest results, worst first, each with its history.
-
-    ``tallies`` is ``(answered, total)`` per provider and run. A skipped
-    offering was not asked, so it counts toward neither side.
-    """
+    """A skipped offering was not asked, so it counts toward neither side of ``tallies``."""
     by_provider: dict[str, list[HealthCheckResult]] = defaultdict(list)
     for result in latest:
         if result.status != "skip":
@@ -72,21 +65,13 @@ def summarize(
 
 @dataclass(frozen=True)
 class FailureStreak:
-    """How long a model has failed with no answer in between."""
-
     since: datetime
     runs: int
-    # The streak's newest failure, which says what the model last answered.
     last: HealthCheckResult | None = field(default=None, compare=False)
 
 
 def failure_streaks(runs: Sequence[HealthCheckRun], results: Sequence[HealthCheckResult]) -> dict[str, FailureStreak]:
-    """For each model whose latest check failed, the streak of failures that check ends.
-
-    ``runs`` is oldest first. A run that did not check a model, or skipped it,
-    neither ends its streak nor adds to it. A streak can reach no further back
-    than the oldest run still kept.
-    """
+    """A run that did not check a model, or skipped it, neither ends its streak nor adds to it."""
     by_run: dict[uuid.UUID, list[HealthCheckResult]] = defaultdict(list)
     for result in results:
         by_run[result.run_id].append(result)

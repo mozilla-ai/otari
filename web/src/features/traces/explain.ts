@@ -323,7 +323,7 @@ const TALLY_ORDER: [GuardrailVerdict, string][] = [
   ["passed", "passed"],
 ]
 
-export function describeTally(tally: GateTally): string {
+function describeTally(tally: GateTally): string {
   const byWord = new Map<string, number>()
   for (const [verdict, word] of TALLY_ORDER) {
     const n = tally[verdict]

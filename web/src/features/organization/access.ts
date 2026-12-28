@@ -18,7 +18,7 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 
 /**
  * Whether the caller may mint a key in the selected workspace. A key belongs
- * to a workspace, so someone placed in none has nowhere to mint one.
+ * to a workspace, so someone who can open none has nowhere to mint one.
  */
 export function useCanCreateKey(): boolean {
   const context = useOrganizationContext().data

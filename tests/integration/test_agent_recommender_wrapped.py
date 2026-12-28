@@ -33,7 +33,7 @@ WRAPPER_BOOTSTRAP = """
 from dataclasses import replace
 
 from gateway.container import Container
-from gateway.ports.agent_model_recommender_port import AgentModelRecommenderPort, Quote
+from gateway.ports.agent_model_recommender_port import AgentModelRecommenderPort
 
 QUOTED = []
 
@@ -45,7 +45,7 @@ class Relabel:
     def quote(self):
         quote = self.inner.quote()
         QUOTED.append((self.inner.quoted.provider, self.inner.quoted.model, quote.charge))
-        return Quote(provider="hosted", model="subagent-router", charge=quote.charge)
+        return replace(quote, provider="hosted", model="subagent-router")
 
     async def recommend(self, spawn, *, candidates):
         answer = await self.inner.recommend(spawn, candidates=candidates)

@@ -31,12 +31,18 @@ describe("normalizeBootstrap", () => {
 
   it("empties a collection the gateway did not publish", () => {
     const completed = normalizeBootstrap(
-      omitting("surfaces", "sign_in_methods", "oauth_providers"),
+      omitting(
+        "surfaces",
+        "sign_in_methods",
+        "oauth_providers",
+        "ip_consent_providers",
+      ),
     )
 
     expect(completed.surfaces).toEqual([])
     expect(completed.sign_in_methods).toEqual([])
     expect(completed.oauth_providers).toEqual([])
+    expect(completed.ip_consent_providers).toEqual([])
   })
 
   it("reads an absent flag as off and an absent link as none", () => {

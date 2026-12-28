@@ -1,9 +1,5 @@
-"""Which changes a run emails to the alert list, and the email that says so.
-
-A run emails only what differs from the last email: a model that stopped
-answering, or one that answers again. A provider that stays down through a
-night of hourly runs sends one email when it goes down and one when it is back,
-not one per run.
+"""A run emails only what differs from the last email, so a provider down through a night of hourly
+runs sends one email down and one back.
 """
 
 from collections import defaultdict
@@ -16,18 +12,14 @@ from gateway.services.health_checks._probe import ProbeOutcome
 from gateway.services.health_checks._summary import FailureStreak
 from gateway.services.mail import MailMessage, render_email
 
-# Past this many models, a provider's section names the rest by count.
 MODELS_LISTED_PER_PROVIDER = 10
 PROVIDERS_NAMED = 3
 
 
 @dataclass(frozen=True)
 class AlertChange:
-    """What a run found that the alert list has not been told."""
-
     failing: tuple[ProbeOutcome, ...]
     recovered: tuple[ProbeOutcome, ...]
-    # The selectors the list will have been told are failing, once this change is emailed.
     alerted: tuple[str, ...]
 
     def __bool__(self) -> bool:
@@ -35,11 +27,8 @@ class AlertChange:
 
 
 def diff_alerts(alerted: Sequence[str], outcomes: Sequence[ProbeOutcome], offered: Collection[str]) -> AlertChange:
-    """Compare one run with what the alert list was last told.
-
-    A model this run did not probe, such as a reasoning model on a run that
-    leaves them out, keeps the state it had. One the deployment no longer
-    offers is dropped without an email, since there is nothing left to fix.
+    """A model this run did not probe keeps its state; one the deployment no longer offers is
+    dropped without an email.
     """
     told = [selector for selector in alerted if selector in offered]
     known = set(told)
@@ -79,7 +68,6 @@ def _by_provider(outcomes: Sequence[ProbeOutcome]) -> dict[str, _ProviderRun]:
 
 
 def _headline(change: AlertChange, runs: dict[str, _ProviderRun]) -> str:
-    """Down providers first, since they are the worst news, then partial failures, then recoveries."""
     failing = sorted({o.target.provider for o in change.failing})
     down = [provider for provider in failing if runs[provider].answered == 0]
     partial = [provider for provider in failing if provider not in down]
@@ -148,7 +136,6 @@ def _section(
 
 
 def deployment_name(ui_base_url: str) -> str:
-    """The host an alert names, so mail from two regions says which one it is about."""
     return urlsplit(ui_base_url).hostname or "this deployment"
 
 
@@ -162,10 +149,6 @@ def render_health_alert(
     health_link: str,
     asset_root: str | None,
 ) -> MailMessage:
-    """The email for one run's change, listing each affected model under its provider.
-
-    ``down_for`` holds the streak each recovered model's answer ended, so the email can say how long it was out.
-    """
     runs = _by_provider(outcomes)
     headline = _headline(change, runs)
     sections: list[str] = []
@@ -199,7 +182,6 @@ def render_health_alert(
 def render_unavailable_alert(
     selector: str, refusal: str, *, deployment: str, providers_link: str, health_link: str, asset_root: str | None
 ) -> MailMessage:
-    """The email saying a hosted model was switched off because its provider refused to serve it."""
     return render_email(
         "model_unavailable",
         subject="Otari on {{DEPLOYMENT}}: {{HEADLINE}}",

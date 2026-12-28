@@ -3,6 +3,7 @@ import { FiMail } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PublicAuthFields } from "@/features/auth/overlayPublicAuthFields"
+import { readInvitationToken } from "@/features/invitations/invitationHandoff"
 import { useSignup } from "@/shared/api/auth"
 import { ApiError, createSession } from "@/shared/api/client"
 import { navigateTo } from "@/shared/helpers/appLocation"
@@ -23,6 +24,7 @@ import {
   AuthProviderRows,
 } from "./AuthProviderButtons"
 import { approvalSignUpReason, useApprovalAppName } from "./appApproval"
+import { IpConsentCheckbox } from "./IpConsentCheckbox"
 import {
   type OAuthProvider,
   oauthProviderLabel,
@@ -57,9 +59,10 @@ export function SignupPage({ route }: { route: string }) {
   // keyed on the whole route, so a second link pasted into an open tab remounts
   // this page instead of re-rendering it with the first link's address.
   const invitedEmail = emailFromRoute(route)
-  // An invitation a build mailed to `invitedEmail`: it proves the mailbox, so a
-  // sign-up carrying it is verified at once and signs straight in.
-  const invite = inviteFromRoute(route)
+  // An invitation to `invitedEmail` proves the mailbox, so a sign-up carrying it
+  // is verified at once. The accept page keeps the token in this browser because
+  // the accept link carries it in a fragment the server never sees.
+  const invite = inviteFromRoute(route) ?? (readInvitationToken() || null)
   // The page this sign-up finishes on, carried from an approval link the
   // sign-in screen was showing. Remembered for the verification link's own tab,
   // and cleared when this page names none, so an abandoned sign-up cannot steer
@@ -78,6 +81,7 @@ export function SignupPage({ route }: { route: string }) {
   const [didOpenForm, setDidOpenForm] = useState(false)
   const [email, setEmail] = useState(() => invitedEmail ?? "")
   const [password, setPassword] = useState("")
+  const [ipConsent, setIpConsent] = useState(false)
   const [pendingProvider, setPendingProvider] = useState<string>()
   const [providerError, setProviderError] = useState<unknown>(null)
 
@@ -114,6 +118,7 @@ export function SignupPage({ route }: { route: string }) {
         // `false` on a deployment that published none, so the column records
         // an acceptance of something.
         ...(terms_url !== null ? { terms_accepted: true } : {}),
+        ...(ipConsent ? { ip_consent: true } : {}),
         ...(invite !== null ? { invite } : {}),
       },
       {
@@ -184,6 +189,7 @@ export function SignupPage({ route }: { route: string }) {
     try {
       const started = await leaveForOAuthProvider(provider, {
         termsAccepted: terms_url !== null,
+        ipConsent,
         // The callback lands here once the provider has proved the address, so
         // a sign-up that finishes on an approval does not need the person to
         // find the terminal again.
@@ -223,6 +229,15 @@ export function SignupPage({ route }: { route: string }) {
         action={open_signup ? "signing up" : "claiming your account"}
       />
     )
+  // Above every way in, since each of them carries it: the form and the
+  // provider rows alike.
+  const consent = (
+    <IpConsentCheckbox
+      isSelected={ipConsent}
+      onChange={setIpConsent}
+      isDisabled={isBusy}
+    />
+  )
 
   return (
     <PublicAuthLayout
@@ -248,6 +263,7 @@ export function SignupPage({ route }: { route: string }) {
         <div className="pb-3 empty:hidden">
           <PublicAuthFields page="signup" isBusy={isBusy} />
         </div>
+        <div className="pb-4 empty:hidden">{consent}</div>
 
         {providers.length > 0 ? (
           <>

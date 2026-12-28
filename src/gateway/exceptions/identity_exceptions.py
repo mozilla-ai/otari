@@ -58,6 +58,16 @@ class AccountErasureFailedError(TenancyError):
         )
 
 
+class AccountStillCreatingError(TenancyConflictError):
+    """The account went on creating vector stores or attaching files to them through every attempt to delete it."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This account was still creating vector stores or attaching files to them, so it was not deleted. Stop "
+            "whatever is using its API keys, then try again."
+        )
+
+
 class BootstrapHandoverRefusedError(TenancyValidationError):
     """A 400 rather than a 403: the dashboard's `apiFetch` ends the session on a 403, and the caller
     is an operator in good standing.
@@ -84,6 +94,18 @@ class InvalidCredentialsError(TenancyError):
 
     def __init__(self) -> None:
         super().__init__("Incorrect email or password")
+
+
+class AccountRecoveredMeanwhileError(TenancyError):
+    """A self-service change to an account whose mailbox was proven after the request was authenticated.
+
+    The proof ends every session set up before it, so the request no longer speaks for the account.
+    """
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+
+    def __init__(self) -> None:
+        super().__init__("Your session has ended. Sign in again.")
 
 
 class PasskeysNotConfiguredError(TenancyValidationError):
@@ -522,6 +544,7 @@ class BlockedEmailEntryNotFoundError(TenancyNotFoundError):
 
 __all__ = [
     "AccountDeletionPasswordRequiredError",
+    "AccountRecoveredMeanwhileError",
     "AccountDeletionUnconfirmedError",
     "AccountErasureFailedError",
     "BlockedEmailEntryExistsError",

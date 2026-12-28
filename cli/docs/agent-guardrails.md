@@ -345,6 +345,9 @@ or turn it checked.
   checked out, when either changes, so Otari can add up what each branch cost.
   `otari receipts on` sets it for you (see
   [See what each branch cost](../../docs/receipts.md)).
+  With `otari receipts on` and Claude Code started with `otari claude`, the
+  hook also tells the agent the budget of its branch (see
+  [Give a task a budget](../../docs/task-budgets.md)).
 - `OTARI_HOOK_REPORT=off` turns reporting off.
 
 What a report carries, and the server's limits, are under

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any
+from typing import Any, ClassVar
 
 from sqlalchemy import (
     JSON,
@@ -26,6 +26,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from gateway.core.change_audit import AuditScope
 from gateway.models.base import Base, UtcDateTime
 from gateway.models.secret_fields import redact_secret_like_values
 
@@ -90,6 +91,19 @@ class WorkspaceMcpServer(Base):
     """
 
     __tablename__ = "workspace_mcp_servers"
+    __audit_scope__: ClassVar[AuditScope] = ("organization_workspace", "organization_id", "workspace_id")
+    __audited__: ClassVar[tuple[str, ...]] = (
+        "workspace_id",
+        "name",
+        "allowed_tools",
+        "enabled",
+        "everyone_tools",
+        "read_tools",
+        "credential_mode",
+        "attach_by_default",
+    )
+    __audited_secrets__: ClassVar[tuple[str, ...]] = ("encrypted_token", "oauth_client")
+    __audited_urls__: ClassVar[tuple[str, ...]] = ("url",)
     __table_args__ = (
         # Duplicates are rejected at the database so two concurrent creates cannot both land.
         UniqueConstraint("workspace_id", "name", name="uq_workspace_mcp_servers_workspace_name"),
@@ -190,6 +204,8 @@ class WorkspaceMcpServerGrant(Base):
     """
 
     __tablename__ = "workspace_mcp_server_grants"
+    __audit_scope__: ClassVar[AuditScope] = ("workspace", "workspace_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("server_id", "api_key_id", "user_id", "tools")
     __table_args__ = (
         CheckConstraint("(api_key_id IS NULL) <> (user_id IS NULL)", name="ck_workspace_mcp_server_grants_one_subject"),
         UniqueConstraint(
@@ -514,6 +530,15 @@ class WorkspaceCodeExecutionPolicy(Base):
     """
 
     __tablename__ = "workspace_code_execution_policies"
+    __audit_scope__: ClassVar[AuditScope] = ("workspace", "workspace_id")
+    __audited__: ClassVar[tuple[str, ...]] = (
+        "enabled",
+        "max_iterations",
+        "exec_timeout_s",
+        "image",
+        "tools",
+        "executor",
+    )
     __table_args__ = (
         # Zero or negative would floor the loop to nothing while reading as configured, so it is a
         # storage error.
@@ -563,6 +588,15 @@ class WorkspaceWebSearchConfig(Base):
     """
 
     __tablename__ = "workspace_web_search_configs"
+    __audit_scope__: ClassVar[AuditScope] = ("workspace", "workspace_id")
+    __audited__: ClassVar[tuple[str, ...]] = (
+        "enabled",
+        "max_results",
+        "allowed_domains",
+        "blocked_domains",
+        "search_executor",
+        "fetch_executor",
+    )
     __table_args__ = (
         # Zero or less would ask for a search that can return nothing while reading as configured,
         # so it is a storage error.
@@ -613,6 +647,10 @@ class OrgWebSearchKey(Base):
     """
 
     __tablename__ = "org_web_search_keys"
+    __audit_scope__: ClassVar[AuditScope] = ("organization", "organization_id")
+    __audited__: ClassVar[tuple[str, ...]] = ("kind", "provider", "name", "fetch_tool", "archived_at", "is_org_default")
+    __audited_secrets__: ClassVar[tuple[str, ...]] = ("encrypted_api_key", "encrypted_options")
+    __audited_urls__: ClassVar[tuple[str, ...]] = ("api_base",)
     __table_args__ = (
         UniqueConstraint(
             "organization_id", "kind", "provider", "name", name="uq_org_web_search_keys_org_kind_provider_name"

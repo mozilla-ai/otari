@@ -341,6 +341,7 @@ export interface SessionRequests {
   fullest: Observation
   /** How many of the agent's own requests recorded any input. */
   count: number
+  selectedModel?: string
 }
 
 const inputOf = (request: Observation) => request.promptTokens ?? 0
@@ -379,7 +380,12 @@ export function sessionRequests(
     if (request.startMs >= latest.startMs) latest = request
     if (inputOf(request) > inputOf(fullest)) fullest = request
   }
-  return { latest, fullest, count: requests.length }
+  return {
+    latest,
+    fullest,
+    count: requests.length,
+    selectedModel: runs.size > 1 ? model : undefined,
+  }
 }
 
 /** The band's figure: what the request held, against its window where that is known. */
@@ -418,9 +424,11 @@ export function sessionNote({
   latest,
   fullest,
   count,
+  selectedModel,
 }: SessionRequests): string {
-  const from =
-    count > 1
+  const from = selectedModel
+    ? `From the latest request to ${selectedModel}.`
+    : count > 1
       ? `From the last of ${formatNumber(count)} requests.`
       : "From the session's only request."
   if (fullest === latest || fullest.promptTokens === undefined) return from
@@ -497,7 +505,7 @@ const MOVE_EASE = "cubic-bezier(0.77, 0, 0.175, 1)"
 const ENTER_EASE = "cubic-bezier(0.32, 0.72, 0, 1)"
 const STAGGER_MS = 30
 /** The most blocks that wait their turn to enter, so the last one settles within 300ms. */
-export const MAX_STAGGER = 4
+const MAX_STAGGER = 4
 
 interface Motion {
   property: string

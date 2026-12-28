@@ -327,3 +327,56 @@ def test_a_failing_own_openai_key_falls_back_to_the_deployment_instance(gpt_clie
     assert response.status_code == status.HTTP_200_OK, response.text
     assert calls == [(_OPENAI, _OWN_KEY), (_OPENAI, _DEPLOYMENT_KEY)]
     assert _usage(gpt_client) == [("absorbed", "openai", 1), ("success", "fleet", 2)]
+
+
+def test_a_fallback_row_records_its_plan_against_the_first_choice(glm_client: TestClient) -> None:
+    _chat(glm_client, _api_key_header(glm_client), _GLM, _own_key_down)
+
+    rows = {row["status"]: row for row in glm_client.get(f"{API_ROOT}/usage", headers=_MASTER).json()}
+    served, absorbed = rows["success"], rows["absorbed"]
+    plan = served["routing_plan"]
+    assert plan["first_choice"] == _NEBIUS
+    assert (plan["same_model"], plan["pinned"]) == (True, False)
+    assert [(item["selector"], item["reason"]) for item in plan["attempts"]] == [
+        (_NEBIUS, "first_choice"),
+        (_FIREWORKS, "ranked"),
+    ]
+    assert plan["attempts"][1]["rates"]["input_per_million"] == _DEPLOYMENT_RATE
+    # The deployment's offering is far cheaper than the key's rates, so leaving for it is not marked.
+    assert served["routing_move"] is None
+    assert served["first_choice_cost"] > served["cost"]
+    assert absorbed["routing_plan"] is None
+
+
+def _listed(client: TestClient, headers: dict[str, str], catalog_id: str) -> dict[str, Any]:
+    listed = client.get(f"{API_ROOT}/models", headers=headers)
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    [row] = [model for model in listed.json()["data"] if model["id"] == catalog_id]
+    return dict(row)
+
+
+def test_the_listing_marks_a_model_the_own_key_serves_first(glm_client: TestClient) -> None:
+    assert _listed(glm_client, _api_key_header(glm_client), _GLM)["own_key"] is True
+
+
+def test_the_listing_marks_nothing_for_an_organization_with_no_key(glm_client: TestClient) -> None:
+    assert "own_key" not in _listed(glm_client, _other_organization_key_header(glm_client), _GLM)
+
+
+def test_the_listing_does_not_mark_a_model_only_the_deployment_serves(glm_client: TestClient) -> None:
+    _price(glm_client, "fireworks:accounts/fireworks/models/deployment-only", _DEPLOYMENT_RATE)
+    headers = _api_key_header(glm_client)
+    rows = glm_client.get(f"{API_ROOT}/models", headers=headers).json()["data"]
+    assert [row["id"] for row in rows if "own_key" in row] == [_GLM]
+    assert any("deployment-only" in row["id"] for row in rows)
+
+
+def test_the_listing_does_not_mark_a_model_a_configured_instance_serves(
+    postgres_url: str, clean_database: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _discover(monkeypatch, "gpt-4o")
+    for client in _client(postgres_url, monkeypatch, {"openai": {"api_key": _DEPLOYMENT_KEY}}):
+        _price(client, _OPENAI, _DEPLOYMENT_RATE)
+        created = client.post(_KEYS, json={"provider": "openai", "name": "p", "api_key": _OWN_KEY}, headers=_MASTER)
+        assert created.status_code == status.HTTP_201_CREATED, created.text
+        assert "own_key" not in _listed(client, _api_key_header(client), _GPT)

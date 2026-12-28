@@ -1,15 +1,3 @@
-"""Provider metadata for the dashboard.
-
-The ``/api/v1/providers`` endpoint reports static, network-free metadata for every
-configured provider, and ``/api/v1/providers/health`` their reachability. They
-describe the gateway's own configuration, so their router is operator-gated.
-
-``/api/v1/providers/catalog`` is the exception, on ``catalog_router``: it lists the
-providers any-llm knows, which is a property of the build rather than of this
-deployment, and the organization provider-key form needs it to offer a BYO provider
-at all.
-"""
-
 import asyncio
 from typing import Annotated, Literal
 
@@ -43,11 +31,6 @@ router = APIRouter(
     tags=["providers"],
     dependencies=[Depends(require_deployment_operator)],
 )
-# The registry reads, which name providers any-llm knows rather than anything this
-# deployment configured. A tenant reaches them: the organization provider-key form
-# is the picker's other caller, and it is owners and admins who fill it, never an
-# operator. Gated like the other catalog reads so admitting a session is spelled at
-# the router (see ``deps.verify_catalog_reader``).
 catalog_router = APIRouter(
     tags=["providers"],
     dependencies=[Depends(verify_catalog_reader)],

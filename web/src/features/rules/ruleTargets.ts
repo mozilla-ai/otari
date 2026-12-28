@@ -12,7 +12,11 @@ import type {
   Workspace,
 } from "@/client"
 import { keyLabel, keyState } from "@/features/keys/keyList"
-import { memberLabel, membershipLabel } from "@/features/organization/roles"
+import {
+  isManagementRole,
+  memberLabel,
+  membershipLabel,
+} from "@/features/organization/roles"
 import {
   type AppliedLimit,
   type LimitScope,
@@ -103,12 +107,10 @@ export function buildTargets(sources: TargetSources): RuleTarget[] {
   const active = members.filter((one) => one.status === "active")
   const headcount = new Map<string, number>()
   for (const member of active) {
-    for (const place of member.workspaces ?? []) {
-      headcount.set(
-        place.workspace_id,
-        (headcount.get(place.workspace_id) ?? 0) + 1,
-      )
-    }
+    const places = isManagementRole(member.role)
+      ? workspaces.map((one) => one.id)
+      : (member.workspaces ?? []).map((place) => place.workspace_id)
+    for (const id of places) headcount.set(id, (headcount.get(id) ?? 0) + 1)
   }
   const workspaceName = new Map(workspaces.map((one) => [one.id, one.name]))
   // A key names its owner by either id a member carries.

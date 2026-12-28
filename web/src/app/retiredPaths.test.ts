@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { createMemoryHistory, createRouter } from "@tanstack/react-router"
 import { describe, expect, it } from "vitest"
 
@@ -105,6 +106,18 @@ describe("retired paths", () => {
 
     expect(landed.path).toBe("/guardrails")
     expect(landed.entries).toBe(1)
+  })
+
+  it("opens API keys on the path oh-my-pi's login links to", async () => {
+    const landed = await open("/settings/api-keys?scope=all")
+
+    expect(landed.path).toBe("/keys")
+    expect(landed.search).toEqual({ scope: "all" })
+    expect(landed.entries).toBe(1)
+  })
+
+  it("leaves Settings where it is", async () => {
+    expect((await open("/settings")).path).toBe("/settings")
   })
 
   it("leaves the new Guardrails paths where they are", async () => {

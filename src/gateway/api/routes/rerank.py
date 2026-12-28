@@ -1,5 +1,3 @@
-"""Rerank endpoint. Reorders documents by relevance to a query."""
-
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -23,6 +21,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.schemas.inference import RerankResponse
 from gateway.services.budgets import rerank_estimate
+from gateway.services.catalog import RERANK
 from gateway.services.inference import RERANK_BILLING, InferenceService
 from gateway.services.log_writer import LogWriter
 from gateway.services.provider_kwargs import ResolvedProvider
@@ -30,7 +29,6 @@ from gateway.types.key_scope import KeyScope
 
 router = APIRouter(tags=["rerank"])
 
-# See chat.USAGE_ENDPOINT.
 USAGE_ENDPOINT = "/v1/rerank"
 
 
@@ -92,8 +90,8 @@ async def create_rerank(
             rerank_kwargs["max_tokens_per_doc"] = request.max_tokens_per_doc
         return await arerank(**rerank_kwargs)
 
-    # Rerank results are returned verbatim and carry ``model``, which would echo
-    # the target an alias exists to hide, so it is relabeled to the alias.
+    # Rerank results carry model verbatim, which would echo the target an alias hides, so it is
+    # relabeled to the alias.
     outcome = await run_passthrough(
         endpoint=USAGE_ENDPOINT,
         raw_request=raw_request,
@@ -110,5 +108,6 @@ async def create_rerank(
         estimate=estimate,
         enforce_require_pricing=True,
         billing=RERANK_BILLING,
+        capability=RERANK,
     )
     return InferenceService.rerank_response(outcome.result, pricing=outcome.pricing, cost=outcome.cost)

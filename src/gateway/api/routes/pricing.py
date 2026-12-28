@@ -63,11 +63,6 @@ from gateway.services.provider_kwargs import normalize_pricing_key, provider_key
 from gateway.types.price_rates import RATES_DESCRIPTION, RatesDocument, stored_rates
 from gateway.types.price_unit import AcceptedPriceUnit
 
-# Two routers under one prefix, one per authorization rule, so that adding a
-# route defaults to refusing a caller who is not a deployment operator and
-# opening one up to any catalog reader has to be spelled by the router it is
-# declared on. See ``api/deps.verify_catalog_reader`` for why the reads are open
-# at all.
 operator_router = APIRouter(
     prefix="/pricing",
     tags=["pricing"],
@@ -89,7 +84,6 @@ async def _withheld_providers(
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
     model_provider: ModelProviderPortDep,
 ) -> frozenset[str]:
-    """The hosted providers whose rates this reader may not see: those restricted to another organization."""
     return await hosted_providers_withheld_from(
         db, config, auth=auth, session_identity=session_identity, model_provider=model_provider
     )
@@ -99,12 +93,10 @@ WithheldProviders = Annotated[frozenset[str], Depends(_withheld_providers)]
 
 
 def _pricing_not_found(model_key: str) -> HTTPException:
-    """The 404 for a key nothing prices, which a withheld provider's key answers too."""
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Pricing for model '{model_key}' not found")
 
 
 def _refuse_if_withheld(model_key: str, candidates: list[str], withheld: frozenset[str]) -> None:
-    """Answer a withheld provider's key as unknown, the way a key with no price answers."""
     for candidate in candidates:
         split = split_selector(candidate)
         if split is not None and provider_key(split[0]) in withheld:
@@ -186,7 +178,6 @@ class PricingResponse(BaseModel):
 
     @classmethod
     def from_model(cls, pricing: "ModelPricing") -> "PricingResponse":
-        """Create a PricingResponse from a ModelPricing ORM model."""
         return cls(
             kind=pricing.kind or MODEL_KIND,
             model_key=pricing.model_key,
@@ -293,18 +284,11 @@ def _preview_response(preview: PricingRefreshPreview, protected_model_count: int
 
 
 def _candidate_model_keys(raw_key: str) -> list[str]:
-    """Return possible stored keys for a provided selector.
-
-    Handles both real-provider selectors and instance-scoped ones. Instance
-    names (e.g. ``home_lab``) are not any-llm providers, so the colon-normalized
-    form is offered directly from the raw selector and the any-llm split is
-    treated as best-effort: ``AnyLLMError`` (unknown provider) is caught like
-    ``ValueError`` so an instance key never bubbles up as a 500.
+    """Instance names are not any-llm providers, so AnyLLMError from the split is caught like
+    ValueError to avoid a 500 on an instance key.
     """
 
     candidates = [raw_key]
-    # Normalize a "prefix/remainder" selector to its canonical colon form so the
-    # legacy slash separator resolves for instance-scoped keys too.
     split = split_selector(raw_key)
     if split is not None:
         colon_form = f"{split[0]}:{split[1]}"
@@ -330,7 +314,6 @@ _KindQuery = Annotated[PricingKind, Query(description=PRICING_KIND_DESCRIPTION)]
 
 
 def _candidates(model_key: str, kind: PricingKind, withheld: frozenset[str] = frozenset()) -> list[str]:
-    """The stored keys a path's key may be under: a model key's spellings, or an instance's name alone."""
     if kind != MODEL_KIND:
         return [model_key]
     candidates = _candidate_model_keys(model_key)
@@ -440,18 +423,8 @@ async def reject_pricing_refresh(
 
 
 def _policy_pricing_detail(config: GatewayConfig, request: SetPricingRequest) -> str:
-    """400 detail for a price aimed at a routing policy name.
-
-    Names the candidates when they are knowable, because the operator's next
-    action is to price them: a policy resolves to one of its own selectors, and
-    that is the key the price has to be stored under.
-
-    "Knowable" means resolvable in the default workspace, which is where this
-    master-key surface reads (``services/policy_store``). A policy that lives in
-    another workspace still triggers the refusal, because the name check above is
-    scope-blind, and falls back to the generic wording: the price would be dead
-    data either way, and guessing which workspace the operator meant would be
-    worse than not naming its candidates.
+    """The name check is scope-blind but candidates resolve only in the default workspace; other
+    workspaces get the generic wording.
     """
     spec = resolve_effective_policy(config, request.model_key)
     if spec is None:
@@ -483,11 +456,8 @@ async def set_pricing(
     the model a request resolves to, so a row stored under either name would
     never be read.
     """
-    # Both checked against the raw key: neither an alias nor a policy name can
-    # contain a selector delimiter (see ``validate_alias``), so normalization would
-    # leave it unchanged anyway, and this reads as the same lookup request dispatch
-    # does. Scope-blind: a name that is an indirection for even one user is still
-    # not a model key, so a pricing row stored under it would never be read.
+    # Checked against the raw key: alias and policy names cannot contain a selector delimiter, and
+    # an indirection for any scope is not a model key.
     if request.row_kind == MODEL_KIND and request.model_key in all_policy_names(config):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_policy_pricing_detail(config, request))
     if request.row_kind == MODEL_KIND and request.model_key in all_alias_names(config):
@@ -503,26 +473,21 @@ async def set_pricing(
             )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
 
-    # An instance's name is its key as written; only a model key has spellings to fold.
     normalized_key = (
         normalize_pricing_key(config, request.model_key) if request.row_kind == MODEL_KIND else request.model_key
     )
     effective_at = normalize_effective_at(request.effective_at)
 
-    # Resolve the cache rates to persist. A field the client omits inherits the
-    # model's most recent stored value, so a partial input/output update never
-    # silently wipes cache pricing (each POST without an explicit effective_at
-    # creates a new version, so the inherited value must carry forward). An
-    # explicit null still clears the rate.
+    # A field the client omits inherits the model's latest stored cache rate, since each POST adds a
+    # version; an explicit null clears it.
     cache_read_set = "cache_read_price_per_million" in request.model_fields_set
     cache_write_set = "cache_write_price_per_million" in request.model_fields_set
     tiers_set = "pricing_tiers" in request.model_fields_set
     latest: ModelPricing | None = None
     if not (cache_read_set and cache_write_set and tiers_set):
         latest = await latest_price_version(db, normalized_key, request.row_kind)
-    # ``to_usd`` on the way in: the request carries JSON numbers (floats) and
-    # the columns are exact, so the conversion is spelled here rather than left
-    # to happen invisibly at flush.
+    # The request carries JSON floats and the columns are exact, so the to_usd conversion is
+    # explicit.
     cache_read = to_usd_or_none(
         request.cache_read_price_per_million
         if cache_read_set
@@ -601,8 +566,7 @@ class CurrentPricingPage(BaseModel):
     count: int
 
 
-# Declared above the ``{model_key:path}`` routes below, which would otherwise
-# match ``current`` as a model key.
+# Declared above the {model_key:path} routes, which would match current as a model key.
 @catalog_router.get("/current", openapi_extra=key_scope(None))
 async def list_current_pricing(
     db: Annotated[AsyncSession, Depends(get_db)],

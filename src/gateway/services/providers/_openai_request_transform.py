@@ -1,14 +1,5 @@
-"""Skip the OpenAI SDK's request transform where it cannot change the request.
-
-Before each request the OpenAI SDK walks the whole body against its parameter
-type, to rename aliased keys and format dates and files. Chat completion and
-response parameters declare neither, so on a body of plain JSON the walk returns
-what it was given, minus omitted arguments. It still costs CPU in proportion to
-the conversation (44 ms on a laptop for 550 messages and 70 tools), and it runs
-on the event loop, stalling every other request on the process meanwhile.
-
-Remove once https://github.com/openai/openai-python/issues/4021 is fixed in the
-locked SDK.
+"""The SDK transform walks the whole body on the event loop, stalling other requests; remove once
+openai-python#4021 is fixed.
 """
 
 from __future__ import annotations
@@ -28,7 +19,6 @@ _JSON_SCALARS = frozenset({str, int, float, bool, type(None)})
 
 @functools.cache
 def _rewrites(expected_type: type) -> bool:
-    """Whether any field under ``expected_type`` carries an alias or a format the transform applies."""
     pending: list[object] = [expected_type]
     seen: set[int] = set()
     while pending:
@@ -49,7 +39,6 @@ def _rewrites(expected_type: type) -> bool:
 
 
 def _is_plain_json(value: object) -> bool:
-    """Whether ``value`` holds nothing but JSON's own types, so the transform has nothing to dump or format."""
     pending = [value]
     while pending:
         current = pending.pop()
@@ -72,5 +61,4 @@ async def _async_transform(data: _T, expected_type: object) -> _T:
 
 
 def install() -> None:
-    """Route the SDK's async transform through the shortcut above."""
     _transform.async_transform = _async_transform

@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from email import message_from_string, policy
-from email.utils import parseaddr
+from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -41,7 +41,6 @@ from gateway.services.mail import (
 )
 from gateway.services.mail.templates import FONT_FILES, MARK_PATH, _load
 from gateway.services.mail.transports import build_mime
-from gateway.services.tenancy.invitation_email import render_invitation_email
 from gateway.services.tenancy.password_reset_email import render_account_exists_email, render_password_reset_email
 from gateway.services.tenancy.verification_email import render_verification_email
 
@@ -465,7 +464,7 @@ def test_build_mime_puts_no_newline_in_any_header() -> None:
 
     assembled = build_mime(envelope)
 
-    for header in ("From", "To", "Subject", "Reply-To"):
+    for header in ("From", "To", "Subject", "Reply-To", "Date", "Message-ID"):
         assert "\r" not in assembled[header], header
         assert "\n" not in assembled[header], header
     # And it serializes, which is what a raw newline would have prevented.
@@ -479,6 +478,34 @@ def test_reply_to_is_a_header_only_when_given() -> None:
 
     assert build_mime(envelope)["Reply-To"] is None
     assert build_mime(replace(envelope, reply_to="grace@example.com"))["Reply-To"] == "grace@example.com"
+
+
+def test_build_mime_sets_date_and_message_id() -> None:
+    """Relays flag header-incomplete mail as spam, so every message carries both."""
+    envelope = MailEnvelope(
+        to="support@example.com", sender_email="otari@example.com", sender_name="Otari", message=MESSAGE
+    )
+
+    assembled = build_mime(envelope)
+
+    assert parsedate_to_datetime(assembled["Date"]) is not None
+    assert assembled["Date"].endswith(" +0000")
+    assert assembled["Message-ID"] is not None
+    assert assembled["Message-ID"].endswith("@example.com>")
+    assert build_mime(envelope)["Message-ID"] != assembled["Message-ID"]
+    assert assembled.as_string()
+
+
+@pytest.mark.parametrize(
+    ("sender", "unused"), [("not-an-address", "not-an-address"), ("otari@bad..example", "bad..example")]
+)
+def test_a_malformed_sender_is_not_the_message_id_domain(sender: str, unused: str) -> None:
+    envelope = MailEnvelope(to="support@example.com", sender_email=sender, sender_name="Otari", message=MESSAGE)
+
+    domain = build_mime(envelope)["Message-ID"].rpartition("@")[2].rstrip(">")
+
+    assert domain
+    assert domain != unused
 
 
 @pytest.mark.parametrize(
@@ -717,15 +744,6 @@ def test_every_body_template_is_a_run_of_card_rows() -> None:
 @pytest.mark.parametrize(
     "render",
     [
-        lambda root: render_invitation_email(
-            organization_name="Acme",
-            inviter_name="Ada",
-            inviter_email="ada@example.com",
-            role="member",
-            accept_link="https://otari.example.com/accept-invitation#token=t",
-            expiry_hours=168,
-            asset_root=root,
-        ),
         lambda root: render_verification_email(
             verify_link="https://otari.example.com/v", expiry_hours=24, asset_root=root
         ),
@@ -736,7 +754,7 @@ def test_every_body_template_is_a_run_of_card_rows() -> None:
             sign_in_link="https://otari.example.com/", has_password=True, provider=None, asset_root=root
         ),
     ],
-    ids=["invitation", "verify_email", "password_reset", "account_exists"],
+    ids=["verify_email", "password_reset", "account_exists"],
 )
 def test_every_message_loads_its_mark_and_fonts_from_the_asset_root(render: Callable[[str], MailMessage]) -> None:
     html = render("https://otari.example.com/ui").html

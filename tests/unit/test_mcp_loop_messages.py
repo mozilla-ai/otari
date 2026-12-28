@@ -12,7 +12,10 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
+from anthropic.types.beta import BetaServerToolUseBlock
+from anthropic.types.beta.beta_container import BetaContainer
 from anthropic.types.cache_creation import CacheCreation
+from anthropic.types.container import Container
 from any_llm.types.completion import CompletionUsage
 from any_llm.types.messages import (
     CompactionBlock,
@@ -33,9 +36,14 @@ from any_llm.types.messages import (
 )
 
 from any_search import SearchHit
-from gateway.api.routes.messages import _billable_messages_usage, _messages_stream_usage
+from gateway.api.routes.messages import _billable_messages_usage, _messages_stream_usage, _MessagesAdapter
 from gateway.core.metered_pricing import billable_usage_of
-from gateway.core.usage import cache_read_tokens_of, cache_write_1h_tokens_of, cache_write_tokens_of
+from gateway.core.usage import (
+    cache_read_tokens_of,
+    cache_write_1h_tokens_of,
+    cache_write_tokens_of,
+    provider_code_executions_of,
+)
 from gateway.log_config import logger
 from gateway.services import mcp_loop_messages as messages_loop_module
 from gateway.services._tool_loop import FINAL_ROUND_NOTE, INVALID_ARGUMENTS_ERROR, AnsweredRounds
@@ -1064,6 +1072,19 @@ def _tool_use_block_start(index: int, tool_id: str, name: str) -> ContentBlockSt
         type="content_block_start",
         index=index,
         content_block=cast(Any, ToolUseBlock(type="tool_use", id=tool_id, name=name, input={})),
+    )
+
+
+def _web_search_block_start(index: int, tool_id: str, content: dict[str, Any] | None = None) -> ContentBlockStartEvent:
+    return ContentBlockStartEvent(
+        type="content_block_start",
+        index=index,
+        content_block=cast(
+            Any,
+            BetaServerToolUseBlock(
+                type="server_tool_use", id=tool_id, name="web_search", input=content or {}, caller=None
+            ),
+        ),
     )
 
 
@@ -2527,6 +2548,110 @@ async def test_stream_input_json_delta_accumulates_across_chunks(monkeypatch: py
 
 
 @pytest.mark.asyncio
+async def test_stream_replays_a_server_tool_input_that_arrived_as_json_deltas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A provider server tool's input is streamed as deltas, and the next round must see the object they built."""
+    iter_streams = iter(
+        [
+            _async_iter(
+                _msg_start_event(),
+                _web_search_block_start(0, "srvtoolu_1"),
+                _input_json_delta(0, '{"query": '),
+                _input_json_delta(0, '"otari"}'),
+                _content_block_stop(0),
+                _tool_use_block_start(1, "tu_1", "fetch_url"),
+                _input_json_delta(1, "{}"),
+                _content_block_stop(1),
+                _msg_delta_event("tool_use", output_tokens=5),
+                _msg_stop_event(),
+            ),
+            _async_iter(
+                _msg_start_event(),
+                _text_block_start(0),
+                _text_delta(0, "done"),
+                _content_block_stop(0),
+                _msg_delta_event("end_turn", output_tokens=3),
+                _msg_stop_event(),
+            ),
+        ]
+    )
+    captured_messages: list[list[dict[str, Any]]] = []
+
+    async def fake_amessages(**kwargs: Any) -> AsyncIterator[MessageStreamEvent]:
+        captured_messages.append(list(kwargs["messages"]))
+        return next(iter_streams)
+
+    monkeypatch.setattr(messages_loop_module, "amessages", fake_amessages)
+
+    events = [
+        event
+        async for event in anthropic_tool_loop_stream(
+            completion_kwargs={"model": "fake", "messages": [{"role": "user", "content": "go"}], "max_tokens": 100},
+            pool=cast(Any, _FakePool(tool_names=["fetch_url"], results={"fetch_url": "ok"})),
+            max_iterations=5,
+        )
+    ]
+
+    assert events
+    assistant = captured_messages[1][1]
+    assert assistant["role"] == "assistant"
+    replayed = next(block for block in assistant["content"] if block.get("type") == "server_tool_use")
+    assert replayed["input"] == {"query": "otari"}
+
+
+@pytest.mark.asyncio
+async def test_stream_replays_a_server_tool_input_carried_on_its_start_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server tool with no input deltas keeps the input object its start block carried."""
+    iter_streams = iter(
+        [
+            _async_iter(
+                _msg_start_event(),
+                _web_search_block_start(0, "srvtoolu_1", content={"query": "otari"}),
+                _content_block_stop(0),
+                _tool_use_block_start(1, "tu_1", "fetch_url"),
+                _input_json_delta(1, "{}"),
+                _content_block_stop(1),
+                _msg_delta_event("tool_use", output_tokens=5),
+                _msg_stop_event(),
+            ),
+            _async_iter(
+                _msg_start_event(),
+                _text_block_start(0),
+                _text_delta(0, "done"),
+                _content_block_stop(0),
+                _msg_delta_event("end_turn", output_tokens=3),
+                _msg_stop_event(),
+            ),
+        ]
+    )
+    captured_messages: list[list[dict[str, Any]]] = []
+
+    async def fake_amessages(**kwargs: Any) -> AsyncIterator[MessageStreamEvent]:
+        captured_messages.append(list(kwargs["messages"]))
+        return next(iter_streams)
+
+    monkeypatch.setattr(messages_loop_module, "amessages", fake_amessages)
+
+    events = [
+        event
+        async for event in anthropic_tool_loop_stream(
+            completion_kwargs={"model": "fake", "messages": [{"role": "user", "content": "go"}], "max_tokens": 100},
+            pool=cast(Any, _FakePool(tool_names=["fetch_url"], results={"fetch_url": "ok"})),
+            max_iterations=5,
+        )
+    ]
+
+    assert events
+    assistant = captured_messages[1][1]
+    assert assistant["role"] == "assistant"
+    replayed = next(block for block in assistant["content"] if block.get("type") == "server_tool_use")
+    assert replayed["input"] == {"query": "otari"}
+
+
+@pytest.mark.asyncio
 async def test_stream_mixed_batch_hides_and_still_runs_the_gateway_tool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3731,6 +3856,62 @@ async def test_native_result_announces_a_stored_file_the_block_did_not_name(monk
 
     tool_result = cast(Any, result.content[1])
     assert [o.file_id for o in tool_result.content.content] == ["file-9"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("last", "expected"), [(None, 1), ("cntr_a", 1), ("cntr_b", 2)])
+async def test_messages_counts_distinct_containers_across_rounds(
+    monkeypatch: pytest.MonkeyPatch, stream: bool, last: str | None, expected: int
+) -> None:
+    def container(name: str) -> dict[str, str]:
+        return {"id": name, "expires_at": "2026-12-16T14:00:00Z"}
+
+    options: dict[str, Any] = {
+        "completion_kwargs": {"model": "fake", "messages": [{"role": "user", "content": "go"}], "max_tokens": 100},
+        "pool": _FakePool(tool_names=["fetch_url"]),
+        "max_iterations": 5,
+    }
+    if stream:
+        hidden = _msg_delta_event("tool_use")
+        terminal = _msg_delta_event("end_turn")
+        hidden.delta.container = Container.model_validate(container("cntr_a"))
+        terminal.delta.container = Container.model_validate(container(last)) if last else None
+        rounds: Any = iter(
+            [
+                _async_iter(
+                    _msg_start_event(),
+                    _tool_use_block_start(0, "tu_1", "fetch_url"),
+                    _input_json_delta(0, "{}"),
+                    _content_block_stop(0),
+                    hidden,
+                    _msg_stop_event(),
+                ),
+                _async_iter(_msg_start_event(), terminal, _msg_stop_event()),
+            ]
+        )
+    else:
+        first = _message_response(stop_reason="tool_use", content=[_tool_use("tu_1", "fetch_url", {})])
+        final = _message_response(stop_reason="end_turn", content=[_text_block("done")])
+        first.container = BetaContainer.model_validate(container("cntr_a"))
+        final.container = BetaContainer.model_validate(container(last)) if last else None
+        rounds = iter([first, final])
+
+    async def respond(**kwargs: Any) -> Any:
+        return next(rounds)
+
+    monkeypatch.setattr(messages_loop_module, "amessages", respond)
+    if stream:
+        events = [event async for event in anthropic_tool_loop_stream(**options)]
+        delta = next(event for event in events if event.type == "message_delta")
+        usage = _messages_stream_usage(delta)
+        wire = delta.model_dump()
+    else:
+        out = await anthropic_tool_loop(**options)
+        usage = _MessagesAdapter().extract_usage(out)
+        wire = out.model_dump()
+    assert usage is not None and provider_code_executions_of(usage) == expected
+    assert "_otari_code_sessions" not in wire["usage"]
 
 
 @pytest.mark.asyncio

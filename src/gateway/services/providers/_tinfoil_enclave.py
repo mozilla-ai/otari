@@ -1,16 +1,5 @@
-"""Check that the Tinfoil enclave on the other end of a connection is one Tinfoil attested.
-
-The client verifies the enclave it encrypts to, and that is what keeps a prompt
-private; nothing here changes it. This check is Otari's own, made before it sends
-the deployment's Tinfoil key down a connection: the TLS key the server presented
-must be the key a verified attestation names for that host. That keeps the key
-from a server that only holds a certificate for the name, and gives every relayed
-request a record of which attested code served it.
-
-Verification is Tinfoil's SDK's, from the attestation bundle Tinfoil publishes for
-the host: the code measurement signed in Sigstore by the router's repository, the
-hardware report signed by AMD or Intel, the two compared, and the enclave's TLS
-certificate bound to the report.
+"""The check is Otari's own, made before sending the deployment's Tinfoil key: the presented TLS key
+must be the one a verified attestation names.
 """
 
 from __future__ import annotations
@@ -29,14 +18,11 @@ BUNDLE_URL = "https://atc.tinfoil.sh"
 CONFIG_REPO = "tinfoilsh/confidential-model-router"
 
 
-class EnclaveVerificationError(Exception):
-    """The enclave could not be verified, or the server was not the enclave its attestation names."""
+class EnclaveVerificationError(Exception): ...
 
 
 @dataclass(frozen=True)
 class EnclaveEvidence:
-    """What a verified attestation says about the enclave behind one host."""
-
     host: str
     tls_public_key: str
     """SHA-256 of the DER public key the enclave's TLS certificate carries, as hex."""
@@ -54,19 +40,17 @@ class EnclaveEvidence:
     verifier: str
 
     def record(self) -> dict[str, str | None]:
-        """The evidence as a usage row stores it."""
         return asdict(self)
 
 
 def tls_public_key_fingerprint(certificate_der: bytes) -> str:
-    """The fingerprint Tinfoil's attestation names a TLS key by: SHA-256 of its DER SubjectPublicKeyInfo."""
+    """Tinfoil's attestation names a TLS key by the SHA-256 of its DER SubjectPublicKeyInfo."""
     public_key = x509.load_der_x509_certificate(certificate_der).public_key()
     spki = public_key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
     return hashlib.sha256(spki).hexdigest()
 
 
 def attest_with_tinfoil_sdk(host: str) -> EnclaveEvidence:
-    """Verify ``host``'s attestation bundle with Tinfoil's SDK. Blocking, and it reaches the network."""
     # Imported here: the SDK pulls in Sigstore, which a process that never relays should not load.
     from tinfoil.client import SecureClient
 
@@ -94,22 +78,8 @@ def attest_with_tinfoil_sdk(host: str) -> EnclaveEvidence:
 
 
 class TinfoilEnclaveVerifier:
-    """Answers whether a TLS key belongs to the attested enclave behind a host, verifying as needed.
-
-    A verification is kept for ``VERIFIED_SECONDS`` and made again when it
-    expires or a host presents another key, as it does after Tinfoil redeploys
-    it. One runs at a time per host. A failure, a host presenting a key its
-    attestation does not name included, is kept for ``FAILED_SECONDS``, doubled
-    for each failure in a row up to ``MAX_FAILED_SECONDS``, so a broken host is
-    not verified again on every request. At most ``VERIFICATIONS_PER_HOST`` start
-    per host in a window, so a broken host cannot spend what the others need, and
-    ``VERIFICATIONS_PER_WINDOW`` across hosts.
-
-    The SDK blocks, so verifications run on a pool of their own of
-    ``WORKERS`` threads rather than the event loop's shared one. A caller
-    stops waiting after ``TIMEOUT_SECONDS``, but a thread cannot be stopped,
-    so the verification stays the host's running one until its thread ends,
-    and a later caller waits on it rather than starting another.
+    """A thread cannot be stopped, so after a caller times out the verification stays the host's
+    running one and a later caller waits on it.
     """
 
     VERIFIED_SECONDS = 3600.0
@@ -132,11 +102,6 @@ class TinfoilEnclaveVerifier:
         self._threads = ThreadPoolExecutor(max_workers=self.WORKERS, thread_name_prefix="tinfoil-attest")
 
     async def evidence(self, host: str, tls_public_key: str | None) -> EnclaveEvidence:
-        """The verified evidence for ``host``, when ``tls_public_key`` is the key it names.
-
-        Raises:
-            EnclaveVerificationError: the host could not be verified, or it presented another key.
-        """
         if tls_public_key is None:
             msg = f"{host} presented no TLS certificate"
             raise EnclaveVerificationError(msg)
@@ -156,7 +121,6 @@ class TinfoilEnclaveVerifier:
         return evidence
 
     def _fail(self, host: str, reason: str) -> None:
-        """Keep ``reason`` as ``host``'s answer for a while, longer for each failure in a row."""
         failures = self._failures.get(host, 0) + 1
         self._failures[host] = failures
         lasts = min(self.FAILED_SECONDS * 2 ** (failures - 1), self.MAX_FAILED_SECONDS)

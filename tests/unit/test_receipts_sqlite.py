@@ -20,6 +20,7 @@ import gateway.models  # noqa: F401  (registers every table on the metadata)
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.usage import UsageLog
 from gateway.repositories.usage_and_telemetry import (
+    TaskBudgetRepository,
     TaskContextRepository,
     UsageFilters,
     UsageLogRepository,
@@ -190,3 +191,115 @@ async def test_the_list_read_issues_one_query_however_many_tasks_there_are(
     many = await statements_for(30, 2)
 
     assert few == many == 1
+
+
+@pytest_asyncio.fixture
+async def budget_repos() -> AsyncIterator[tuple[UsageLogRepository, TaskContextRepository, TaskBudgetRepository]]:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(SQLModel.metadata.create_all)
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            uow = UnitOfWork(session)
+            async with uow:
+                yield UsageLogRepository(uow), TaskContextRepository(uow), TaskBudgetRepository(uow)
+    finally:
+        await engine.dispose()
+
+
+async def test_receipts_of_one_repository_leave_the_others_out(
+    budget_repos: tuple[UsageLogRepository, TaskContextRepository, TaskBudgetRepository],
+) -> None:
+    usage, contexts, _ = budget_repos
+    for trace_id, repo, branch in (("s-a", "otari", "main"), ("s-b", "other", "main"), ("s-c", "otari", "fix")):
+        await contexts.insert_absent(
+            workspace_id=_WORKSPACE, trace_id=trace_id, observed_at=_at(0), user_id=None, repo=repo, branch=branch
+        )
+        await usage.add(_row(1, "1.00", trace_id=trace_id))
+
+    rows = await contexts.receipts(UsageFilters(), _SCOPE, repo="otari", limit=10)
+
+    assert sorted((row.repo, row.branch) for row in rows) == [("otari", "fix"), ("otari", "main")]
+    assert len(await contexts.receipts(UsageFilters(), _SCOPE, limit=10)) == 3
+
+
+async def test_the_workspace_a_user_last_reported_a_branch_in_is_the_newest_one_in_scope(
+    budget_repos: tuple[UsageLogRepository, TaskContextRepository, TaskBudgetRepository],
+) -> None:
+    _, contexts, _ = budget_repos
+    other = uuid.UUID("11111111-2222-4333-8444-555555555555")
+    for workspace, trace_id, minutes, user in (
+        (_WORKSPACE, "s-1", 0, "alice"),
+        (other, "s-2", 10, "alice"),
+        (_WORKSPACE, "s-3", 20, "bob"),
+    ):
+        await contexts.insert_absent(
+            workspace_id=workspace, trace_id=trace_id, observed_at=_at(minutes), user_id=user, repo="otari", branch="b"
+        )
+
+    assert await contexts.latest_workspace(None, "alice", "otari", "b") == other
+    assert await contexts.latest_workspace({_WORKSPACE}, "alice", "otari", "b") == _WORKSPACE
+    assert await contexts.latest_workspace(None, "alice", "otari", "unreported") is None
+    assert await contexts.latest_workspace(None, "carol", "otari", "b") is None
+    assert await contexts.latest_workspace(set(), "alice", "otari", "b") is None
+
+
+async def test_a_budget_is_put_read_replaced_and_removed_per_user_and_branch(
+    budget_repos: tuple[UsageLogRepository, TaskContextRepository, TaskBudgetRepository],
+) -> None:
+    _, _, budgets = budget_repos
+
+    await budgets.put(_WORKSPACE, "alice", "otari", "b", Decimal("5"))
+    await budgets.put(_WORKSPACE, "alice", "otari", "b", Decimal("7.25"))
+    await budgets.put(_WORKSPACE, "bob", "otari", "b", Decimal("1"))
+
+    assert await budgets.limit(_WORKSPACE, "alice", "otari", "b") == Decimal("7.25")
+    assert await budgets.limit(_WORKSPACE, "bob", "otari", "b") == Decimal("1")
+    assert await budgets.limit(_WORKSPACE, "alice", "otari", "other") is None
+
+    await budgets.remove(_WORKSPACE, "alice", "otari", "b")
+    await budgets.remove(_WORKSPACE, "alice", "otari", "never-set")
+
+    assert await budgets.limit(_WORKSPACE, "alice", "otari", "b") is None
+    assert await budgets.limit(_WORKSPACE, "bob", "otari", "b") == Decimal("1")
+
+
+async def test_a_users_budgets_are_listed_across_workspaces_and_the_newest_wins_a_shared_branch(
+    budget_repos: tuple[UsageLogRepository, TaskContextRepository, TaskBudgetRepository],
+) -> None:
+    _, _, budgets = budget_repos
+    other = uuid.UUID("11111111-2222-4333-8444-555555555555")
+    await budgets.put(_WORKSPACE, "alice", "otari", "shared", Decimal("1"))
+    await budgets.put(other, "alice", "otari", "shared", Decimal("2"))
+    await budgets.put(_WORKSPACE, "alice", "otari", "only", Decimal("3"))
+    await budgets.put(_WORKSPACE, "bob", "otari", "bobs", Decimal("4"))
+
+    assert await budgets.limits_of(None, "alice") == {
+        ("otari", "shared"): Decimal("2"),
+        ("otari", "only"): Decimal("3"),
+    }
+    assert await budgets.limits_of({_WORKSPACE}, "alice") == {
+        ("otari", "shared"): Decimal("1"),
+        ("otari", "only"): Decimal("3"),
+    }
+    assert await budgets.limits_of(None, "nobody") == {}
+
+
+async def test_budgets_are_deleted_by_user_and_by_age(
+    budget_repos: tuple[UsageLogRepository, TaskContextRepository, TaskBudgetRepository],
+) -> None:
+    _, _, budgets = budget_repos
+    for user in ("alice", "bob", "carol"):
+        await budgets.put(_WORKSPACE, user, "otari", "b", Decimal("1"))
+
+    await budgets.delete_for_users([])
+    await budgets.delete_for_users(["alice", "nobody"])
+
+    assert [await budgets.limit(_WORKSPACE, user, "otari", "b") for user in ("alice", "bob", "carol")] == [
+        None,
+        Decimal("1"),
+        Decimal("1"),
+    ]
+    assert await budgets.delete_set_before(datetime.now(UTC) - timedelta(days=1)) == 0
+    assert await budgets.delete_set_before(datetime.now(UTC) + timedelta(days=1)) == 2
+    assert await budgets.limit(_WORKSPACE, "bob", "otari", "b") is None

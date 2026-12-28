@@ -625,7 +625,7 @@ class _StubGuardrail:
         self._error = error
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def check(self, prompt: str, **validate_kwargs: Any) -> _StubVerdict:
+    async def check(self, prompt: str, /, **validate_kwargs: Any) -> _StubVerdict:
         self.calls.append((prompt, validate_kwargs))
         if self._error is not None:
             raise self._error

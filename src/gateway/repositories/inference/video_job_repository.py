@@ -1,5 +1,3 @@
-"""Data access for the video jobs callers start here."""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -19,8 +17,6 @@ if TYPE_CHECKING:
 
 
 class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
-    """Add, find and page video job records, and claim one's accounting, in the open block of a Unit of Work."""
-
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, VideoJobRecord)
 
@@ -45,7 +41,6 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         hold_id: str | None = None,
         on_tenant_credential: bool | None = None,
     ) -> VideoJobRecord:
-        """Stage the record of a job the provider accepted."""
         record = VideoJobRecord(
             id=video_id,
             provider=provider,
@@ -70,7 +65,7 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         return record
 
     async def find(self, video_id: str) -> VideoJobRecord | None:
-        """The job's record, read fresh rather than from the session's identity map."""
+        """Read fresh rather than from the session's identity map."""
         result = await self.db.execute(
             select(VideoJobRecord).where(VideoJobRecord.id == video_id).execution_options(populate_existing=True)
         )
@@ -84,10 +79,7 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         workspace_id: uuid.UUID | None,
         limit: int,
     ) -> list[VideoJobRecord]:
-        """The newest ``limit`` jobs of ``user_id``, and of the live end users of ``end_user_of``, in ``workspace_id``.
-
-        The end user ids stay a subquery, so a statement's parameters never grow with how many there are.
-        """
+        """The end user ids stay a subquery, so parameters never grow with their number."""
         statement = select(VideoJobRecord)
         if user_id is not None:
             readers = VideoJobRecord.user_id == user_id
@@ -110,7 +102,6 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         output_mime_type: str | None,
         completed_at: datetime,
     ) -> None:
-        """Keep what the completed job reported on its record, with the first completion time it was given."""
         await self.db.execute(
             update(VideoJobRecord)
             .where(VideoJobRecord.id == video_id)
@@ -125,7 +116,6 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         )
 
     async def remember_output(self, video_id: str, *, output_url: str, output_mime_type: str) -> None:
-        """Replace the video address a completed job's record keeps."""
         await self.db.execute(
             update(VideoJobRecord)
             .where(VideoJobRecord.id == video_id)
@@ -134,13 +124,7 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         )
 
     async def claim_accounting(self, video_id: str) -> bool:
-        """Mark the job billed, returning True to the one caller that moves ``accounted_at`` off NULL.
-
-        A job already ended is not claimed, so one the sweep gave up on and an
-        operator reconciled is never charged again. The UPDATE takes the row
-        lock, so a concurrent claim or end on the same job waits and then sees
-        it taken.
-        """
+        """A job already ended is not claimed, so one an operator reconciled is never charged again."""
         statement = (
             update(VideoJobRecord)
             .where(
@@ -155,10 +139,7 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         return bool(result.rowcount)
 
     async def take_hold(self, video_id: str) -> tuple[Decimal, str] | None:
-        """Clear the job's hold, returning it and its name to the one caller that clears it; None when none is left.
-
-        The read locks the row, so a concurrent caller waits and then finds it cleared.
-        """
+        """The read locks the row, so a concurrent caller waits and then finds it cleared."""
         found = (
             await self.db.execute(
                 select(VideoJobRecord.held, VideoJobRecord.hold_id)
@@ -177,10 +158,6 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         return found.held, found.hold_id or ""
 
     async def end(self, video_id: str) -> bool:
-        """Mark a job that will not be charged as ended, returning True to the one caller that does.
-
-        A job already charged is not ended, so the sweep stops asking about it either way.
-        """
         statement = (
             update(VideoJobRecord)
             .where(
@@ -195,12 +172,7 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         return bool(result.rowcount)
 
     async def unsettled(self, *, started_before: datetime, limit: int) -> list[VideoJobRecord]:
-        """Up to ``limit`` deployment-paid jobs started before ``started_before``, neither charged nor ended.
-
-        The least recently tried come first, a job never tried before any, so a
-        job that keeps failing leaves room for the rest. ``SWEPT_VIDEO_JOBS`` is
-        also the predicate of the index that serves this.
-        """
+        """Least recently tried first, so a job that keeps failing leaves room for the rest."""
         statement = (
             select(VideoJobRecord)
             .where(text(SWEPT_VIDEO_JOBS), VideoJobRecord.created_at < started_before)
@@ -212,7 +184,6 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         return list((await self.db.execute(statement)).scalars().all())
 
     async def mark_attempted(self, video_ids: list[str], *, at: datetime) -> None:
-        """Record that the settlement sweep picked these jobs at ``at``."""
         if not video_ids:
             return
         await self.db.execute(

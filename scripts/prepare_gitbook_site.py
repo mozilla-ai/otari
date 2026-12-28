@@ -41,11 +41,9 @@ SPEC_NAME = "otari-openapi-spec"
 SPEC_SITE_PATH = "api/openapi.json"
 SPEC_URL = f"https://raw.githubusercontent.com/{REPO}/gitbook-docs/{SPEC_SITE_PATH}"
 ENDPOINTS_DIR = "api-endpoints"
-# Images and other files pages embed, copied into every space so a page links them by its own relative path.
 ASSETS_DIR = "assets"
 ENDPOINTS_PARENT = "api-reference.md"
 
-# Repository-root files copied to the root of the site, keyed by their name in the repository.
 BRANCH_FILES = {
     ".gitbook-branch-readme.md": "README.md",
 }
@@ -58,9 +56,7 @@ _SPACE_DIRECTORY = re.compile(r"^\s*directory:\s*\./(\S+?)/?\s*$", re.M)
 _CODE_OR_LINK = re.compile(r"(?P<code>`+[^`]*`+)|(?P<label>\[[^\]]*\])\((?P<target>[^)\s]+)(?P<title>\s+\"[^\"]*\")?\)")
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 _NOT_A_PATH = ("http://", "https://", "mailto:", "#")
-# Words of a page name that a title spells other than in sentence case.
 _ACRONYMS = {"mcp": "MCP", "otel": "OTel"}
-# Reads come before writes, which is the order an endpoint page lists them in.
 _HTTP_METHODS = ("get", "head", "options", "post", "put", "patch", "delete", "trace")
 _RELEASE_TAG = re.compile(r"^v(\d+\.\d+\.\d+)$")
 # NOTE: GitBook keeps a dot in a slug, so "Use otari.ai" is served at use-otari.ai.
@@ -68,14 +64,11 @@ _NOT_A_SLUG = re.compile(r"[^a-z0-9.]+")
 
 
 def summary_pages(summary: str) -> list[str]:
-    """Return the page paths a GitBook SUMMARY.md lists, in menu order."""
     return [match.group(1) for line in summary.splitlines() if (match := _SUMMARY_ENTRY.match(line))]
 
 
 @dataclass(frozen=True)
 class Space:
-    """One `#` heading of the menu: a top-bar entry, its directory, and the menu lines under it."""
-
     title: str
     directory: str
     menu: str
@@ -85,11 +78,6 @@ class Space:
         return summary_pages(self.menu)
 
     def page_paths(self) -> dict[str, str]:
-        """Return the path GitBook gives each page inside the space, keyed by the page's file.
-
-        The first page is the space's landing page, at its root. Every other page is its `##` group,
-        then its parent pages, then its file name without the extension, each as a slug.
-        """
         paths: dict[str, str] = {}
         group = ""
         parents: list[tuple[int, str]] = []
@@ -114,7 +102,6 @@ def _slug(text: str) -> str:
 
 
 def summary_spaces(summary: str) -> list[Space]:
-    """Return the spaces a menu declares, one per `#` heading, in menu order."""
     spaces: list[tuple[str, list[str]]] = []
     for line in summary.splitlines():
         if heading := _SPACE_HEADING.match(line):
@@ -133,16 +120,11 @@ def summary_spaces(summary: str) -> list[Space]:
 
 
 def pages_off_the_menu(docs_dir: Path, published: frozenset[str]) -> list[str]:
-    """Return the Markdown pages under docs_dir that the menu does not list."""
     pages = (path.relative_to(docs_dir).as_posix() for path in docs_dir.rglob("*.md"))
     return sorted(page for page in pages if page != SUMMARY and page not in published)
 
 
 def operations_by_page(spec: dict[str, Any]) -> dict[str, list[tuple[str, str]]]:
-    """Return the (path, method) pairs of each endpoint page, keyed by page name and sorted.
-
-    An operation goes on the page named for its first tag, or on "other" when it has none.
-    """
     by_page: dict[str, list[tuple[str, str]]] = {}
     for path, item in spec.get("paths", {}).items():
         for method, operation in item.items():
@@ -160,7 +142,6 @@ def _path_then_method(operation: tuple[str, str]) -> tuple[str, int]:
 
 
 def page_title(page: str) -> str:
-    """Return the title of an endpoint page in sentence case, with acronyms in their usual form."""
     words = [_ACRONYMS.get(word, word) for word in page.split("-")]
     return " ".join([words[0][:1].upper() + words[0][1:], *words[1:]])
 
@@ -168,7 +149,6 @@ def page_title(page: str) -> str:
 def endpoint_page(
     page: str, operations: list[tuple[str, str]], spec_name: str = SPEC_NAME, spec_url: str = SPEC_URL
 ) -> str:
-    """Return the Markdown page that renders operations from the registered specification."""
     blocks = (
         f'{{% openapi-operation spec="{spec_name}" path="{path}" method="{method}" %}}\n'
         f"[OpenAPI {spec_name}]({spec_url})\n"
@@ -179,7 +159,6 @@ def endpoint_page(
 
 
 def nest_endpoint_pages(summary: str, pages: list[str]) -> str:
-    """Return summary with an entry per endpoint page nested under the API reference entry, after its own children."""
     lines = summary.split("\n")
     for index, line in enumerate(lines):
         if (match := _SUMMARY_ENTRY.match(line)) and match.group(1) == ENDPOINTS_PARENT:
@@ -195,8 +174,6 @@ def nest_endpoint_pages(summary: str, pages: list[str]) -> str:
 
 @dataclass(frozen=True)
 class Site:
-    """The spaces of one GitBook site build, the ref its outbound links point at, and the site's URL."""
-
     docs_dir: Path
     spaces: tuple[Space, ...]
     ref: str
@@ -213,7 +190,6 @@ class Site:
         spec_name: str = SPEC_NAME,
         spec_url: str = SPEC_URL,
     ) -> Site:
-        """Read the spaces from the SUMMARY.md in docs_dir."""
         spaces = summary_spaces((docs_dir / SUMMARY).read_text(encoding="utf-8"))
         return cls(
             docs_dir=docs_dir,
@@ -229,14 +205,12 @@ class Site:
         return frozenset(page for space in self.spaces for page in space.pages)
 
     def site_path(self, page: str) -> str:
-        """Return where a published page is written in the site."""
         for space in self.spaces:
             if page in space.pages:
                 return f"{space.directory}/{page}"
         raise KeyError(page)
 
     def page_url(self, page: str) -> str:
-        """Return a published page's absolute URL. The first space is the site's default, so its path is the root."""
         for index, space in enumerate(self.spaces):
             if page in space.pages:
                 parts = ("" if index == 0 else space.directory, space.page_paths()[page])
@@ -244,10 +218,6 @@ class Site:
         raise KeyError(page)
 
     def rewrite_links(self, text: str, page: str) -> str:
-        """Return text with each link to an unpublished file replaced by its GitHub URL.
-
-        Links inside fenced code blocks and inline code spans are left alone.
-        """
         lines: list[str] = []
         fence = ""
         for line in text.split("\n"):
@@ -291,7 +261,6 @@ class Site:
         return f"{label}({url}{title})"
 
     def build(self, out_dir: Path) -> None:
-        """Write the site to out_dir, replacing anything already there."""
         config = (self.docs_dir / SITE_CONFIG).read_text(encoding="utf-8")
         configured = _SPACE_DIRECTORY.findall(config)
         declared = [space.directory for space in self.spaces]
@@ -345,7 +314,6 @@ class Site:
 
 
 def main() -> int:
-    """Build the site and return a process exit code."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--ref", default="main", help="Git ref that links to unpublished files point at.")
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "site", help="Directory to write the site to.")

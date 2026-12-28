@@ -1,9 +1,5 @@
-"""Stored rules added to ``config.rate_limits``, which the request path reads on every request.
-
-Loaded at startup, applied at once on the worker that served a write, and
-reloaded on a timer so sibling workers and other replicas converge. A stored
-rule whose name a config-file rule uses is skipped: config.yml is the whole
-truth about the rules it declares.
+"""A stored rule whose name a config-file rule uses is skipped: config.yml is the whole truth about
+the rules it declares.
 """
 
 from collections.abc import Sequence
@@ -20,13 +16,11 @@ RATE_LIMIT_RULES_TTL_SECONDS = 30.0
 
 
 def config_file_rules(config: GatewayConfig) -> list[RateLimitRule]:
-    """The rules config.yml declares, with no stored rule added."""
     baseline = config._rate_limit_baseline
     return list(baseline if baseline is not None else config.rate_limits)
 
 
 def rule_of(row: StoredRateLimitRule) -> RateLimitRule:
-    """The ``RateLimitRule`` a stored row stands for."""
     return RateLimitRule(
         name=row.name,
         per=row.per,  # type: ignore[arg-type]  # the check constraint holds it to the Literal
@@ -42,10 +36,8 @@ def rule_of(row: StoredRateLimitRule) -> RateLimitRule:
 
 
 def apply_stored_rules(config: GatewayConfig, stored: Sequence[RateLimitRule]) -> list[str]:
-    """Set ``config.rate_limits`` to the config-file rules plus ``stored``, returning the names skipped.
-
-    The config-file rules are captured on the first call, so applying again
-    after a stored rule is deleted takes it back out.
+    """The config-file rules are captured on the first call, so applying again after a stored rule
+    is deleted takes it back out.
     """
     if config._rate_limit_baseline is None:
         config._rate_limit_baseline = list(config.rate_limits)
@@ -57,7 +49,6 @@ def apply_stored_rules(config: GatewayConfig, stored: Sequence[RateLimitRule]) -
 
 
 async def refresh_rate_limit_rules(uow: UnitOfWork, config: GatewayConfig) -> list[str]:
-    """Reload the stored rules and apply them, returning the names skipped."""
     async with uow:
         rows = await RateLimitRuleRepository(uow).list_all()
         stored = [rule_of(row) for row in rows]
@@ -65,10 +56,8 @@ async def refresh_rate_limit_rules(uow: UnitOfWork, config: GatewayConfig) -> li
 
 
 async def load_rate_limit_rules_at_startup(config: GatewayConfig) -> None:
-    """Apply the stored rules before the first request.
-
-    A failure is logged rather than raised: the config-file rules still hold, and
-    a gateway that enforces those is better than one that will not start.
+    """A failure is logged rather than raised: the config-file rules still hold, and a gateway
+    enforcing those beats one that will not start.
     """
     try:
         async with create_unit_of_work() as uow:
@@ -84,7 +73,6 @@ async def load_rate_limit_rules_at_startup(config: GatewayConfig) -> None:
 
 
 async def run_rate_limit_refresher(config: GatewayConfig, interval: float = RATE_LIMIT_RULES_TTL_SECONDS) -> None:
-    """Reload the stored rules forever, so another worker's writes arrive here within ``interval``."""
 
     async def _refresh() -> None:
         async with create_unit_of_work() as uow:

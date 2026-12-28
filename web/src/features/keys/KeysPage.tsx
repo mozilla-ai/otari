@@ -18,6 +18,7 @@ import { SearchField } from "@/design-system/forms/SearchField"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { DismissChip } from "@/design-system/indicators/DismissChip"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { Toolbar } from "@/design-system/layout/Toolbar"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
@@ -662,7 +663,7 @@ export function KeysPage() {
   )
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro
         title="API keys"
         action={
@@ -909,6 +910,6 @@ export function KeysPage() {
           })
         }}
       />
-    </div>
+    </PageStack>
   )
 }

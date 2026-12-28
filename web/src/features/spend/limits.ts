@@ -65,6 +65,8 @@ export type LimitCeiling = Pick<
   | "provider_key_id"
   | "budget_id"
   | "max_budget"
+  | "token_limit"
+  | "request_limit"
   | "current_spend"
   | "reset_alignment"
   | "budget_duration_sec"
@@ -94,6 +96,8 @@ export interface RowLimits<C extends LimitCeiling = OrganizationSpendCeiling> {
   count: number
   /** The limits could not be read, so none is not the same as no limit. */
   isUnknown?: boolean
+  /** A limit the others leave out reaches it: on tokens or requests alone, or on one provider key. */
+  hasOtherLimit?: boolean
 }
 
 export const NO_LIMITS: RowLimits<never> = {
@@ -218,7 +222,18 @@ export function limitsOnPerson<C extends LimitCeiling>(
     )
     .map((one) => applied(one, `in ${places.get(one.scope_id)}`))
     .filter((one): one is AppliedLimit<C> => one !== null)
-  return summarize(own, inherited)
+  const hasOtherLimit = ceilings.some(
+    (one) =>
+      applied(one) === null &&
+      (one.max_budget != null ||
+        one.token_limit != null ||
+        one.request_limit != null) &&
+      ((one.scope_type === "org_member" &&
+        one.scope_id === member.organization_member_id) ||
+        (one.scope_type === "workspace_member" && places.has(one.scope_id))),
+  )
+  const limits = summarize(own, inherited)
+  return hasOtherLimit ? { ...limits, hasOtherLimit } : limits
 }
 
 /** A share as Home prints it: whole numbers, and never a rounded-away zero. */

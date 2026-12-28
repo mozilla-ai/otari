@@ -3,6 +3,7 @@ import type { ReactNode } from "react"
 import type { CallerWorkspaceMembership } from "@/client"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { InferenceAccessSection } from "@/features/workspaces/access/InferenceAccessSection"
+import { ProviderAccessControl } from "@/features/workspaces/access/ProviderAccessControl"
 
 /** What every section is handed: the workspace, and whether the caller may change it. */
 export interface AccessSectionContext {
@@ -25,21 +26,29 @@ interface AccessSection {
   id: string
   /** The tab's label, which names the section, so the section draws no heading. */
   title: string
-  description: string
   render: (context: AccessSectionContext) => ReactNode
 }
 
 const ACCESS_SECTIONS: readonly AccessSection[] = [
   {
     id: "providers",
-    title: "Providers",
-    description: "Which providers and models this workspace can call.",
+    title: "Model & provider access",
     render: ({ workspace, canManage, canManageOrganization }) => (
-      <InferenceAccessSection
-        workspaceId={workspace.workspace_id}
-        canManage={canManage}
-        canManageOrganization={canManageOrganization}
-      />
+      <div className="flex flex-col gap-8">
+        <ProviderAccessControl
+          scope={{
+            kind: "workspace",
+            workspaceId: workspace.workspace_id,
+            name: workspace.name,
+          }}
+          canManage={canManage}
+        />
+        <InferenceAccessSection
+          workspaceId={workspace.workspace_id}
+          canManage={canManage}
+          canManageOrganization={canManageOrganization}
+        />
+      </div>
     ),
   },
 ]
@@ -65,7 +74,6 @@ export function WorkspaceAccessSection({
           admins, can change what it may use.
         </InfoBanner>
       )}
-      <p className="max-w-2xl text-caption">{section.description}</p>
       {section.render(context)}
     </section>
   )

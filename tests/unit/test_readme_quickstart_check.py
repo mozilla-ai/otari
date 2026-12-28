@@ -70,7 +70,7 @@ _FIRST_START = (
     "\n"
     "It is shown only once and carries your master key, so treat it like one.\n"
     "\n"
-    'INFO:     172.17.0.1:40030 - "GET /api/v1/health HTTP/1.1" 200 OK\n'
+    'INFO:     "GET /api/v1/health HTTP/1.1" 200 OK\n'
 )
 
 

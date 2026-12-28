@@ -1,6 +1,16 @@
-"""The caller's model catalog, and the spellings a request may use for a model."""
-
 from gateway.services.catalog._aliases import hide_alias_target
+from gateway.services.catalog._capability import (
+    EMBEDDING,
+    IMAGE_EDIT,
+    IMAGE_GENERATION,
+    RERANK,
+    SOLE_ENDPOINT,
+    SPEECH,
+    TRANSCRIPTION,
+    EndpointCapability,
+    provider_supports,
+    unsupported_detail,
+)
 from gateway.services.catalog._dated import dated_builds
 from gateway.services.catalog._limits import (
     ModelArchitecture,
@@ -53,6 +63,14 @@ from gateway.services.catalog._served import (
 from gateway.types.model_type import ModelType
 
 __all__ = [
+    "EMBEDDING",
+    "IMAGE_EDIT",
+    "IMAGE_GENERATION",
+    "RERANK",
+    "SOLE_ENDPOINT",
+    "SPEECH",
+    "TRANSCRIPTION",
+    "EndpointCapability",
     "CatalogModel",
     "EngineSettings",
     "Identities",
@@ -88,6 +106,7 @@ __all__ = [
     "offering_model_type",
     "offering_input_rate",
     "organization_offerings",
+    "provider_supports",
     "query_catalog",
     "read_engine_settings",
     "record_served_models",
@@ -100,4 +119,5 @@ __all__ = [
     "served_context_window",
     "set_selector_index",
     "short_selector_for",
+    "unsupported_detail",
 ]

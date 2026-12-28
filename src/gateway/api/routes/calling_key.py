@@ -1,14 +1,4 @@
-"""What the API key a request authenticates with has spent, and what it may still spend.
-
-An application that gives each of its users a key of their own needs to show
-that user where they stand without holding the master key, which a hosted
-tenant does not have. These reads answer for the calling key alone: the key is
-the credential, so no parameter names a user, a key or a workspace, and none
-can widen what a key sees.
-
-The aggregation is the usage service's and the caps are the budget gate's, so a
-number read here is the number the operator's views and the gate work from.
-"""
+"""These reads answer for the calling key alone, so no parameter may name a user, key or workspace."""
 
 from datetime import datetime
 from typing import Annotated
@@ -52,20 +42,16 @@ from gateway.schemas.usage_and_telemetry import (
 from gateway.services.usage_and_telemetry import UsageFilters, UsageScope, parse_tag_filters
 from gateway.types.key_scope import KeyScope
 
-# An API key and nothing else, declared on the router so a route added here inherits it.
 router = APIRouter(prefix="/key", tags=["key"], dependencies=[Depends(verify_api_key)])
 
 
 def _own_rows(api_key: APIKey) -> UsageScope:
-    """The rows this key wrote, in the workspace it bills to."""
     return UsageScope(workspaces=[api_key.workspace_id], api_key_id=api_key.id)
 
 
 def _without_owner_label(rows: list[UsageGroupRow], api_key: APIKey) -> list[UsageGroupRow]:
-    """The user rows with the key's own user unlabeled.
-
-    That user's alias can be the account's email, and the key is all it takes to
-    read these routes. A service key's end users keep the label the service gave them.
+    """The key's own user is unlabeled because its alias can be the account's email and the key
+    alone reads these routes.
     """
     return [row.model_copy(update={"label": None}) if row.key == api_key.user_id else row for row in rows]
 
@@ -130,6 +116,9 @@ async def get_key_usage_summary(
     deployment_paid: bool | None = Query(default=None, description=_PAID_DESC),
     bucket: Bucket = Query(default="day", description="Time-series granularity: 'hour' or 'day'"),
     dimensions: list[SummaryDimension] | None = Query(default=None, description=_DIMENSIONS_DESC),
+    include_series: bool = Query(
+        default=True, description="Set false to skip the time series and return an empty series"
+    ),
     group_by_tag: GroupByTag = None,
 ) -> UsageSummary:
     """Spend, tokens and request volume of the calling key's own requests.
@@ -157,7 +146,12 @@ async def get_key_usage_summary(
         deployment_paid=deployment_paid,
     )
     summary = await usage.summary(
-        filters, _own_rows(api_key), bucket=bucket, dimensions=dimensions, group_by_tag=group_by_tag
+        filters,
+        _own_rows(api_key),
+        bucket=bucket,
+        dimensions=dimensions,
+        group_by_tag=group_by_tag,
+        include_series=include_series,
     )
     return summary.model_copy(update={"by_user": _without_owner_label(summary.by_user, api_key)})
 

@@ -1,7 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { useLocation } from "@tanstack/react-router"
-import { render, screen, waitFor, within } from "@testing-library/react"
-import type { ReactElement } from "react"
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+  useLocation,
+} from "@tanstack/react-router"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
+import { type ReactElement, useEffect } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { OverviewIndex } from "@/features/overview/OverviewPage"
@@ -11,7 +18,6 @@ import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import {
   bootstrap,
   organizationContext,
-  pendingOrganizationInvitation,
   SURFACES,
   workspaceActivation,
 } from "@/tests/fixtures"
@@ -233,6 +239,62 @@ describe("the Sessions layout", () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(screen.queryByRole("navigation", SESSIONS_VIEWS)).toBeNull()
     expect(screen.queryByRole("heading", { name: "Traces" })).toBeNull()
+  })
+
+  it.each([
+    ["/", "/traces"],
+    ["/traces", "/"],
+  ])("keeps the page at %s as it is while %s loads", async (from, to) => {
+    mockApi()
+    let mounts = 0
+    function Page() {
+      useEffect(() => {
+        mounts += 1
+      }, [])
+      return <p>the page being left</p>
+    }
+    let arrive = () => {}
+    const loaded = new Promise<void>((resolve) => {
+      arrive = resolve
+    })
+    const root = createRootRoute({ component: OverviewIndex })
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({
+          getParentRoute: () => root,
+          path: from,
+          component: Page,
+        }),
+        createRoute({
+          getParentRoute: () => root,
+          path: to,
+          loader: () => loaded,
+          component: () => <p>the page arrived at</p>,
+        }),
+      ]),
+      history: createMemoryHistory({ initialEntries: [from] }),
+    })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DeploymentProvider value={bootstrap({ surfaces: ALL_SURFACES })}>
+          <RouterProvider router={router as never} />
+        </DeploymentProvider>
+      </QueryClientProvider>,
+    )
+    await screen.findByText("the page being left")
+    const isTraces = () =>
+      screen.queryByRole("heading", { name: "Traces" }) !== null
+
+    act(() => void router.navigate({ to }))
+    await waitFor(() => expect(router.state.location.pathname).toBe(to))
+    await act(async () => {})
+    expect(screen.getByText("the page being left")).toBeInTheDocument()
+    expect(isTraces()).toBe(from === "/traces")
+    expect(mounts).toBe(1)
+
+    await act(async () => arrive())
+    await screen.findByText("the page arrived at")
+    expect(isTraces()).toBe(to === "/traces")
   })
 })
 
@@ -471,20 +533,11 @@ describe("OverviewIndex for an identity with no organization", () => {
     vi.restoreAllMocks()
   })
 
-  function mockWithoutOrganization(
-    invitations: ReturnType<typeof pendingOrganizationInvitation>[] | "fails",
-  ) {
+  function mockWithoutOrganization() {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input)
       if (url.endsWith(`${API_ROOT}/organizations/me`)) {
         return jsonResponse({ detail: "Organization not found" }, 404)
-      }
-      if (url.includes(`${API_ROOT}/organizations/me/pending-memberships`)) {
-        if (invitations === "fails") {
-          // A 404 is the one failure the hook does not retry, which keeps this fast.
-          return jsonResponse({ detail: "Not Found" }, 404)
-        }
-        return jsonResponse({ data: invitations, count: invitations.length })
       }
       return jsonResponse([])
     })
@@ -502,41 +555,14 @@ describe("OverviewIndex for an identity with no organization", () => {
           <OverviewIndex />
         </DeploymentProvider>
       </QueryClientProvider>,
-      {
-        wrapper: withRouter({
-          url: "/",
-          routes: [{ path: "/invitations", element: <LocationProbe /> }],
-        }),
-      },
+      { wrapper: withRouter({ url: "/" }) },
     )
   }
 
   const EMPTY_STATE = "You're not a member of an organization yet"
 
-  it("sends an invitee who signed up before accepting to their invitations", async () => {
-    mockWithoutOrganization([pendingOrganizationInvitation()])
-
-    renderHome()
-
-    expect(await screen.findByTestId("loc")).toHaveTextContent("/invitations")
-  })
-
-  it("offers the invitations page when they cannot be loaded", async () => {
-    mockWithoutOrganization("fails")
-
-    renderHome()
-
-    expect(await screen.findByRole("alert")).toBeInTheDocument()
-    expect(
-      screen.getByRole("link", { name: "Open your invitations" }),
-    ).toHaveAttribute("href", "/invitations")
-    expect(
-      screen.queryByRole("navigation", { name: "Traces views" }),
-    ).not.toBeInTheDocument()
-  })
-
-  it("says how to get in when nothing is waiting, rather than Activity", async () => {
-    mockWithoutOrganization([])
+  it("says how to get in, rather than Activity", async () => {
+    mockWithoutOrganization()
 
     renderHome()
 
@@ -549,9 +575,10 @@ describe("OverviewIndex for an identity with no organization", () => {
     expect(
       screen.queryByRole("navigation", { name: "Traces views" }),
     ).toBeNull()
+    // The way in is a link somebody sent them, which this page cannot offer.
     expect(
-      screen.getByRole("link", { name: /View invitations/ }),
-    ).toHaveAttribute("href", "/invitations")
+      screen.getByText(/An invitation arrives as a link to open/),
+    ).toBeInTheDocument()
     // Signup is closed, so the server would refuse to create one.
     expect(
       screen.queryByRole("button", { name: "Create organization" }),
@@ -559,7 +586,7 @@ describe("OverviewIndex for an identity with no organization", () => {
   })
 
   it("offers to create an organization where signup is open", async () => {
-    mockWithoutOrganization([])
+    mockWithoutOrganization()
 
     renderHome({ openSignup: true })
 
@@ -570,7 +597,7 @@ describe("OverviewIndex for an identity with no organization", () => {
   })
 
   it("does not retry the 404 that says there is no organization", async () => {
-    mockWithoutOrganization([])
+    mockWithoutOrganization()
     // The app's own default, which would retry a 404 twice.
     const client = new QueryClient({
       defaultOptions: { queries: { retry: defaultQueryRetry } },

@@ -4,7 +4,7 @@
     // same alias the app does.
     "paths": { "@/*": ["./src/*"] },
     "target": "ES2023",
-    "lib": ["ES2023", "DOM"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "skipLibCheck": true,
     "moduleResolution": "bundler",

@@ -1,30 +1,3 @@
-"""OpenAI-shaped video generation: start a job, poll it, fetch its video, and list the caller's jobs.
-
-A video takes minutes, so every provider returns a job first. ``POST /videos``
-starts one through any-llm and returns it, ``GET /videos/{video_id}`` reads it
-back from the provider that runs it, ``GET /videos/{video_id}/content`` serves
-the finished video's bytes, and ``GET /videos`` lists the caller's own jobs
-from the gateway's records.
-
-Billing follows the batch pattern. Starting a job runs the pass-through
-scaffold (auth, rate limit, model access, the budget reservation, the hosted
-credential ladder, the usage row) with the estimate for the length asked for at
-the model's per-second video rate, and settles at no cost: the length is known
-only when the job completes. On a credential the deployment pays for, that
-estimate is held on the organization's funds until the job is charged or
-fails, so concurrent jobs cannot all start on the same funds. The first
-retrieval, or the settlement sweep (``_video_settlement``), that finds the job
-completed bills it once through the video job service, which owns the length,
-the price and the claim: a job whose length nobody states is billed what the
-provider charged, else the length the estimate assumed. A model with no
-per-second video rate is refused before the job starts.
-
-A completed job is remembered on its record, so a later read answers from it
-even where the provider keeps no job to look up, as DeepInfra does. A record
-that kept no output address, because the provider returned the video inline,
-does not answer a read: the provider is asked again.
-"""
-
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
@@ -86,13 +59,11 @@ from gateway.types.key_scope import KeyScope
 
 router = APIRouter(prefix="/videos", tags=["videos"])
 
-# See chat.USAGE_ENDPOINT. A job writes one row when it starts and one when its
-# completion is billed.
+# A job writes one row when it starts and one when its completion is billed.
 USAGE_ENDPOINT = "/v1/videos"
 USAGE_ENDPOINT_COMPLETED = "/v1/videos/completed"
 
-# How long a deployment-paid job's hold on its estimate lasts: past any render,
-# with room for the settlement sweep to end it first.
+# The hold outlasts any render, leaving room for the settlement sweep to end it first.
 VIDEO_HOLD = timedelta(hours=26)
 
 ConfigDep = Annotated[GatewayConfig, Depends(get_config)]
@@ -100,7 +71,6 @@ LogWriterDep = Annotated[LogWriter, Depends(get_log_writer)]
 
 
 def no_video_price_detail(model: str) -> str:
-    """The 402 body for a video model with no per-second price: what is missing and how to set it."""
     return (
         f"Model '{model}' has no per-second video price, so a video cannot be billed. Add a rates block that "
         f"prices video output per second (POST {API_ROOT}/pricing, or the pricing section of config.yml)."
@@ -108,10 +78,6 @@ def no_video_price_detail(model: str) -> str:
 
 
 def job_response(job: VideoJob, *, provider: str) -> VideoJobResponse:
-    """The job as the caller sees it: what the provider reports, under the instance that runs it.
-
-    A failed job's message is the provider's own, redacted and capped as any upstream message is.
-    """
     error = (
         None
         if job.error is None
@@ -188,9 +154,11 @@ async def create_video(
             headers=error_headers(PRICING_REQUIRED),
         )
 
-    # A provider takes a size where it takes no resolution; a price's rules name either as the resolution.
+    # A provider takes a size where it takes no resolution; a price's rules name either as the
+    # resolution.
     resolution = request.resolution or request.size
-    # A job is billed at the rules of the time it started, which a render inside the start call outlasts.
+    # A job is billed at the rules of the time it started, which a render inside the start call
+    # outlasts.
     started = datetime.now(UTC)
     input_video = bool(request.reference_videos)
     facts = PriceFacts(
@@ -202,9 +170,8 @@ async def create_video(
         generate_audio=request.generate_audio,
     )
 
-    # The job record is what a later read and the sweep find the render by, so it is written
-    # inside the request's shielded settle: a task cancelled after the provider answered still
-    # records it, and its hold, rather than leaving a render nothing can charge.
+    # Written inside the shielded settle so a task cancelled after the provider answered still
+    # records the job and its hold.
     async def record_job(served: Any) -> None:
         try:
             await jobs.record(
@@ -224,7 +191,6 @@ async def create_video(
                 deployment_paid=served.resolved.deployment_paid,
                 held=served.held,
                 hold_id=served.hold_id,
-                # Whether an organization's own credential ran this job, so its output keeps that rule for good.
                 on_tenant_credential=served.resolved.on_organization_key,
             )
         except DATABASE_ERRORS as exc:
@@ -257,12 +223,10 @@ async def create_video(
         try:
             await jobs.end_uncharged(job.id, release_hold=None if charge is None else charge.release)
         except DATABASE_ERRORS as exc:
-            # The job stays recorded with its hold, so a read or the sweep ends it.
             logger.warning("Could not end failed video job %s: %s", job.id, describe_database_error(exc))
     elif job.status == "completed":
-        # A provider that renders inside the start call reports the length now,
-        # and may have no job to read back later, so the result is kept and the
-        # bill lands here.
+        # A provider that renders inside the start call reports the length now and may keep no job
+        # to read back, so the bill lands here.
         record = await jobs.find(job.id)
         if record is not None:
             await jobs.remember_completed(record, job)
@@ -278,7 +242,6 @@ async def create_video(
                     release_hold=None if charge is None else charge.release,
                 )
             except DeferredChargeError:
-                # The job is recorded unsettled, so a read or the sweep charges it.
                 pass
     return job_response(job, provider=outcome.resolved.instance)
 
@@ -293,14 +256,6 @@ async def _settle(
     deployment_charge: DeploymentCharge | None,
     release_hold: Callable[[Decimal, str], Awaitable[None]] | None,
 ) -> bool:
-    """Bill a completed job once through the service, ending its hold and charging the deployment where it paid.
-
-    True when this call billed it, as at :meth:`VideoJobService.settle_completed`.
-
-    Raises:
-        DeferredChargeError: If the charge fails, which leaves the job unbilled.
-
-    """
     charge_deployment = None
     if deployment_charge is not None:
 
@@ -328,12 +283,8 @@ async def _settle(
 
 
 async def _readable_user_ids(api_key: APIKey | None, record: VideoJobRecord, *, budgets: BudgetService) -> list[str]:
-    """The users a key reads this job as: its own user, and the end user a service key started it for.
-
-    A job started by a service key naming an end user is stored under that end
-    user's id, so the key that started it reads it only when that end user is
-    one of its owner's. Another tenant's end user never is, so this widens
-    nothing across tenants.
+    """A job started by a service key naming an end user is stored under that end user's id, so the
+    key reads it only when that user is its owner's.
     """
     if api_key is None or not api_key.user_id:
         return []
@@ -357,11 +308,6 @@ async def _retrieve(
     jobs: VideoJobService,
     budgets: BudgetService,
 ) -> tuple[VideoJobRecord, VideoJob, LLMProvider, dict[str, Any]]:
-    """The job as its record remembers it, else as the provider reports it, for a caller allowed to see it.
-
-    A completed job is billed once. Also gives the implementation and
-    credentials a further call on the job dispatches with.
-    """
     api_key, is_master_key = auth_result
     found = await jobs.find(video_id)
     user_ids = [] if is_master_key or found is None else await _readable_user_ids(api_key, found, budgets=budgets)
@@ -372,7 +318,6 @@ async def _retrieve(
         workspace_id=api_key.workspace_id if api_key else None,
         is_master_key=is_master_key,
     )
-    # The job's own workspace, so credentials and rates follow the organization that started it.
     workspace_id = record.workspace_id if record.workspace_id is not None else await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
     provider, kwargs, deployment_paid = await resolve_provider_by_name(
@@ -380,11 +325,13 @@ async def _retrieve(
         record.provider,
         port=model_provider_port_on(raw_request, db),
         organization_id=organization_id,
-        country_gate=await country_gate_for(config, raw_request, db, organization_id, api_key=api_key),
+        country_gate=await country_gate_for(
+            config, raw_request, db, organization_id, api_key=api_key, accepted_work=True
+        ),
         workspace_id=workspace_id,
     )
-    # The provider call can outlast a completion, and the billing after it
-    # opens its own transaction, so the connection goes back to the pool here.
+    # The provider call can outlast a completion and billing opens its own transaction, so the
+    # connection goes back to the pool here.
     await release_session(db)
     track_request(
         raw_request,
@@ -399,12 +346,8 @@ async def _retrieve(
         try:
             job = await aretrieve_video(provider, video_id, **kwargs)
         except InvalidRequestError:
-            # A provider that keeps no job to look up, as DeepInfra does, raises
-            # this for a job it has forgotten, which it does for one whose video
-            # it returned inline. The record still states how it ended, and the
-            # bytes are no longer reachable. Any other failure says nothing about
-            # the job, so it stays a provider failure rather than reading as the
-            # record.
+            # DeepInfra keeps no job to look up and raises for one it returned inline; the record
+            # still states how it ended, other failures stay provider failures.
             job = jobs.as_recorded(record)
             if job is None:
                 logger.warning("Video retrieve failed for %s (%s)", record.provider, InvalidRequestError.__name__)
@@ -427,7 +370,6 @@ async def _retrieve(
             deployment_paid=deployment_paid,
         )
     except DeferredChargeError as exc:
-        # Nothing was billed, so the job is charged when it is read again or by the sweep.
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL
         ) from exc
@@ -445,17 +387,6 @@ async def settle_job(
     organization_id: uuid.UUID | None,
     deployment_paid: bool,
 ) -> bool:
-    """Bill a job the provider reports completed, once, or end one it reports failed; either ends its hold.
-
-    True once the job is billed or ended. A job still running, or completed
-    with no price to bill it at, is left for a later read or the settlement sweep.
-    ``deployment_paid`` is the provider's funding now, which counts only for a
-    job recorded before its start's funding was kept.
-
-    Raises:
-        DeferredChargeError: If the charge fails, which leaves the job unbilled.
-
-    """
 
     release_hold = hold_releaser(billing, organization_id)
 
@@ -569,10 +500,9 @@ async def retrieve_video_content(
         )
     output = job.outputs[0]
     provider_name = record.provider  # read before a write that can expire the record
-    # A job records whether an organization's credential ran it, and that outlives a later key change.
     if record.on_tenant_credential is None:
-        # A record older than the column states only what its provider tells: an instance the deployment holds is
-        # the deployment's, and every other provider is one an organization may key.
+        # A record older than the column: an instance the deployment holds is the deployment's, any
+        # other provider is one an organization may key.
         on_tenant_credential = record.provider not in config.providers
     else:
         on_tenant_credential = record.on_tenant_credential
@@ -600,11 +530,7 @@ async def retrieve_video_content(
 
 
 def _log_provider_call_failure(action: str, provider: str, exc: Exception) -> None:
-    """Log a failed video call: a warning where the provider failed it, an error where Otari did.
-
-    A refusal of the address a provider reported is the provider's, since nothing was
-    fetched. A ``TypeError`` is Otari's even where it maps to a status: an SDK keyword it sent wrong.
-    """
+    """A TypeError is Otari's even where it maps to a status: an SDK keyword it sent wrong."""
     external = isinstance(exc, (PinnedTransportError, RetrievalTargetError)) or (
         UpstreamFailure(exc).is_external and not isinstance(exc, TypeError)
     )
@@ -615,7 +541,6 @@ def _log_provider_call_failure(action: str, provider: str, exc: Exception) -> No
 async def _fresh_output(
     record: VideoJobRecord, provider: LLMProvider, kwargs: dict[str, Any], jobs: VideoJobService
 ) -> VideoOutput | None:
-    """The video's address as the provider reports it now, or None when it gives no new one."""
     try:
         job = await aretrieve_video(provider, record.id, **kwargs)
     except Exception as exc:

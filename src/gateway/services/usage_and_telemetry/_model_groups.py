@@ -1,8 +1,5 @@
-"""Which of a usage breakdown's model ids are one model, and that model's name.
-
-A breakdown keeps a row per id, since a model filter matches the id; this gives
-each row the model it belongs to (:class:`ModelNames`), so a client can show one
-row per model.
+"""A breakdown keeps a row per model id because a model filter matches the id; this maps each row to
+the model it belongs to.
 """
 
 from gateway.schemas.usage_and_telemetry import UsageGroupRow
@@ -10,10 +7,6 @@ from gateway.services.catalog import ModelNames
 
 
 def grouped_models(rows: list[UsageGroupRow]) -> list[UsageGroupRow]:
-    """Each model row with ``model_group`` and ``label``, the same on every row of one model.
-
-    The fold and a row with no id are left as they are.
-    """
     names = ModelNames.current().of(row.key for row in rows if row.key is not None)
     return [
         row

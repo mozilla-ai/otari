@@ -11,16 +11,14 @@ from gateway.version import __version__
 
 router = APIRouter(prefix="/health", tags=["health"])
 
-# asyncpg raises a refused or unresolvable connection as a bare OSError that
-# SQLAlchemy does not wrap.
+# asyncpg raises a refused or unresolvable connection as a bare OSError that SQLAlchemy does not
+# wrap.
 _UNREACHABLE_DATABASE: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError)
 
 
 class _DatabaseOutage:
-    """Whether the last readiness check found the database unavailable.
-
-    An orchestrator probes every few seconds, so an outage is logged when it starts
-    and when it ends rather than once per probe.
+    """Logged when an outage starts and ends rather than per probe, since orchestrators probe every
+    few seconds.
     """
 
     ongoing = False

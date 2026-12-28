@@ -47,3 +47,6 @@ The period picker at the top of the page sets the window.
 
 For what a receipt counts, how long reports are kept and who sees which tasks,
 see [Receipts](sessions-reference.md#receipts) in the sessions reference.
+
+To tell your agent what a branch may cost, see
+[Give a task a budget](task-budgets.md).

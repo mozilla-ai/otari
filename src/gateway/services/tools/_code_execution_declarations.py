@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 from any_llm import AnyLLM
@@ -40,6 +41,22 @@ _NATIVE_CODE_EXECUTION: dict[str, frozenset[tuple[str, Dialect]]] = {
     ),
 }
 _GEMINI_CODE_EXECUTION_KEY = "code_execution"
+
+
+# Anthropic charges nothing for code execution in a request that carries web_search_20260209,
+# web_fetch_20260209 or a later version (https://platform.claude.com/docs/en/about-claude/pricing).
+_FREE_CODE_EXECUTION_WEB_TOOL = re.compile(r"web_(?:search|fetch)_(\d{8})")
+_FREE_CODE_EXECUTION_SINCE = "20260209"
+
+
+def anthropic_code_execution_is_free(tools: list[dict[str, Any]] | None) -> bool:
+    """Whether the tools forwarded to Anthropic make the code it runs free of charge."""
+    for entry in tools or []:
+        type_value = entry.get("type") if isinstance(entry, dict) else None
+        found = _FREE_CODE_EXECUTION_WEB_TOOL.fullmatch(type_value) if isinstance(type_value, str) else None
+        if found is not None and found.group(1) >= _FREE_CODE_EXECUTION_SINCE:
+            return True
+    return False
 
 
 def _is_provider_code_execution_tool_type(type_value: Any) -> bool:

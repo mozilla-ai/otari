@@ -21,11 +21,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
-from gateway.core.config import API_ROOT
+from _mail_support import RecordingTransport, configure_mail
+from _roster_support import operator_organization_id, session_from_an_invitation, write_invitation_row
+from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.api_keys import APIKey
 from gateway.models.users import User as GatewayUser
 from gateway.repositories.tenancy import OrganizationMemberRepository, UserRepository
 from gateway.repositories.users_repository import ensure_attribution_user, get_or_create_attribution_user
+from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 from gateway.services.tenancy import OrganizationService
 
 from .conftest import _to_async_url
@@ -38,24 +41,42 @@ def _roster_row(client: TestClient, headers: dict[str, str], email: str) -> dict
     return next(row for row in roster["data"] if row["email"] == email)
 
 
-def _admit_member(client: TestClient, headers: dict[str, str], email: str) -> dict[str, Any]:
-    """Admit a member at ``email``, and answer with their listed row.
+PASSWORD = "a-real-password"  # pragma: allowlist secret
+
+
+@pytest.fixture
+def admit_member(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_mail: RecordingTransport,
+) -> Callable[[str], dict[str, Any]]:
+    """Admit a member at an address, and answer with their listed row.
 
     The members list is what carries ``attribution_user_id``. Neither the
     invitation result nor the acceptance result reports it.
+
+    The account is made on the first admission of an address and reused after, so a test can
+    re-admit someone the way a second invitation does.
     """
-    invited = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": email, "role": "member"},
-        headers=headers,
-    )
-    assert invited.status_code == 201, invited.text
-    accepted = client.post(
-        f"{API_ROOT}/invitations/accept",
-        json={"token": invited.json()["accept_link"].split("token=")[1]},
-    )
-    assert accepted.status_code == 200, accepted.text
-    return _roster_row(client, headers, email)
+    configure_mail(monkeypatch, test_config)
+    monkeypatch.setattr(test_config, "public_base_url", "https://otari.example.com")
+    organization_id = operator_organization_id(client, master_key_header)
+    sessions: dict[str, str] = {}
+
+    def _admit(email: str) -> dict[str, Any]:
+        token = write_invitation_row(db_session, organization_id=organization_id, email=email)
+        if email not in sessions:
+            sessions[email] = session_from_an_invitation(client, email=email, password=PASSWORD, token=token)
+        accepted = client.post(
+            f"{API_ROOT}/invitations/accept", json={"token": token}, cookies={SESSION_COOKIE_NAME: sessions[email]}
+        )
+        assert accepted.status_code == 200, accepted.text
+        return _roster_row(client, master_key_header, email)
+
+    return _admit
 
 
 def _gateway_user(session_factory: Callable[[], Session], user_id: str) -> GatewayUser | None:
@@ -69,10 +90,11 @@ def _gateway_user(session_factory: Callable[[], Session], user_id: str) -> Gatew
 def test_admitting_a_member_mints_the_row_a_key_can_be_billed_to(
     client: TestClient,
     master_key_header: dict[str, str],
+    admit_member: Callable[[str], dict[str, Any]],
     db_session_factory: Callable[[], Session],
 ) -> None:
     """The billing row's id follows the identity's, and its alias is the address."""
-    created = _admit_member(client, master_key_header, "ada@example.com")
+    created = admit_member("ada@example.com")
 
     attribution_user_id = created["attribution_user_id"]
     assert attribution_user_id == str(uuid.UUID(created["user_id"]))
@@ -111,16 +133,17 @@ def test_first_boot_gives_the_operator_one_too(
 def test_re_admitting_a_removed_member_reuses_the_same_row(
     client: TestClient,
     master_key_header: dict[str, str],
+    admit_member: Callable[[str], dict[str, Any]],
     db_session_factory: Callable[[], Session],
 ) -> None:
-    created = _admit_member(client, master_key_header, "ada@example.com")
+    created = admit_member("ada@example.com")
     attribution_user_id = created["attribution_user_id"]
 
     member_id = _roster_row(client, master_key_header, "ada@example.com")["organization_member_id"]
     removed = client.delete(f"{API_ROOT}/organizations/me/members/{member_id}", headers=master_key_header)
     assert removed.status_code == 200, removed.text
 
-    re_admitted = _admit_member(client, master_key_header, "ada@example.com")
+    re_admitted = admit_member("ada@example.com")
 
     assert re_admitted["attribution_user_id"] == attribution_user_id
     session = db_session_factory()
@@ -134,10 +157,11 @@ def test_re_admitting_a_removed_member_reuses_the_same_row(
 def test_re_admitting_preserves_spend_identity_revocation(
     client: TestClient,
     master_key_header: dict[str, str],
+    admit_member: Callable[[str], dict[str, Any]],
     db_session_factory: Callable[[], Session],
 ) -> None:
     """Re-admission cannot restore spend, clear counters, or reactivate existing keys."""
-    created = _admit_member(client, master_key_header, "ada@example.com")
+    created = admit_member("ada@example.com")
     attribution_user_id = created["attribution_user_id"]
     budget = client.post(
         f"{API_ROOT}/budgets",
@@ -173,7 +197,7 @@ def test_re_admitting_preserves_spend_identity_revocation(
     member_id = _roster_row(client, master_key_header, "ada@example.com")["organization_member_id"]
     removed = client.delete(f"{API_ROOT}/organizations/me/members/{member_id}", headers=master_key_header)
     assert removed.status_code == 200, removed.text
-    re_admitted = _admit_member(client, master_key_header, "ada@example.com")
+    re_admitted = admit_member("ada@example.com")
 
     assert re_admitted["user_id"] == created["user_id"]
     assert re_admitted["attribution_user_id"] is None

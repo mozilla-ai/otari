@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { render } from "@testing-library/react"
+import { act, render } from "@testing-library/react"
 import type { ReactElement } from "react"
 import { vi } from "vitest"
 
@@ -104,6 +104,8 @@ export function mockApi(
     // The caller's organization role; the default is the owner the operator is.
     role?: string
     members?: OrganizationMember[]
+    // The signed-in person's identity id, which the context's `caller` carries.
+    callerId?: string
     // The trace explorer's reads: one page of sessions, and the one that opens.
     traces?: TraceSummary[]
     traceDetail?: TraceDetail
@@ -263,7 +265,14 @@ export function mockApi(
       }
       if (url.includes(`${API_ROOT}/organizations/me/members`)) {
         const members = opts.members ?? []
-        return jsonResponse({ data: members, total: members.length })
+        const asked = new URL(url, "http://localhost").searchParams
+        const limit = Number(asked.get("limit") ?? members.length)
+        const skip = Number(asked.get("skip") ?? 0)
+        return jsonResponse({
+          data: members.slice(skip, skip + limit),
+          count: members.length,
+          total: members.length,
+        })
       }
       if (url.endsWith(`${API_ROOT}/organizations/me`)) {
         return jsonResponse({
@@ -278,16 +287,16 @@ export function mockApi(
             created_at: new Date().toISOString(),
             updated_at: null,
           },
+          ...(opts.callerId ? { caller: { user_id: opts.callerId } } : {}),
           deployment_operator: opts.deploymentOperator ?? true,
           provider_key_encryption_available: true,
-          workspace_memberships: opts.workspace
+          workspaces: opts.workspace
             ? [
                 {
                   workspace_id: opts.workspace,
                   name: "Production",
-                  workspace_name: "Production",
                   role: "owner",
-                  status: "active",
+                  inherited: false,
                 },
               ]
             : [],
@@ -332,6 +341,22 @@ export function listCalls(calls: FetchCall[]): string[] {
         !c.url.includes("/set-price"),
     )
     .map((c) => c.url)
+}
+
+/**
+ * The page has mounted and asked for its rows. The first mount in a file can
+ * outlast `findBy`'s one second on a loaded runner, so a test waits it out here.
+ */
+export async function listRequested(
+  calls: FetchCall[],
+  asked: (calls: FetchCall[]) => unknown[] = listCalls,
+) {
+  const giveUp = Date.now() + 4_500
+  while (asked(calls).length === 0) {
+    if (Date.now() > giveUp)
+      throw new Error("The page never sent its first request")
+    await act(() => new Promise((resolve) => setTimeout(resolve)))
+  }
 }
 
 export function countCalls(calls: FetchCall[]): string[] {

@@ -1,15 +1,5 @@
-"""Who makes each model a hosted provider offers, and the per-vendor switch that withholds them.
-
-A provider that routes to others (Together, OpenRouter, another Otari) serves
-models from many vendors, so an operator decides about them a vendor at a time.
-The vendor is read the way the catalog reads it: models.dev's canonical id
-first, then the org segment of the id, then the model family. After those, the
-org segment as the id spells it, then the vendor whose own provider this is. A
-model none of those names is listed under :data:`OTHER_VENDOR`.
-
-The switch is stored per provider and vendor, as a row naming a vendor that
-provider does not serve. It sits above each model's own switch, so turning a
-vendor back on restores every model to the setting it had.
+"""The vendor switch sits above each model's own switch, so turning a vendor back on restores every
+model to the setting it had.
 """
 
 from collections.abc import Iterable
@@ -22,11 +12,9 @@ OTHER_VENDOR = "Other"
 """Where a model whose vendor nothing names is listed."""
 
 
-def vendor_of(implementation: str, model: str) -> str:
-    """The vendor of ``model`` as the any-llm ``implementation`` offers it, :data:`OTHER_VENDOR` when unknown.
-
-    Another Otari names a model ``vendor/model`` under models.dev's own
-    provider key for that vendor, so that is where its entry is read.
+def vendor_of(implementation: str, model: str, *, catalog_only: bool = False) -> str:
+    """Another Otari names a model ``vendor/model`` under models.dev's own provider key for that
+    vendor, so its entry is read there.
     """
     catalog = cached_models_dev_catalog()
     provider_type, model_id = implementation, model
@@ -41,12 +29,18 @@ def vendor_of(implementation: str, model: str) -> str:
     inferred = infer_vendor(model, key, canonical)
     if inferred:
         return inferred
+    if catalog_only:
+        return OTHER_VENDOR
     org, separator, _ = model.partition("/")
     if separator and org:
         return org
     return vendor_publishing_on(provider_type) or OTHER_VENDOR
 
 
+def filter_vendor_of(implementation: str, model: str) -> str:
+    """The maker a provider filter judges the model by."""
+    return vendor_of(implementation, model, catalog_only=True)
+
+
 def vendors_of(implementation: str, models: Iterable[str]) -> dict[str, str]:
-    """The vendor of each model, keyed by model name."""
     return {model: vendor_of(implementation, model) for model in models}

@@ -1,22 +1,6 @@
 #!/usr/bin/env python3
-"""Check the Alembic revision graph has exactly one head.
-
-Two migrations that name the same `down_revision` are both heads, and Alembic
-refuses to resolve `head` when there is more than one. Nothing reports that at
-the point it is introduced: the branch that adds the second child is green until
-main lands the first, and then every test that builds a schema fails at once
-with the same MultipleHeads error. That reads like a broken branch rather than
-what it is, a rebase away from being correct.
-
-This makes it a one line answer instead, and names the fix: chain the newer
-revision onto the older rather than beside it.
-
-Usage:
-    uv run python scripts/check_alembic_heads.py
-
-Exit codes:
-    0 - Exactly one head
-    1 - Zero heads, or more than one
+"""Two migrations naming the same ``down_revision`` are both heads, and Alembic refuses to resolve
+``head`` with more than one.
 """
 
 import sys
@@ -29,13 +13,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def find_heads(repo_root: Path = REPO_ROOT) -> list[str]:
-    """Every revision in the graph that nothing else claims as a parent."""
     script = ScriptDirectory.from_config(Config(str(repo_root / "alembic.ini")))
     return list(script.get_heads())
 
 
 def describe(revision: str, repo_root: Path = REPO_ROOT) -> str:
-    """A head's revision id, its file, and the parent it claims."""
     script = ScriptDirectory.from_config(Config(str(repo_root / "alembic.ini")))
     rev = script.get_revision(revision)
     parent = rev.down_revision or "(base)"

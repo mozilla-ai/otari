@@ -17,12 +17,16 @@ class CountryGate:
     request's country alone, so an outage cannot open the gate.
     ``account_lookup`` reads the account's countries later, for a gate built
     before anything knew whether a list would apply: ``for_list`` calls it.
+    ``ip_consent_closes`` holds the provider types ``ip_consent_providers``
+    lists, where the person making the request has not agreed to the deployment
+    storing their IP address, and is empty otherwise.
     """
 
     country: str | None
     account_countries: frozenset[str] = frozenset()
     account_unresolved: bool = False
     account_lookup: Callable[[], Awaitable["CountryGate"]] | None = field(default=None, compare=False, repr=False)
+    ip_consent_closes: frozenset[str] = frozenset()
 
     async def for_list(self, countries: Collection[str] | None) -> "CountryGate":
         """This gate with its account's countries read, where ``countries`` could refuse it and the read was put off."""

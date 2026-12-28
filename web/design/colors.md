@@ -5,7 +5,10 @@ Every color is a semantic token. Role names only: a token says what the color is
 as much as banned values.
 
 Both themes are declared in `src/styles/globals.css`. A component never branches
-on theme; it names a role and the theme block supplies the value.
+on theme, and never writes `dark:`. It names a role and the theme supplies the value.
+
+**Most screens need no color of your own.** The components carry theirs. You write a text tier, a status, and
+nothing else.
 
 ## Surfaces: four rungs, two families, offset by one
 
@@ -18,9 +21,6 @@ on theme; it names a role and the theme block supplies the value.
 
 **The class is not the token name.** `surface-muted` is the token; `bg-surface-alt` is
 the class. `bg-surface-muted` is not a class and paints nothing. Read the left column.
-
-Two pairs share a value with the `background-*` family. That is the stagger working,
-not a duplicate to collapse.
 
 What background do I use?
 
@@ -48,21 +48,26 @@ spellings are `bg-surface-alt` and `bg-surface-subtle`.
 | `text-muted` | `#2c2e33` | `#c2c8d2` | Labels, captions, secondary lines |
 | `text-subtle` | `#5a5f6b` | `#8a8f98` | Overlines, timestamps, helper text |
 
-`text-subtle` has a second job: it is `--color-control-border`, the opaque edge of
-every control. Retune it and every ghost button, switch and segmented track moves
-with it. That coupling is deliberate and stated so nobody discovers it.
+```text
+Is it the row's name, a heading or body text? -> text-foreground, which you inherit
+Does it qualify something beside it?          -> text-muted
+Could the reader skip it?                     -> text-subtle
+```
+
+Two tiers per row. Three make every cell look as important as the others.
 
 ## Borders: alpha, never opaque
 
-| Token | Value | For |
-| --- | --- | --- |
-| `border-border-subtle` | 3% | Rows inside one group |
-| `border-border` | 6% | The hairline. Every band, every table rule |
-| `border-border-strong` | 10% | A division that has to read as structural |
-| `border-control-border` | opaque, 6.01:1 on the page | A control's own edge |
+The components draw these ([lines.md](lines.md)). A page never writes one.
 
-Alpha, because one line lands on four different rungs and must composite on all of
-them. An opaque border tuned to the canvas is invisible on a card.
+| Class | Light | Dark | For |
+| --- | --- | --- | --- |
+| `border-border-subtle` | 3% | 5% | Between rows in one group |
+| `border-border` | 6% | 8% | Between bands, and closing a table |
+| `border-border-strong` | 10% | 14% | A division that has to read as structural |
+| `border-control-border` | opaque | opaque | A control's own edge |
+
+They are alpha because one line crosses four grounds and has to show on each.
 
 ## The accent has five jobs and five values
 
@@ -76,9 +81,8 @@ them. An opaque border tuned to the canvas is invisible on a card.
 | `--color-focus` | The focus ring, stepped down to clear 3:1 | Removed, ever |
 | `bg-control-indicator` | A checkbox box, a toggle's on-knob | For a meter or a chart |
 
-Ink **on** the accent is near-black (`--color-primary-foreground`), not white:
-white measures 3.48:1 there and fails. That is the reverse of most accents and the
-single most missed line in this file.
+**Text on the accent is near-black** (`--color-primary-foreground`), never white: white
+measures 3.48:1 there and fails.
 
 `bg-accent/…` is not how you get a tint. Use `--color-primary-subtle`, which is
 translucent so it holds across all four rungs, and set text on it to
@@ -97,12 +101,10 @@ The decorative auth field has a scoped [public authentication exception](layout.
 | `text-info` on `bg-info-subtle` | Read-only, informational, no action |
 | `attention` | Action required, unread. **Not a fifth status** |
 
-Light `--color-warning` is a bronze, not an amber. `text-warning` is real text in
-23 places, so it has to clear 4.5:1, and at that hue the sRGB ceiling collapses as
-lightness rises. If it reads dull, the fix is those call sites, not the token.
+Light `--color-warning` is a bronze, not an amber, because it is used for text and has to clear 4.5:1.
 
-A status is never carried by color alone. Every mark ships a word beside it: a
-red-green deficiency removes the only channel a bare dot has.
+A status is never color alone, and most rows wear none. Which mark to use is in
+[indicators.md](indicators.md).
 
 ## Chart slots
 

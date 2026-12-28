@@ -1,5 +1,3 @@
-"""Which tenancy identity a request acts as, how it signs in, and whether it may act deployment-wide."""
-
 from typing import Annotated
 from urllib.parse import urlsplit
 
@@ -31,12 +29,15 @@ from gateway.api.deps.organizations import (
 from gateway.api.deps.ports import (
     IdentityProviderPortDep,
 )
+from gateway.core.change_audit import ChangeActor, set_change_actor
 from gateway.core.config import (
     OAUTH_PROVIDERS,
     GatewayConfig,
 )
 from gateway.core.database import get_db
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import DeploymentAdministrationUnavailableError
+from gateway.models.audit import ACTOR_MASTER_KEY
 from gateway.models.tenancy import User as TenancyUser
 from gateway.repositories.api_keys import ApiKeyRepositories
 from gateway.repositories.identity import (
@@ -57,6 +58,7 @@ from gateway.services.api_keys import ApiKeyDeactivationListener
 from gateway.services.identity import (
     DeploymentAdministrationAccess,
     DeploymentUserService,
+    IdentityPeople,
     IdentityService,
     OAuthAppService,
     OIDCConnectionService,
@@ -80,24 +82,8 @@ async def get_current_identity(
     uow: UnitOfWorkDep,
     membership_listener: MembershipListenerDep,
 ) -> TenancyUser:
-    """Resolve the tenancy identity acting on this request.
-
-    A dashboard session names the identity it was minted for, so a
-    cookie-authenticated request resolves that identity and, through its
-    ``active_organization_id``, the organization it is acting in. No second
-    lookup: ``verify_master_key`` already resolved it through the same cached
-    dependency to decide the cookie authenticates at all.
-
-    A header master key names nobody, so it falls back to the deployment's
-    bootstrap operator, provisioned on first use (otari-ai#1716 option A, see
-    `gateway.services.tenancy.provisioning_service`). That is also the identity
-    master-key sign-in binds a session to, so both credentials resolve to the
-    same operator; the difference matters once the per-user sign-in flows mint
-    sessions for other identities.
-
-    Depending on ``verify_master_key`` keeps the credential check exactly where
-    the rest of the management API has it, and keeps a request with no credential
-    at all from provisioning anything.
+    """A header master key names nobody, so it resolves to the bootstrap operator, provisioned on
+    first use.
     """
     identity = session_identity
     if identity is None:
@@ -106,7 +92,7 @@ async def get_current_identity(
             uow=uow,
             membership_listener=membership_listener,
         )
-    # Who made each change the request's span records (core/change_audit.py).
+        set_change_actor(ChangeActor(ACTOR_MASTER_KEY, user_id=identity.id))
     trace.get_current_span().set_attribute("enduser.id", str(identity.id))
     return identity
 
@@ -118,15 +104,8 @@ async def require_deployment_operator_or_absent(
     db: Annotated[AsyncSession, Depends(get_db)],
     identity: Annotated[TenancyUser, Depends(get_current_identity)],
 ) -> None:
-    """Refuse a non-operator with the 404 ``/api/v1/admin`` answers, so the surface does not confirm it exists.
-
-    The same predicate as :func:`require_deployment_operator`, with the other
-    status: a deployment-wide surface that holds the deployment's own
-    credentials is one worth not confirming to a signed-in member, who gets
-    the answer an unentitled deployment gets. A header master key is the
-    deployment credential itself, resolved to the bootstrap operator, so it
-    passes. Declared on a router rather than per route, for the reason the 403
-    gate gives.
+    """A non-operator gets the 404 /api/v1/admin answers so the surface does not confirm it exists;
+    a header master key passes.
     """
     if not await deployment_administration_access(db).has_administration_access(identity):
         record_auth_failure("not_deployment_operator")
@@ -136,7 +115,6 @@ async def require_deployment_operator_or_absent(
 def get_deployment_user_service(
     db: Annotated[AsyncSession, Depends(get_db)], uow: UnitOfWorkDep
 ) -> DeploymentUserService:
-    """Wire account changes and self-service key deactivation to the request's single transaction."""
     return DeploymentUserService(
         UserRepository(db),
         OrganizationMemberRepository(db),
@@ -154,7 +132,6 @@ DeploymentUserServiceDep = Annotated[DeploymentUserService, Depends(get_deployme
 def get_deployment_administration_access(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> DeploymentAdministrationAccess:
-    """Read deployment administration authority without constructing mutation collaborators."""
     return deployment_administration_access(db)
 
 
@@ -170,12 +147,8 @@ def get_identity_service(
     identity_provider: IdentityProviderPortDep,
     membership_listener: MembershipListenerDep,
 ) -> IdentityService:
-    """Build the identity service on the request's Unit of Work.
-
-    Its own organization service is built on the same Unit of Work, not the deployment's shared
-    read-only one, because provisioning an SSO sign-in's account writes through it. It carries
-    the membership listener because the sign-in paths built here grant a workspace membership,
-    which has to be announced.
+    """Its organization service is built on the same Unit of Work, not the read-only one, because
+    SSO provisioning writes through it.
     """
     organizations = OrganizationService(db, membership_listener=membership_listener, uow=uow)
     return IdentityService(
@@ -205,13 +178,8 @@ def get_oidc_connection_service(
     organizations: OrganizationServiceDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> OIDCConnectionService:
-    """Build the organization OIDC connection service on the request's Unit of Work.
-
-    ``sign_in_states`` is the one repository built on the session instead, for the reason the
-    service's own attribute gives: the sign-in client is used after the block that built it.
-
-    ``sso_redirect_uri`` is None where this deployment has no public address,
-    because a path alone is not registerable at a provider.
+    """sso_redirect_uri is None where the deployment has no public address, because a path alone is
+    not registerable at a provider.
     """
     return OIDCConnectionService(
         uow,
@@ -240,7 +208,6 @@ def get_oauth_app_service(
     workspaces: WorkspaceServiceDep,
     budgets: BudgetServiceDep,
 ) -> OAuthAppService:
-    """Build app authorization using the external authorization API origin as issuer."""
     return OAuthAppService(
         uow,
         OAuthAppGrantRepository(uow),
@@ -261,13 +228,8 @@ def get_oauth_app_service(
 
 
 def oauth_app_issuer(request: Request, config: GatewayConfig) -> str:
-    """The origin of ``public_base_url``, or of the request when it is unset.
-
-    A proxy in front of the gateway can rewrite the host and terminate TLS, so
-    the request alone would name the address behind it, which an app that
-    checks ``iss`` against the address it called refuses. Serialized the way a
-    browser writes an origin: lowercase, and no port where it is the scheme's
-    default.
+    """A proxy can rewrite the host and terminate TLS, so the request alone would name the address
+    behind it, which an app checking iss refuses.
     """
     public = urlsplit(config.public_base_url or "")
     if not (public.scheme and public.hostname):
@@ -282,8 +244,11 @@ OAuthAppServiceDep = Annotated[OAuthAppService, Depends(get_oauth_app_service)]
 
 
 def get_personal_access_token_service(uow: UnitOfWorkDep) -> PersonalAccessTokenService:
-    """Build the personal access token service on the request's Unit of Work."""
     return build_personal_access_token_service(uow)
 
 
 PersonalAccessTokenServiceDep = Annotated[PersonalAccessTokenService, Depends(get_personal_access_token_service)]
+
+
+def build_identity_people(uow: UnitOfWork) -> IdentityPeople:
+    return IdentityPeople(IdentityRepositories.on(uow))

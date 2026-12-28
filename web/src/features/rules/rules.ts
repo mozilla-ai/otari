@@ -59,7 +59,14 @@ export type RuleScope =
   | { kind: "everyone"; organization?: string }
   | { kind: "team"; team: string }
   | { kind: "teams"; teams: string[] }
-  | { kind: "each"; teams: string[]; count: number; includesYou: boolean }
+  | {
+      kind: "each"
+      teams: string[]
+      count: number
+      includesYou: boolean
+      /** The teams hand it to each person added, rather than it being picked for some. */
+      isDefault: boolean
+    }
   | {
       kind: "person"
       name: string
@@ -196,6 +203,22 @@ const defaultRowOf = (
     (one) =>
       one.default.budget_id === budgetId &&
       one.default.provider_key_id === null,
+  )
+
+/** Whether every workspace these placements are in hands the budget out itself. */
+const isDefaultWherePlaced = (
+  defaults: readonly WorkspaceDefaultRow[],
+  budgetId: string,
+  placements: readonly Placement[],
+) =>
+  placements.length > 0 &&
+  placements.every((placed) =>
+    defaults.some(
+      (one) =>
+        one.workspaceId === placed.workspaceId &&
+        one.default.budget_id === budgetId &&
+        one.default.provider_key_id === null,
+    ),
   )
 
 /** The default a budget is, if a workspace hands it to each person. */
@@ -470,6 +493,7 @@ export function buildRules(sources: RuleSources): Rule[] {
       teams: uniqueTeams(placed),
       count: people.length,
       includesYou: people.some((one) => one.isYou),
+      isDefault: isDefaultWherePlaced(sources.defaults, budgetId, placed),
     }
     const highest = people.reduce<{ spent: number; max: number } | undefined>(
       (top, one) =>
@@ -578,11 +602,13 @@ export function buildMemberRules(sources: MemberRuleSources): Rule[] {
       teams,
       count: people.length,
       includesYou: people.some((one) => one.isYou),
+      isDefault: isDefaultWherePlaced(sources.defaults, budgetId, placements),
     }
     rules.push({
       id: `spend-each-${budgetId}`,
       name:
-        policy?.name ?? `Per person in ${teams.join(", ")}, ${formatUsd(max)}`,
+        policy?.name ??
+        `${scope.isDefault ? "Each person added to" : "Per person in"} ${teams.join(", ")}, ${formatUsd(max)}`,
       type: "spend",
       scope,
       mode: "Enforce",

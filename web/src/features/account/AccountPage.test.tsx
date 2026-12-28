@@ -6,6 +6,11 @@ import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { bootstrap, organizationContext } from "@/tests/fixtures"
 import { AppProviders } from "@/tests/providers"
 
+// A stand-in for an edition's sections, so their position can be asserted.
+vi.mock("@/features/account/overlayAccountSections", () => ({
+  AccountSections: () => <h2>Edition section</h2>,
+}))
+
 function renderPage(passkeysEnabled = true) {
   return render(
     <AppProviders>
@@ -67,5 +72,35 @@ describe("AccountPage", () => {
         .mocked(apiClient.apiFetch)
         .mock.calls.some(([path]) => String(path).includes("/auth/webauthn")),
     ).toBe(false)
+  })
+
+  it("orders the sections, with an edition's before account deletion", async () => {
+    vi.mocked(apiClient.apiFetch).mockResolvedValue(
+      organizationContext({
+        caller: {
+          ...organizationContext().caller!,
+          ip_consented_at: "2026-01-01T00:00:00Z",
+          email: "maya@example.com",
+        },
+      }) as never,
+    )
+    renderPage()
+
+    await screen.findByRole("heading", { name: "IP address" })
+    expect(
+      screen
+        .getAllByRole("heading", { level: 2 })
+        .map((heading) => heading.textContent),
+    ).toEqual([
+      "Your name",
+      "Avatar",
+      "Appearance",
+      "Dashboard password",
+      "Passkeys",
+      "Access tokens",
+      "IP address",
+      "Edition section",
+      "Delete account",
+    ])
   })
 })

@@ -192,6 +192,20 @@ export const DirtyGuard: Story = {
 }
 
 /**
+ * `isCloseBlocked`: something started from the body is still on its way, and
+ * its answer needs the dialog open. Close, Cancel and the submit wait, and so
+ * does Discard if the guard is showing.
+ */
+export const CloseBlocked: Story = {
+  args: { isCloseBlocked: true },
+  render: (args) => (
+    <FormDialog {...args}>
+      <KeyFields />
+    </FormDialog>
+  ),
+}
+
+/**
  * The success step is not a prop. The caller swaps the children and the submit
  * label once the mutation resolves; the frame stays mounted, so the secret
  * appears where the form was rather than in a second surface.
@@ -355,6 +369,25 @@ export const ResultWithoutCancel: Story = {
   render: (args) => (
     <FormDialog {...args}>
       <p className="text-sm">An email with an accept link was sent.</p>
+    </FormDialog>
+  ),
+}
+
+/**
+ * Nothing to choose from yet: a Save could only save an empty draft, so the
+ * footer offers Cancel alone and the body says how to get something to pick.
+ */
+export const NothingToChoose: Story = {
+  args: {
+    hideSubmit: true,
+    title: "Allowed providers",
+    submitLabel: "Save",
+  },
+  render: (args) => (
+    <FormDialog {...args}>
+      <p className="text-sm text-muted">
+        No providers to choose yet. Add a key under Providers.
+      </p>
     </FormDialog>
   ),
 }

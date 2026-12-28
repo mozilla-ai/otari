@@ -1,5 +1,3 @@
-"""Killable, resource-bounded extraction for remotely retrieved documents."""
-
 from __future__ import annotations
 
 import asyncio
@@ -25,18 +23,14 @@ ExtractionKind = Literal["html", "pdf"]
 WorkerTarget = Callable[[Connection, int], None]
 
 
-class ExtractionError(RuntimeError):
-    """A remote document could not be extracted within the fixed limits."""
+class ExtractionError(RuntimeError): ...
 
 
-class ExtractionQueueFullError(ExtractionError):
-    """The bounded extraction worker queue has no remaining capacity."""
+class ExtractionQueueFullError(ExtractionError): ...
 
 
 @dataclass(frozen=True, slots=True)
 class ExtractedText:
-    """Bounded text returned by the isolated parser process."""
-
     text: str
     truncated: bool = False
 
@@ -59,7 +53,6 @@ def _truncate_worker_text(value: str) -> ExtractedText:
 
 
 def _apply_worker_limits(memory_bytes: int) -> None:
-    """Apply limits before importing native parsers in the child process."""
     if not sys.platform.startswith("linux"):
         return
     import resource
@@ -91,7 +84,6 @@ def _extract_pdf(value: bytes) -> ExtractedText:
 
 
 def _worker_main(connection: Connection, memory_bytes: int) -> None:
-    """Serve extraction jobs until the parent closes the private pipe."""
     try:
         _apply_worker_limits(memory_bytes)
         from gateway.heap import release_free_heap
@@ -129,13 +121,6 @@ def _worker_main(connection: Connection, memory_bytes: int) -> None:
 
 
 class ExtractionSupervisor:
-    """Serialize parser jobs through one replaceable child process.
-
-    A parent thread owns the child and its pipe. Async callers receive ordinary
-    futures, so the singleton is safe to use from multiple application event
-    loops without binding its queue or synchronization primitives to one loop.
-    """
-
     def __init__(
         self,
         *,
@@ -213,7 +198,6 @@ class ExtractionSupervisor:
             pending.future.set_exception(ExtractionError("extraction worker failed"))
 
     def _failure_cutoff(self) -> int:
-        """Return the last job submitted before the current failure is published."""
         with self._state_lock:
             return self._next_identifier - 1
 
@@ -282,11 +266,8 @@ class ExtractionSupervisor:
                 if pending is None:
                     return
                 if monotonic() >= pending.expires_at:
-                    # Expired while queued, so it never reached the worker and
-                    # says nothing about the worker's health. Failing it alone
-                    # keeps a backlog from restarting a process that is still
-                    # serving jobs; the ones behind it carry their own
-                    # deadlines and are checked as they reach the front.
+                    # Expired while queued, so it says nothing about the worker's health; failing it
+                    # alone keeps a backlog from restarting a healthy process.
                     self._finish(pending, error=ExtractionError("extraction deadline exceeded"))
                     continue
                 if process is None or not process.is_alive() or connection is None:
@@ -354,7 +335,6 @@ _shared_supervisor_lock = threading.Lock()
 
 
 def get_extraction_supervisor() -> ExtractionSupervisor:
-    """Return the process-wide extraction supervisor, creating it lazily."""
     global _shared_supervisor
     with _shared_supervisor_lock:
         if _shared_supervisor is None:

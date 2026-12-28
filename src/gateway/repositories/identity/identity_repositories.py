@@ -15,8 +15,6 @@ from gateway.repositories.tenancy import UserRepository
 
 @dataclass(frozen=True)
 class IdentityRepositories:
-    """The identity domain's repositories, all on one Unit of Work."""
-
     access_tokens: PersonalAccessTokenRepository
     blocked_emails: BlockedEmailRepository
     connections: OIDCConnectionRepository
@@ -29,7 +27,6 @@ class IdentityRepositories:
 
     @classmethod
     def on(cls, uow: UnitOfWork) -> Self:
-        """Build every repository on this Unit of Work."""
         return cls(
             access_tokens=PersonalAccessTokenRepository(uow),
             blocked_emails=BlockedEmailRepository(uow),

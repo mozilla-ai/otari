@@ -12,6 +12,7 @@ import {
 } from "@/shared/telemetry/errorCode"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
+import { IpConsentCheckbox } from "./IpConsentCheckbox"
 import {
   PublicAuthLayout,
   PublicAuthLink,
@@ -123,6 +124,7 @@ export function SsoCallbackPage({ route }: { route: string }) {
           state,
           stored.termsAccepted,
           iss,
+          stored.ipConsent,
         )
         if (result.isOk) {
           recordEvent(TELEMETRY_EVENTS.LOGIN_SUCCESS, {
@@ -252,6 +254,7 @@ function SsoTermsStep({
   const { recordEvent } = useTelemetry()
   const [isPending, setIsPending] = useState(false)
   const [error, setError] = useState<unknown>()
+  const [ipConsent, setIpConsent] = useState(false)
 
   const retry = async () => {
     if (isPending) {
@@ -262,6 +265,7 @@ function SsoTermsStep({
     try {
       const started = await leaveForSsoConnection(slug, {
         termsAccepted: true,
+        ipConsent,
         returnRoute,
         organizationName,
       })
@@ -295,6 +299,11 @@ function SsoTermsStep({
       footer={<PublicAuthLink to={returnRoute}>Back to sign in</PublicAuthLink>}
     >
       <div className="flex flex-col gap-3">
+        <IpConsentCheckbox
+          isSelected={ipConsent}
+          onChange={setIpConsent}
+          isDisabled={isPending}
+        />
         <Button
           type="button"
           variant="primary"

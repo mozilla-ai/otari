@@ -1,7 +1,5 @@
-"""Metrics on upstream attempts: how each ended, how long it took, and the ones abandoned before their first chunk.
-
-Labeled by the provider instance and model a usage row names, the same pair the
-token and cost metrics carry, so a dashboard joins them on one key.
+"""Labeled by the provider instance and model a usage row names, so a dashboard joins them on one
+key.
 """
 
 from __future__ import annotations
@@ -18,13 +16,8 @@ ABANDONED_ATTEMPTS = Counter(
 
 
 def record_abandoned_attempt(provider: str, model: str, reason: str, position: int) -> None:
-    """Record an upstream attempt abandoned before it produced its first chunk.
-
-    ``reason`` is one of ``timeout`` (the first-chunk wait elapsed),
-    ``build_error`` (opening the upstream stream failed), or ``upstream_error``
-    (the upstream raised before yielding a chunk). ``position`` is the attempt's
-    index in the resolved routing plan; label cardinality stays bounded by the
-    plan length.
+    """``reason`` is timeout, build_error or upstream_error; ``position`` is the plan index, which
+    bounds label cardinality.
     """
     ABANDONED_ATTEMPTS.labels(provider=provider, model=model, reason=reason, position=str(position)).inc()
 
@@ -36,7 +29,6 @@ UPSTREAM_ATTEMPTS = Counter(
     registry=REGISTRY,
 )
 
-# Seconds, as Prometheus expects; buckets span a fast cached answer to a slow reasoning model.
 _LATENCY_BUCKETS = (0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0, 60.0, 120.0)
 
 TIME_TO_FIRST_TOKEN_SECONDS = Histogram(
@@ -55,7 +47,6 @@ ATTEMPT_DURATION_SECONDS = Histogram(
     registry=REGISTRY,
 )
 
-# A slow reasoning model to a fast inference chip.
 _THROUGHPUT_BUCKETS = (5.0, 10.0, 20.0, 40.0, 60.0, 80.0, 120.0, 160.0, 250.0, 400.0, 800.0, 1500.0)
 
 OUTPUT_TOKENS_PER_SECOND = Histogram(
@@ -78,19 +69,8 @@ def record_attempt(
     ttft_ms: int | None,
     completion_tokens: int | None,
 ) -> None:
-    """Record how one upstream attempt ended.
-
-    ``status_code`` is the HTTP status that classified a failure (a timeout is a
-    504, an unclassified connection failure a 502), ``none`` when the failure
-    carried none (a stream that ended without its usage), and ``200`` for a
-    success. ``fallback`` is whether the attempt was a candidate after a routing
-    plan's first.
-
-    The timings are measured from the start of the request, so they are observed
-    only for a plan's first candidate, where that is also the attempt's start: a
-    fallback's would include the time its predecessors took. Throughput is
-    observed for a success alone, and only for a response long enough to measure
-    (``output_tokens_per_second``).
+    """Timings run from the request's start, so they are observed only for a plan's first candidate;
+    throughput only for successes.
     """
     outcome = "error" if failed else "success"
     status = "200" if not failed else str(status_code) if status_code is not None else "none"

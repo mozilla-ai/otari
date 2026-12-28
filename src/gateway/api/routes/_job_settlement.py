@@ -1,5 +1,3 @@
-"""The worker that bills the deferred jobs nobody reads back: video jobs and batches."""
-
 from __future__ import annotations
 
 import asyncio
@@ -20,7 +18,6 @@ _Sweep = Callable[["GatewayConfig", "Container"], Awaitable[int]]
 
 
 async def run_job_settlement_sweeper(interval: float, config: GatewayConfig, container: Container) -> None:
-    """Settle unsettled video jobs and batches until shutdown, retrying failures on the next tick."""
     sweeps: tuple[tuple[str, _Sweep], ...] = (
         ("video jobs", lambda c, k: sweep_unsettled_videos(c, k, now=datetime.now(UTC))),
         ("batches", lambda c, k: sweep_unsettled_batches(c, k, now=datetime.now(UTC))),

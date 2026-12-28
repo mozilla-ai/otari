@@ -128,7 +128,9 @@ def test_streaming_creation_error_returns_http_error(
         )
 
     assert response.status_code == 502
-    assert response.json() == {"detail": "LLM provider error"}
+    payload = response.json()
+    assert payload.pop("error")["message"] == "LLM provider error"
+    assert payload == {"detail": "LLM provider error"}
 
 
 _GEMINI_503 = {"provider": "gemini", "status": 503, "tag": "http_error", "retryable": True}
@@ -222,7 +224,9 @@ def test_a_param_the_provider_refuses_before_the_first_chunk_is_answered_with_a_
     response = _stream_chat_failing_before_its_first_chunk(client, master_key_header, exc)
 
     assert response.status_code == 400, response.text
-    assert response.json() == {"detail": "The provider serving this model does not accept the 'n' parameter"}
+    payload = response.json()
+    assert payload.pop("error")["message"] == "The provider serving this model does not accept the 'n' parameter"
+    assert payload == {"detail": "The provider serving this model does not accept the 'n' parameter"}
     assert "chat_stream" not in response.text
 
     row = _usage_row(db_session_factory)
@@ -238,7 +242,9 @@ def test_an_upstream_outage_before_the_first_chunk_is_answered_with_a_502(
     response = _stream_chat_failing_before_its_first_chunk(client, master_key_header, _UpstreamStatusError(503))
 
     assert response.status_code == 502, response.text
-    assert response.json() == {"detail": "The provider failed the request with HTTP 503"}
+    payload = response.json()
+    assert payload.pop("error")["message"] == "The provider failed the request with HTTP 503"
+    assert payload == {"detail": "The provider failed the request with HTTP 503"}
     assert "sk-live-abc123" not in response.text
     assert "x-should-retry" not in response.headers
 
@@ -259,7 +265,9 @@ def test_a_local_adapter_fault_before_the_first_chunk_tells_a_client_not_to_retr
     response = _stream_chat_failing_before_its_first_chunk(client, master_key_header, KeyError("content"))
 
     assert response.status_code == 502, response.text
-    assert response.json() == {"detail": "LLM provider error"}
+    payload = response.json()
+    assert payload.pop("error")["message"] == "LLM provider error"
+    assert payload == {"detail": "LLM provider error"}
     assert response.headers["x-should-retry"] == "false"
 
     row = _usage_row(db_session_factory)
@@ -280,7 +288,9 @@ def test_an_unstreamed_local_adapter_fault_tells_a_client_not_to_retry(
         )
 
     assert response.status_code == 502, response.text
-    assert response.json() == {"detail": "LLM provider error"}
+    payload = response.json()
+    assert payload.pop("error")["message"] == "LLM provider error"
+    assert payload == {"detail": "LLM provider error"}
     assert response.headers["x-should-retry"] == "false"
 
 

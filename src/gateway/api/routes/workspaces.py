@@ -1,10 +1,3 @@
-"""Workspaces and workspace membership.
-
-Thin composition over `gateway.services.tenancy.workspace_service`. Every path
-resolves its workspace inside the caller's active organization, so a workspace id
-from another tenant answers 404 rather than reaching the service's logic.
-"""
-
 import uuid
 from typing import Annotated
 
@@ -29,9 +22,8 @@ from gateway.models.tenancy import (
 )
 from gateway.schemas.organizations import OrganizationRefusal
 
-# Auth is declared on the router, not left to arrive through `CurrentIdentity`:
-# every handler here happens to take one today, and a future handler that did
-# not would be unauthenticated with nothing to notice.
+# Auth is declared on the router so a future handler taking no CurrentIdentity is not left
+# unauthenticated.
 router = APIRouter(
     prefix="/workspaces",
     tags=["workspaces"],

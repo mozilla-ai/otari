@@ -408,7 +408,9 @@ def test_a_blocked_end_user_is_named_in_the_refusal_body(
     )
 
     assert chat.status_code == 403
-    assert chat.json() == {"detail": "End user 'dave' is blocked", "code": "user_blocked", "end_user": "dave"}
+    chat_body = chat.json()
+    assert chat_body.pop("error")["message"] == "End user 'dave' is blocked"
+    assert chat_body == {"detail": "End user 'dave' is blocked", "code": "user_blocked", "end_user": "dave"}
     assert messages.status_code == 403
     assert messages.json() == {
         "type": "error",

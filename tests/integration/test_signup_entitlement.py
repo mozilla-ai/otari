@@ -23,9 +23,19 @@ from gateway.repositories.organizations.organization_invitation_repository impor
 from gateway.repositories.tenancy import OrganizationMemberRepository, UserRepository
 from gateway.services.mail import MailNotConfiguredError
 from gateway.services.tenancy import OrganizationService
-from gateway.services.tenancy.user_service import SignupSubmission, create_user_for_signup
+from gateway.services.tenancy.user_service import (
+    SignupSubmission,
+    create_user_for_signup,
+    request_password_reset,
+    resend_verification_email,
+)
 
-from .tenancy_helpers import NO_BLOCKED_ADDRESSES, create_organization, membership_listener_on
+from .tenancy_helpers import (
+    NO_BLOCKED_ADDRESSES,
+    NO_SSO_ENFORCEMENT,
+    create_organization,
+    membership_listener_on,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -82,7 +92,7 @@ async def _seed_unclaimed_identity(session: AsyncSession, *, still_wanted: bool 
         await OrganizationMemberRepository(session).create_membership(
             organization_id=organization.id, user_id=identity.id, role="member"
         )
-    await session.flush()
+    await session.commit()
 
 
 async def _organization_count(session: AsyncSession) -> int:
@@ -188,6 +198,46 @@ async def test_an_entitled_signup_claims_an_identity_nobody_still_wants(async_db
     assert claimed.email_verified_at is not None
 
 
+async def test_a_refusal_answers_the_same_for_a_known_address_and_an_unknown_one(
+    async_db: AsyncSession,
+) -> None:
+    """Both routes are enumeration-safe, so neither may answer a known address differently.
+
+    Deciding eligibility takes a row lock, and the equalizing derivation that follows runs while
+    that lock is held. A refusal raised there would answer the known address with an error and the
+    unknown one normally, which is the signal the equalizer exists to remove.
+    """
+    await _seed_unclaimed_identity(async_db, still_wanted=False)
+    config = _config()
+
+    async def resend(address: str) -> None:
+        uow = UnitOfWork(async_db)
+        await resend_verification_email(
+            async_db,
+            config,
+            organizations=OrganizationService(async_db, membership_listener=membership_listener_on(uow), uow=uow),
+            blocked_addresses=NO_BLOCKED_ADDRESSES,
+            background_tasks=BackgroundTasks(),
+            email=address,
+        )
+
+    async def reset(address: str) -> None:
+        uow = UnitOfWork(async_db)
+        await request_password_reset(
+            async_db,
+            config,
+            organizations=OrganizationService(async_db, membership_listener=membership_listener_on(uow), uow=uow),
+            blocked_addresses=NO_BLOCKED_ADDRESSES,
+            sso_enforcement=NO_SSO_ENFORCEMENT,
+            background_tasks=BackgroundTasks(),
+            email=address,
+        )
+
+    for answer in (resend, reset):
+        await answer("nobody@example.com")
+        await answer(_EMAIL)
+
+
 async def test_an_invitation_leaves_the_organization_question_to_the_rules_that_own_it(
     async_db: AsyncSession,
 ) -> None:
@@ -220,7 +270,7 @@ async def _seed_invitation(session: AsyncSession, *, token: str) -> None:
             last_send_requested_at=now,
         )
     )
-    await session.flush()
+    await session.commit()
 
 
 async def test_the_deployments_own_invitation_entitles_a_signup(async_db: AsyncSession) -> None:

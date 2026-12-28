@@ -10,7 +10,10 @@ import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { Dot } from "@/design-system/indicators/Dot"
-import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
+import {
+  SettingsBlock,
+  SettingsGroup,
+} from "@/design-system/layout/SettingsGroup"
 import { AccessChooser } from "@/features/tools/AccessChooser"
 import {
   type AccessMode,
@@ -247,7 +250,11 @@ export function OrganizationMcpServerWorkspaces({
       count={query.data ? rows.length : undefined}
       description="Each workspace reaches this server unless a limit here or its own admins say otherwise. A limit is the most its keys and members reach; its admins can narrow it, never widen it."
     >
-      <ErrorBanner error={query.error ?? lift.error ?? restore.error} />
+      {query.error || lift.error || restore.error ? (
+        <SettingsBlock>
+          <ErrorBanner error={query.error ?? lift.error ?? restore.error} />
+        </SettingsBlock>
+      ) : null}
       {/* A table that was never read is not an empty one; a failed reread keeps the rows it had. */}
       {query.isError && !query.data ? null : (
         <DataTable

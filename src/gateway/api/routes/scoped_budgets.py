@@ -1,11 +1,3 @@
-"""Manage the tenancy-scoped USD ceilings in ``scoped_budgets``.
-
-It is operator-gated.
-These routes create, list, retime and remove a ceiling, and they enforce none.
-Every write names a scope and a budget by bare id, so the service refuses either
-one that sits outside the organization the request acts in.
-"""
-
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -18,10 +10,8 @@ from gateway.api.deps import (
 from gateway.models.budgets import ScopeType
 from gateway.schemas.budgets import CreateScopedBudgetRequest, ScopedBudgetResponse, UpdateScopedBudgetRequest
 
-# Auth is declared on the router, not repeated on each handler, following
-# `routes/organizations.py`: every handler here needs the master key, and a
-# future one that forgot the decorator would be unauthenticated with nothing
-# to notice.
+# Auth is declared on the router so a future handler that forgot the decorator is not left
+# unauthenticated.
 router = APIRouter(
     prefix="/scoped-budgets",
     tags=["scoped-budgets"],

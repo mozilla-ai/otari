@@ -1,5 +1,3 @@
-"""Data access for the tools the gateway runs itself."""
-
 from gateway.repositories.tools.mcp_oauth_flow_repository import McpOAuthFlowRepository
 from gateway.repositories.tools.mcp_server_alias_repository import McpServerAliasRepository
 from gateway.repositories.tools.mcp_server_request_repository import (

@@ -1,10 +1,5 @@
-"""The files a provider's own code execution produced, as its response announces them.
-
-A provider-native code execution keeps what it wrote in the provider's container
-and answers with the provider's file ID.
-The provider does not keep it for long: OpenAI discards a container 20 minutes after its last use.
-Gemini is the exception, answering with the bytes themselves, which are stored
-and named by an ID of Otari's own (``store_inline_outputs``).
+"""OpenAI discards a container 20 minutes after its last use; Gemini answers with the bytes
+themselves, stored under an ID of Otari's own.
 """
 
 from __future__ import annotations
@@ -21,14 +16,12 @@ from any_llm import LLMProvider
 from gateway.services.tools import SERVER_TOOL_USE_ID_PREFIX
 from gateway.types.provider_file import ProviderFile
 
-# The shortest life a provider will give a file it stores. Anthropic's Files
-# API takes an expiry between one hour and 90 days, so a copy cannot be asked
-# for less than an hour. A provider absent here sets no floor of its own.
+# Anthropic's Files API takes an expiry between one hour and 90 days, so a copy cannot be asked for
+# less than an hour.
 _MINIMUM_COPY_LIFETIMES = {LLMProvider.ANTHROPIC: timedelta(hours=1), LLMProvider.OPENAI: timedelta(hours=1)}
 
 
 def _field(obj: Any, name: str) -> Any:
-    """``obj``'s ``name``, whether a provider sent an object or a plain dict."""
     return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
 
 
@@ -46,17 +39,13 @@ def _anthropic_files_in(blocks: list[Any]) -> list[ProviderFile]:
 
 
 def anthropic_produced_files(result: Any) -> list[ProviderFile]:
-    """Provider file ids in an Anthropic Messages response's tool results.
-
-    Both the python and the bash variant of the tool name their outputs in a
-    block of their own, and neither gives a filename, so the shape is what this
-    looks for rather than a block name.
+    """Both variants of the tool name their outputs in a block of their own and give no filename, so
+    the shape is matched, not a block name.
     """
     return _anthropic_files_in(_field(result, "content") or [])
 
 
 def _cited_files(annotations: Iterable[Any]) -> list[ProviderFile]:
-    """The files the ``container_file_citation`` annotations among ``annotations`` name, each once."""
     files: dict[str, ProviderFile] = {}
     for note in annotations:
         if _field(note, "type") != "container_file_citation":
@@ -78,22 +67,16 @@ def _annotations_in(parts: Any) -> list[Any]:
 
 
 def responses_produced_files(result: Any) -> list[ProviderFile]:
-    """Provider file ids an OpenAI Responses reply cites from its container.
-
-    OpenAI announces a produced file as a ``container_file_citation``
-    annotation on the message it wrote, which carries the container and the
-    name as well as the id.
+    """OpenAI announces a produced file as a ``container_file_citation`` annotation carrying the
+    container, name and id.
     """
     items = _field(result, "output") or []
     return _cited_files(note for item in items for note in _annotations_in(_field(item, "content")))
 
 
 def produced_files_for(dialect: str, obj: Any) -> list[ProviderFile]:
-    """Provider file ids in a completed reply, or in one streamed event, of ``dialect``.
-
-    A Messages stream delivers a server tool result whole in its
-    ``content_block_start`` event. A Responses stream can name a cited file in
-    annotations, content parts, output items, or an embedded response snapshot.
+    """A Messages stream delivers a server tool result whole in ``content_block_start``; a Responses
+    stream can name a cited file in several places.
     """
     kind = _field(obj, "type")
     if dialect == "messages":
@@ -121,7 +104,6 @@ def produced_files_for(dialect: str, obj: Any) -> list[ProviderFile]:
     return []
 
 
-# Stores one inline output's bytes and returns the file ID it is served under, or ``None``.
 InlineOutputStore = Callable[[bytes, str], Awaitable[str | None]]
 
 
@@ -135,19 +117,13 @@ def _decoded(data: Any) -> bytes | None:
 
 
 async def _stored(data: Any, mime_type: Any, store: InlineOutputStore) -> str | None:
-    """Store one inline output's base64 ``data``, returning its file ID, or ``None`` where it is not stored."""
     decoded = _decoded(data)
     return await store(decoded, str(mime_type or "")) if decoded is not None else None
 
 
 async def _store_messages_outputs(block: Any, store: InlineOutputStore) -> None:
-    """Swap a ``code_execution_tool_result``'s ``inline_outputs`` for ``code_execution_output`` file blocks.
-
-    The Messages bridge carries what Gemini's code produced as bytes on an extra
-    field, because Anthropic's shape names a produced file by an ID only a file
-    store can mint. This is that store, so the caller gets the shape Anthropic's
-    own replies have. An output that could not be stored stays on
-    ``inline_outputs``, as the bytes on Chat Completions do.
+    """An output that could not be stored stays on ``inline_outputs``, as the bytes on Chat
+    Completions do.
     """
     if _field(block, "type") != "code_execution_tool_result":
         return
@@ -176,7 +152,6 @@ async def _store_messages_outputs(block: Any, store: InlineOutputStore) -> None:
 
 
 async def _store_chat_outputs(extra_content: Any, store: InlineOutputStore) -> None:
-    """Swap the bytes on Gemini's ``code_execution_output`` items for the file ID they are stored under."""
     google = extra_content.get("google") if isinstance(extra_content, dict) else None
     items = google.get("code_execution") if isinstance(google, dict) else None
     for item in items if isinstance(items, list) else []:
@@ -189,12 +164,8 @@ async def _store_chat_outputs(extra_content: Any, store: InlineOutputStore) -> N
 
 
 async def store_inline_outputs(dialect: str, obj: Any, store: InlineOutputStore) -> None:
-    """Store the files a completed reply, or one streamed event, of ``dialect`` carries inline, in place.
-
-    Only Gemini returns produced files as bytes, on Chat Completions (on the
-    ``code_execution`` items in ``extra_content``) and on Messages (on the
-    ``code_execution_tool_result`` blocks the bridge builds, whole in a stream's
-    ``content_block_start``).
+    """Only Gemini returns produced files as bytes, on Chat Completions ``extra_content`` and on
+    Messages ``code_execution_tool_result`` blocks.
     """
     if dialect == "messages":
         blocks = (
@@ -209,5 +180,4 @@ async def store_inline_outputs(dialect: str, obj: Any, store: InlineOutputStore)
 
 
 def minimum_copy_lifetime(provider: LLMProvider) -> timedelta:
-    """The shortest life ``provider`` will give a file it stores, or zero where it sets no floor."""
     return _MINIMUM_COPY_LIFETIMES.get(provider, timedelta(0))

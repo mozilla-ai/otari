@@ -42,9 +42,15 @@ describe("carrySearch", () => {
     })
   })
 
-  it("omits a range that is the destination's default", () => {
-    expect(carrySearch("requests", "sessions", {}, NOW)).toEqual({})
-    expect(carrySearch("requests", "usage", { range: "30d" }, NOW)).toEqual({})
+  it("writes out a range that is the destination's default", () => {
+    // Absent means "the remembered preset" on Requests and Sessions, so a tab
+    // switch that left it off would open on that rather than on the source's window.
+    expect(carrySearch("requests", "sessions", {}, NOW)).toEqual({
+      range: "24h",
+    })
+    expect(carrySearch("requests", "usage", { range: "30d" }, NOW)).toEqual({
+      range: "30d",
+    })
   })
 
   it("restates a preset the destination lacks as an explicit start", () => {

@@ -1,5 +1,3 @@
-"""OAuth app consent and credential delivery."""
-
 from collections.abc import Callable, Coroutine
 from typing import Annotated, Any
 from urllib.parse import urlsplit
@@ -40,13 +38,10 @@ from gateway.schemas.identity.oauth_apps import (
 )
 
 _NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
-# Fits the bounded fields even when Unicode values are UTF-8 percent-encoded.
 _TOKEN_BODY_LIMIT = 32 * 1024
 
 
 class OAuthAppRoute(APIRoute):
-    """OAuth protocol refusals use RFC 6749 error bodies, including invalid form parameters."""
-
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         handle = super().get_route_handler()
 

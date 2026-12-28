@@ -1,33 +1,5 @@
-"""Runtime search and fetch instance management for the dashboard (``/api/v1/search-tools``).
-
-``POST /api/v1/search`` dispatches against the ``search_tools`` map. That map used to
-come only from a config file, so a deployment configured entirely through the
-dashboard and environment variables could not use the endpoint at all (issue
-#601). These endpoints are the missing route in: rows in ``search_tool_credentials``,
-the API key encrypted at rest and never returned, merged over the config-file
-tools with the stored row winning on a name collision. A row is a search or a
-fetch instance, as its ``kind`` says, and fetch instances share these routes, so
-one prefix serves both.
-
-Config-file tools stay honored and stay read-only here; they are reported by the
-list endpoint so the dashboard can show every tool a request could name, not just
-the editable ones.
-
-Operator-gated. URL
-validation is structural, matching ``/api/v1/tool-settings`` rather than the provider
-SSRF gate: the backend this most often points at is a SearXNG sidecar on a
-private address, which a deny-private gate would refuse.
-
-``/api/v1/search-tools/providers`` is an exception, on ``catalog_router``: it lists
-the providers any-search and any-fetch serve, which is a property of the build
-rather than of this deployment, so any catalog reader may see it. What it says
-about this deployment, its tools and their inherited endpoints, only an operator
-sees.
-
-``/api/v1/search-tools/catalog`` is the other, the search counterpart of
-``GET /api/v1/models``: the tools a caller may name in ``POST /api/v1/search``,
-with what a search costs the caller's organization and nothing of their
-configuration.
+"""Search tool URLs get structural validation, not the deny-private SSRF gate, because SearXNG often
+sits on a private address.
 """
 
 import uuid
@@ -52,7 +24,7 @@ from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import database_error
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
-from gateway.core.settings.tools import ToolInstance, ToolKind
+from gateway.core.settings.tools import MAX_LIST_SEARCH_TOOLS, ToolInstance, ToolKind
 from gateway.inflight import track_request
 from gateway.schemas.tools import (
     CreatedSearchToolSchema,
@@ -74,12 +46,6 @@ router = APIRouter(
     tags=["search-tools"],
     dependencies=[Depends(require_deployment_operator)],
 )
-# The provider catalog, which describes the installed libraries, and only to an
-# operator anything this deployment configured. A tenant reaches it:
-# organization search keys name a provider too, and it is owners and admins who
-# fill that form, never an operator. Gated like the other catalog reads so
-# admitting a session is spelled at the router (see
-# ``deps.verify_catalog_reader``).
 catalog_router = APIRouter(
     prefix="/search-tools",
     tags=["search-tools"],
@@ -145,16 +111,24 @@ async def list_all_search_tools(
     kind: Annotated[ToolKind, Query(description="Which instances to list: 'search' (the default) or 'fetch'.")] = (
         "search"
     ),
+    *,
+    skip: Annotated[int, Query(ge=0, le=2**31 - 1, description="Number of stored tools to skip")] = 0,
+    limit: Annotated[
+        int, Query(ge=1, le=MAX_LIST_SEARCH_TOOLS, description="Maximum number of stored tools per page")
+    ] = MAX_LIST_SEARCH_TOOLS,
 ) -> SearchToolsResponse:
-    """List every search instance ``POST /api/v1/search`` can name, or with ``?kind=fetch`` every fetch instance.
+    """List search tool instances, or fetch tool instances with ``?kind=fetch``.
 
-    ``stored`` are the editable rows written through this API; ``config`` are the
-    config-file entries, which are still honored and are reported so the operator
-    can see the whole set, ``builtin_fetch`` first among the fetch instances. Keys
-    are never returned, only ``last4``.
+    ``stored`` contains editable rows for the requested kind in ascending name order.
+    When ``has_more`` is true, add the number of returned stored rows to ``skip`` to
+    request the next page. ``stored_total`` counts stored rows across all pages.
+    ``config`` contains all config-file entries for the requested kind, with
+    ``builtin_fetch`` first for fetch. An entry is marked ``shadowed`` when a stored
+    tool of the same kind and name takes precedence, even if it is on another page.
+    For API keys, the response exposes only ``last4``.
     """
     try:
-        return await service.list_tools(kind)
+        return await service.list_tools(kind, skip=skip, limit=limit)
     except DATABASE_ERRORS as exc:
         raise database_error("list stored search tools", exc) from None
 
@@ -225,7 +199,6 @@ async def delete_stored_search_tool(name: str, service: SearchToolServiceDep) ->
         raise database_error("delete stored search tool", exc) from None
 
 
-# The in-flight registry's name for a connection test, named or not.
 TEST_ENDPOINT = f"{API_ROOT}/search-tools/test"
 
 
@@ -239,7 +212,6 @@ async def _dispatch_test(
     url: str | None,
     client: httpx.AsyncClient,
 ) -> SearchToolTestResponse:
-    """Run a connection test as a provider call, seen in flight."""
     check_test_input(instance, query=query, url=url)
     track_request(raw_request, endpoint=TEST_ENDPOINT, model=instance.name, provider=instance.provider)
     return await run_connection_test(config, instance, entry, query=query, url=url, client=client)

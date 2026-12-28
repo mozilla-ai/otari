@@ -60,9 +60,10 @@ SPAN_ORIGINS: tuple[SpanOrigin, ...] = ("gateway", "otlp")
 
 # ``unknown`` has no conclusive result, including a client-run tool not answered yet.
 # ``blocked`` is work a guardrail stopped on purpose: the guardrail doing its job,
-# so it is never counted as an error.
-SpanOutcome = Literal["ok", "error", "unknown", "blocked"]
-SPAN_OUTCOMES: tuple[SpanOutcome, ...] = ("ok", "error", "unknown", "blocked")
+# so it is never counted as an error. ``cancelled`` is a request the client stopped
+# waiting for before its answer finished, which is not a failure either.
+SpanOutcome = Literal["ok", "error", "unknown", "blocked", "cancelled"]
+SPAN_OUTCOMES: tuple[SpanOutcome, ...] = ("ok", "error", "unknown", "blocked", "cancelled")
 
 # The signal that grouped a trace's requests into one session. ``none`` is a request
 # that named no session, which is a trace of its own: the gateway never infers that
@@ -121,6 +122,18 @@ SPAN_ATTRIBUTES: Mapping[str, type] = {
     "otari.routing.policy": str,
     "otari.routing.selection_reason": str,
     "otari.routing.attempt_position": int,
+    # The plan's first choice as `instance:model`, why this offering sat where it did, and, on a served request
+    # that left the first choice for more money or for a price nobody can compare, how: fallback, pinned or routed.
+    "otari.routing.first_choice": str,
+    "otari.routing.reason": str,
+    "otari.routing.move": str,
+    # USD at the first choice's rates with tool charges held fixed.
+    "otari.routing.first_choice_cost": float,
+    # USD per million tokens this offering and the first choice were listed at when the request was routed.
+    **{f"otari.routing.rate.{meter}": float for meter in ("input", "output", "cache_read", "cache_write")},
+    **{f"otari.routing.first_choice.rate.{meter}": float for meter in ("input", "output", "cache_read", "cache_write")},
+    # Who ended a stream before it finished, ``client`` or ``provider``.
+    "otari.stream.cut_by": str,
     "otari.guardrail.profile": str,
     "otari.guardrail.mode": str,
     "otari.guardrail.event": str,
@@ -269,6 +282,9 @@ class SpanRecord:
     duration_ms: int | None = None
     recovered: bool = False
     error_class: str | None = None
+    # The usage row's ``error_code`` and ``error_reason``, on a gateway LLM call that failed.
+    error_code: str | None = None
+    error_reason: str | None = None
     opens_turn: bool = False
     model: str | None = None
     provider: str | None = None
@@ -300,6 +316,8 @@ class SpanRecord:
         for name in (
             "operation",
             "error_class",
+            "error_code",
+            "error_reason",
             "model",
             "provider",
             "tool_name",
@@ -452,12 +470,14 @@ class SessionOwners(Protocol):
 
 @dataclass(frozen=True)
 class SearchChargeLine:
-    """One web search charge line of a settled usage row, as much of it as a trace shows.
+    """One web search or provider code charge line of a settled usage row, as much of it as a trace shows.
 
     ``rate_priced`` is true when every call on the line was priced at one rate,
-    so ``unit_rate`` is what each call cost. ``per`` is ``search`` or
-    ``request``: how the provider bills, or None on a row settled before lines
-    said. Both are False and None on such a row.
+    so ``unit_rate`` is what each call cost. ``per`` is ``search``,
+    ``request`` or, for code a model's provider ran, ``session``: how the
+    provider bills, or None on a row settled before lines said. Both are False
+    and None on such a row. ``estimate`` is true where the provider reports
+    nothing the line could price exactly, as for a container session.
     """
 
     label: str
@@ -466,16 +486,17 @@ class SearchChargeLine:
     cost: Decimal
     deployment_paid: bool
     rate_priced: bool = False
-    per: Literal["search", "request"] | None = None
+    per: Literal["search", "request", "session"] | None = None
+    estimate: bool = False
 
 
 class SettledCharges(Protocol):
-    """The web search charge lines settlement wrote on a trace's usage rows, read when the trace is read."""
+    """The web search and provider code lines settlement wrote on a trace's usage rows, read with the trace."""
 
     async def search_lines(
         self, workspace_id: uuid.UUID, attempt_ids: Collection[str]
     ) -> Mapping[str, tuple[SearchChargeLine, ...]]:
-        """Each settled row's web search lines, by its id, among ``attempt_ids`` in ``workspace_id``.
+        """Each settled row's web search and provider code lines, by its id, among ``attempt_ids`` in ``workspace_id``.
 
         A row with no such line is left out.
         """
@@ -511,6 +532,9 @@ class TraceScope:
 
     In the workspaces of ``own_only`` the read reaches only the reader's own
     sessions, as it does for a member who does not manage the workspace.
+
+    ``organization_id`` only says whose workspaces they are. It widens and
+    narrows nothing.
     """
 
     workspace_ids: frozenset[uuid.UUID]
@@ -518,6 +542,7 @@ class TraceScope:
     all_content: bool = False
     reader: ContentReader | None = None
     own_only: frozenset[uuid.UUID] = frozenset()
+    organization_id: uuid.UUID | None = None
 
     @classmethod
     def deployment(cls) -> "TraceScope":
@@ -531,12 +556,18 @@ class TraceScope:
         *,
         reader: ContentReader | None = None,
         own_only: frozenset[uuid.UUID] = frozenset(),
+        organization_id: uuid.UUID | None = None,
     ) -> "TraceScope":
         """Only these workspaces, read by ``reader``; without one, no session's content opens.
 
         In those of ``own_only`` only ``reader``'s sessions are reached, and without a reader none are.
         """
-        return cls(workspace_ids=workspace_ids, reader=reader, own_only=own_only & workspace_ids)
+        return cls(
+            workspace_ids=workspace_ids,
+            reader=reader,
+            own_only=own_only & workspace_ids,
+            organization_id=organization_id,
+        )
 
     @property
     def reach(self) -> TraceReach:
@@ -585,7 +616,7 @@ class TraceFilter:
 
 # What the session list can be ordered by. Latency is a session's span from its
 # start to its last activity, and tokens are input and output together.
-TraceSortKey = Literal["last_activity", "latency", "tokens", "cost", "errors"]
+TraceSortKey = Literal["last_activity", "latency", "tokens", "cost", "errors", "spans"]
 
 
 @dataclass(frozen=True)
@@ -619,6 +650,12 @@ class TraceSummary:
     cost_snapshot: Decimal
     # Whether any of its model requests was served inside an attested enclave.
     private: bool = False
+    # Requests served away from the ranker's first choice, by why, and what they cost over it.
+    fallback_count: int = 0
+    pinned_count: int = 0
+    routed_count: int = 0
+    unpriced_count: int = 0
+    routing_extra_cost: Decimal = Decimal(0)
 
 
 # The grain a series is bucketed by. Bucket starts cross the seam as canonical UTC
@@ -671,16 +708,34 @@ class SessionModel:
 
 
 @dataclass(frozen=True)
+class SessionErrors:
+    """The failures of one kind a session holds, counted once each; ``recovered`` when another attempt answered."""
+
+    kind: str
+    error_class: str | None
+    error_code: str | None
+    error_reason: str | None
+    count: int
+    recovered: bool = False
+
+
+# The most kinds of failure a listed session names; past it they are only in its error count.
+MAX_SESSION_ERROR_GROUPS = 12
+
+
+@dataclass(frozen=True)
 class TracePage:
     """One page of traces, in the order the read asked for.
 
     ``models`` holds each listed trace's models, the most tokens first; a trace
-    whose spans name no model has no entry.
+    whose spans name no model has no entry. ``errors`` holds each listed trace's
+    failures by kind, those that fail the session first, then the most frequent.
     """
 
     items: tuple[TraceSummary, ...]
     has_more: bool
     models: Mapping[TraceKey, tuple[SessionModel, ...]] = field(default_factory=dict)
+    errors: Mapping[TraceKey, tuple[SessionErrors, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

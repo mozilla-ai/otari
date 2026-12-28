@@ -1,13 +1,5 @@
-"""Connect this deployment to otari.ai: ask for a code, wait for approval, store the key.
-
-A device authorization (RFC 8628) against the two endpoints
-``docs/platform-connect-protocol.md`` specifies. The deployment holds one
-attempt at a time, in one row, so it survives a restart and every replica reads
-the same one. Nothing polls in the background: a status read asks otari.ai at
-most once, and only when the interval otari.ai gave has passed.
-
-Nothing is sent to otari.ai before an operator starts an attempt, and the
-device code never leaves this process except to otari.ai.
+"""The device code never leaves this process except to otari.ai, and nothing is sent before an
+operator starts an attempt.
 """
 
 import asyncio
@@ -57,7 +49,6 @@ from gateway.services.secret_box import (
 )
 from gateway.services.url_safety import UnsafeURLError, validate_credential_address
 
-# The hosted provider a connection stores, and the any-llm implementation that serves it.
 PLATFORM_PROVIDER_NAME = "otari-ai"
 PLATFORM_PROVIDER_IMPLEMENTATION = OTARI_IMPLEMENTATION
 
@@ -66,7 +57,6 @@ MAX_GATEWAY_NAME_LENGTH = 100
 SLOW_DOWN_SECONDS = 5
 _TIMEOUT_SECONDS = 10
 _MAX_INTERVAL_SECONDS = 60
-# The longest a ``Retry-After`` on a poll is honored for.
 _MAX_RETRY_AFTER_SECONDS = 300
 _MAX_EXPIRES_SECONDS = 24 * 60 * 60
 
@@ -77,7 +67,6 @@ PollError = Literal["authorization_pending", "slow_down", "expired_token", "acce
 
 
 def new_platform_connect_rate_limiter() -> RateLimiter:
-    """A fresh per-caller limit on starting a connection, kept on ``app.state.platform_connect_rate_limiter``."""
     return RateLimiter(STARTS_PER_WINDOW, window_sec=START_WINDOW_SEC)
 
 
@@ -104,39 +93,24 @@ class _PollRefusal(BaseModel):
 
 @dataclass(frozen=True)
 class PollDelay:
-    """otari.ai asked for fewer polls: a ``slow_down``, or a 429 with the seconds its ``Retry-After`` named."""
-
     retry_after: int | None = None
 
 
-class PlatformProtocolError(Exception):
-    """otari.ai could not be reached, or answered outside the contract."""
+class PlatformProtocolError(Exception): ...
 
 
 @dataclass(frozen=True)
 class PlatformClient:
-    """The two otari.ai endpoints a connection uses. Sends no credential and follows no redirect."""
-
     base_url: str
     transport: httpx.AsyncBaseTransport | None = None
 
     async def request_code(self, gateway_name: str) -> _DeviceGrant:
-        """Ask otari.ai for a device code and the code the operator approves.
-
-        Raises:
-            PlatformProtocolError: no answer, or one outside the contract.
-        """
         status, body, _ = await self._post("/connect/device", {"gateway_name": gateway_name})
         if status != 200:
             raise PlatformProtocolError
         return _parsed(_DeviceGrant, body)
 
     async def exchange(self, device_code: str) -> _IssuedKey | PollError | PollDelay:
-        """Ask otari.ai for the key, or learn why there is none yet.
-
-        Raises:
-            PlatformProtocolError: no answer, or one outside the contract.
-        """
         status, body, retry_after = await self._post("/connect/token", {"device_code": device_code})
         if status == 200:
             return _parsed(_IssuedKey, body)
@@ -186,8 +160,6 @@ def _now() -> datetime:
 
 
 class PlatformConnectService:
-    """Start, follow and cancel the deployment's connection to otari.ai."""
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -202,14 +174,6 @@ class PlatformConnectService:
         self.client = client
 
     async def start(self, *, gateway_name: str, organization_id: uuid.UUID | None) -> PlatformConnectStartPublic:
-        """Ask otari.ai for a code, and keep the attempt. A pending attempt is answered as it stands.
-
-        ``organization_id`` is the organization the stored provider will be kept to.
-
-        Raises:
-            SecretBoxUnavailableTenancyError: no usable ``OTARI_SECRET_KEY``, so nothing could be stored.
-            PlatformUnreachableError: otari.ai gave no usable answer.
-        """
         if not secret_box_configured():
             raise SecretBoxUnavailableTenancyError("the otari.ai connection")
         now = _now()
@@ -243,11 +207,6 @@ class PlatformConnectService:
             return _start_public(row, now)
 
     async def status(self) -> PlatformConnectStatusPublic:
-        """Where the connection stands, asking otari.ai at most once, and only when a poll is due.
-
-        Raises:
-            TenancyError: otari.ai issued a key and it could not be stored; the attempt ends as expired.
-        """
         now = _now()
         async with self.uow:
             row = await self.attempts.current()
@@ -272,7 +231,6 @@ class PlatformConnectService:
         try:
             answer = await self.client.exchange(decrypt_secret(encrypted))
         except (PlatformProtocolError, SecretBoxUnavailableError, SecretDecryptionError):
-            # Still pending: the next due read asks again, until the code expires.
             return pending
         if answer == "authorization_pending":
             return pending
@@ -291,7 +249,6 @@ class PlatformConnectService:
         async with self.uow:
             current = await self.attempts.current()
             if current is None or current.attempt_id != attempt_id or current.status != PLATFORM_CONNECT_PENDING:
-                # Canceled or replaced while otari.ai answered, so the key is dropped.
                 return PlatformConnectStatusPublic(status="idle") if current is None else _status_public(current, now)
         try:
             await self._store(answer, organization_id)
@@ -305,12 +262,11 @@ class PlatformConnectService:
         return PlatformConnectStatusPublic(status=PLATFORM_CONNECT_CONNECTED)
 
     async def cancel(self) -> None:
-        """Forget the attempt. otari.ai is not told: an unapproved code expires there on its own."""
+        """otari.ai is not told: an unapproved code expires there on its own."""
         async with self.uow:
             await self.attempts.clear()
 
     async def _ended(self, status: str) -> PlatformConnectStatusPublic:
-        """An ended attempt's status, read as idle once the provider it connected is gone."""
         if status == PLATFORM_CONNECT_CONNECTED:
             stored = (await self.hosted.list_providers(limit=1000)).data
             if not any(provider.name == PLATFORM_PROVIDER_NAME for provider in stored):
@@ -318,7 +274,6 @@ class PlatformConnectService:
         return PlatformConnectStatusPublic.model_validate({"status": status})
 
     async def _store(self, key: _IssuedKey, organization_id: uuid.UUID | None) -> None:
-        """Keep the issued key on the ``otari-ai`` hosted provider, replacing the credential of one already there."""
         try:
             validate_credential_address(key.api_base, label="otari.ai inference")
         except UnsafeURLError:
@@ -338,7 +293,6 @@ class PlatformConnectService:
             await self._create(key.api_key, api_base, organization_id)
             return
         if stored.provider != PLATFORM_PROVIDER_IMPLEMENTATION:
-            # The name was held by another implementation, which cannot serve this key.
             await self.hosted.delete_provider(PLATFORM_PROVIDER_NAME)
             await self._create(key.api_key, api_base, organization_id)
             return
@@ -355,14 +309,12 @@ class PlatformConnectService:
         try:
             await self.hosted.create_provider(request)
         except HostedProviderAlreadyExistsError:
-            # Another replica finished the same attempt first.
             logger.info("The %s hosted provider was already stored", PLATFORM_PROVIDER_NAME)
 
 
 def _provider_api_base(inference_root: str) -> str:
-    """The address any-llm's ``otari`` implementation takes: the origin, without the API root it appends itself.
-
-    otari.ai issues the inference root (``https://api.otari.ai/api/v1``), which that implementation refuses.
+    """otari.ai issues the inference root (``https://api.otari.ai/api/v1``), which any-llm's
+    ``otari`` implementation refuses.
     """
     trimmed = inference_root.rstrip("/")
     for suffix in (API_ROOT, f"/{API_VERSION}"):

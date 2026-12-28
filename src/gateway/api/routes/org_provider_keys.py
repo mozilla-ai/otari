@@ -1,17 +1,3 @@
-"""Organization-scoped provider keys.
-
-Thin composition over `gateway.services.tenancy.org_provider_key_service`.
-Two routers, because the surface has two scopes: an organization's own keys
-(created, archived, defaulted) under ``/api/v1/organizations/me/provider-keys`,
-matching `organizations.py`'s ``/me`` convention, and one workspace's view of
-those keys (override, model-restrict) under
-``/api/v1/workspaces/{workspace_id}/provider-keys``, matching `workspaces.py`'s
-path-scoped convention. A caller manages several workspaces in one
-organization, so the workspace surface takes ``workspace_id`` as a path
-parameter the way `workspaces.py` does, unlike the organization surface's
-``/me``.
-"""
-
 import uuid
 from typing import Annotated
 
@@ -48,18 +34,12 @@ from gateway.schemas.providers import (
 )
 from gateway.types.model_type import OfferedModelType
 
-# Auth is declared on the router, not left to arrive through `CurrentIdentity`:
-# see organizations.py/workspaces.py for the same note.
 org_router = APIRouter(
     prefix="/organizations/me/provider-keys",
     tags=["provider-keys"],
     dependencies=[Depends(verify_master_key)],
 )
 
-# Where an organization's models are offered, priced and switched. ``providers``
-# is published beside it, and the two are disjoint mechanisms (see
-# ``models/provider_keys.py``), so neither stands in for the other. Not named
-# after its prefix, since ``organizations`` is already a surface.
 SURFACE = Surface("organization_providers")
 
 workspace_router = APIRouter(
@@ -68,19 +48,13 @@ workspace_router = APIRouter(
     dependencies=[Depends(verify_master_key)],
 )
 
-# A third scope, and a third router rather than a route that overrides the gate
-# in place: ``OTARI_SECRET_KEY`` seals every tenant's rows, so re-sealing them
-# is the deployment operator's step and no organization owns it.
+# A third router: OTARI_SECRET_KEY seals every tenant's rows, so re-sealing is the deployment
+# operator's step.
 operator_router = APIRouter(
     prefix="/organization-provider-keys",
     tags=["provider-keys"],
     dependencies=[Depends(require_deployment_operator)],
 )
-
-
-# ==============================================================================
-# Deployment-wide
-# ==============================================================================
 
 
 @operator_router.post("/reencrypt")
@@ -95,11 +69,6 @@ async def reencrypt_org_provider_keys(service: OrgProviderKeyServiceDep) -> OrgP
     as it is and counted, to be re-entered.
     """
     return await service.reencrypt()
-
-
-# ==============================================================================
-# Organization-scoped keys
-# ==============================================================================
 
 
 @org_router.get("")
@@ -213,20 +182,8 @@ async def unset_org_provider_key_default(
     return await service.unset_org_default_for_user(user=current_identity, key_id=key_id)
 
 
-# ==============================================================================
-# Offered models
-# ==============================================================================
-#
-# The model half of a provider key: what the credential reaches, what each model
-# costs this organization, and whether the runtime serves it.
-#
-# Every failure a *provider* can hand back is reported in the body rather than as
-# a status: an unreachable upstream, a credential the provider refused, a backend
-# with no model-listing endpoint, and a stored key this deployment can no longer
-# decrypt are all facts about the provider or the deployment rather than about
-# the request, and the page renders each beside a list that is still standing.
-# A 4xx here means the *request* was wrong: no such key, no such model, a name
-# already offered.
+# Provider failures are reported in the body, not as a status; a 4xx means the request itself was
+# wrong.
 
 
 @org_router.get("/{key_id}/models")
@@ -359,11 +316,6 @@ async def list_org_provider_key_available_models(
     admins only.
     """
     return await service.available_models(user=current_identity, key_id=key_id)
-
-
-# ==============================================================================
-# Workspace overrides and model restrictions
-# ==============================================================================
 
 
 @workspace_router.get("")

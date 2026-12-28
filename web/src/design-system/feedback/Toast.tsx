@@ -10,7 +10,7 @@ import { Button as AriaButton } from "react-aria-components"
 import { FiX } from "react-icons/fi"
 
 /** How long a toast stays up when its caller names no duration. */
-export const TOAST_DEFAULT_DURATION_MS = 5000
+const TOAST_DEFAULT_DURATION_MS = 5000
 
 /**
  * Calls `onExpire` once `durationMs` of running time has passed.

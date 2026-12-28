@@ -1,5 +1,3 @@
-"""`otari hook setup`: register Agent Guardrails hooks and starter policies for coding harnesses."""
-
 from __future__ import annotations
 
 import json
@@ -36,44 +34,17 @@ from otari_agent.hook import (
 
 
 def _policy_checks_reads(spec: PolicySpec) -> bool:
-    """Whether any path gate here declares `pre_tool_use.read_target`.
-
-    The one `runs` value that decides whether a tool matcher needs a group,
-    because it is the only one naming a tool no other gate type reaches: an
-    edit gate and a read gate are the same type and differ only here.
-    """
     return any(isinstance(gate, PathGate) and "pre_tool_use.read_target" in gate.runs for gate in spec.gates)
 
 
 class _MatcherNeeds(NamedTuple):
-    """Which PreToolUse matcher groups this guardrail gives work to, beyond the edit tools.
-
-    The edit group is unconditional (a path gate at either `pre_tool_use`
-    source is the common case, and `stop.working_tree` needs no matcher at
-    all), so only these two are decided per guardrail.
-    """
-
     bash: bool
     read: bool
 
 
 def _guardrail_matcher_needs(spec: PolicySpec | None) -> _MatcherNeeds:
-    """Which matcher groups this repo's composed guardrail earns.
-
-    A missing or unparseable guardrail (``None``) earns neither, the narrowest
-    matcher: setup cannot know what a broken guardrail would have wanted.
-
-    `bash` deliberately does not consult any gate's `runs`, which looks like it
-    should matter and does not: no `runs` value a path gate can name is
-    collectable from a Bash call. `pre_tool_use.edit_target` and
-    `pre_tool_use.read_target` both need a tool that declares a path, and a
-    Bash call declares none; `stop.working_tree` is not readable at PreToolUse
-    at all. Only a command gate gives the Bash matcher anything to do. That
-    changes the day a source for shell write or read targets exists, and not
-    before.
-
-    `read` is the opposite: it turns on `runs` alone, since a read gate and an
-    edit gate are the same `path` type and nothing else tells them apart.
+    """`bash` ignores gate `runs`: no path-gate source is collectable from a Bash call, so only a
+    command gate uses that matcher.
     """
     if spec is None:
         return _MatcherNeeds(bash=False, read=False)
@@ -84,12 +55,8 @@ def _guardrail_matcher_needs(spec: PolicySpec | None) -> _MatcherNeeds:
 
 
 def _policy_header(repo_name: str) -> str:
-    """The `schema_version`/`policy` preamble both policy writers emit.
-
-    One function rather than two near-identical strings, so a schema bump is
-    one edit. The id is quoted because a directory name is not guaranteed to
-    be a bare YAML scalar: one containing ": " or leading with "*"/"&"/"@"
-    parses as something else entirely, or not at all.
+    """The id is quoted because a directory name containing ": " or starting with `*`, `&` or `@` is
+    not a bare YAML scalar.
     """
     return (
         'schema_version: "1.0"\n'
@@ -102,19 +69,8 @@ def _policy_header(repo_name: str) -> str:
 
 
 def _starter_gates_yaml(repo_name: str) -> str:
-    """A four-gate starter policy, chosen to teach `runs` rather than to be useful.
-
-    One gate of each shape a `runs` value can take: a command gate, which can
-    only ever refuse a call before it happens, and a path gate naming both
-    moments, which is what most real rules want. Between them a reader sees
-    that the field is a real choice and that the two halves of an entry say
-    different things.
-
-    The last two are a read gate and the command gate it needs beside it. A
-    read gate on its own sees the harness's read tool and nothing a shell
-    command reads, which `otari guardrails validate` warns about, so shipping
-    the read gate alone would hand every new repository a warning instead of
-    the pattern that answers it.
+    """A read gate alone makes `otari guardrails validate` warn, so the starter ships it with the
+    command gate that covers shell reads.
     """
     return _policy_header(repo_name) + (
         "  - id: no-force-push\n"
@@ -128,14 +84,8 @@ def _starter_gates_yaml(repo_name: str) -> str:
         "\n"
         "  - id: no-committed-env-file\n"
         "    type: path\n"
-        # Both moments: the first refuses an edit tool before it writes, the
-        # second catches anything else (a shell redirect, a script) once the
-        # turn is over. Neither alone covers a path.
-        #
-        # A path nothing legitimately generates, on purpose. A gate over a
-        # generated file warns on the very command that regenerates it, which
-        # is the trap this repo's own policy documents (see the pyproject
-        # gate in .otari/guardrails/generated-artifacts.yml).
+        # A path nothing legitimately generates: a gate over a generated file warns on the very
+        # command that regenerates it.
         "    runs: [pre_tool_use.edit_target, stop.working_tree]\n"
         "    enforcement: advisory\n"
         '    forbidden: [".env", "**/.env"]\n'
@@ -153,21 +103,8 @@ def _starter_gates_yaml(repo_name: str) -> str:
         "\n"
         "  - id: no-shell-access-to-env-file\n"
         "    type: command\n"
-        # The pair the read gate above needs. A read gate sees the harness's
-        # read tool and nothing a shell command reads, and unlike a write
-        # nothing catches that afterwards, so the shell side is a gate of its
-        # own or it is not covered at all.
-        #
-        # One bare token rather than a list of readers, because a phrase's
-        # words must appear unbroken: `head .env` would miss `head -5 .env`,
-        # and the readers are unbounded anyway (`awk`, `xxd`, `source`).
-        # Naming the path catches the readers that take it as an argument, at
-        # the cost of also firing on a command that only mentions it.
-        #
-        # `**/.env` is a path glob, so the gate mirrors the read gate above:
-        # it catches `./.env`, an absolute path and a subdirectory, which a
-        # bare token cannot. Neither spelling reaches an interpreter or a
-        # shell glob the agent types itself (`cat .en?`).
+        # A read gate misses shell reads and nothing catches them afterwards, so the shell side
+        # needs its own command gate.
         "    runs: [pre_tool_use.command]\n"
         "    enforcement: advisory\n"
         "    accept_warnings: [single-token-phrase]\n"
@@ -180,11 +117,6 @@ def _starter_gates_yaml(repo_name: str) -> str:
 
 
 def _otari_hook_argv(command: str) -> list[str] | None:
-    """A registered hook command's argv when it runs `otari hook`, else None.
-
-    The executable is matched by name, so an entry naming otari on `PATH` and one naming an
-    install path are both recognized as the same registration.
-    """
     try:
         argv = shlex.split(command)
     except ValueError:
@@ -195,23 +127,8 @@ def _otari_hook_argv(command: str) -> list[str] | None:
 
 
 def _merge_hook_entry(settings_path: Path, event: str, command: str, *, matcher: str | None = None) -> bool:
-    """Add or update an `event` hook entry (e.g. "PreToolUse", "Stop") pointing at otari hook.
-
-    `matcher` is omitted (no key at all, not a null one) for an event that
-    is not tool-scoped, `Stop` being the one this integration registers:
-    Claude Code's own Stop hooks carry no `matcher`, unlike `PreToolUse`'s.
-
-    Returns True if a new entry was appended, False if otari hook was already
-    registered here, whatever flags or executable path that entry named, and
-    those registrations were reused. Every otari hook item in the event is
-    rewritten, not just the first, because Claude Code runs every entry whose
-    matcher matches and one left behind would keep enforcing what the others
-    no longer do. An entry holding sibling hook commands keeps its own matcher
-    and otari's hook item moves to an entry of its own, because a matcher
-    covers every command in its entry and narrowing one here would narrow it
-    for the siblings too. Only that item's `command` is written, so another
-    field on it survives either way. Every other key in the file, including
-    other hooks and permissions and other events, is preserved untouched.
+    """Every otari hook item in the event is rewritten, since Claude Code runs every matching entry;
+    `Stop` entries carry no `matcher`.
     """
     if settings_path.is_file():
         try:
@@ -267,11 +184,8 @@ def _merge_hook_entry(settings_path: Path, event: str, command: str, *, matcher:
 
 
 def _refuse_write_outside_repo(root: Path, path: Path) -> None:
-    """Refuse to write `path` when a symlink on the way to it leaves `root`.
-
-    A repository can ship the file, or a directory above it, as a symlink, and
-    a write that follows one lands wherever the repository chose: the user's
-    own `~/.claude/settings.json`, say.
+    """A repository can ship the settings file or a parent directory as a symlink, so a write could
+    land in the user's own `~/.claude/settings.json`.
     """
     resolved = path.resolve()
     if not resolved.is_relative_to(root.resolve()):
@@ -284,14 +198,8 @@ _HOOK_GIT_TIMEOUT_SECONDS = 10
 
 
 def _hook_git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
-    """Run one Git command in `root`, or None when Git cannot run at all.
-
-    Inside a Git hook, Git exports `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, which override `cwd`.
-    They are dropped, as in `_hook_list_files`, so every answer is about the repository at `root`
-    and not about whichever repository ran the hook.
-
-    Unlike `_guardrails_git`, a failure to launch, or a timeout, is not a user
-    error here: the caller has a sensible fallback and says nothing.
+    """Inside a Git hook, exported `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` override `cwd`,
+    so they are dropped.
     """
     env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
     try:
@@ -311,11 +219,8 @@ def _hook_git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None
 
 
 def _git_last_exclude_line(existing: bytes) -> bytes:
-    """The last line of an exclude file, read the way Git reads it.
-
-    Git ends a line at LF only, keeps leading spaces as part of the pattern, and
-    drops one trailing CR from a CRLF file. `str.splitlines` and `str.strip`
-    disagree on all three, and would call two different patterns the same rule.
+    """Git ends a line at LF only, keeps leading spaces and drops one trailing CR; `splitlines` and
+    `strip` disagree on all three.
     """
     for line in reversed(existing.split(b"\n")):
         if line:
@@ -324,22 +229,11 @@ def _git_last_exclude_line(existing: bytes) -> bytes:
 
 
 def _hook_exclude_settings_file(root: Path, settings_path: Path) -> str | None:
-    """Keep a written settings file out of Git, through the repository's local exclude file.
-
-    The registration names the absolute path of the binary that ran setup, so
-    committing this file points every teammate's hook at a path that does not
-    exist on their machine (and leaks the author's directory layout).
-    `.git/info/exclude` is local and never committed, which is what a
-    per-machine path wants. A file Git already ignores, through `.gitignore`
-    or a global excludes file, is left alone. Otherwise the rule is appended,
-    and Git is asked again afterwards: a rule that negates the path keeps it
-    visible, and setup says so rather than report a file as excluded when it
-    is not. Returns the line to print, or None when Git cannot run here, `root`
-    is not the top level of a repository, or the file is already ignored.
+    """The setup file names an absolute binary path, so committing it breaks teammates' hooks;
+    `.git/info/exclude` is never committed.
     """
-    # `root` is the first ancestor holding `.git`, which is not necessarily
-    # Git's top level, and a repo-relative path is only meaningful against the
-    # latter.
+    # `root` is the first ancestor holding `.git`, not necessarily Git's top level, which repo-
+    # relative paths need.
     top = _hook_git(root, "rev-parse", "--show-toplevel")
     top_level = top.stdout.strip() if top is not None and top.returncode == 0 else ""
     if not top_level or Path(top_level).resolve() != root.resolve():
@@ -350,9 +244,8 @@ def _hook_exclude_settings_file(root: Path, settings_path: Path) -> str | None:
     # anything else means Git could not answer (no repository, no git binary).
     if ignored is None or ignored.returncode != 1:
         return None
-    # An exclude rule does nothing to a file already in the index, so this case
-    # is worth saying out loud rather than appending a line that cannot help.
-    # `--error-unmatch` answers for a staged file too, hence the wording.
+    # An exclude rule does nothing to a file already in the index, and `--error-unmatch` answers for
+    # a staged file too.
     tracked = _hook_git(root, "ls-files", "--error-unmatch", "--", relative)
     if tracked is not None and tracked.returncode == 0:
         return (
@@ -367,11 +260,11 @@ def _hook_exclude_settings_file(root: Path, settings_path: Path) -> str | None:
     if not exclude_path.is_absolute():
         exclude_path = root / exclude_path
     try:
-        # Raw bytes, because `read_text` translates a lone trailing CR to a newline and the
-        # separator decision below would then join the rule to the line above it.
+        # Raw bytes: `read_text` turns a lone trailing CR into a newline, which would join the rule
+        # to the line above it.
         existing = exclude_path.read_bytes() if exclude_path.is_file() else b""
-        # The file ends with the rule already: a later negation is what undid it, and appending
-        # another copy would not change that answer, so this run only reports what it finds.
+        # The rule is already last, so a later negation undid it; appending another copy would not
+        # change that.
         if _git_last_exclude_line(existing) != relative.encode():
             exclude_path.parent.mkdir(parents=True, exist_ok=True)
             separator = b"" if not existing or existing.endswith(b"\n") else b"\n"
@@ -379,9 +272,8 @@ def _hook_exclude_settings_file(root: Path, settings_path: Path) -> str | None:
                 handle.write(separator + f"{relative}\n".encode())
     except OSError:
         return None
-    # A negation in a `.gitignore` outranks this file however the two are ordered, and one in the
-    # exclude file itself unties only until the rule above is appended. Asking Git is what tells
-    # the two apart, and success is only claimed for the arrangement it reports as ignored.
+    # A negation in `.gitignore` outranks the exclude file in any order, so only asking Git says
+    # whether the file is ignored.
     verified = _hook_git(root, "check-ignore", "--quiet", "--", relative)
     if verified is None:
         return f"Could not confirm that Git now ignores {relative}, so check {exclude_path} by hand."
@@ -395,12 +287,8 @@ def _hook_exclude_settings_file(root: Path, settings_path: Path) -> str | None:
 
 
 class _HookSetup(NamedTuple):
-    """Where one harness reads its own hook registration from, and the matcher vocabulary
-    (see _HOOK_EDIT_TOOL_PATH_FIELDS, _CODEX_PATCH_TOOL_NAME, _HOOK_COMMAND_TOOL_FIELDS_BY_HARNESS)
-    its own PreToolUse dispatch expects. Codex's own upstream docs say "exec" is accepted as a
-    matcher alias for what its payload actually reports as tool_name "code_mode_exec"; that has
-    not been confirmed against a real dispatch, so `command_matcher` below names both literally
-    rather than depend on the alias translation actually being implemented.
+    """Codex docs say "exec" aliases "code_mode_exec" but that is unconfirmed, so `command_matcher`
+    names both literally.
     """
 
     settings_dir: str
@@ -412,18 +300,13 @@ class _HookSetup(NamedTuple):
 
 _HOOK_SETUP_BY_HARNESS = {
     "claude-code": _HookSetup(".claude", "settings.local.json", "Edit|Write|NotebookEdit", "Bash", "Read"),
-    # Codex has no read tool to match: its reads go through the shell, so a
-    # read gate is not collectable there at all and the command matcher is
-    # already the only thing that could see one.
+    # Codex has no read tool to match: its reads go through the shell, so a read gate is not
+    # collectable there.
     "codex": _HookSetup(".codex", "hooks.json", "apply_patch", "Bash|exec|code_mode_exec", None),
 }
 
 
 def _registered_otari_hook_argvs(settings_path: Path, event: str | None = None) -> list[list[str]]:
-    """The argv of every otari hook registration in a harness settings file, in `event` or across all events.
-
-    A missing or unreadable file, or one not shaped like a settings file, registers nothing.
-    """
     try:
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
@@ -449,10 +332,8 @@ def _registered_otari_hook_argvs(settings_path: Path, event: str | None = None) 
 
 
 def _hook_global_registration_without_repo_only() -> Path | None:
-    """Claude Code's user settings file, if it registers otari hook there without `--repo-only`.
-
-    That registration runs in every repository on this machine, so it would still enforce the
-    person's own gates in a repository whose own entry just turned them off.
+    """That registration runs in every repository, so it would still enforce the person's gates
+    where the repo's own entry turned them off.
     """
     settings_path = claude_user_settings_path()
     if any("--repo-only" not in argv for argv in _registered_otari_hook_argvs(settings_path)):
@@ -521,13 +402,8 @@ def _hook_setup_pi_upgrade(pi_path: str, current: PiExtensionInstall) -> None:
 
 
 def _hook_setup_pi() -> None:
-    """Install or update the pi-otari extension user-wide, then offer a starter guardrail inside a repo.
-
-    pi has no hook settings file: the extension registers the callback
-    itself and invokes `otari hook --harness pi`, so nothing is written under
-    `.claude` or `.codex`. `pi list` runs from `_hook_judge_workdir()` so a
-    package installed only for the current project is not mistaken for one
-    every pi call can load (see `_pi_user_extension`).
+    """`pi list` runs from `_hook_judge_workdir()` so a package installed only for the current
+    project is not mistaken for a user-wide one.
     """
     pi_path = shutil.which("pi")
     if pi_path is None:
@@ -553,10 +429,6 @@ def _hook_setup_pi() -> None:
 
 
 def _offer_starter_guardrail(root: Path, repo_only: bool = False) -> None:
-    """Offer to scaffold a starter guardrail when `root` has none; shared by every harness's setup."""
-    # The single file, not a directory holding one: it is the smaller thing to
-    # start with, and splitting it later is moving gates into
-    # `.otari/guardrails/` rather than a migration.
     if not _hook_discover_guardrail_files(root):
         moved = _guardrail_moved_notice(root)
         if moved is not None:
@@ -655,8 +527,8 @@ def hook_setup(harness: str, repo_only: bool | None) -> None:
         matcher_parts.append(setup.command_matcher)
     matcher = "|".join(matcher_parts)
 
-    # No credential, and no prompt for one: `otari hook` evaluates the
-    # guardrail in process and has nothing to authenticate against.
+    # No credential: `otari hook` evaluates the guardrail in process and has nothing to authenticate
+    # against.
     argv = [_otari_binary_path(), "hook", "--harness", harness]
     if repo_only:
         argv.append("--repo-only")
@@ -676,12 +548,8 @@ def hook_setup(harness: str, repo_only: bool | None) -> None:
     missing = [item for item in uncovered if item]
     click.echo(f"Matcher: {matcher}" + (f" (add {', or '.join(missing)})" if missing else ""))
 
-    # Registered unconditionally, not only when the policy has a gate that
-    # benefits: path already falls back to `git status` on Stop
-    # (catching a Bash-written change PreToolUse never saw coming), and
-    # command_if_changed/command now read real command evidence there
-    # too (from the session's own transcript; see cli/docs/agent-guardrails.md). A
-    # PreToolUse-only install left both silently unreachable.
+    # Registered unconditionally: path gates fall back to `git status` on Stop and command gates
+    # read the transcript there, which PreToolUse alone loses.
     stop_created = _merge_hook_entry(settings_path, "Stop", command)
     click.echo(f"{'Added' if stop_created else 'Updated'} the Stop hook in {settings_path}.")
     excluded = _hook_exclude_settings_file(root, settings_path)

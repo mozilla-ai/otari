@@ -1,5 +1,3 @@
-"""How a request reaches its API key service, the key format this build mints, and token exchange."""
-
 import uuid
 from typing import Annotated
 
@@ -25,7 +23,6 @@ from gateway.services.secret_box import configured_secret_keys
 
 
 def get_api_key_service(uow: Annotated[UnitOfWork, Depends(get_unit_of_work)]) -> ApiKeyService:
-    """Build the request's API key service on the request's Unit of Work; key owners' lists come from organizations."""
     return ApiKeyService(uow, ApiKeyRepositories.on(uow), users=get_user_access(uow))
 
 
@@ -35,7 +32,6 @@ ApiKeyServiceDep = Annotated[ApiKeyService, Depends(get_api_key_service)]
 def build_federation_token_exchange(
     uow: UnitOfWork, config: GatewayConfig, verifier: FederatedTokenVerifier
 ) -> FederationTokenExchange:
-    """Build the token exchange on a Unit of Work; the key's organization is read through the same one."""
     workspaces = WorkspaceRepository(uow)
 
     async def organization_of_workspace(workspace_id: uuid.UUID) -> uuid.UUID | None:
@@ -57,16 +53,14 @@ def get_federation_token_exchange(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> FederationTokenExchange:
-    """Build the request's token exchange on the verifier the app keeps across requests."""
     return build_federation_token_exchange(uow, config, federated_token_verifier(request, config))
 
 
 FederationTokenExchangeDep = Annotated[FederationTokenExchange, Depends(get_federation_token_exchange)]
 
 
-# The key format is this domain's port, so it is reachable here as well as in ``ports``, which
-# defines it. Ports are defined there and re-exported upward, because a port defined beside its
-# domain would make ``ports`` import the domain modules and eventually cycle.
+# Ports are defined in ports and re-exported upward, since defining one beside its domain would make
+# ports import domain modules and cycle.
 __all__ = [
     "ApiKeyFormatPortDep",
     "ApiKeyServiceDep",

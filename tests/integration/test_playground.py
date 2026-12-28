@@ -990,6 +990,27 @@ def _priced(client: TestClient, master_key_header: dict[str, str]) -> None:
     assert response.status_code == status.HTTP_200_OK, response.text
 
 
+def test_a_provider_that_needs_ip_consent_serves_only_the_member_who_gave_it(
+    client: TestClient,
+    world: _World,
+    db_session: Session,
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(test_config, "ip_consent_providers", [MODEL_NAME.split(":")[0]])
+    colleague = db_session.get(User, world.users["colleague"])
+    assert colleague is not None
+    colleague.ip_consented_at = datetime.now(UTC)
+    db_session.commit()
+
+    refused, body = _chat(client, world, "member")
+    served, _ = _chat(client, world, "colleague")
+
+    assert refused == status.HTTP_403_FORBIDDEN, body
+    assert "your agreement that this deployment stores your IP address" in body["detail"]
+    assert served == status.HTTP_200_OK
+
+
 def test_a_completion_is_billed_to_the_caller_with_no_api_key(
     client: TestClient,
     world: _World,

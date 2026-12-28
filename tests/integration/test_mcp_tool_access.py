@@ -1637,7 +1637,8 @@ def test_an_allowed_tool_the_requests_server_does_not_offer_is_refused(
         assert body["type"] == "error"
         assert body["error"]["type"] == "invalid_request_error"
     else:
-        assert set(body) == {"detail"}
+        assert set(body) == {"detail", "error"}
+        assert body["error"]["message"] == body["detail"]
     provider.assert_not_called()
 
 

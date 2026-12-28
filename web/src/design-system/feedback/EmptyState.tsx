@@ -1,10 +1,10 @@
-import { Button, Card } from "@heroui/react"
+import { Button } from "@heroui/react"
 import type { ReactNode } from "react"
 
-// A first-run / empty-list panel: a Card with a heading, a sentence of context,
-// and (optionally) a primary call to action. Pages that render a list share this
+// A page or a section with nothing in it yet: a heading, a sentence of context,
+// and (optionally) a primary call to action, with no line and no box. Pages that render a list share this
 // so an empty Keys, Users, or Budgets page reads the same way instead of each
-// hand-rolling the same Card. `children` slots richer content (e.g. a numbered
+// hand-rolling its own. `children` slots richer content (e.g. a numbered
 // getting-started list) between the copy and the action; omit the action for a
 // purely informational empty state (e.g. "no usage yet").
 export function EmptyState({
@@ -31,32 +31,30 @@ export function EmptyState({
   children?: ReactNode
 }) {
   return (
-    <Card>
-      <Card.Content className="flex flex-col gap-4 p-6">
-        <div>
-          <h2 className="text-heading">{title}</h2>
-          {description ? (
-            <p className="mt-1 max-w-prose text-sm text-muted">{description}</p>
+    <div className="flex flex-col gap-4 py-(--air)">
+      <div>
+        <h2 className="text-heading">{title}</h2>
+        {description ? (
+          <p className="mt-1 max-w-prose text-sm text-muted">{description}</p>
+        ) : null}
+      </div>
+      {children}
+      {actionLabel && onAction ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            variant="primary"
+            isDisabled={isActionDisabled}
+            onPress={onAction}
+          >
+            {actionLabel}
+          </Button>
+          {secondaryActionLabel && onSecondaryAction ? (
+            <Button variant="ghost" onPress={onSecondaryAction}>
+              {secondaryActionLabel}
+            </Button>
           ) : null}
         </div>
-        {children}
-        {actionLabel && onAction ? (
-          <div className="flex flex-wrap items-center gap-3">
-            <Button
-              variant="primary"
-              isDisabled={isActionDisabled}
-              onPress={onAction}
-            >
-              {actionLabel}
-            </Button>
-            {secondaryActionLabel && onSecondaryAction ? (
-              <Button variant="ghost" onPress={onSecondaryAction}>
-                {secondaryActionLabel}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </Card.Content>
-    </Card>
+      ) : null}
+    </div>
   )
 }

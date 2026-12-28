@@ -1,10 +1,3 @@
-"""The token endpoint a workload exchanges its identity token at, as the Anthropic SDKs and Claude Code expect.
-
-A client configured with ``ANTHROPIC_BASE_URL=<gateway>/api`` and workload identity posts its identity token here and
-receives a short-lived access token it then presents in place of a key. Unauthenticated, since the identity token is
-the credential, and mounted only where ``federation_issuers`` lists an issuer or ``federation_member_rules`` is on.
-"""
-
 from fastapi import APIRouter, status
 from fastapi.responses import JSONResponse
 
@@ -58,8 +51,6 @@ async def exchange_token(grant: FederationTokenRequest, exchange: FederationToke
     return JSONResponse(response.model_dump(), headers=_NO_STORE)
 
 
-# Switched by ``federation_issuers`` and ``federation_member_rules``, startup settings: with no issuer trusted and no
-# member able to name one, no identity token could be exchanged, so the route is absent rather than refusing.
 FEATURE = CoreFeature(
     name="workload_identity_exchange",
     surface=None,

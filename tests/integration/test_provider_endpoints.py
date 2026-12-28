@@ -32,6 +32,7 @@ from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.files import FileObject
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
+from gateway.services.providers import _hosted_name_index
 from gateway.services.providers._owned_endpoint_network import OwnedEndpointHttpx2Transport
 from gateway.services.secret_box import generate_secret_key
 
@@ -198,6 +199,13 @@ def test_refused_endpoints(client: TestClient, fields: dict[str, Any], reason: s
     assert reason in resp.json()["detail"]
 
 
+def test_a_hosted_providers_name_is_refused(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_hosted_name_index, "_names", {"acme": "openai"})
+    resp = _create(client, name="acme")
+    assert resp.status_code == 400, resp.text
+    assert "names a hosted provider" in resp.json()["detail"]
+
+
 def test_an_unknown_owner_is_a_404(client: TestClient) -> None:
     assert _create(client, user_id="nobody").status_code == 404
     assert _create(client, workspace_id="00000000-0000-0000-0000-000000000001").status_code == 404
@@ -220,6 +228,19 @@ def test_a_keyless_endpoint_may_use_http_until_it_is_given_a_key(client: TestCli
 # ----------------------------------------------------------------------------
 # Dispatch
 # ----------------------------------------------------------------------------
+
+
+def test_an_owned_endpoint_obeys_the_organization_block_before_dispatch(client: TestClient) -> None:
+    headers = _user_with_key(client, "alice")
+    assert _create(client, user_id="alice").status_code == 201
+    saved = client.put(
+        f"{API_ROOT}/organizations/me/provider-filters", json={"blocked_providers": ["my-vllm"]}, headers=HEADERS
+    )
+    assert saved.status_code == 200, saved.text
+    response, calls = _chat(client, headers, "my-vllm:qwen3")
+    assert response.status_code == 403, response.text
+    assert response.headers["Otari-Error-Code"] == "provider_filtered"
+    assert not calls
 
 
 def test_a_request_to_an_owned_endpoint_uses_its_key_and_skips_the_budget(

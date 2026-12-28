@@ -1,7 +1,5 @@
-"""Settle a request relayed to a Tinfoil enclave: its budget hold, and its organization's charge when deployment-paid.
-
-Otari cannot read the request or its answer, so what a request is charged rests on
-what Tinfoil reports in plaintext and on whether the enclave can have served it.
+"""Otari cannot read the request or its answer, so the charge rests on what Tinfoil reports in
+plaintext.
 """
 
 from __future__ import annotations
@@ -30,18 +28,8 @@ _SEALED_REFUSAL_NOTE = (
 
 
 class TinfoilSettlement:
-    """A relayed request's one settlement: its budget hold and, when deployment-paid, its organization's charge.
-
-    The charge is staged on the session and lands with the commit that settles the
-    budget, so the two move together. Until that commit returns, a failure discards
-    the staged charge with its transaction, and the next attempt stages it again.
-    Once a refund or a charge has committed, the request is settled and nothing
-    settles it again.
-
-    The budget's side is the caller's: ``reconcile`` settles the hold on a cost and
-    a token count and commits, ``refund`` releases it and commits, ``savepoint``
-    opens a savepoint on the same session for the charge, and ``discard`` ends a
-    transaction a failed attempt left behind, so the next one runs.
+    """The charge is staged on the session and lands with the commit that settles the budget, so the
+    two move together.
     """
 
     def __init__(
@@ -70,7 +58,6 @@ class TinfoilSettlement:
         self.settled = False
 
     async def charge(self, cost: Decimal | None, *, tokens: int) -> None:
-        """Charge ``cost`` to the budget and, when deployment-paid, to the organization, in one commit."""
         if self.settled:
             return
         if self._deployment_charge is not None:
@@ -86,11 +73,9 @@ class TinfoilSettlement:
         self.settled = True
 
     async def charge_hold(self) -> None:
-        """Charge the whole hold, as for a request the enclave may have served and reported nothing for."""
         await self.charge(self._hold, tokens=self._hold_tokens)
 
     async def refund(self) -> None:
-        """Release the hold and charge nothing."""
         if self.settled:
             return
         await self._refund()
@@ -103,14 +88,8 @@ class TinfoilSettlement:
         usage_row: Callable[..., UsageLog],
         pricing_found: ResolvedPricing | None,
     ) -> None:
-        """Settle the hold on what Tinfoil reported, or on the hold itself when it reported nothing.
-
-        Without usage, a request is refunded only where the model cannot have run:
-        a 4xx, which the enclave answers before serving, and a 5xx that is not
-        encrypted to the client, which came from something in front of the enclave
-        that could not decrypt the request. Anything else is charged its hold, in
-        dollars and tokens: a stream the client hung up on or that was cut, and an
-        encrypted 5xx, which the enclave can answer after doing billable work.
+        """Without usage, refund only where the model cannot have run (a 4xx, or a 5xx not encrypted
+        to the client); otherwise charge the hold.
         """
         refunds = _refunds(upstream)
         try:
@@ -125,9 +104,8 @@ class TinfoilSettlement:
             if self.settled:
                 logger.error("Settled a Tinfoil request for %s, then failed (%s)", self._label, type(exc).__name__)
                 return
-            # A malformed report, or a settlement whose commit failed, must not leave the hold for the
-            # sweeper to release unbilled. What the failed attempt staged is discarded with its transaction,
-            # and a request that was to be refunded is refunded again rather than charged.
+            # A failed attempt's staged writes are discarded with its transaction, so a request to
+            # be refunded is refunded again, not charged.
             logger.error("Could not settle a Tinfoil request for %s (%s)", self._label, type(exc).__name__)
             await self._discard()
             if refunds:
@@ -148,7 +126,6 @@ class TinfoilSettlement:
         await self.record(row)
 
     async def record(self, row: UsageLog) -> None:
-        """Write a settled request's usage row; a failed write is logged and never changes what it cost."""
         try:
             await self._log_writer.put(row)
         except Exception as exc:
@@ -164,7 +141,6 @@ class TinfoilSettlement:
         usage_row: Callable[..., UsageLog],
         pricing_found: ResolvedPricing | None,
     ) -> tuple[UsageLog, Decimal | None, int]:
-        """The usage row, and the cost and tokens to charge unless the request is refunded."""
         usage = upstream.usage
         sealed = upstream.sealed
         status_code = upstream.status_code
@@ -191,8 +167,8 @@ class TinfoilSettlement:
             )
             return row, self._hold, self._hold_tokens
         if usage.model is not None and usage.model != self._model:
-            # The enclave refuses a body naming another model than the header, so this should not happen;
-            # where it does, the admitted model's rate cannot be trusted to price it.
+            # The enclave refuses a body naming another model than the header, so the admitted
+            # model's rate cannot be trusted here.
             logger.error(
                 "Tinfoil reported usage for %s on a request admitted as %s; charging the hold", usage.model, self._label
             )
@@ -208,7 +184,6 @@ class TinfoilSettlement:
 
 
 def _refunds(upstream: RelayedResponse) -> bool:
-    """Whether a request is refunded: no usage, and an answer the model cannot have run for."""
     if upstream.usage is not None:
         return False
     status_code = upstream.status_code
@@ -223,7 +198,6 @@ def _priced_row(
     usage_row: Callable[..., UsageLog],
     status_code: int,
 ) -> tuple[Decimal | None, UsageLog]:
-    """The usage row for a reported request, priced at the deployment's rate, or at Tinfoil's where none is set."""
     pricing = pricing_found.pricing if pricing_found is not None else None
     charge = price_usage(
         pricing,
@@ -238,8 +212,8 @@ def _priced_row(
     cost: Decimal | None
     if charge is not None:
         cost = charge.cost + (usage.other_cost_usd or Decimal(0))
-        # Tinfoil counts its web searches only in its own total, so a request that searched is
-        # charged at least that, whatever the deployment's rate for the tokens.
+        # Tinfoil counts web searches only in its own total, so a searching request is charged at
+        # least that.
         if usage.web_search_calls and usage.cost_usd is not None:
             cost = max(cost, usage.cost_usd)
     else:

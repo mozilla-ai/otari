@@ -1,24 +1,5 @@
-"""The only way the gateway dials an endpoint a workspace, an organization or a user chose.
-
-The base URL is a tenant's, so it has to reach a public address and nothing
-else: not the metadata service, not a sidecar, not the database. Checking the
-URL once is not enough, because the name can be re-pointed after it was
-checked, and the provider SDKs follow redirects by default.
-
-So every request goes through :class:`OwnedEndpointTransport`, which resolves
-the host itself, refuses the request unless every answer is publicly routable,
-and dials one of the admitted addresses rather than letting the connection
-resolve the name again. Redirects are not followed, and no cookie is kept, since
-one client serves every tenant's endpoints. The same check runs when an
-endpoint is saved, so a bad URL is refused where it is written.
-
-Anthropic's SDK accepts only an httpx2 client, so its client runs the same
-transport behind :class:`_Httpx2Bridge` rather than a second copy of it.
-
-MCP servers and guardrail endpoints are chosen by tenants too, so their clients
-take the same transport: :class:`OwnedEndpointTransport` for an httpx client,
-:class:`OwnedEndpointHttpx2Transport` for the MCP SDK's httpx2 one, and
-:class:`OwnedEndpointSyncTransport` for a guardrail vendor's blocking client.
+"""Checking the URL once is not enough, because the name can be re-pointed after it was checked and
+the SDKs follow redirects by default.
 """
 
 import asyncio
@@ -43,25 +24,18 @@ from gateway.services.web_retrieval_network import (
     validate_retrieval_target,
 )
 
-# The provider SDKs' own default: long generations need the read budget. A
-# caller waiting on a full pool is refused within seconds rather than held for
-# the whole read budget behind other callers' streams.
+# Long generations need the read budget (the SDKs' default); a caller waiting on a full pool is
+# refused within seconds.
 _TIMEOUT = httpx.Timeout(600.0, connect=5.0, pool=10.0)
 _HTTPX2_TIMEOUT = httpx2.Timeout(600.0, connect=5.0, pool=10.0)
-# Concurrent requests one worker holds open to one endpoint address. A stream
-# holds its connection for the whole generation.
 _MAX_CONNECTIONS_PER_ADDRESS = 100
-# Pools are per endpoint origin and address, so the bound is how many distinct
-# endpoints one worker can hold open at once.
 _MAX_POOLS = 500
 
 
-class OwnedEndpointAddressError(ValueError):
-    """The endpoint's URL is malformed or reaches an address that is not public."""
+class OwnedEndpointAddressError(ValueError): ...
 
 
 async def check_owned_endpoint_api_base(api_base: str) -> None:
-    """Refuse a base URL unless every address its host resolves to is publicly routable."""
     try:
         await validate_retrieval_target(api_base)
     except RetrievalAddressError as exc:
@@ -74,12 +48,8 @@ async def check_owned_endpoint_api_base(api_base: str) -> None:
 
 
 class OwnedEndpointTransport(PinnedAsyncHTTPTransport):
-    """Validate and pin each request's destination, whatever the method.
-
-    ``private_hosts`` is the operator's ``mcp_private_hosts``, given only by an MCP
-    client: a request whose host (and port, where the entry names one) is listed
-    exactly may reach a loopback or private address, still pinned to the address
-    checked, and never one :func:`never_admitted_reason` refuses.
+    """A listed private_hosts request may reach a private address, still pinned to the address
+    checked, and never one never_admitted_reason refuses.
     """
 
     allowed_methods = frozenset({"GET", "POST", "DELETE"})
@@ -110,8 +80,7 @@ class OwnedEndpointTransport(PinnedAsyncHTTPTransport):
         return await super().handle_async_request(request)
 
 
-# One client per event loop: an httpx client's connections belong to the loop
-# that opened them.
+# An httpx client's connections belong to the loop that opened them.
 _clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
 
 
@@ -122,11 +91,8 @@ def _new_http_client() -> httpx.AsyncClient:
 
 
 def owned_endpoint_http_client() -> httpx.AsyncClient:
-    """The HTTP client an owned endpoint's provider SDK must use.
-
-    Outside a running loop the client is a new one, not shared: kwargs are
-    sometimes resolved where nothing dials, and whatever dials them later
-    still goes through the pinned transport.
+    """Outside a running loop the client is new and unshared, since kwargs are sometimes resolved
+    where nothing dials.
     """
     try:
         loop = asyncio.get_running_loop()
@@ -140,7 +106,7 @@ def owned_endpoint_http_client() -> httpx.AsyncClient:
 
 
 def _as_httpx2_error(exc: httpx.TransportError, request: httpx2.Request) -> httpx2.TransportError:
-    """The httpx2 error of the same kind, so the SDK still tells a timeout from a refused connection."""
+    """Keeps the error kind so the SDK still tells a timeout from a refused connection."""
     for cls in type(exc).__mro__:
         counterpart = getattr(httpx2, cls.__name__, None)
         if isinstance(counterpart, type) and issubclass(counterpart, httpx2.TransportError):
@@ -177,8 +143,6 @@ class _Httpx2ResponseStream(httpx2.AsyncByteStream):
 
 
 class _Httpx2Bridge(httpx2.AsyncBaseTransport):
-    """Serve an httpx2 client's requests through an httpx transport."""
-
     def __init__(self, transport: httpx.AsyncBaseTransport) -> None:
         self._transport = transport
 
@@ -210,10 +174,7 @@ class _Httpx2Bridge(httpx2.AsyncBaseTransport):
 
 
 class OwnedEndpointHttpx2Transport(_Httpx2Bridge):
-    """:class:`OwnedEndpointTransport` for an httpx2 client that carries its own headers, hooks and timeouts.
-
-    Each client takes a new one, since closing a client closes its transport.
-    """
+    """Each client takes a new one, since closing a client closes its transport."""
 
     def __init__(
         self, *, transport_factory: TransportFactory | None = None, private_hosts: PrivateHosts | None = None
@@ -222,12 +183,8 @@ class OwnedEndpointHttpx2Transport(_Httpx2Bridge):
 
 
 class OwnedEndpointSyncTransport(httpx.BaseTransport):
-    """:class:`OwnedEndpointTransport` for a blocking httpx client, such as a guardrail vendor's.
-
-    Each thread that sends through it runs the async transport on an event loop
-    of its own, kept for the thread's life so its connections are reused. The
-    response body is read whole before it is returned, since the loop only runs
-    while a request is being sent. Not for a thread that already runs a loop.
+    """The response body is read whole because the loop only runs while a request is being sent; not
+    for a thread that already runs a loop.
     """
 
     def __init__(self, *, transport_factory: TransportFactory | None = None) -> None:
@@ -303,10 +260,6 @@ def _owned_endpoint_httpx2_client() -> httpx2.AsyncClient:
 
 
 def owned_endpoint_sdk_client(provider: LLMProvider) -> httpx.AsyncClient | httpx2.AsyncClient:
-    """The client ``provider``'s SDK dials an endpoint a tenant chose through.
-
-    Only a provider in ``TENANT_ENDPOINT_PROVIDERS`` takes one; see ``core/provider_params.py``.
-    """
     if provider.value in TENANT_ENDPOINT_HTTPX2_PROVIDERS:
         return _owned_endpoint_httpx2_client()
     return owned_endpoint_http_client()

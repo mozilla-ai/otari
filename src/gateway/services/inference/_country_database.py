@@ -1,10 +1,4 @@
-"""The country file an operator uploads, stored in the database so every replica reads the same one.
-
-Each process checks the stored SHA-256 on a timer and, when it changes, opens
-the new file and swaps it in. A write is applied at once on the worker that
-served it. ``client_country_database``, when set, wins, and the stored file is
-not read at all.
-"""
+"""client_country_database, when set, wins and the stored file is not read at all."""
 
 import asyncio
 import hashlib
@@ -35,10 +29,8 @@ from gateway.services.inference._client_country import (
 
 # GeoLite2 Country and DB-IP Lite Country are each under 10 MiB.
 COUNTRY_DATABASE_MAX_BYTES = 32 * 1024 * 1024
-# How long another replica may look addresses up in the file stored before, the TTL the other dashboard overlays use.
 COUNTRY_DATABASE_TTL_SECONDS = 30.0
 
-# The enabled hosted providers that serve only some countries, by name.
 CountryLimitedProviders = Callable[[], Awaitable[list[str]]]
 
 
@@ -52,12 +44,7 @@ async def _read_upload(chunks: AsyncIterator[bytes]) -> bytes:
 
 
 async def refresh_stored_country_database(uow: UnitOfWork) -> bool:
-    """Open the stored file when it is not the one open, returning whether a file is stored.
-
-    A file that fails to open is logged once, and the file open before stays:
-    with none, every address has no country, which a listed provider refuses.
-    A temporary file that cannot be written is tried again on the next refresh.
-    """
+    """A file that fails to open is logged once and the file open before stays."""
     async with uow:
         repository = CountryDatabaseRepository(uow)
         sha256 = await repository.find_sha256()
@@ -86,11 +73,6 @@ async def refresh_stored_country_database(uow: UnitOfWork) -> bool:
 
 
 async def load_stored_country_database_at_startup(config: GatewayConfig) -> None:
-    """Open the stored file before the first request.
-
-    Raises:
-        CountryDatabaseError: ``provider_supported_countries`` needs the stored file and none is stored.
-    """
     reset_stored_country_database()
     if config.client_country_database is not None:
         return
@@ -115,7 +97,6 @@ async def load_stored_country_database_at_startup(config: GatewayConfig) -> None
 
 
 async def run_stored_country_database_refresher(interval: float = COUNTRY_DATABASE_TTL_SECONDS) -> None:
-    """Check the stored file forever, so another replica's upload arrives here within ``interval``."""
     while True:
         await asyncio.sleep(interval)
         try:
@@ -132,8 +113,6 @@ async def run_stored_country_database_refresher(interval: float = COUNTRY_DATABA
 
 
 class CountryDatabaseStore:
-    """Reads, replaces and removes the stored country file."""
-
     def __init__(
         self,
         uow: UnitOfWork,

@@ -105,6 +105,7 @@ def test_the_bootstrap_reports_the_full_surface_set(tmp_path: Path) -> None:
         "passkeys_ready": False,
         "organization_oidc_enabled": True,
         "oauth_providers": [],
+        "ip_consent_providers": [],
         "feedback_enabled": False,
         "platform_connect": True,
         "federation_member_rules": False,

@@ -14,10 +14,11 @@ application writes, so neither can drift into a state the other never produces.
 """
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Protocol
+from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, select
@@ -25,9 +26,13 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlmodel import col
 
 from gateway.core.config import API_ROOT
+from gateway.core.tokens import generate_token, hash_token
+from gateway.models.organizations import OrganizationInvitation
 from gateway.models.tenancy import OrganizationMember, OrganizationMemberRole
 from gateway.models.tenancy import User as TenancyUser
 from gateway.models.users import User as AttributionUser
+from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
+from gateway.services.password_service import hash_password
 
 
 @dataclass(frozen=True)
@@ -110,6 +115,111 @@ def opened_session(database_url: str) -> Iterator[Session]:
             yield session
     finally:
         engine.dispose()
+
+
+def seed_member_with_a_password(
+    session: Session,
+    seed_member: "SeedMember",
+    *,
+    email: str,
+    password: str,
+    full_name: str | None = None,
+    role: OrganizationMemberRole = "member",
+) -> SeededMember:
+    """Leave a member who can sign in with a password, for a test whose subject is not how they got one.
+
+    Nothing founds an organization for a seeded member, so removing the membership leaves an identity
+    holding none.
+    """
+    seeded = seed_member(email=email, role=role)
+    identity = session.get(TenancyUser, seeded.user_id)
+    assert identity is not None
+    identity.hashed_password = hash_password(password)
+    identity.email_verified_at = datetime.now(UTC)
+    if full_name is not None:
+        identity.full_name = full_name
+    session.commit()
+    return seeded
+
+
+def write_invitation_row(
+    session: Session,
+    *,
+    organization_id: uuid.UUID,
+    email: str,
+    role: OrganizationMemberRole = "member",
+    workspace_assignments: Sequence[dict[str, Any]] = (),
+) -> str:
+    """Write one live invitation to this address, and return its token.
+
+    The row is written here rather than through the endpoint because a deployment that can email keeps
+    only the token's hash, so a test driving the endpoint would have no token to answer with. A test
+    that needs a deployment which cannot email takes the link the endpoint hands back instead.
+    """
+    token = generate_token()
+    now = datetime.now(UTC)
+    session.add(
+        OrganizationInvitation(
+            organization_id=organization_id,
+            email=email,
+            role=role,
+            token_hash=hash_token(token),
+            expires_at=now + timedelta(days=7),
+            workspace_assignments=list(workspace_assignments),
+            send_count=1,
+            last_send_requested_at=now,
+        )
+    )
+    session.commit()
+    return token
+
+
+def session_from_an_invitation(client: TestClient, *, email: str, password: str, token: str) -> str:
+    """Make an account at ``email`` from its own invitation, sign it in, and return the session cookie.
+
+    This is the journey the dashboard sends an invitee on. The token proves the address, so the
+    account is verified as it is created and no verification email is owed. Accepting is left to the caller,
+    because signing in is not joining.
+
+    The client's own cookies are cleared, so a later request speaks for whoever it carries rather than
+    for this account.
+
+    NOTE: The caller must have configured a deployment that can email. A link carried by hand proves no
+    mailbox, so signup refuses it and no account is made.
+    """
+    signed_up = client.post(f"{API_ROOT}/auth/signup", json={"email": email, "password": password, "invite": token})
+    assert signed_up.status_code == 200, signed_up.text
+    assert signed_up.json()["verified"] is True, signed_up.text
+    signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": email, "password": password})
+    assert signed_in.status_code == 200, signed_in.text
+    cookie: str = signed_in.cookies[SESSION_COOKIE_NAME]
+    client.cookies.clear()
+    return cookie
+
+
+def invited_identity_for_the_operator(
+    client: TestClient,
+    headers: dict[str, str],
+    database_url: str,
+    *,
+    email: str,
+) -> str:
+    """Leave an unclaimed identity that the operator's organization wants only as an invitee.
+
+    Returns the invitation's id, which the endpoint is driven for. An invitation writes no identity,
+    so the member rows are seeded and the membership removed to leave one behind. The invitation is
+    then the only reason the deployment lets the address be claimed.
+    """
+    seeded = seed_member_for_the_operator(client, headers, database_url, email=email)
+    removed = client.delete(f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}", headers=headers)
+    assert removed.status_code == 200, removed.text
+    invited = client.post(
+        f"{API_ROOT}/organizations/me/member-invitations",
+        json={"email": email, "role": "member"},
+        headers=headers,
+    )
+    assert invited.status_code == 201, invited.text
+    return str(invited.json()["invitation"]["id"])
 
 
 def seed_member_for_the_operator(

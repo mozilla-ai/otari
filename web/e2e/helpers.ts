@@ -1,8 +1,11 @@
 import {
+  type APIRequestContext,
   type APIResponse,
+  type Browser,
   expect,
   type Locator,
   type Page,
+  test,
 } from "@playwright/test"
 import { API_ROOT } from "@/shared/api/client"
 
@@ -84,18 +87,27 @@ export async function login(page: Page): Promise<void> {
  */
 export async function openOrganization(page: Page): Promise<void> {
   const menu = await openAccountMenu(page)
-  await menu.getByRole("link", { name: "Organization settings" }).click()
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
   await expect(
     nav(page).getByRole("link", { name: "Members & roles" }),
   ).toBeVisible()
 }
 
 /**
- * Enter the deployment's own rail, from the account menu as an operator does.
+ * Enter Settings and open its Deployment group, as an operator does.
  */
 export async function openDeployment(page: Page): Promise<void> {
   const menu = await openAccountMenu(page)
-  await menu.getByRole("link", { name: "Deployment" }).click()
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  const toggle = nav(page).getByRole("button", {
+    name: "Deployment",
+    exact: true,
+  })
+  // Already open when Settings lands on one of its pages.
+  await expect(toggle).toBeVisible()
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+    await toggle.click()
+  }
   await expect(
     nav(page).getByRole("link", { name: "Deployment budgets" }),
   ).toBeVisible()
@@ -104,9 +116,8 @@ export async function openDeployment(page: Page): Promise<void> {
 /**
  * Open the account menu at the foot of the sidebar.
  *
- * The one way to the deployment's own pages: they are registry entries like any
- * other, but the shell draws them here rather than as rail rows, so a spec that
- * only walks the rails never reaches them.
+ * The one way into Settings, whose pages a spec that only walks the workspace
+ * rail never reaches.
  *
  * The trigger's accessible name carries whoever is signed in, so it is matched
  * on the prefix it always starts with rather than in full.
@@ -121,7 +132,7 @@ export async function openAccountMenu(page: Page): Promise<Locator> {
 /**
  * Expand a sidebar group and open one of the destinations nested under it.
  *
- * The organization rail's Providers nests its pages, so its row expands rather
+ * Settings' Providers nests its pages, so its row expands rather
  * than navigating; a spec reaching a child has to open the group first.
  * Idempotent on an already-open group, which is what arriving from a child
  * route leaves.
@@ -252,6 +263,12 @@ export async function gotoRoute(page: Page, route: string): Promise<void> {
   await page.goto(route)
 }
 
+/** Swaps Activity for its new page, once it is there to hear the key. */
+export async function openNewActivity(page: Page): Promise<void> {
+  await page.getByRole("heading", { name: "Activity" }).waitFor()
+  await page.keyboard.press("n")
+}
+
 // Fail with the server's own body rather than a bare status code: a 422 from the
 // content-free ingest schema names the offending field, and losing that turns a
 // seeding typo into an unexplained assertion failure three tests later.
@@ -263,6 +280,161 @@ export async function expectOk(
     response.ok(),
     `${what}: ${response.status()} ${await response.text()}`,
   ).toBe(true)
+}
+
+// ---------- invitations ----------
+
+// Mailpit's API, on the port docker-compose.yml's `mail` profile maps unless the
+// environment says where it is.
+const INBOX = `${process.env.E2E_MAILPIT_URL ?? "http://127.0.0.1:8025"}/api/v1`
+
+// The send is a background poll every 30 seconds that sleeps before its first
+// step (POLL_SECONDS in src/gateway/services/organizations/_delivery.py), so a
+// message is owed well after the invite answers.
+const INBOX_WAIT = 45_000
+
+interface InboxMessage {
+  ID: string
+  To: { Address: string }[]
+  Created: string
+}
+
+async function tokenInInbox(
+  request: APIRequestContext,
+  email: string,
+  since: number,
+): Promise<string> {
+  const listed = await request.get(`${INBOX}/messages?limit=200`)
+  if (!listed.ok()) {
+    return ""
+  }
+  const { messages } = (await listed.json()) as { messages: InboxMessage[] }
+  // Newest first, as Mailpit lists them, so a resend's token is found before the
+  // one it replaced.
+  for (const one of messages) {
+    const addressed = one.To.some(
+      (to) => to.Address.toLowerCase() === email.toLowerCase(),
+    )
+    if (!addressed || Date.parse(one.Created) < since) {
+      continue
+    }
+    const body = await request.get(`${INBOX}/message/${one.ID}`)
+    if (!body.ok()) {
+      continue
+    }
+    const { Text } = (await body.json()) as { Text: string }
+    const found = /accept-invitation#token=([\w.-]+)/.exec(Text)
+    if (found) {
+      return found[1]
+    }
+  }
+  return ""
+}
+
+/**
+ * The token from the invitation sent to `email`, waiting for it to arrive.
+ *
+ * The invitation row keeps only the token's hash, so its inbox is the only place
+ * the token itself exists. `since` is read before the invite is issued, because
+ * the sink outlives a run and an earlier token for the same address names an
+ * invitation this run's database does not hold.
+ */
+export async function invitationTokenFor(
+  request: APIRequestContext,
+  email: string,
+  since: number,
+): Promise<string> {
+  // One wait can outlast the default budget on its own, and a test may wait
+  // twice, so the cost is declared here rather than at each call site.
+  test.slow()
+  let token = ""
+  await expect
+    .poll(
+      async () => {
+        token = await tokenInInbox(request, email, since)
+        return token
+      },
+      {
+        message: `no invitation reached ${email}`,
+        timeout: INBOX_WAIT,
+        intervals: [500, 1000],
+      },
+    )
+    .not.toBe("")
+  return token
+}
+
+/**
+ * Put the account that holds `email` in the organization that invited it.
+ *
+ * Signing up against the invitation verifies the address, because the link
+ * reached that mailbox, so the account can sign in at once. Accepting is bound
+ * to a session holding the invited address, so this takes one in a context of
+ * its own and leaves the caller's session alone.
+ */
+export async function joinFromInvitation(
+  browser: Browser,
+  {
+    email,
+    password,
+    token,
+  }: { email: string; password: string; token: string },
+): Promise<void> {
+  const joining = await browser.newContext()
+  try {
+    // An account outlives the membership a run removed, so PLAYWRIGHT_REUSE_SERVER
+    // keeps one that signs in already. Signing up again would be refused.
+    const existing = await joining.request.post(`${API_ROOT}/auth/session`, {
+      data: { email, password },
+    })
+    if (!existing.ok()) {
+      await expectOk(
+        await joining.request.post(`${API_ROOT}/auth/signup`, {
+          data: { email, password, invite: token, terms_accepted: true },
+        }),
+        `sign ${email} up`,
+      )
+      await expectOk(
+        await joining.request.post(`${API_ROOT}/auth/session`, {
+          data: { email, password },
+        }),
+        `sign ${email} in`,
+      )
+    }
+    await expectOk(
+      await joining.request.post(`${API_ROOT}/invitations/accept`, {
+        data: { token },
+      }),
+      `accept the invitation for ${email}`,
+    )
+  } finally {
+    await joining.close()
+  }
+}
+
+/**
+ * What `DELETE /organizations/me/members/{id}` addresses this member by.
+ *
+ * Read from the members list because an invitation writes no membership, so
+ * issuing one hands back no id to clean up by.
+ */
+export async function organizationMemberId(
+  request: APIRequestContext,
+  email: string,
+): Promise<string> {
+  const listed = await request.get(
+    `${API_ROOT}/organizations/me/members?search=${encodeURIComponent(email)}`,
+    { headers: authHeaders },
+  )
+  await expectOk(listed, `find ${email} in the organization`)
+  const { data } = (await listed.json()) as {
+    data: { email: string; organization_member_id: string }[]
+  }
+  const member = data.find((one) => one.email === email)
+  if (member === undefined) {
+    throw new Error(`${email} is not a member of this organization`)
+  }
+  return member.organization_member_id
 }
 
 // ---------- filters ----------
@@ -383,7 +555,7 @@ export function tableRows(page: Page, ariaLabel: string): Locator {
 
 // ---------- stat tiles ----------
 
-// A StatCard renders its label and its value as sibling spans with no
+// A stat tile renders its label and its value as sibling spans with no
 // programmatic association between them, so the value is reached through the
 // label. Scoped to `within` where a bare label would also match a table column
 // header of the same name (Usage has both a "Requests" tile and a "Requests"

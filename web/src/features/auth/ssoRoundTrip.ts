@@ -16,10 +16,13 @@ const STATE_KEY = "otari.sso.state"
 const SLUG_KEY = "otari.sso.slug"
 const NAME_KEY = "otari.sso.name"
 const TERMS_KEY = "otari.sso.terms-accepted"
+/** Set when the person checked the IP consent box before leaving. */
+const IP_CONSENT_KEY = "otari.sso.ip-consent"
 const RETURN_KEY = "otari.sso.return-route"
 
 interface RoundTripOptions {
   termsAccepted?: boolean
+  ipConsent?: boolean
   /** The organization's own name, to show on returning rather than its slug. */
   organizationName?: string
   /** Home unless the page starting the round trip stands in for another. */
@@ -32,6 +35,7 @@ export function rememberSsoState(
   state: string,
   {
     termsAccepted = false,
+    ipConsent = false,
     returnRoute = "/",
     organizationName,
   }: RoundTripOptions = {},
@@ -47,6 +51,11 @@ export function rememberSsoState(
     window.sessionStorage.setItem(TERMS_KEY, "true")
   } else {
     window.sessionStorage.removeItem(TERMS_KEY)
+  }
+  if (ipConsent) {
+    window.sessionStorage.setItem(IP_CONSENT_KEY, "true")
+  } else {
+    window.sessionStorage.removeItem(IP_CONSENT_KEY)
   }
   window.sessionStorage.removeItem(RETURN_KEY)
   try {
@@ -65,16 +74,19 @@ export function takeSsoState(): {
   slug: string
   state: string
   termsAccepted: boolean
+  ipConsent: boolean
 } {
   const slug = window.sessionStorage.getItem(SLUG_KEY) ?? ""
   const organizationName = window.sessionStorage.getItem(NAME_KEY)
   const state = window.sessionStorage.getItem(STATE_KEY) ?? ""
   const termsAccepted = window.sessionStorage.getItem(TERMS_KEY) === "true"
+  const ipConsent = window.sessionStorage.getItem(IP_CONSENT_KEY) === "true"
   window.sessionStorage.removeItem(SLUG_KEY)
   window.sessionStorage.removeItem(NAME_KEY)
   window.sessionStorage.removeItem(STATE_KEY)
   window.sessionStorage.removeItem(TERMS_KEY)
-  return { organizationName, slug, state, termsAccepted }
+  window.sessionStorage.removeItem(IP_CONSENT_KEY)
+  return { organizationName, slug, state, termsAccepted, ipConsent }
 }
 
 /**

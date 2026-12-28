@@ -165,3 +165,60 @@ export const FullWidth: Story = {
     )
   },
 }
+
+/**
+ * `isLoading` says the options are still being read. The menu keeps the ones it
+ * already has and appends a row that says so, because an empty menu would claim
+ * there is nothing to filter by.
+ */
+export const LoadingOptions: Story = {
+  render: () => {
+    const [value, setValue] = useState("")
+    return (
+      <FilterSelect
+        label="Source"
+        value={value}
+        onChange={setValue}
+        options={[
+          { value: "", label: "All" },
+          { value: "gateway", label: "Gateway" },
+        ]}
+        isLoading
+      />
+    )
+  },
+}
+
+/**
+ * `onOpenChange` is how a filter bar learns to read its options, which it does
+ * when the menu first opens rather than on every visit to the page: a summary
+ * over the window is a full pass, and a picker nobody opened needed none of it.
+ *
+ * Open the menu here and the options arrive.
+ */
+export const OptionsReadOnOpen: Story = {
+  render: () => {
+    const [value, setValue] = useState("")
+    const [isLoading, setIsLoading] = useState(true)
+    return (
+      <FilterSelect
+        label="Source"
+        value={value}
+        onChange={setValue}
+        options={
+          isLoading
+            ? []
+            : [
+                { value: "", label: "All" },
+                { value: "gateway", label: "Gateway" },
+                { value: "claude-code", label: "Claude Code" },
+              ]
+        }
+        isLoading={isLoading}
+        onOpenChange={(isOpen) => {
+          if (isOpen) setIsLoading(false)
+        }}
+      />
+    )
+  },
+}

@@ -1,10 +1,3 @@
-"""Whether this deployment checks otari.ai for new releases and security fixes (``/update-check``).
-
-Nothing is sent until an operator answers here, or ``update_check`` answers in
-config. A check sends this deployment's version and a random install id, once a
-day. Operator-gated, and listed in ``CORE_FEATURES`` as ``FEATURE`` below.
-"""
-
 from fastapi import APIRouter, Depends
 
 from gateway.api.deps import UpdateCheckServiceDep, build_update_check_service, require_deployment_operator

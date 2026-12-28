@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Alert when an SDK regeneration PR needs attention.
-
-Flags open ``sdk-codegen/client-core`` PRs across the SDK repos that either have
-failing status checks or have been open longer than ``--max-age-days``.
-
-Usage:
-    python scripts/check_stale_regen_prs.py --max-age-days 7
-    python scripts/check_stale_regen_prs.py --apply   # CI: sync the tracking issue
-"""
 
 from __future__ import annotations
 
@@ -18,45 +9,33 @@ import subprocess
 from datetime import datetime, timezone
 from typing import Any
 
-# The SDK repos the codegen workflow opens regeneration PRs against. Keep in sync
-# with the matrix in .github/workflows/otari-sdk-codegen.yml.
+# Keep in sync with the matrix in .github/workflows/otari-sdk-codegen.yml.
 DEFAULT_SDK_REPOS: tuple[str, ...] = (
     "mozilla-ai/otari-sdk-python",
     "mozilla-ai/otari-sdk-ts",
     "mozilla-ai/otari-sdk-go",
     "mozilla-ai/otari-sdk-rust",
 )
-# Head branch the codegen workflow pushes regeneration PRs from.
 DEFAULT_BRANCH = "sdk-codegen/client-core"
 DEFAULT_MAX_AGE_DAYS = 7
 DEFAULT_TRACKING_REPO = "mozilla-ai/otari"
-# Marks the single tracking issue this script owns, so reruns update it in place.
 TRACKING_LABEL = "sdk-regen-stale"
 
-# Check conclusions that mean the PR is genuinely broken. CANCELLED, SKIPPED and
-# NEUTRAL are deliberately absent: a fail-fast matrix cancels its siblings when
-# one leg fails, and reporting those as separate breakages just adds noise on top
-# of the real failure, which is reported anyway.
+# CANCELLED, SKIPPED and NEUTRAL are absent on purpose: a fail-fast matrix cancels its siblings when
+# one leg fails.
 FAILING_CONCLUSIONS = frozenset({"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR"})
 
 
 def parse_iso8601(value: str) -> datetime:
-    """Parse a GitHub ISO-8601 timestamp (``...Z``) into an aware UTC datetime."""
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 def pr_age_days(pr: dict[str, Any], now: datetime) -> float:
-    """Age of ``pr`` in days from its ``createdAt`` to ``now``."""
     created = parse_iso8601(pr["createdAt"])
     return (now - created).total_seconds() / 86400.0
 
 
 def check_state(pr: dict[str, Any]) -> str:
-    """Roll a PR's checks up to ``failing``, ``pending``, ``passing`` or ``unknown``.
-
-    ``unknown`` means no checks are reported at all, which is not treated as a
-    problem: a repo may simply have no CI wired to that branch.
-    """
     rollup = pr.get("statusCheckRollup") or []
     if not rollup:
         return "unknown"
@@ -79,10 +58,6 @@ def check_state(pr: dict[str, Any]) -> str:
 
 
 def flag_reasons(pr: dict[str, Any], max_age_days: float, now: datetime) -> list[str]:
-    """Why ``pr`` needs attention; empty when it does not.
-
-    Both reasons can apply at once, and a red PR is flagged regardless of age.
-    """
     reasons = []
     if check_state(pr) == "failing":
         reasons.append("checks failing")
@@ -93,16 +68,11 @@ def flag_reasons(pr: dict[str, Any], max_age_days: float, now: datetime) -> list
 
 
 def select_flagged(prs: list[dict[str, Any]], max_age_days: float, now: datetime) -> list[dict[str, Any]]:
-    """Return the PRs needing attention, oldest-first, annotated with ``reasons``.
-
-    A PR at the age threshold is not yet stale; it must exceed it.
-    """
     flagged = [{**pr, "reasons": reasons} for pr in prs if (reasons := flag_reasons(pr, max_age_days, now))]
     return sorted(flagged, key=lambda pr: pr["createdAt"])
 
 
 def render_report(flagged: list[dict[str, Any]], max_age_days: float, now: datetime) -> str:
-    """Render a markdown report of the regeneration PRs needing attention."""
     if not flagged:
         return "All SDK regeneration PRs are green and within the freshness window (or none are open)."
     red = [pr for pr in flagged if check_state(pr) == "failing"]
@@ -132,12 +102,8 @@ def render_report(flagged: list[dict[str, Any]], max_age_days: float, now: datet
 
 
 def _gh(args: list[str], token: str | None = None) -> str:
-    """Run a ``gh`` command and return stdout, raising on failure.
-
-    When ``token`` is given it overrides ``GH_TOKEN`` for that call only. The SDK
-    repos and this repo can need different tokens (a cross-repo PAT reads the SDK
-    PRs; this repo's own token manages the tracking issue), so each call selects
-    its credential rather than relying on a single ambient one.
+    """A ``token`` overrides ``GH_TOKEN`` for that call only: the SDK repos and this repo need
+    different tokens.
     """
     env = None
     if token:
@@ -147,10 +113,6 @@ def _gh(args: list[str], token: str | None = None) -> str:
 
 
 def fetch_open_regen_prs(repo: str, branch: str) -> list[dict[str, Any]]:
-    """List the open regeneration PRs on ``repo`` for head ``branch``.
-
-    Each returned PR is annotated with its ``repo`` for the report.
-    """
     out = _gh(
         [
             "pr",
@@ -162,8 +124,6 @@ def fetch_open_regen_prs(repo: str, branch: str) -> list[dict[str, Any]]:
             "--state",
             "open",
             "--json",
-            # statusCheckRollup drives the failing-checks trigger; without it a
-            # red PR is only noticed once it also crosses the age threshold.
             "number,title,url,createdAt,statusCheckRollup",
         ]
     )
@@ -174,7 +134,6 @@ def fetch_open_regen_prs(repo: str, branch: str) -> list[dict[str, Any]]:
 
 
 def _find_tracking_issue(tracking_repo: str, token: str | None) -> int | None:
-    """Return the open tracking issue number for this script, if one exists."""
     out = _gh(
         [
             "issue",
@@ -195,12 +154,6 @@ def _find_tracking_issue(tracking_repo: str, token: str | None) -> int | None:
 
 
 def sync_tracking_issue(tracking_repo: str, flagged: list[dict[str, Any]], body: str, token: str | None = None) -> None:
-    """Open/update the tracking issue while PRs are flagged; close it once none are.
-
-    A single issue (identified by the ``sdk-regen-stale`` label) is reused across
-    runs so the alert does not pile up duplicates. ``token`` authenticates the
-    issue operations on ``tracking_repo``.
-    """
     existing = _find_tracking_issue(tracking_repo, token)
     title = "SDK regeneration PRs need attention"
     if flagged:
@@ -256,7 +209,6 @@ def sync_tracking_issue(tracking_repo: str, flagged: list[dict[str, Any]], body:
 
 
 def _write_step_summary(report: str) -> None:
-    """Append the report to the GitHub Actions job summary, when running in CI."""
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as handle:

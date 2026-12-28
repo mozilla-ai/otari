@@ -200,10 +200,11 @@ provider to expire, and the file sweep removes its unconfirmed row.
 - A provider that reports a longer expiry than that has the copy deleted again,
   and the request is refused.
 - Anthropic will not hold a file for less than an hour, so a file with less
-  than an hour and a minute left cannot have a copy, and the request is
-  refused. With `files_retention_hours: 1` against Anthropic, no file is ever
-  copyable; keep retention well above an hour where provider-side code
-  execution is wanted.
+  than an hour and a minute left cannot be copied, and a request that needs a
+  new copy is refused. A copy already recorded, that the provider still holds
+  and that still has time left, is reused. With `files_retention_hours: 1`
+  against Anthropic, no new copy can be made; keep retention well above an
+  hour where provider-side code execution is wanted.
 - Deleting a file early does not reach the copy yet (see the end of this
   section).
 
@@ -213,7 +214,8 @@ request asked for code over that file:
 - 400: a `file_id` this deployment does not hold, which also keeps a provider
   file ID of the caller's choosing from reaching the provider, whose files are
   scoped to the account rather than to the caller;
-- 400: a file with too little left for a copy to expire no later than it does;
+- 400: a file with too little left to make a copy that expires no later than it
+  does, when no usable copy is already recorded;
 - 400: `files_provider_upload_enabled` set to `false`, or
   `OTARI_PROVIDER_ACCOUNT_PEPPER` unset;
 - 400: a routing policy with no candidate whose provider can hold a copy;
@@ -407,10 +409,11 @@ in order:
 
 1. `model_capabilities` **config override**: authoritative (see
   [Capabilities](models.md#capabilities) for its syntax).
-2. **Known model exceptions**: a hosted model its provider's flag over-reports
-  and that drops the file silently rather than refusing it. Today that is
-  DeepSeek's `deepseek-v4-pro`, which answers as if no image came, while its
-  provider takes images on `deepseek-flash`; its images are read as text.
+2. **Known model exceptions** apply where the provider's flag is wrong for one
+  of its models, in either direction. Otari forwards images to [Mistral 5 Flash and Nano](https://docs.mistral.ai/resources/release-notes/2026-12-17-mistral-5-nano-and-flash-public-preview)
+  under both the `mistral-5-` and `mistral-5-0-` names. It reads images as text
+  for `deepseek-v4-pro`, which silently ignores them, even though
+  `deepseek-flash` accepts images.
 3. **any-llm provider metadata**: trusted only for hosted providers.
 4. **Default: extract**, safe, since a needless extraction still yields a
   correct answer while a wrong passthrough silently drops the file.
@@ -561,9 +564,10 @@ Excel files (`.docx`, `.pptx`, `.xlsx`) are read with the Python standard librar
 come out as Markdown: headings, list items and tables are kept, formatting is not.
 HTML, Markdown, CSV, JSON and other text files are read as text. A legacy binary Office
 file (`.doc`, `.ppt`, `.xls`) is not extracted. Extracted text stops at 16 MiB, a PDF is
-read for its first 1,000 pages, and an Office file whose XML inflates past 256 MiB or
-declares a DTD is not extracted. OCR is optional; install the
-`ocr` extra (`uv sync --extra ocr` in a checkout) to enable it.
+read for its first 1,000 pages, and an Office file whose XML inflates past 256 MiB,
+declares a DTD, or carries far more markup than an Office application writes is not
+extracted. OCR is optional; install the `ocr` extra
+(`uv sync --extra ocr` in a checkout) to enable it.
 
 ## Upgrading
 

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { MailReadiness } from "@/client"
 import { useAuth } from "@/features/auth/AuthContext"
 import { Login } from "@/features/auth/Login"
+import { rememberSignInAddress } from "@/features/auth/signInAddress"
 import {
   readSignInReason,
   rememberSignInReason,
@@ -2038,6 +2039,29 @@ describe("Login, opened on an app approval", () => {
       "href",
       `/signup?returnTo=${encodeURIComponent(APPROVAL)}`,
     )
+  })
+
+  it("sends an invitee to sign-up with their address and the way back", () => {
+    // The sign-in screen renders at the invitation's own URL, so "create an
+    // account" has to come back here. The token rides in the fragment and must
+    // not reach the query, which a browser does send.
+    window.history.replaceState(null, "", "/accept-invitation#token=shared.abc")
+    rememberSignInAddress("ada@example.com")
+    answerNetwork("Otari CLI")
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    const href = screen
+      .getByRole("link", { name: /Create an account/ })
+      .getAttribute("href")
+    expect(href).toContain(
+      `returnTo=${encodeURIComponent("/accept-invitation")}`,
+    )
+    expect(href).toContain(`email=${encodeURIComponent("ada@example.com")}`)
+    expect(href).not.toContain("token")
   })
 
   it("leaves a plain sign-in on the plain sign-up page", () => {

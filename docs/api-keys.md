@@ -147,7 +147,7 @@ reach. Then it offers what you may do to it:
 A service key's menu also has **End users…** (see [End users](end-users.md)).
 Where the deployment lets organizations manage workload identity, an owner's,
 an admin's and the operator's menus have **Workload identity…** (see
-[Workload identity](workload-identity.md)).
+[Let a workload use a key without its secret](use-a-key-without-its-secret.md)).
 
 A key declared in a self-hosted deployment's config.yml behaves differently;
 see [What config.yml owns](configuration.md#what-configyml-owns).
@@ -174,7 +174,7 @@ for usage import or other traffic you mean to observe without enforcing.
 
 A backend on Google Cloud, or behind another OpenID Connect issuer, can
 authenticate as a key with its platform identity token instead of the secret.
-See [Workload identity](workload-identity.md).
+See [Let a workload use a key without its secret](use-a-key-without-its-secret.md).
 
 ### Who manages which keys
 
@@ -192,9 +192,9 @@ Membership changes switch keys off:
 
 - Removing someone from a workspace or the organization switches off every key
   billed to them there. Only an operator can switch those back on.
-- An organization owner or admin reaches every workspace. Making them a member
-  or viewer of the organization switches off, in the same way, every key billed
-  to them in the workspaces they are not a member of.
+- An organization owner or admin is a member of every workspace. Making them a
+  member or viewer of the organization switches off, in the same way, every key
+  billed to them in the workspaces they were not added to by name.
 - Making someone a viewer switches off the keys they made for themselves,
   including one the [setup guide](run-the-dashboard.md#the-setup-guide) gave
   them, and leaves alone keys an operator issued them. Promoted again, they can
@@ -269,8 +269,8 @@ owner can do.
 | `files:write` | Upload and delete files |
 | `batches:read` | List batches and read their results |
 | `batches:write` | Create and cancel batches |
-| `vector-stores:read` | List and read vector stores and the files attached to them |
-| `vector-stores:write` | Create, change and delete vector stores, and attach and remove files. Deleting deletes the chunks in the workspace's vector database |
+| `vector-stores:read` | List and read the vector stores the key reaches (shared ones, and its user's private ones) and the files attached to them, and [search](vector-stores.md#search) them with `files:read` and `inference:run` as well |
+| `vector-stores:write` | Create vector stores, change and delete the ones the key reaches, and attach and remove their files. Deleting deletes the chunks in the workspace's vector database |
 | `web:search` | Search the web, directly or by declaring a search in a model call |
 | `web:fetch` | Fetch a web page, directly or by declaring a fetch in a model call |
 | `code:execute` | Run code, directly or by declaring a code run in a model call. Resuming a held container needs `files:read` as well |

@@ -1,47 +1,40 @@
-"""Data access for ``trace_spans``. Flushes, never commits; a span once stored changes only by losing its content."""
-
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, Select, exists, func, select, tuple_, update
+from sqlalchemy import ColumnElement, Select, and_, case, exists, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.orm import InstrumentedAttribute, aliased
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.traces import TraceSpan
 from gateway.repositories.base_repository import BaseRepository
+from gateway.types.trace_activity import StoredCall
 from gateway.types.traces import TraceKey
+
+# Few enough that requests this process is serving run between them.
+_CALLS_PER_PART = 1_000
 
 
 def has_span_on_models(
     workspace_id: InstrumentedAttribute[uuid.UUID], trace_id: InstrumentedAttribute[str], models: Collection[str]
 ) -> ColumnElement[bool]:
-    """Match a trace, keyed by the outer query's columns, that holds a span on any of ``models``.
-
-    The probe seeks on the ``(workspace_id, trace_id)`` prefix of ``ix_trace_spans_trace_start`` and
-    filters ``model`` on the rows it finds there.
-    """
     return exists().where(
         TraceSpan.workspace_id == workspace_id, TraceSpan.trace_id == trace_id, TraceSpan.model.in_(list(models))
     )
 
 
 def traces_of_request(request_id: str) -> Select[uuid.UUID, str]:
-    """The keys of the traces holding a gateway request's spans, for an outer query to narrow by its scope."""
     return select(TraceSpan.workspace_id, TraceSpan.trace_id).where(TraceSpan.request_id == request_id)
 
 
 def holding_content(workspace_id: uuid.UUID, limit: int) -> Select[uuid.UUID, str, str]:
-    """The keys of up to ``limit`` of the workspace's spans that still hold content.
-
-    NOTE: ``ix_trace_spans_workspace_sealed`` is partial on ``content_sealed IS NOT
-    NULL`` and serves this only while the query implies that predicate. Loosening or
-    changing it drops the index, and clearing a workspace's content then scans every
-    span it has already cleared.
+    """ix_trace_spans_workspace_sealed is partial on content_sealed IS NOT NULL; the query must
+    imply that predicate or clearing content scans every span.
     """
     return (
         select(TraceSpan.workspace_id, TraceSpan.trace_id, TraceSpan.span_id)
@@ -51,13 +44,10 @@ def holding_content(workspace_id: uuid.UUID, limit: int) -> Select[uuid.UUID, st
 
 
 class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
-    """Insert a trace's spans once each, and read them back in start order."""
-
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, TraceSpan)
 
     async def clear_content(self, workspace_id: uuid.UUID, *, limit: int) -> int:
-        """Drop the sealed content of up to ``limit`` spans in the workspace, returning how many held any."""
         result = await self.db.execute(
             update(TraceSpan)
             .where(
@@ -70,12 +60,8 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         return int(getattr(result, "rowcount", 0) or 0)
 
     async def insert_new(self, rows: Sequence[dict[str, Any]]) -> set[tuple[uuid.UUID, str, str]]:
-        """Stage the spans not stored yet, in one statement, and return the keys of those it inserted.
-
-        ``ON CONFLICT DO NOTHING ... RETURNING`` answers with only the rows that went
-        in, so a repeated span is skipped without failing the batch and the caller
-        grows a trace's totals by exactly what is new. Rows go in key order, so two
-        writers cannot lock the same spans in opposite orders.
+        """ON CONFLICT DO NOTHING ... RETURNING answers with only new rows, so a repeated span is
+        skipped and totals grow by exactly what is new.
         """
         if not rows:
             return set()
@@ -92,10 +78,8 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         return inserted
 
     async def for_trace(self, workspace_id: uuid.UUID, trace_id: str, *, limit: int) -> Sequence[TraceSpan]:
-        """Return up to ``limit`` of a trace's spans, earliest first.
-
-        A client-run tool has no start, so it sorts by its end, which is when the
-        request carrying its result arrived.
+        """A client-run tool has no start, so it sorts by its end, when the request carrying its
+        result arrived.
         """
         result = await self.db.execute(
             select(TraceSpan)
@@ -105,28 +89,165 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         )
         return result.scalars().all()
 
-    async def private_traces(self, keys: Collection[tuple[uuid.UUID, str]]) -> set[tuple[uuid.UUID, str]]:
-        """Which of ``keys``, as ``(workspace, trace)``, hold a model request served inside an attested enclave."""
+    async def model_calls(
+        self, sessions: Select[uuid.UUID, str], *, limit: int
+    ) -> AsyncIterator[tuple[TraceKey, list[StoredCall]]]:
+        """The model calls of those sessions, one session at a time and newest first, without what they said."""
+        matched = sessions.subquery()
+        result = await self.db.stream(
+            select(
+                TraceSpan.workspace_id,
+                TraceSpan.trace_id,
+                TraceSpan.span_id,
+                TraceSpan.kind,
+                TraceSpan.origin,
+                case((TraceSpan.cancelled.is_(True), "cancelled"), else_=TraceSpan.outcome),
+                TraceSpan.operation,
+                TraceSpan.start_time,
+                TraceSpan.end_time,
+                TraceSpan.model,
+                TraceSpan.provider,
+                TraceSpan.input_tokens,
+                TraceSpan.output_tokens,
+                TraceSpan.cache_read_tokens,
+                TraceSpan.cache_write_tokens,
+                TraceSpan.cost_snapshot,
+                TraceSpan.request_id,
+                TraceSpan.otel_span_id,
+                TraceSpan.recovered,
+            )
+            .join(
+                matched,
+                and_(TraceSpan.workspace_id == matched.c.workspace_id, TraceSpan.trace_id == matched.c.trace_id),
+            )
+            .where(TraceSpan.kind == "llm")
+            .order_by(TraceSpan.workspace_id, TraceSpan.trace_id, TraceSpan.start_time.desc())
+            .limit(limit)
+        )
+        held: TraceKey | None = None
+        calls: list[StoredCall] = []
+        async for rows in result.partitions(_CALLS_PER_PART):
+            for workspace_id, trace_id, *call in rows:
+                if held != (workspace_id, trace_id):
+                    if held is not None:
+                        yield held, calls
+                    held, calls = (workspace_id, trace_id), []
+                calls.append(StoredCall(*call))
+        if held is not None:
+            yield held, calls
+
+    async def session_flags(self, keys: Collection[TraceKey]) -> dict[TraceKey, tuple[bool, int]]:
         if not keys:
-            return set()
+            return {}
+        private = TraceSpan.attributes["otari.private_inference"].as_boolean().is_(True)
+        unpriced = (TraceSpan.origin == "gateway") & (TraceSpan.outcome == "ok") & TraceSpan.cost_snapshot.is_(None)
         result = await self.db.execute(
-            select(TraceSpan.workspace_id, TraceSpan.trace_id)
+            select(
+                TraceSpan.workspace_id,
+                TraceSpan.trace_id,
+                func.max(case((private, 1), else_=0)),
+                func.count().filter(unpriced),
+            )
             .where(
                 tuple_(TraceSpan.workspace_id, TraceSpan.trace_id).in_(list(keys)),
                 TraceSpan.kind == "llm",
-                TraceSpan.attributes["otari.private_inference"].as_boolean().is_(True),
+                private | unpriced,
             )
-            .distinct()
+            .group_by(TraceSpan.workspace_id, TraceSpan.trace_id)
         )
-        return {(row.workspace_id, row.trace_id) for row in result}
+        return {(row[0], row[1]): (bool(row[2]), int(row[3])) for row in result}
+
+    async def routing_of(self, keys: Collection[TraceKey]) -> list[tuple[uuid.UUID, str, str, int, Decimal]]:
+        """Per trace and routing move: how many requests made it, and what they cost over the first choice."""
+        if not keys:
+            return []
+        move = func.coalesce(
+            TraceSpan.routing_attributes["otari.routing.move"].as_string(),
+            TraceSpan.attributes["otari.routing.move"].as_string(),
+        )
+        first_choice_cost = func.coalesce(
+            TraceSpan.routing_attributes["otari.routing.first_choice_cost"].as_float(),
+            TraceSpan.attributes["otari.routing.first_choice_cost"].as_float(),
+        )
+        extra = func.sum(
+            case(
+                (
+                    first_choice_cost.is_not(None) & TraceSpan.cost_snapshot.is_not(None),
+                    TraceSpan.cost_snapshot - first_choice_cost,
+                ),
+                else_=0,
+            )
+        )
+        result = await self.db.execute(
+            select(TraceSpan.workspace_id, TraceSpan.trace_id, move, func.count(), extra)
+            .where(
+                tuple_(TraceSpan.workspace_id, TraceSpan.trace_id).in_(sorted(keys)),
+                TraceSpan.kind == "llm",
+                move.is_not(None),
+            )
+            .group_by(TraceSpan.workspace_id, TraceSpan.trace_id, move)
+        )
+        return [(row[0], row[1], str(row[2]), int(row[3]), Decimal(str(row[4] or 0))) for row in result.all()]
+
+    async def errors_of(
+        self, keys: Collection[TraceKey]
+    ) -> list[tuple[uuid.UUID, str, str, str | None, str | None, str | None, bool, int]]:
+        if not keys:
+            return []
+        other = aliased(TraceSpan)
+        same_trace = (other.workspace_id == TraceSpan.workspace_id) & (other.trace_id == TraceSpan.trace_id)
+        same_request = other.request_id == TraceSpan.request_id
+
+        # A provider may answer before settlement or response handling fails.
+        def successful(kind: str) -> ColumnElement[bool]:
+            return exists().where(
+                same_trace, same_request, other.origin == "gateway", other.kind == kind, other.outcome == "ok"
+            )
+
+        recovered = successful("llm") & successful("step")
+        child_failed = exists().where(
+            same_trace,
+            (same_request | (other.parent_span_id == TraceSpan.span_id)),
+            other.kind != "step",
+            other.outcome == "error",
+            other.recovered.is_not(True),
+        )
+        continued = (TraceSpan.kind == "llm") & TraceSpan.recovered.is_(True)
+        failures = (
+            select(
+                TraceSpan.workspace_id,
+                TraceSpan.trace_id,
+                TraceSpan.kind,
+                TraceSpan.error_class,
+                TraceSpan.error_code,
+                TraceSpan.error_reason,
+                (continued & recovered).label("recovered"),
+                case(
+                    (TraceSpan.kind == "llm", func.coalesce(TraceSpan.request_id, TraceSpan.span_id)),
+                    else_=TraceSpan.span_id,
+                ).label("identity"),
+            )
+            .where(
+                tuple_(TraceSpan.workspace_id, TraceSpan.trace_id).in_(sorted(keys)),
+                TraceSpan.outcome == "error",
+                (TraceSpan.kind != "step") | ~child_failed,
+                ~continued | recovered,
+            )
+            .subquery()
+        )
+        groups = [
+            failures.c.workspace_id,
+            failures.c.trace_id,
+            failures.c.kind,
+            failures.c.error_class,
+            failures.c.error_code,
+            failures.c.error_reason,
+            failures.c.recovered,
+        ]
+        result = await self.db.execute(select(*groups, func.count(failures.c.identity.distinct())).group_by(*groups))
+        return [(row[0], row[1], row[2], row[3], row[4], row[5], bool(row[6]), int(row[7])) for row in result.all()]
 
     async def models_of(self, keys: Collection[TraceKey]) -> list[tuple[uuid.UUID, str, str, int, datetime | None]]:
-        """Each model id these traces' spans name, with the tokens those spans carried and when it was first used.
-
-        One grouped read for the whole page, seeking on the ``(workspace_id, trace_id)``
-        prefix of ``ix_trace_spans_trace_start``. Every span that names a model counts,
-        a failed attempt included, as the list's model filter matches it.
-        """
         if not keys:
             return []
         tokens = func.sum(func.coalesce(TraceSpan.input_tokens, 0) + func.coalesce(TraceSpan.output_tokens, 0))

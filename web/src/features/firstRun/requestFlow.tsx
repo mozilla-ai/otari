@@ -22,7 +22,10 @@ import {
 } from "@/shared/api/activation"
 import { useModels } from "@/shared/api/models"
 import { useCliSetupAvailable } from "@/shared/api/oauthApps"
-import { useOrganizationContext } from "@/shared/api/organizations"
+import {
+  openableWorkspaces,
+  useOrganizationContext,
+} from "@/shared/api/organizations"
 import { resolveSnippetBaseUrl } from "@/shared/helpers/requestSnippets"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
@@ -250,6 +253,8 @@ export function useRequestFlow({
     sentToComputer,
     context,
     modelList,
+    catalogStatus: models.status,
+    retryCatalog: () => void models.refetch(),
     modelsSettled: !models.isPending,
     /** The list answered, again if asked, and holds no model to name. */
     hasNoModel: !models.isPending && !models.isFetching && picked === undefined,
@@ -441,8 +446,8 @@ export function renderFlowStep(
   },
 ): ReactNode {
   const { data, source, workspaceId } = flow
-  const workspaceName = flow.context?.workspace_memberships?.find(
-    (membership) => membership.workspace_id === workspaceId,
+  const workspaceName = openableWorkspaces(flow.context).find(
+    (one) => one.workspace_id === workspaceId,
   )?.name
   if ((step === "source" || step === "request") && flow.hasNoModel) {
     return (
@@ -489,6 +494,8 @@ export function renderFlowStep(
         <AgentSetupStep
           baseUrl={resolveSnippetBaseUrl()}
           models={flow.modelList}
+          catalogStatus={flow.catalogStatus}
+          retryCatalog={flow.retryCatalog}
           commandKey={flow.commandKey}
           copiedAt={flow.copiedAt}
           failure={failure}

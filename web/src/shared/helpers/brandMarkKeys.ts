@@ -117,6 +117,9 @@ const HARNESS_MARK_IDS: ReadonlySet<string> = new Set([
   "hermes-agent",
   "openclaw",
   "oh-my-pi",
+  "omp",
+  "deepseek-harness",
+  "gptel",
   "mistral-vibe",
   "kimi-code",
   "qwen-code",
@@ -125,6 +128,9 @@ const HARNESS_MARK_IDS: ReadonlySet<string> = new Set([
   "curl",
   "openai",
   "anthropic",
+  "@anthropic-ai",
+  "asyncopenai",
+  "openaiclientasyncimpl",
   "ai-sdk-openai-compatible",
   "langchainjs-openai",
   "pydantic-ai",
@@ -197,9 +203,25 @@ export function hasHarnessMark(harness: string): boolean {
   )
 }
 
-/** Otari SDKs use `otari-<language>` as their User-Agent product name. */
+/**
+ * Otari's own clients, which take the Otari mark: the SDKs, the VS Code
+ * extension, the CLI and its hook, and the Playground. Named one by one, since
+ * anyone can call a client `otari-something`, and relays do.
+ */
+const PRODUCT_MARK_HARNESSES: ReadonlySet<string> = new Set([
+  "otari-python",
+  "otari-ts",
+  "otari-go",
+  "otari-rust",
+  "otari-vscode",
+  "otari-cli",
+  "otari-hook",
+  "otari-playground",
+])
+
+/** Whether a client is one of Otari's own, and so takes the Otari mark. */
 export function isProductMarkHarness(harness: string): boolean {
-  return /^otari-.+/.test(normalize(harness))
+  return PRODUCT_MARK_HARNESSES.has(normalize(harness))
 }
 
 /** The same question for a client's language. */

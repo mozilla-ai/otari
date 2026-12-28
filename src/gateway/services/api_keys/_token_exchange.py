@@ -1,5 +1,3 @@
-"""The token exchange: a verified identity token, naming one federation rule, for a short-lived access token."""
-
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
@@ -46,13 +44,8 @@ def _unavailable(reason: str) -> FederationGrantError:
 
 
 class FederationTokenExchange:
-    """Exchange a verified identity token, naming one federation rule, for a short-lived access token.
-
-    The RFC 7523 ``jwt-bearer`` grant. The identity token must verify and match the named rule, whether an operator's
-    rule on an allow-listed issuer or a member's on the issuer it names; the rule's key must be active and unexpired,
-    and any organization the request names must be that key's own. A member's rule
-    exchanges only while the deployment admits members' rules. Its Unit of Work blocks only read, and a refusal raised
-    inside one rolls it back, so an exchange, refused or not, writes nothing.
+    """Its Unit of Work blocks only read, and a refusal raised inside one rolls it back, so an
+    exchange, refused or not, writes nothing.
     """
 
     def __init__(
@@ -81,11 +74,6 @@ class FederationTokenExchange:
         federation_rule_id: str | None,
         organization_id: str | None,
     ) -> tuple[str, int]:
-        """Return the access token and its lifetime in seconds.
-
-        Raises:
-            FederationGrantError: the request is refused.
-        """
         if grant_type != JWT_BEARER_GRANT:
             raise FederationGrantError(
                 "unsupported_grant_type",
@@ -105,8 +93,8 @@ class FederationTokenExchange:
         if unverified_issuer(assertion) is None:
             raise _invalid_grant("federation_invalid_token")
         try:
-            # The rule is read first, since a member's rule names the issuer to verify against, and the block is
-            # closed before verifying, so fetching a member-chosen issuer's keys holds no database connection.
+            # The block closes before verifying, so fetching a member-chosen issuer's keys holds no
+            # database connection.
             async with self._uow:
                 rule = await self._rules.get(federation_rule_id)
             if rule is None:

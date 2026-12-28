@@ -198,6 +198,7 @@ describe("the list's URL", () => {
       tableSort: { column: "input", direction: "desc" },
       page: 2,
       pageSize: 50,
+      showHidden: true,
     }
     expect(catalogListFromUrl(readQuery(writeQuery(list)))).toEqual(list)
   })

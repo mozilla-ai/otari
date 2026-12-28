@@ -2,37 +2,24 @@
 ID answers not-found so IDs cannot be probed.
 """
 
-import asyncio
-import hashlib
 import re
 import secrets
 import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from fastapi import BackgroundTasks
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.core.address_proof import address_values
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, database_refusal, describe_database_error
-from gateway.core.email_domains import email_domain
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.exceptions import TenancyConflictError, TenancyNotFoundError, TenancyValidationError
-from gateway.exceptions.identity_exceptions import BlockedEmailError, TermsNotAcceptedError
+from gateway.exceptions import TenancyNotFoundError
 from gateway.exceptions.organizations_exceptions import (
     DefaultOrganizationDeletionError,
-    InvitationAlreadyPendingError,
-    InvitationAlreadyUsedError,
-    InvitationClosedError,
-    InvitationExpiredError,
-    InvitationNotFoundError,
-    InvitationPasswordNotAcceptedError,
-    InvitedMembershipNeedsAcceptanceError,
     LastOrganizationError,
     MembershipUpdateError,
     NoActiveOrganizationError,
@@ -40,10 +27,7 @@ from gateway.exceptions.organizations_exceptions import (
     OrganizationHoldsVectorStoresError,
     OrganizationInUseError,
     OrganizationMemberAddressUnprovenError,
-    OrganizationMemberAddressUnresolvedError,
-    OrganizationMemberAlreadyExistsError,
     OrganizationMemberDeactivatedError,
-    OrganizationMemberDomainClaimedError,
     OrganizationMemberNotFoundError,
     OrganizationNameInvalidError,
     OrganizationNameRequiredError,
@@ -54,7 +38,7 @@ from gateway.exceptions.organizations_exceptions import (
     WorkspaceNotFoundError,
 )
 from gateway.log_config import logger
-from gateway.models.identity import AddressAuthority, is_organization_connection_provider
+from gateway.models.identity import is_organization_connection_provider
 from gateway.models.money import as_float
 from gateway.models.tenancy import (
     ACTIVE_MEMBERSHIP_STATUS,
@@ -67,27 +51,16 @@ from gateway.models.tenancy import (
     MEMBERSHIP_INVITATION_REVOKED,
     MEMBERSHIP_REMOVED_BY_ADMIN,
     OWNER_ROLE,
-    AcceptedMembershipPublic,
-    AcceptInvitationResultPublic,
     ActiveOrganizationMemberPublic,
     ActiveOrganizationMembersPublic,
     ActiveOrganizationMemberUpdateRequest,
-    BulkInvitationFailurePublic,
-    BulkInviteOrganizationMembersRequest,
-    BulkInviteOrganizationMembersResultPublic,
     CallerIdentityPublic,
     CallerOrganizationMembershipPublic,
     CallerOrganizationMembershipsPublic,
     CallerWorkspaceMembershipPublic,
-    Invitation,
-    InvitationNextStep,
-    InvitationPreviewPublic,
-    InvitationWayIn,
-    InviteOrganizationMemberRequest,
-    InviteOrganizationMemberResultPublic,
+    CallerWorkspacePublic,
     MemberAttributionPublic,
     MemberCeilingPublic,
-    MemberPendingWorkspacePublic,
     MembershipEndedReason,
     MemberWorkspacePlacementPublic,
     Organization,
@@ -97,9 +70,6 @@ from gateway.models.tenancy import (
     OrganizationMemberRole,
     OrganizationMembershipContextPublic,
     OrganizationPublic,
-    PendingOrganizationInvitationPublic,
-    PendingOrganizationInvitationsPublic,
-    SignInMeans,
     User,
     Workspace,
     WorkspaceAssignmentRequest,
@@ -109,10 +79,11 @@ from gateway.models.tenancy import (
     WorkspacesPublic,
 )
 from gateway.models.vector_stores import VECTOR_STORE_WORKSPACE_FK
-from gateway.ports.growth_signal_port import GrowthAction, GrowthSignalPort
 from gateway.repositories.organizations import BootstrapMarkerRepository
+from gateway.repositories.organizations.organization_invitation_repository import (
+    OrganizationInvitationRepository,
+)
 from gateway.repositories.tenancy import (
-    InvitationRepository,
     OrganizationDomainRepository,
     OrganizationMemberRepository,
     OrganizationRepository,
@@ -132,7 +103,6 @@ from gateway.repositories.users_repository import (
     owned_by_organization,
 )
 from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
-from gateway.services.mail import Mailer
 
 if TYPE_CHECKING:
     from gateway.services.identity import DeploymentAdministrationAccess
@@ -141,34 +111,18 @@ if TYPE_CHECKING:
 # ``tests/unit/test_service_module_imports.py`` pins it.
 from gateway.services.organizations import (
     AdmittedMember,
-    BlockedAddresses,
     BootstrapOperatorMarker,
-    InvitationMailLimit,
     MembershipListener,
     SsoEnforcement,
 )
-from gateway.services.password_service import hash_password_async
 from gateway.services.secret_box import secret_box_configured
 from gateway.services.tenancy.email_address import validated_email as _validated_email
-from gateway.services.tenancy.invitation_email import render_invitation_email
-from gateway.services.tenancy.password_policy import validate_new_password
 from gateway.services.tenancy.provisioning_service import (
     DEFAULT_ORGANIZATION_SLUG,
     DEFAULT_WORKSPACE_NAME,
     load_bootstrap_identity,
     password_claims_deployment,
 )
-from gateway.types.signup_origin import SignupOrigin
-
-
-def _shaped_addresses(raw: list[str]) -> set[str]:
-    shaped: set[str] = set()
-    for value in raw:
-        try:
-            shaped.add(_validated_email(value))
-        except TenancyValidationError:
-            continue
-    return shaped
 
 
 def _validated_organization_name(name: str | None) -> str:
@@ -195,43 +149,6 @@ def _single_line(text: str) -> str:
     return " ".join(spaced.split())
 
 
-def _ways_in(settings: "InvitationClaimSettings") -> list[InvitationWayIn]:
-    ways: list[InvitationWayIn] = []
-    if settings.sign_in_providers:
-        ways.append("provider")
-    if settings.can_deliver_links:
-        ways.append("password_reset")
-    return ways
-
-
-def _invitation_outcome(
-    means: SignInMeans, *, may_set_password: bool, settings: "InvitationClaimSettings"
-) -> tuple[InvitationNextStep, list[InvitationWayIn]]:
-    """``verify_email`` cannot be answered without ``password_reset``, because both read
-    ``can_deliver_links``, which needs a transport that delivers.
-    """
-    if may_set_password:
-        step = InvitationNextStep.SET_PASSWORD
-    elif means.completes_sign_in:
-        step = InvitationNextStep.SIGN_IN
-    elif means is SignInMeans.UNVERIFIED_PASSWORD and settings.can_deliver_links:
-        step = InvitationNextStep.VERIFY_EMAIL
-    else:
-        step = InvitationNextStep.USE_ANOTHER_WAY_IN
-    return step, _ways_in(settings) if step.carries_ways_in else []
-
-
-def _way_in_without_the_link(settings: "InvitationClaimSettings") -> str:
-    phrases: dict[InvitationWayIn, str] = {
-        "provider": "sign in with " + " or ".join(settings.sign_in_providers),
-        "password_reset": 'choose a password with "Forgot your password?" on the sign-in screen',
-    }
-    ways = [phrases[way] for way in _ways_in(settings)]
-    if not ways:
-        return "ask whoever administers this gateway how to sign in"
-    return ", or ".join(ways)
-
-
 def _admin_ended_reason(previous_status: str) -> MembershipEndedReason:
     """An admin's suspension of a membership still waiting on an unanswered invitation is a
     withdrawal of the offer, not a removal, whichever endpoint reached it.
@@ -241,55 +158,12 @@ def _admin_ended_reason(previous_status: str) -> MembershipEndedReason:
     return MEMBERSHIP_INVITATION_REVOKED
 
 
-def _may_share_accept_link(*, operator: bool, open_signup: bool) -> bool:
-    """The unsent accept link accepts for the invitee when opened, and under ``open_signup`` anyone
-    can create an organization, so only an operator gets it.
-    """
-    return operator or not open_signup
-
-
-def _hash_invitation_token(token: str) -> str:
-    """Only the SHA-256 hex is stored: a bearer-style secret in a queryable column is the same risk
-    class as a password.
-    """
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
 def _refuse_unproven_address(target: User, membership: OrganizationMember | None, email: str) -> None:
     """An identity verified but not proved carries a password its first organization's admins could
     have chosen, so admitting it elsewhere hands them access.
     """
     if membership is None and target.email_verified_at is not None and target.email_proven_at is None:
         raise OrganizationMemberAddressUnprovenError(email)
-
-
-async def _report_invitations(
-    growth: GrowthSignalPort | None,
-    background_tasks: BackgroundTasks | None,
-    *,
-    user: User,
-    organization: Organization,
-    role: str,
-    count: int,
-) -> None:
-    if growth is None or background_tasks is None:
-        return
-    for _ in range(count):
-        await growth.record_action(
-            background_tasks=background_tasks,
-            action=GrowthAction.MEMBER_INVITED,
-            user_id=user.id,
-            email=user.email,
-            organization_id=organization.id,
-            details={"role": role},
-        )
-
-
-def _invitation_accept_path(token: str) -> str:
-    """Left relative where the deployment does not know its own address, so emailing is gated on
-    ``Mailer.can_deliver_links``.
-    """
-    return f"/accept-invitation#token={token}"
 
 
 _SLUG_SEPARATORS = re.compile(r"[^a-z0-9]+")
@@ -320,22 +194,6 @@ def _default_organization_name(email: str, full_name: str | None) -> str:
 
 
 CALLER_WORKSPACE_LIMIT = 1000
-
-
-_BULK_INVITE_MAIL_CONCURRENCY = 5
-
-
-@dataclass(frozen=True, slots=True)
-class InvitationClaimSettings:
-    terms_url: str | None
-    sign_in_providers: tuple[str, ...] = ()
-    can_deliver_links: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class InvitationAcceptance:
-    result: AcceptInvitationResultPublic
-    claimed: User | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,7 +257,7 @@ class OrganizationService:
         self.users = UserRepository(db)
         self.workspaces = WorkspaceMemberRepository(db)
         self.workspace_rows = WorkspaceRepository(db)
-        self.invitations = InvitationRepository(db)
+        self.organization_invitations = OrganizationInvitationRepository(db)
         self.domains = OrganizationDomainRepository(db)
 
     def _deployment_access(self) -> "DeploymentAdministrationAccess":
@@ -606,13 +464,27 @@ class OrganizationService:
         )
         return WorkspacesPublic(data=[WorkspacePublic.model_validate(row) for row in rows], count=count)
 
-    async def has_live_membership(self, user_id: uuid.UUID) -> bool:
-        """A revoked, declined or lapsed invitation leaves its identity behind, so an identity alone
-        proves no one wants it; call inside the write's UoW.
+    async def is_invited_anywhere(self, address: str) -> bool:
+        """Whether any organization holds an invitation to this address that can still be accepted.
+
+        Asked by address, because an invitation names one and the person may hold no account yet.
+        Call inside the write's UoW: the invitation that answers is held until the transaction ends.
+
+        NOTE: An invitation another writer holds is passed over, not waited for, and False refuses.
+        Waiting would deadlock against a reader or an acceptance, which take the invitation first.
         """
-        if await self.members.get_first_active_for_user(user_id, lock=True) is not None:
+        return await self.organization_invitations.lock_live_addressed_to(address, now=datetime.now(UTC))
+
+    async def is_still_wanted(self, identity: User) -> bool:
+        """Whether an organization still wants this identity, as an active member or as an invitee.
+
+        A canceled, declined or lapsed invitation leaves its identity behind, so an identity alone
+        proves no one wants it. Call inside the write's UoW. ``is_invited_anywhere`` states what the
+        invitation half does not hold.
+        """
+        if await self.members.get_first_active_for_user(identity.id, lock=True) is not None:
             return True
-        return await self.invitations.lock_live_pending_for_user(user_id, now=datetime.now(UTC))
+        return identity.email is not None and await self.is_invited_anywhere(identity.email)
 
     async def has_organization(self, organization_id: uuid.UUID) -> bool:
         return await self.organizations.get(organization_id) is not None
@@ -630,8 +502,8 @@ class OrganizationService:
         await self.workspace_rows.lock(workspace_id)
 
     async def lock_identity(self, user_id: uuid.UUID) -> None:
-        """Take it before ``has_live_membership``: an invitation accepted with a password writes the
-        identity and then the membership, so the other lock order deadlocks.
+        """Take it before ``is_still_wanted``: signup writes the identity and then the membership,
+        so the other lock order deadlocks.
         """
         await self.users.lock(user_id)
 
@@ -684,48 +556,41 @@ class OrganizationService:
         user: User,
         membership: OrganizationMember,
         organization: Organization,
-        workspace_memberships: list[CallerWorkspaceMembershipPublic],
     ) -> OrganizationMembershipContextPublic:
+        """``membership`` decides which workspaces are listed, so it must be the caller's own active
+        membership of ``organization``."""
+        manages_organization = membership.role in MANAGEMENT_ROLES
+        workspaces = await self.workspace_rows.page_openable(
+            organization.id,
+            user_id=user.id,
+            every_workspace=manages_organization,
+            limit=CALLER_WORKSPACE_LIMIT,
+        )
         return OrganizationMembershipContextPublic(
             organization_member_id=membership.id,
             role=membership.role,
             status=membership.status,
             organization=OrganizationPublic.model_validate(organization),
-            workspace_memberships=workspace_memberships,
+            workspace_memberships=[
+                CallerWorkspaceMembershipPublic(workspace_id=workspace_id, name=name, role=role)
+                for workspace_id, name, role in workspaces
+                if role is not None
+            ],
+            workspaces=[
+                CallerWorkspacePublic(
+                    workspace_id=workspace_id,
+                    name=name,
+                    # No role at all only happens to someone who manages the organization.
+                    role="admin" if role is None or (manages_organization and role not in MANAGEMENT_ROLES) else role,
+                    inherited=role is None,
+                )
+                for workspace_id, name, role in workspaces
+            ],
             caller=CallerIdentityPublic.of(user, claims_deployment=await password_claims_deployment(self.db, user)),
             deployment_operator=await self._deployment_access().has_administration_access(user),
             provider_key_encryption_available=secret_box_configured(),
             max_api_key_lifetime_days=self._max_api_key_lifetime_days,
         )
-
-    async def _caller_workspace_memberships(
-        self,
-        *,
-        user: User,
-        organization: Organization,
-    ) -> list[CallerWorkspaceMembershipPublic]:
-        # Explicit limit because the repository default is 100, and silently dropping the 101st
-        # workspace would hide it from every context the shell can select.
-        memberships, _ = await self.workspaces.get_workspaces_for_user(
-            user_id=user.id,
-            organization_id=organization.id,
-            limit=CALLER_WORKSPACE_LIMIT,
-        )
-        if not memberships:
-            return []
-        names = {
-            workspace.id: workspace.name
-            for workspace in await self.workspace_rows.get_by_ids([m.workspace_id for m in memberships])
-        }
-        return [
-            CallerWorkspaceMembershipPublic(
-                workspace_id=membership.workspace_id,
-                name=names[membership.workspace_id],
-                role=membership.role,
-            )
-            for membership in memberships
-            if membership.workspace_id in names
-        ]
 
     async def _resolve_active_organization(self, user: User, *, sso_enforcement: SsoEnforcement) -> Organization:
         """A pointer at a deleted organization is checked for imported databases; unlike the
@@ -753,7 +618,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=organization,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=organization),
         )
 
     async def create_organization_for_user(
@@ -901,7 +765,7 @@ class OrganizationService:
             await self.users.lock(identity.id)
             if replaces_unproven:
                 await self._forget_unproven_name(identity, address=identity.email, full_name=full_name)
-            if not open_signup or not unproven or await self.has_live_membership(identity.id):
+            if not open_signup or not unproven or await self.is_still_wanted(identity):
                 return True
             name = _default_organization_name(identity.email, full_name or identity.full_name)
             organization = await self.organizations.create_organization(
@@ -1002,7 +866,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=organization,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=organization),
         )
 
     async def update_active_organization_for_user(
@@ -1024,7 +887,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=updated,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=updated),
         )
 
     async def set_private_inference_for_user(
@@ -1039,14 +901,17 @@ class OrganizationService:
         async with self._require_unit_of_work():
             organization = await self.get_active_organization_for_user(user)
             membership = await self.require_active_organization_management_access(user=user, organization=organization)
+            await self.organizations.lock_settings(organization.id)
+            current = await self.organizations.get_as_stored(organization.id)
+            if current is None:
+                raise OrganizationNotFoundError(organization.id)
             # An explicit None is kept: it returns the organization to the default.
-            updated = await self.organizations.update_organization(organization, {"private_inference_enabled": enabled})
+            updated = await self.organizations.update_organization(current, {"private_inference_enabled": enabled})
 
         return await self._to_context(
             user=user,
             membership=membership,
             organization=updated,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=updated),
         )
 
     async def private_inference_refusal(self, *, organization_id: uuid.UUID, workspace_id: uuid.UUID) -> str | None:
@@ -1132,7 +997,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=destination,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=destination),
         )
 
     async def list_active_organization_members_for_user(
@@ -1157,9 +1021,6 @@ class OrganizationService:
             organization.id, skip=skip, limit=limit, search=search, ended=ended
         )
         live = await live_attribution_user_ids(self.db, [str(member_user.id) for _, member_user in rows])
-        invitation_by_member = await self.invitations.get_current_by_organization_members(
-            membership.id for membership, _ in rows if membership.status == "invited"
-        )
         placements = await self.members.placements_for_users(
             organization.id, [member_user.id for _, member_user in rows]
         )
@@ -1197,7 +1058,6 @@ class OrganizationService:
                     membership,
                     member_user,
                     live=live,
-                    invitation=invitation_by_member.get(membership.id),
                     placements=placements.get(member_user.id, []),
                     ceilings=ceilings,
                     spend=spend.get(str(member_user.id)),
@@ -1207,23 +1067,6 @@ class OrganizationService:
             ],
             count=count,
         )
-
-    async def _require_workspaces_in_organization(
-        self,
-        organization: Organization,
-        assignments: list[WorkspaceAssignmentRequest],
-    ) -> None:
-        if not assignments:
-            return
-        requested = {assignment.workspace_id for assignment in assignments}
-        found = {
-            workspace.id
-            for workspace in await WorkspaceRepository(self.db).get_by_ids(requested)
-            if workspace.organization_id == organization.id
-        }
-        missing = requested - found
-        if missing:
-            raise WorkspaceNotFoundError(next(iter(sorted(missing, key=str))))
 
     async def _drop_vanished_workspace_assignments(
         self,
@@ -1299,456 +1142,6 @@ class OrganizationService:
             member = await members.create(workspace_id=workspace_id, user_id=user_id, role=role)
             await listener.member_joined(member)
 
-    async def invite_active_organization_member_for_user(
-        self,
-        *,
-        user: User,
-        request: InviteOrganizationMemberRequest,
-        config: GatewayConfig,
-        mail_limit: InvitationMailLimit,
-        blocked_addresses: BlockedAddresses,
-        growth: GrowthSignalPort | None = None,
-        background_tasks: BackgroundTasks | None = None,
-    ) -> InviteOrganizationMemberResultPublic:
-        """The membership lands ``invited`` and only ``accept_invitation`` flips it; an expired
-        unaccepted invitation is superseded via the revive branch.
-        """
-        organization = await self.get_active_organization_for_user(user)
-        actor_membership = await self.require_active_organization_management_access(
-            user=user,
-            organization=organization,
-        )
-
-        email = _validated_email(request.email)
-        assignments = request.workspace_assignments or []
-        await self._require_workspaces_in_organization(organization, assignments)
-
-        if actor_membership.role != "owner" and request.role == "owner":
-            raise MembershipUpdateError("Only organization owners can grant the owner role")
-        # Before the commit, so a failed read cannot leave a committed invitation unmailed.
-        operator = await self.is_deployment_operator(user)
-        share_link = _may_share_accept_link(operator=operator, open_signup=config.open_signup)
-
-        try:
-            async with self._require_unit_of_work():
-                # Inside the block, so the blocklist lock lasts until the invitation commits.
-                if await blocked_addresses.blocked_among([email]):
-                    raise BlockedEmailError(email)
-                invitation, membership, token = await self._stage_invitation(
-                    user=user,
-                    operator=operator,
-                    organization=organization,
-                    actor_membership=actor_membership,
-                    email=email,
-                    role=request.role,
-                    assignments=assignments,
-                    config=config,
-                )
-        except IntegrityError:
-            # Concurrent invites of one address: the unique index on (organization, user) picks the
-            # winner and the loser reports a conflict, not a 500.
-            raise OrganizationMemberAlreadyExistsError(email) from None
-
-        result = await self._mail_invitation(
-            mailer=Mailer(config),
-            user=user,
-            organization=organization,
-            invitation=invitation,
-            membership=membership,
-            token=token,
-            config=config,
-            mail_limit=mail_limit,
-            share_link=share_link,
-        )
-        # Last, so nothing an adapter does can stand between a committed invitation and its email.
-        await _report_invitations(
-            growth, background_tasks, user=user, organization=organization, role=request.role, count=1
-        )
-        return result
-
-    async def invite_active_organization_members_for_user(
-        self,
-        *,
-        user: User,
-        request: BulkInviteOrganizationMembersRequest,
-        config: GatewayConfig,
-        mail_limit: InvitationMailLimit,
-        blocked_addresses: BlockedAddresses,
-        growth: GrowthSignalPort | None = None,
-        background_tasks: BackgroundTasks | None = None,
-    ) -> BulkInviteOrganizationMembersResultPublic:
-        organization = await self.get_active_organization_for_user(user)
-        actor_membership = await self.require_active_organization_management_access(
-            user=user,
-            organization=organization,
-        )
-        assignments = request.workspace_assignments or []
-        await self._require_workspaces_in_organization(organization, assignments)
-        if actor_membership.role != "owner" and request.role == "owner":
-            raise MembershipUpdateError("Only organization owners can grant the owner role")
-
-        operator = await self.is_deployment_operator(user)
-        share_link = _may_share_accept_link(operator=operator, open_signup=config.open_signup)
-        staged: list[tuple[Invitation, OrganizationMember, str]] = []
-        failed: list[BulkInvitationFailurePublic] = []
-        seen: set[str] = set()
-        async with self._require_unit_of_work():
-            blocked = await blocked_addresses.blocked_among(_shaped_addresses(request.emails))
-            for raw in request.emails:
-                try:
-                    email = _validated_email(raw)
-                    if email in seen:
-                        failed.append(
-                            BulkInvitationFailurePublic(email=raw, detail=f"{email} is listed more than once")
-                        )
-                        continue
-                    seen.add(email)
-                    if email in blocked:
-                        raise BlockedEmailError(email)
-                    # A savepoint, not a rollback, which would expire every instance loaded so far.
-                    async with self.db.begin_nested():
-                        staged.append(
-                            await self._stage_invitation(
-                                user=user,
-                                operator=operator,
-                                organization=organization,
-                                actor_membership=actor_membership,
-                                email=email,
-                                role=request.role,
-                                assignments=assignments,
-                                config=config,
-                            )
-                        )
-                except IntegrityError:
-                    failed.append(
-                        BulkInvitationFailurePublic(
-                            email=raw, detail=str(OrganizationMemberAlreadyExistsError(raw.strip()))
-                        )
-                    )
-                except (TenancyConflictError, TenancyValidationError) as exc:
-                    failed.append(BulkInvitationFailurePublic(email=raw, detail=str(exc), code=exc.error_code))
-
-        mailer = Mailer(config)
-        limit = asyncio.Semaphore(_BULK_INVITE_MAIL_CONCURRENCY)
-
-        async def mail(
-            invitation: Invitation, membership: OrganizationMember, token: str
-        ) -> InviteOrganizationMemberResultPublic:
-            async with limit:
-                return await self._mail_invitation(
-                    mailer=mailer,
-                    user=user,
-                    organization=organization,
-                    invitation=invitation,
-                    membership=membership,
-                    token=token,
-                    config=config,
-                    mail_limit=mail_limit,
-                    share_link=share_link,
-                )
-
-        invited = await asyncio.gather(*(mail(*one) for one in staged))
-        await _report_invitations(
-            growth, background_tasks, user=user, organization=organization, role=request.role, count=len(staged)
-        )
-        return BulkInviteOrganizationMembersResultPublic(invited=list(invited), failed=failed)
-
-    async def _stage_invitation(
-        self,
-        *,
-        user: User,
-        operator: bool,
-        organization: Organization,
-        actor_membership: OrganizationMember,
-        email: str,
-        role: OrganizationMemberRole,
-        assignments: list[WorkspaceAssignmentRequest],
-        config: GatewayConfig,
-    ) -> tuple[Invitation, OrganizationMember, str]:
-        if not operator:
-            await self._refuse_address_at_domain_proven_elsewhere(email, organization)
-        target = await self._identity_for_address(email, organization)
-
-        # Locked before the status check because two concurrent invites to one suspended membership
-        # could each mint a pending invitation.
-        await self.organizations.lock(organization.id)
-        membership = await self.members.get_by_organization_and_user(organization.id, target.id)
-        if membership is not None and membership.status == "active":
-            raise OrganizationMemberAlreadyExistsError(email)
-        _refuse_unproven_address(target, membership, email)
-        if membership is not None and membership.status == "invited":
-            # Expiry is lazy: a link nobody opened stays `pending` past its ``expires_at``, so the
-            # timestamp is rechecked here, not the stored status.
-            pending = await self.invitations.get_pending_by_organization_members([membership.id])
-            now = datetime.now(UTC)
-            if any(invitation.expires_at >= now for invitation in pending):
-                raise InvitationAlreadyPendingError(email)
-            for stale in pending:
-                await self.invitations.update_status(stale, {"status": "expired"})
-
-        if membership is None:
-            membership = await self.members.create_membership(
-                organization_id=organization.id,
-                user_id=target.id,
-                role=role,
-                status="invited",
-                granted_through=MEMBERSHIP_GRANTED_BY_INVITATION,
-            )
-        else:
-            # Reviving a suspended or lapsed membership: the role offered last time no longer
-            # decides who may offer a new one, but the role being granted still does.
-            membership = await self._validate_membership_update(
-                actor_membership=actor_membership,
-                target_membership=membership,
-                update_data={"role": role, "status": "invited"},
-                organization_id=organization.id,
-                target_role_counts=False,
-            )
-            membership = await self._update_membership(
-                membership,
-                {"role": role, "status": "invited", "granted_through": MEMBERSHIP_GRANTED_BY_INVITATION},
-            )
-
-        token = secrets.token_urlsafe(32)
-        expires_at = datetime.now(UTC) + timedelta(hours=config.invitation_expiry_hours)
-        invitation = await self.invitations.create_invitation(
-            organization_id=organization.id,
-            organization_member_id=membership.id,
-            email=email,
-            invited_by_user_id=user.id,
-            token_hash=_hash_invitation_token(token),
-            workspace_assignments=[assignment.model_dump(mode="json") for assignment in assignments],
-            expires_at=expires_at,
-        )
-        return invitation, membership, token
-
-    async def _mail_invitation(
-        self,
-        *,
-        mailer: Mailer,
-        user: User,
-        organization: Organization,
-        invitation: Invitation,
-        membership: OrganizationMember,
-        token: str,
-        config: GatewayConfig,
-        mail_limit: InvitationMailLimit,
-        share_link: bool,
-    ) -> InviteOrganizationMemberResultPublic:
-        """The link is returned to the inviter only when the email did not go out, so an admin
-        cannot open a delivered link as the invitee.
-        """
-        email = invitation.email
-        accept_link = mailer.link(_invitation_accept_path(token))
-        mail_sent = False
-        mail_limited = False
-        # ``can_deliver_links`` is false for a relative link or a transport that only shows the
-        # operator the message; this is the degrading branch.
-        if mailer.can_deliver_links:
-            mail_limited = not await mail_limit.admit(organization.id, email)
-        if mailer.can_deliver_links and not mail_limited:
-            delivery = await mailer.send(
-                to=email,
-                message=render_invitation_email(
-                    organization_name=organization.name,
-                    inviter_name=user.full_name,
-                    inviter_email=user.email,
-                    role=membership.role,
-                    accept_link=accept_link,
-                    expiry_hours=config.invitation_expiry_hours,
-                    asset_root=mailer.asset_root,
-                ),
-            )
-            mail_sent = delivery.delivered
-
-        return InviteOrganizationMemberResultPublic(
-            invitation_id=invitation.id,
-            organization_member_id=membership.id,
-            email=email,
-            role=membership.role,
-            mail_sent=mail_sent,
-            mail_limited=mail_limited,
-            accept_link=None if mail_sent or not share_link else accept_link,
-            expires_at=invitation.expires_at,
-            created_at=invitation.created_at,
-        )
-
-    async def _resolve_pending_invitation(
-        self, token: str
-    ) -> tuple[Invitation, OrganizationMember, Organization, User]:
-        """An unknown or foreign token collapses into one ``InvitationNotFoundError``."""
-        invitation = await self.invitations.get_by_token_hash(_hash_invitation_token(token))
-        if invitation is None:
-            raise InvitationNotFoundError
-
-        if invitation.status == "expired":
-            raise InvitationExpiredError
-        if invitation.status != "pending":
-            raise InvitationAlreadyUsedError
-
-        if invitation.expires_at < datetime.now(UTC):
-            await self.invitations.update_status(invitation, {"status": "expired"})
-            await self.db.commit()
-            raise InvitationExpiredError
-
-        membership = await self.members.get(invitation.organization_member_id)
-        organization = await self.organizations.get(invitation.organization_id)
-        if membership is None or organization is None:
-            raise InvitationNotFoundError
-        # A pending row on a membership that has left `invited` is a stale link, and accepting it
-        # would undo whatever moved the membership on.
-        if membership.status != "invited":
-            raise InvitationAlreadyUsedError
-        invitee = await self.users.get(membership.user_id)
-        if invitee is None or not invitee.is_active:
-            raise InvitationAlreadyUsedError
-        return invitation, membership, organization, invitee
-
-    async def _invitee_is_claimable(self, invitee: User | None, organization_id: uuid.UUID) -> bool:
-        """An identity another organization holds a live membership for is refused, or any admin
-        could claim the account; ended memberships do not count.
-        """
-        if invitee is None or not invitee.is_active or invitee.sign_in_means is not SignInMeans.NONE:
-            return False
-        elsewhere = [m for m in await self.members.get_by_user(invitee.id) if m.organization_id != organization_id]
-        if any(membership.status == "active" for membership in elsewhere):
-            return False
-        invited = [membership.id for membership in elsewhere if membership.status == "invited"]
-        now = datetime.now(UTC)
-        pending = await self.invitations.get_pending_by_organization_members(invited)
-        return not any(invitation.expires_at >= now for invitation in pending)
-
-    async def get_invitation_preview(self, token: str, *, claims: InvitationClaimSettings) -> InvitationPreviewPublic:
-        """Only said to someone holding this invitation, which already names the address, so it
-        widens nothing signup's enumeration-safety protects.
-        """
-        invitation, membership, organization, invitee = await self._resolve_pending_invitation(token)
-        next_step, ways_in = _invitation_outcome(
-            invitee.sign_in_means,
-            may_set_password=await self._invitee_is_claimable(invitee, organization.id),
-            settings=claims,
-        )
-        return InvitationPreviewPublic(
-            email=invitation.email,
-            organization_name=organization.name,
-            role=membership.role,
-            expires_at=invitation.expires_at,
-            next_step=next_step,
-            ways_in=ways_in,
-        )
-
-    async def accept_invitation(
-        self,
-        token: str,
-        *,
-        claims: InvitationClaimSettings,
-        blocked_addresses: BlockedAddresses,
-        password: str | None = None,
-        full_name: str | None = None,
-        terms_accepted: bool = False,
-        origin: SignupOrigin | None = None,
-    ) -> InvitationAcceptance:
-        """``password`` is accepted only where ``_invitee_is_claimable`` allows, so a link can claim
-        an unclaimed seat and never take over an account.
-        """
-        if password is not None:
-            # Before the lookup, so a policy refusal says nothing about the token.
-            validate_new_password(password)
-            if claims.terms_url is not None and not terms_accepted:
-                raise TermsNotAcceptedError
-        pending, _, organization, _ = await self._resolve_pending_invitation(token)
-        if await blocked_addresses.blocked_among([pending.email]):
-            raise BlockedEmailError(pending.email)
-        # Locked then re-resolved, or two concurrent accepts of one token would hit
-        # ``uq_workspace_member_workspace_user`` as an uncaught ``IntegrityError``.
-        await self.organizations.lock(organization.id)
-        invitation, membership, organization, invitee = await self._resolve_pending_invitation(token)
-        claimed_identity: User | None = None
-        if password is not None:
-            if not await self._invitee_is_claimable(invitee, organization.id):
-                raise InvitationPasswordNotAcceptedError(_way_in_without_the_link(claims))
-            if sso_blocks_membership(
-                organization=organization,
-                membership=membership,
-                is_linked=False,
-                is_deployment_operator=await self.is_deployment_operator(invitee),
-            ):
-                raise InvitationPasswordNotAcceptedError("sign in through this organization's own connection")
-            now = datetime.now(UTC)
-            values: dict[str, str | datetime | None] = {
-                "full_name": invitee.full_name or (full_name or "").strip() or None,
-                **address_values(AddressAuthority.ORGANIZATION, now=now),
-            }
-            if terms_accepted:
-                values["terms_accepted_at"] = now
-                first_acceptance = claims.terms_url is not None and invitee.terms_accepted_at is None
-                holds_origin = invitee.signup_ip is not None or invitee.signup_country is not None
-                if origin is not None and first_acceptance and not holds_origin:
-                    values["signup_ip"] = origin.stored_ip
-                    values["signup_country"] = origin.country
-            # The check above only supplies the message; this conditional write decides, in the same
-            # commit as the membership.
-            claimed = await self.users.claim_first_password(
-                invitee.id,
-                hashed_password=await hash_password_async(password),
-                require_unverified=True,
-                values=values,
-            )
-            if not claimed:
-                await self.db.rollback()
-                raise InvitationPasswordNotAcceptedError(_way_in_without_the_link(claims))
-            # The claim was a conditional UPDATE the session did not see, so the row is re-read.
-            claimed_identity = await self.users.reload(invitee)
-        else:
-            name = (full_name or "").strip()
-            if name and not invitee.full_name and await self._invitee_is_claimable(invitee, organization.id):
-                # Signup locks the identity, not the organization, so it can commit a name during
-                # the await above; the conditional write decides and an existing name wins.
-                await self.users.set_full_name_if_unset(invitee, name)
-        accepted = await self._resolve_invitation_to_active_membership(
-            invitation, membership, organization, blocked_addresses
-        )
-        # This link is spent, so no later call may choose a password through it.
-        next_step, ways_in = _invitation_outcome(
-            (claimed_identity or invitee).sign_in_means, may_set_password=False, settings=claims
-        )
-        return InvitationAcceptance(
-            result=AcceptInvitationResultPublic(
-                organization_name=accepted.organization_name,
-                role=accepted.role,
-                next_step=next_step,
-                ways_in=ways_in,
-            ),
-            claimed=claimed_identity,
-        )
-
-    async def _resolve_invitation_to_active_membership(
-        self,
-        invitation: Invitation,
-        membership: OrganizationMember,
-        organization: Organization,
-        blocked_addresses: BlockedAddresses,
-    ) -> AcceptedMembershipPublic:
-        """Shared by token accept and inbox accept; callers take the organization lock first, and
-        every workspace is locked before writing.
-        """
-        async with self._require_unit_of_work():
-            if await blocked_addresses.blocked_among([invitation.email]):
-                raise BlockedEmailError(invitation.email)
-            await self.workspace_rows.lock_in_organization(organization.id)
-            await self.invitations.update_status(invitation, {"status": "accepted"})
-            membership = await self._update_membership(membership, {"status": "active"})
-            assignments = [
-                WorkspaceAssignmentRequest.model_validate(assignment) for assignment in invitation.workspace_assignments
-            ]
-            # Workspaces deleted since invite time are dropped, not refused, since a 404 would leak
-            # a workspace id to an unauthenticated caller.
-            assignments = await self._drop_vanished_workspace_assignments(organization, assignments)
-            await self._apply_workspace_assignments(user_id=membership.user_id, assignments=assignments)
-            await ensure_attribution_user(self.db, user_id=str(membership.user_id), alias=invitation.email)
-
-        return AcceptedMembershipPublic(organization_name=organization.name, role=membership.role)
-
     async def admit(
         self,
         *,
@@ -1795,255 +1188,6 @@ class OrganizationService:
             await self.users.move_active_organization([user_id], organization_id)
             return AdmittedMember(created=created, member_id=membership.id)
 
-    async def list_pending_organization_invitations_for_user(
-        self,
-        *,
-        user: User,
-        skip: int = 0,
-        limit: int = 100,
-    ) -> PendingOrganizationInvitationsPublic:
-        """No token here, unlike ``/v1/invitations/*``: the caller is already authenticated as the
-        addressee and the membership's ``user_id`` scopes the query.
-        """
-        rows, count = await self.invitations.get_live_pending_for_user_with_context(
-            user.id,
-            now=datetime.now(UTC),
-            skip=skip,
-            limit=limit,
-        )
-        return PendingOrganizationInvitationsPublic(
-            data=[
-                PendingOrganizationInvitationPublic(
-                    organization_member_id=membership.id,
-                    invitation_id=invitation.id,
-                    organization_id=organization.id,
-                    organization_name=organization.name,
-                    email=invitation.email,
-                    role=membership.role,
-                    expires_at=invitation.expires_at,
-                    created_at=invitation.created_at,
-                )
-                for invitation, membership, organization in rows
-            ],
-            count=count,
-        )
-
-    async def _resolve_own_pending_invitation(
-        self,
-        user: User,
-        organization_member_id: uuid.UUID,
-    ) -> tuple[Invitation, OrganizationMember, Organization]:
-        """A membership that is not the caller's, or in the wrong state, collapses into
-        ``InvitationNotFoundError`` so a 404 cannot probe other tenants' rosters.
-        """
-        membership = await self.members.get_by_id_and_user(organization_member_id, user.id)
-        if membership is None or membership.status != "invited":
-            raise InvitationNotFoundError(organization_member_id)
-
-        pending = await self.invitations.get_pending_by_organization_members([membership.id])
-        if not pending:
-            raise InvitationNotFoundError(organization_member_id)
-
-        # At most one is pending per membership by a service-layer invariant that is not a database
-        # constraint, so this takes the newest rather than trusting it.
-        now = datetime.now(UTC)
-        live = sorted(
-            (invitation for invitation in pending if invitation.expires_at >= now),
-            key=lambda invitation: (invitation.created_at, invitation.id),
-            reverse=True,
-        )
-        if not live:
-            # Every row here is past its deadline and sat `pending` only because expiry is lazy;
-            # recorded now so the roster stops offering a revoke for a dead link.
-            for lapsed in pending:
-                await self.invitations.update_status(lapsed, {"status": "expired"})
-            await self.db.commit()
-            raise InvitationExpiredError
-
-        organization = await self.organizations.get(membership.organization_id)
-        if organization is None:
-            raise InvitationNotFoundError(organization_member_id)
-        return live[0], membership, organization
-
-    async def accept_pending_membership_for_user(
-        self,
-        *,
-        user: User,
-        organization_member_id: uuid.UUID,
-        blocked_addresses: BlockedAddresses,
-    ) -> AcceptedMembershipPublic:
-        """Takes the organization's lock before the resolve, as ``accept_invitation`` does, to
-        serialize against the other accept route and revokes.
-        """
-        already = await self._accepted_result_if_active(user, organization_member_id)
-        if already is not None:
-            return already
-
-        # Resolved once to learn which organization to lock, then again under it; the second answer
-        # is what this acts on.
-        pending, _, organization = await self._resolve_own_pending_invitation(user, organization_member_id)
-        if await blocked_addresses.blocked_among([pending.email]):
-            raise BlockedEmailError(pending.email)
-        await self.organizations.lock(organization.id)
-        # Re-asked under the lock: the accept this one duplicates may have committed since the check
-        # above, and without this the loser gets the 404 the check exists to avoid.
-        already = await self._accepted_result_if_active(user, organization_member_id)
-        if already is not None:
-            return already
-        invitation, membership, organization = await self._resolve_own_pending_invitation(user, organization_member_id)
-        return await self._resolve_invitation_to_active_membership(
-            invitation, membership, organization, blocked_addresses
-        )
-
-    async def _accepted_result_if_active(
-        self,
-        user: User,
-        organization_member_id: uuid.UUID,
-    ) -> AcceptedMembershipPublic | None:
-        membership = await self.members.get_by_id_and_user(organization_member_id, user.id)
-        if membership is None or membership.status != "active":
-            return None
-        organization = await self.organizations.get(membership.organization_id)
-        if organization is None:
-            return None
-        return AcceptedMembershipPublic(organization_name=organization.name, role=membership.role)
-
-    async def decline_pending_membership_for_user(
-        self,
-        *,
-        user: User,
-        organization_member_id: uuid.UUID,
-    ) -> None:
-        """Suspending, not deleting, makes the decline stick, because the emailed link is a separate
-        credential that would otherwise undo it.
-        """
-        _, _, organization = await self._resolve_own_pending_invitation(user, organization_member_id)
-        async with self._require_unit_of_work():
-            # Locked before the resolve, matching accept, or a decline and a concurrent accept could
-            # both pass their pending check and leave whichever state committed last.
-            await self.organizations.lock(organization.id)
-            _, membership, _ = await self._resolve_own_pending_invitation(user, organization_member_id)
-
-            await self._suspend_membership(membership, {}, reason=MEMBERSHIP_INVITATION_DECLINED)
-
-    async def revoke_organization_member_invitation_for_user(
-        self,
-        *,
-        user: User,
-        invitation_id: uuid.UUID,
-    ) -> None:
-        """Goes through ``_validate_membership_update`` so an admin cannot suspend a pending owner-
-        role invitation.
-        """
-        organization = await self.get_active_organization_for_user(user)
-        actor_membership = await self.require_active_organization_management_access(
-            user=user,
-            organization=organization,
-        )
-
-        async with self._require_unit_of_work():
-            # Locked before the invitation is read because accept_invitation holds this lock, so
-            # this never overwrites an accepted membership back to suspended.
-            await self.organizations.lock(organization.id)
-
-            invitation, membership = await self._open_invitation(invitation_id, organization)
-            # Only a membership still waiting on this invitation is suspended with it; one that
-            # became active another way keeps its access.
-            suspended = membership if membership is not None and membership.status == "invited" else None
-            if suspended is not None:
-                suspended = await self._validate_membership_update(
-                    actor_membership=actor_membership,
-                    target_membership=suspended,
-                    update_data={"status": "suspended"},
-                    organization_id=organization.id,
-                )
-            await self.invitations.update_status(invitation, {"status": "cancelled"})
-            if suspended is not None:
-                await self._suspend_membership(suspended, {}, reason=MEMBERSHIP_INVITATION_REVOKED)
-
-    async def _open_invitation(
-        self, invitation_id: uuid.UUID, organization: Organization
-    ) -> tuple[Invitation, OrganizationMember | None]:
-        """A pending invitation, or an expired one its membership is still waiting on, since the
-        roster lists that row as invited.
-        """
-        invitation = await self.invitations.get(invitation_id)
-        if invitation is None or invitation.organization_id != organization.id:
-            raise InvitationNotFoundError(invitation_id)
-        if invitation.status not in ("pending", "expired"):
-            raise InvitationClosedError(invitation.status)
-        membership = await self.members.get_by_id_and_organization(invitation.organization_member_id, organization.id)
-        if invitation.status == "expired":
-            current = (
-                (await self.invitations.get_current_by_organization_members([membership.id])).get(membership.id)
-                if membership is not None and membership.status == "invited"
-                else None
-            )
-            if current is None or current.id != invitation.id:
-                raise InvitationClosedError(invitation.status)
-        return invitation, membership
-
-    async def reissue_organization_member_invitation_for_user(
-        self,
-        *,
-        user: User,
-        invitation_id: uuid.UUID,
-        config: GatewayConfig,
-        mail_limit: InvitationMailLimit,
-        blocked_addresses: BlockedAddresses,
-    ) -> InviteOrganizationMemberResultPublic:
-        """The old link stops working and the new one gets a full ``invitation_expiry_hours``; under
-        ``open_signup`` only a deployment operator is handed it.
-        """
-        organization = await self.get_active_organization_for_user(user)
-        actor_membership = await self.require_active_organization_management_access(
-            user=user,
-            organization=organization,
-        )
-        token = secrets.token_urlsafe(32)
-        async with self._require_unit_of_work():
-            # The lock accept_invitation and revoke take, so a reissue lands wholly before or after
-            # either.
-            await self.organizations.lock(organization.id)
-            invitation, membership = await self._open_invitation(invitation_id, organization)
-            if membership is None or membership.status != "invited":
-                raise InvitationClosedError("cancelled")
-            membership = await self._validate_membership_update(
-                actor_membership=actor_membership,
-                target_membership=membership,
-                update_data={},
-                organization_id=organization.id,
-            )
-            invitee = await self.users.get(membership.user_id)
-            if invitee is None or not invitee.is_active:
-                raise OrganizationMemberDeactivatedError(invitation.email)
-            if await blocked_addresses.blocked_among([invitation.email]):
-                raise BlockedEmailError(invitation.email)
-            operator = await self.is_deployment_operator(user)
-            if not operator:
-                await self._refuse_address_at_domain_proven_elsewhere(invitation.email, organization)
-            invitation = await self.invitations.update_status(
-                invitation,
-                {
-                    "status": "pending",
-                    "token_hash": _hash_invitation_token(token),
-                    "expires_at": datetime.now(UTC) + timedelta(hours=config.invitation_expiry_hours),
-                    "invited_by_user_id": user.id,
-                },
-            )
-
-        return await self._mail_invitation(
-            mailer=Mailer(config),
-            user=user,
-            organization=organization,
-            invitation=invitation,
-            membership=membership,
-            token=token,
-            config=config,
-            mail_limit=mail_limit,
-            share_link=_may_share_accept_link(operator=operator, open_signup=config.open_signup),
-        )
-
     async def _suspend_membership(
         self,
         membership: OrganizationMember,
@@ -2064,17 +1208,10 @@ class OrganizationService:
     async def _update_membership(
         self, membership: OrganizationMember, update_data: dict[str, str | None]
     ) -> OrganizationMember:
-        """A pending invitation on an active or suspended membership is a working link that would
-        undo a removal, decline or revoke.
-        """
         was_manager = membership.status == "active" and membership.role in MANAGEMENT_ROLES
         if update_data.get("status", membership.status) == ACTIVE_MEMBERSHIP_STATUS:
             update_data = {**update_data, "ended_reason": None}
         updated = await self.members.update_membership(membership, update_data)
-        if updated.status != "invited":
-            pending = await self.invitations.get_pending_by_organization_members([updated.id])
-            for invitation in pending:
-                await self.invitations.update_status(invitation, {"status": "cancelled"})
         if updated.status == "suspended":
             await self._move_off_ended_membership(updated)
             await self._tell_listener_workspaces_lost(updated, only_inherited=False)
@@ -2111,33 +1248,6 @@ class OrganizationService:
         if identity is None or identity.active_organization_id != membership.organization_id:
             return
         await self.users.set_active_organization(identity, None)
-
-    async def _refuse_address_at_domain_proven_elsewhere(self, email: str, organization: Organization) -> None:
-        """A proven domain is its organization's to admit from, so no other organization may roster
-        one of its addresses.
-        """
-        domain = email_domain(email)
-        if domain is None:
-            return
-        claim = await self.domains.get_verified_by_domain(domain)
-        if claim is None or claim.organization_id == organization.id or claim.proof_expired(now=datetime.now(UTC)):
-            return
-        raise OrganizationMemberDomainClaimedError(email)
-
-    async def _identity_for_address(self, email: str, organization: Organization) -> User:
-        """Created with ``try_create`` and read back on a conflict, so two organizations adding the
-        same new address at once land on one identity.
-        """
-        target = await self.users.get_by_email(email)
-        if target is None:
-            target = await self.users.try_create(
-                email=email, full_name=None, active_organization_id=organization.id
-            ) or await self.users.get_by_email(email)
-            if target is None:
-                raise OrganizationMemberAddressUnresolvedError(email)
-        if not target.is_active:
-            raise OrganizationMemberDeactivatedError(email)
-        return target
 
     async def update_active_organization_member_for_user(
         self,
@@ -2182,10 +1292,7 @@ class OrganizationService:
             await sso_enforcement.revoke_refused_sessions(organization=organization)
 
         live = await live_attribution_user_ids(self.db, [str(target_user.id)])
-        invitation = None
-        if updated.status == "invited":
-            invitation = (await self.invitations.get_current_by_organization_members([updated.id])).get(updated.id)
-        return self._to_member_public(updated, target_user, live=live, invitation=invitation, reveal_reason=True)
+        return self._to_member_public(updated, target_user, live=live, reveal_reason=True)
 
     async def restore_active_organization_member_for_user(
         self,
@@ -2215,11 +1322,8 @@ class OrganizationService:
         )
         # The validation re-read this row under the organization lock, so its status and reason are
         # the committed ones: a refusal and a restore racing must not both pass.
-        if target.status != ACTIVE_MEMBERSHIP_STATUS:
-            if target.status == "invited":
-                raise InvitedMembershipNeedsAcceptanceError
-            if target.ended_reason != MEMBERSHIP_REMOVED_BY_ADMIN:
-                raise SuspendedMembershipNeedsInvitationError
+        if target.status != ACTIVE_MEMBERSHIP_STATUS and target.ended_reason != MEMBERSHIP_REMOVED_BY_ADMIN:
+            raise SuspendedMembershipNeedsInvitationError
 
         # The validation holds the organization lock and only a block's commit ends the transaction,
         # so every answering path opens one.
@@ -2263,9 +1367,7 @@ class OrganizationService:
         user: User,
         organization_member_id: uuid.UUID,
     ) -> None:
-        """Suspension, not deletion: the row is what every historical attribution resolves through.
-        An invited membership's pending invitation is closed in the same transaction.
-        """
+        """Suspension, not deletion: the row is what every historical attribution resolves through."""
         organization = await self.get_active_organization_for_user(user)
         actor_membership = await self.require_active_organization_management_access(
             user=user,
@@ -2352,7 +1454,6 @@ class OrganizationService:
         user: User,
         *,
         live: set[str],
-        invitation: Invitation | None = None,
         placements: list[tuple[WorkspaceMember, Workspace]] | None = None,
         ceilings: dict[str, MemberCeilingPublic] | None = None,
         spend: MemberAttributionPublic | None = None,
@@ -2367,8 +1468,6 @@ class OrganizationService:
             organization_member_id=membership.id,
             user_id=user.id,
             attribution_user_id=attribution_user_id if attribution_user_id in live else None,
-            invitation_id=invitation.id if invitation is not None else None,
-            invitation_expires_at=invitation.expires_at if invitation is not None else None,
             email=user.email,
             is_sso_account=is_organization_connection_provider(user.oauth_provider),
             full_name=user.full_name,
@@ -2392,20 +1491,8 @@ class OrganizationService:
                 )
                 for workspace_membership, workspace in (placements or [])
             ],
-            pending_workspaces=_pending_workspaces(invitation),
             attribution=spend,
         )
-
-
-def _pending_workspaces(invitation: Invitation | None) -> list[MemberPendingWorkspacePublic]:
-    pending: list[MemberPendingWorkspacePublic] = []
-    for assignment in invitation.workspace_assignments if invitation is not None else []:
-        try:
-            workspace_id = uuid.UUID(str(assignment.get("workspace_id")))
-        except ValueError:
-            continue
-        pending.append(MemberPendingWorkspacePublic(workspace_id=workspace_id, role=assignment.get("role", "member")))
-    return pending
 
 
 def _published_reason(stored: str | None) -> MembershipEndedReason | None:
@@ -2444,11 +1531,15 @@ def sso_would_block_membership(
     return _sso_would_block(
         is_deployment_operator=is_deployment_operator,
         is_linked=is_linked,
-        break_glass=(
-            organization.sso_break_glass_user_id == membership.user_id
-            and membership.role == OWNER_ROLE
-            and membership.status == ACTIVE_MEMBERSHIP_STATUS
-        ),
+        break_glass=_break_glass_holds(break_glass_user_id=organization.sso_break_glass_user_id, membership=membership),
+    )
+
+
+def _break_glass_holds(*, break_glass_user_id: uuid.UUID | None, membership: OrganizationMember) -> bool:
+    return (
+        break_glass_user_id == membership.user_id
+        and membership.role == OWNER_ROLE
+        and membership.status == ACTIVE_MEMBERSHIP_STATUS
     )
 
 
@@ -2474,8 +1565,6 @@ def _sso_would_block(*, is_deployment_operator: bool, is_linked: bool, break_gla
 
 
 __all__ = [
-    "InvitationAcceptance",
-    "InvitationClaimSettings",
     "OrganizationService",
     "SignupRegistration",
     "SignInDestination",

@@ -8,7 +8,7 @@ export type ObserveScope = "mine" | "everyone"
 const URL_DEFAULTS = { scope: "", user_id: "", page: "0" } as const
 
 /**
- * Whose requests the Overview shows. Everyone's, narrowed by the User filter,
+ * The User filter narrows the requests the server allows the caller to see,
  * unless the URL carries `scope=mine`, which reads the caller's own usage
  * identity. A caller without one falls back to Everyone. Until that identity
  * has resolved, `isResolved` is false and a page must not fetch, or Mine would

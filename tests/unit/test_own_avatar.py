@@ -14,6 +14,8 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from _mail_support import MAIL_CONFIGURED, RecordingTransport, token_in
+from _roster_support import seed_member_for_the_operator
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.main import create_app
 from gateway.models.tenancy import AVATAR_FACE_COUNT
@@ -28,6 +30,8 @@ def _client(tmp_path: Path) -> TestClient:
         database_url=f"sqlite:///{tmp_path / 'avatar-test.db'}",
         master_key=MASTER_KEY,
         require_pricing=False,
+        **MAIL_CONFIGURED,  # type: ignore[arg-type]
+        public_base_url="https://gw.example.com",
     )
     return TestClient(create_app(config))
 
@@ -50,17 +54,13 @@ def _members_by_email(client: TestClient) -> dict[str | None, dict[str, Any]]:
     return {member["email"]: member for member in response.json()["data"]}
 
 
-def _sign_in_as_new_member(client: TestClient, *, email: str) -> None:
-    """Invite an address, accept with a first password, and take a session as that member."""
-    invited = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": email, "role": "member"},
-        headers=OPERATOR,
-    )
-    assert invited.status_code == 201, invited.text
-    token = invited.json()["accept_link"].split("token=")[1]
-    accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "password": PASSWORD})
-    assert accepted.status_code == 200, accepted.text
+def _sign_in_as_new_member(client: TestClient, tmp_path: Path, mail: RecordingTransport, *, email: str) -> None:
+    """Put a member at the address, claim it with a first password, and take a session as that member."""
+    seed_member_for_the_operator(client, OPERATOR, f"sqlite:///{tmp_path / 'avatar-test.db'}", email=email)
+    signed_up = client.post(f"{API_ROOT}/auth/signup", json={"email": email, "password": PASSWORD})
+    assert signed_up.status_code == 200, signed_up.text
+    verified = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token_in(mail.last), "password": PASSWORD})
+    assert verified.status_code == 200, verified.text
     signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": email, "password": PASSWORD})
     assert signed_in.status_code == 200, signed_in.text
 
@@ -94,19 +94,19 @@ def test_the_response_is_the_caller_the_context_carries(tmp_path: Path) -> None:
         assert response.json() == {**before, "avatar_face": 7}
 
 
-def test_a_colleague_listing_the_organization_sees_the_pick(tmp_path: Path) -> None:
+def test_a_colleague_listing_the_organization_sees_the_pick(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     """The bug this column exists for: another member's list showed the hashed face."""
     with _client(tmp_path) as client:
-        _sign_in_as_new_member(client, email="grace@example.com")
+        _sign_in_as_new_member(client, tmp_path, recorded_mail, email="grace@example.com")
         picked = client.put(f"{API_ROOT}/auth/profile/avatar", json={"face": 4242})
         assert picked.status_code == 200, picked.text
 
         assert _members_by_email(client)["grace@example.com"]["avatar_face"] == 4242
 
 
-def test_a_pick_is_the_callers_own_and_nobody_elses(tmp_path: Path) -> None:
+def test_a_pick_is_the_callers_own_and_nobody_elses(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        _sign_in_as_new_member(client, email="grace@example.com")
+        _sign_in_as_new_member(client, tmp_path, recorded_mail, email="grace@example.com")
         client.put(f"{API_ROOT}/auth/profile/avatar", json={"face": 4242})
 
         members = _members_by_email(client)

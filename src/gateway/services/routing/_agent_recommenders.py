@@ -1,18 +1,6 @@
-"""The stored decision models, held in memory for the adapter's quote and for smart routing.
-
-The decisions scaffold asks the port for its price before every call,
-synchronously and with no session, so the stored row cannot be read per
-request. This keeps a copy per worker: loaded when the app starts, reloaded
-every ``REFRESH_SECONDS``, and replaced at once by the worker that served a
-write. Another worker sees a write within ``REFRESH_SECONDS``.
-
-Which recommender answers a subagent's question follows the rows: the one
-switched on answers at its rates. With none stored, or every row off, nothing
-does, and nothing answers until the first load lands either.
-
-Every row is kept, not only the switched-on one, because a routing policy names
-its own decision model (``router: decisions``) and several policies may ask
-different ones. The switch on the page is about subagent recommendations alone.
+"""The scaffold asks for a price synchronously with no session, so each worker keeps a copy,
+reloaded every ``REFRESH_SECONDS``. Every row is kept so routing policies can name any stored
+decision model regardless of the subagent switch.
 """
 
 import uuid
@@ -33,8 +21,6 @@ REFRESH_SECONDS = 30.0
 
 @dataclass(frozen=True)
 class StoredRecommender:
-    """A stored decision model: where to ask, on what key, and what one answer costs."""
-
     id: uuid.UUID
     provider: str
     model: str
@@ -85,7 +71,6 @@ _store: PeriodicCache[_RecommenderSnapshot] = PeriodicCache(
 
 
 def active_agent_recommender() -> StoredRecommender | None:
-    """The recommender to answer with now, or None where none can answer."""
     return _store.snapshot.active
 
 
@@ -130,12 +115,10 @@ def _from_row(row: AgentRecommender) -> StoredRecommender | None:
 
 
 def apply_agent_recommenders(rows: Sequence[AgentRecommender]) -> None:
-    """Take ``rows`` as every decision model stored, as the worker that wrote them does."""
     _store.replace(_snapshot_from_rows(rows))
 
 
 async def refresh_agent_recommenders(uow: UnitOfWork) -> None:
-    """Read the rows again, unless a write replaced them while they were read."""
 
     async def _read() -> _RecommenderSnapshot:
         async with uow:
@@ -146,17 +129,14 @@ async def refresh_agent_recommenders(uow: UnitOfWork) -> None:
 
 
 def reset_agent_recommenders() -> None:
-    """Forget the rows, so nothing answers until the next load (startup and tests)."""
     _store.reset()
 
 
 async def load_agent_recommenders_at_startup() -> None:
-    """Read the rows before the first request. Until a read lands, nothing answers."""
     await _store.load_at_startup(
         failure_message="Failed to load the subagent routers; no recommendation is served until the next refresh"
     )
 
 
 async def run_agent_recommender_refresher(interval: float = REFRESH_SECONDS) -> None:
-    """Reload the rows forever, so another worker's writes arrive. Every error is retried next tick."""
     await _store.run_refresher(interval, name="Subagent router")

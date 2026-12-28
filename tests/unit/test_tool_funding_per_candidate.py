@@ -37,8 +37,11 @@ class _Billing:
             raise InsufficientFundsError(Decimal(0))
 
 
-def _answer(*paid: str) -> Any:
-    return SimpleNamespace(code=SimpleNamespace(use_sandbox=False), web_access=paid)
+def _answer(*paid: str, release: AsyncMock | None = None) -> Any:
+    lease = SimpleNamespace(container_id="cntr_held") if release is not None else None
+    containers = SimpleNamespace(release=release) if release is not None else None
+    code = SimpleNamespace(use_sandbox=False, container_lease=lease, containers=containers)
+    return SimpleNamespace(code=code, web=None, web_access=paid)
 
 
 @pytest.fixture
@@ -99,3 +102,33 @@ async def test_funded_tools_admit_every_candidate(gate: Any) -> None:
 
     assert unfunded == {}
     assert ctx.tool_funding is not None
+
+
+@pytest.mark.asyncio
+async def test_an_unfunded_candidate_gives_back_its_container_claim(gate: Any) -> None:
+    adapter, ctx, _ = gate
+    billing = _Billing(unfundable=frozenset({"otari:web_search"}))
+    release = AsyncMock()
+
+    unfunded = await pipeline._admit_tool_funding(
+        adapter, ctx, cast(BillingPort, billing), {HEAD: _answer(), FALLBACK: _answer("web_search", release=release)}
+    )
+
+    assert set(unfunded) == {FALLBACK}
+    release.assert_awaited_once()
+    assert release.await_args_list[0].args[0].container_id == "cntr_held"
+
+
+@pytest.mark.asyncio
+async def test_a_request_refused_for_funds_gives_back_its_container_claim(gate: Any) -> None:
+    adapter, ctx, _ = gate
+    billing = _Billing(unfundable=frozenset({"otari:web_search"}))
+    release = AsyncMock()
+
+    with pytest.raises(HTTPException):
+        await pipeline._admit_tool_funding(
+            adapter, ctx, cast(BillingPort, billing), {HEAD: _answer("web_search", release=release)}
+        )
+
+    release.assert_awaited_once()
+    assert release.await_args_list[0].args[0].container_id == "cntr_held"

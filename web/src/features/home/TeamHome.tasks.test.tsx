@@ -53,6 +53,8 @@ async function renderTeamHome(url: string, surfaces: string[]) {
             receipt({ repo: "acme/web", branch: "fix/typo", cost: 0.5 }),
           ],
         })
+      case "/organizations/me/usage/cost":
+        return Response.json({ cost: 0 })
       case "/organizations/me/usage/summary":
         return Response.json({
           totals: usageTotals({ cost: 10, request_count: 9 }),

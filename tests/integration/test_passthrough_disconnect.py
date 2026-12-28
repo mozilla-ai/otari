@@ -16,7 +16,7 @@ import asyncio
 import concurrent.futures
 import sys
 from collections.abc import Callable, Generator, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
@@ -156,29 +156,33 @@ def fleet(
             yield client, sys.modules[MODULE]
     finally:
         sys.modules.pop(MODULE, None)
+        _drop_ledger_table(postgres_url)
 
 
 def _create_ledger_table(postgres_url: str) -> None:
-    """Create the probe's charge table in its own transaction, empty for this test.
-
-    The suite's reset truncates the tables it reflected when it built the worker's
-    schema, which is before this one exists, so this empties it itself: the DDL commits
-    first, then a second transaction deletes whatever a previous test left.
-    """
+    """Create the probe's charge table in its own transaction."""
     engine = create_engine(postgres_url)
     try:
         with engine.begin() as conn:
             conn.execute(
                 text(
-                    f"CREATE TABLE IF NOT EXISTS {LEDGER_TABLE} ("
+                    f"CREATE TABLE {LEDGER_TABLE} ("
                     "id BIGSERIAL PRIMARY KEY, "
                     "organization_id TEXT NOT NULL, "
                     "amount NUMERIC(18, 6) NOT NULL, "
                     "description TEXT)"
                 )
             )
+    finally:
+        engine.dispose()
+
+
+def _drop_ledger_table(postgres_url: str) -> None:
+    """The worker's database is shared, and the schema parity test reads every table in it."""
+    engine = create_engine(postgres_url)
+    try:
         with engine.begin() as conn:
-            conn.execute(text(f"DELETE FROM {LEDGER_TABLE}"))
+            conn.execute(text(f"DROP TABLE IF EXISTS {LEDGER_TABLE}"))
     finally:
         engine.dispose()
 
@@ -371,3 +375,55 @@ def test_a_settle_that_fails_after_its_claim_rolls_back_and_still_charges(
     assert _reservation_status(db_session_factory) == "settled"
     assert _usage_statuses(db_session_factory) == ["success"]
     assert _charges(db_session_factory) == [COST]
+
+
+@pytest.mark.parametrize("cancel_at", ["lookup", "refund", "both"])
+def test_cancellation_during_hosted_model_refusal_releases_the_reservation(
+    fleet: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session], cancel_at: str
+) -> None:
+    client, probe = fleet
+    _price(client)
+    key = _key(client)
+    request = _Request()
+
+    async def listing(**_kwargs: Any) -> dict[str, frozenset[str]]:
+        request.remember()
+        if cancel_at in {"lookup", "both"}:
+            raise asyncio.CancelledError
+        return {"openai": frozenset({"gpt-4o"})}
+
+    with (
+        patch.object(probe.Fleet, "resolve_hosted_credential", return_value=None),
+        patch.object(probe.Fleet, "get_hosted_models", side_effect=listing) as listed,
+        _dropped_at_the_claim(request, None) if cancel_at != "lookup" else nullcontext() as drop,
+        pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)),
+    ):
+        _embed(client, key)
+
+    listed.assert_awaited_once()
+    if drop is not None:
+        assert drop.reached.is_set()
+    assert _reservation_status(db_session_factory) == "released"
+    assert _budget(client) == (0, 0)
+    assert _charges(db_session_factory) == []
+
+
+def test_failed_hosted_model_listing_preserves_the_missing_credential_error(
+    fleet: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = fleet
+    _price(client)
+    key = _key(client)
+
+    with (
+        patch.object(probe.Fleet, "resolve_hosted_credential", return_value=None),
+        patch.object(probe.Fleet, "get_hosted_models", side_effect=RuntimeError("listing failed")) as listing,
+    ):
+        response = _embed(client, key)
+
+    listing.assert_awaited_once()
+    assert response.status_code == 424, response.text
+    assert response.headers["Otari-Error-Code"] == "provider_not_configured"
+    assert "No credential is configured for provider 'openai'" in response.json()["detail"]
+    assert _reservation_status(db_session_factory) == "released"
+    assert _budget(client) == (0, 0)

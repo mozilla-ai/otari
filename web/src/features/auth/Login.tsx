@@ -23,7 +23,7 @@ import {
   signInWithPasskey,
   startOAuthSignIn,
 } from "@/shared/api/client"
-import { currentRoute } from "@/shared/helpers/appLocation"
+import { currentRoute, routePath } from "@/shared/helpers/appLocation"
 import { mailDelivers } from "@/shared/helpers/bootstrap"
 import {
   PasskeyCancelledError,
@@ -212,6 +212,22 @@ function LabelRow({
       ) : null}
     </div>
   )
+}
+
+/**
+ * Where "create an account" goes from this screen.
+ *
+ * NOTE: `returnTo` reaches the server as a query parameter, so a caller passing
+ * a whole route must be sure its fragment holds no secret. The invitation link
+ * carries its token there.
+ */
+function signupRoute(returnTo: string, email: string): string {
+  const asked = new URLSearchParams()
+  // Home is where signup lands anyway, so saying it only adds noise.
+  if (returnTo !== "/") asked.set("returnTo", returnTo)
+  if (email !== "") asked.set("email", email)
+  const query = asked.toString()
+  return query === "" ? "/signup" : `/signup?${query}`
 }
 
 /**
@@ -979,11 +995,10 @@ export function Login() {
         <div className="otari-auth-actions flex flex-wrap items-center justify-between gap-x-4 border-t border-border pt-2">
           {offersSignup ? (
             <PublicAuthLink
-              to={
-                approval
-                  ? `/signup?returnTo=${encodeURIComponent(route)}`
-                  : "/signup"
-              }
+              to={signupRoute(
+                approval ? route : routePath(route),
+                prefilledEmail,
+              )}
             >
               {open_signup ? "Create an account" : "Set your password"}
             </PublicAuthLink>

@@ -1,20 +1,3 @@
-"""Read and purge endpoints for captured coding-agent telemetry.
-
-Captured telemetry is two kinds of content-free, non-billable record:
-behavioral events (tool results, decisions, prompts, errors) and outcome-metric
-points (lines changed, commits, pull requests, active time). Neither is worth
-much on its own; joined against recorded spend they answer "what did this cost
-per unit of work", which is what `/summary` computes.
-
-The telemetry half of every query here goes through `TelemetryStoragePort`, so
-these endpoints read whatever store this build bound. The spend half does not:
-`usage_logs` is the money path and stays in this deployment's database in every
-build, queried inline with SQLAlchemy core against the ORM-mapped class, the way
-`usage.py` does, so the route layer stays free of `sqlalchemy.orm`. Joining the
-two is this module's job, which is why the arithmetic sits here and not behind
-the port.
-"""
-
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
@@ -48,10 +31,6 @@ from gateway.services.agent_telemetry_service import (
     compute_series_increment,
     series_point_increments,
 )
-
-# The window, bucket-grid, and fold conventions are the usage summary's: a summary
-# read from both endpoints has to describe the same window the same way, so they
-# share one implementation rather than two that drift.
 from gateway.services.usage_and_telemetry import (
     MAX_SERIES_POINTS,
     SERIES_TOP_N,
@@ -71,15 +50,8 @@ TelemetryGroupBy = Literal["user_id", "api_key_id"]
 
 _SECONDS_PER_HOUR = 3600.0
 
-# How many tools the mix reports before the tail is dropped. A session uses a
-# handful; this only bounds a pathological one.
 _TOOL_MIX_TOP_N = 50
 
-# How many metric points `/summary` will diff in one read. The per-series delta
-# arithmetic happens in Python, so unlike the aggregates beside it this scan grows
-# with the number of exports in the window rather than with the window itself: one
-# agent exports a handful of series per interval, and past this ceiling the answer
-# is to narrow the range rather than to hold the whole read in memory.
 _MAX_METRIC_POINTS = 200_000
 
 _START_DESC = "Return rows with timestamp >= start_date (ISO 8601 or Unix epoch seconds)"
@@ -162,7 +134,6 @@ class AgentTelemetryMeasures(BaseModel):
     edit_acceptance_rate: float | None = None
     tool_acceptance_rate: float | None = None
     turns_per_session: float | None = None
-    # Agent-observed API errors per recorded request in the window.
     error_rate: float | None = None
 
 
@@ -242,12 +213,6 @@ def _scope(
     name: str | None = None,
     session_label: str | None = None,
 ) -> TelemetryFilter:
-    """The shared scope, so `/count` sizes exactly what the others read.
-
-    ``session_label`` is `/summary`'s alone: `/count` and `/series` mirror the
-    purge endpoint's filter set, and a read filter the purge cannot express would
-    size a selection it could not delete.
-    """
     return TelemetryFilter(
         start=start_date,
         end=end_date,
@@ -266,11 +231,6 @@ def _usage_filters(
     api_key_id: list[str] | None,
     session_label: str | None = None,
 ) -> list[ColumnElement[bool]]:
-    """The same scope, expressed against usage_logs, for the cost side of the join.
-
-    A session is named ``source_label`` on this side of the join, which is the
-    column `/api/v1/usage/summary` already filters sessions on.
-    """
     conditions: list[ColumnElement[bool]] = [UsageLog.timestamp >= start, UsageLog.timestamp < end]
     if user_id:
         conditions.append(match_any(UsageLog.user_id, user_id))
@@ -282,12 +242,10 @@ def _usage_filters(
 
 
 def _aware(timestamp: datetime) -> datetime:
-    """A stored timestamp as UTC-aware; a dialect may hand one back naive."""
     return timestamp if timestamp.tzinfo is not None else timestamp.replace(tzinfo=UTC)
 
 
 def _bucket_key(timestamp: datetime, bucket: Bucket) -> str:
-    """The canonical UTC bucket a point falls in, matching the SQL bucket grid."""
     utc = _aware(timestamp).astimezone(UTC)
     fmt = "%Y-%m-%dT%H:00:00Z" if bucket == "hour" else "%Y-%m-%dT00:00:00Z"
     return utc.strftime(fmt)
@@ -300,23 +258,8 @@ def _ratio(numerator: float, denominator: float) -> float | None:
 async def _metric_increments(
     storage: TelemetryStoragePort, scope: TelemetryFilter, bucket: Bucket, start: datetime
 ) -> tuple[dict[str, float], dict[str, dict[str, float]]]:
-    """Window increments per metric name, in total and per time bucket.
-
-    The delta arithmetic is deliberately not pushed into storage: a cumulative
-    point is stored exactly as reported, so turning a series into "how much
-    happened here" means walking its points in time order and diffing, split at
-    each series generation (a changed ``series_start`` is a counter reset). That
-    is one piece of domain logic every adapter has to agree on, so it runs here
-    once rather than once per store.
-
-    A generation that began inside the window is diffed from its own zero: a
-    cumulative counter reads zero at its series start, and an OTel counter exports
-    no point until its first measurement, so without that baseline the first
-    reading of every session's series is dropped.
-
-    Because the diff is here, the window bounds a span and not a point count, so
-    the read carries its own ``_MAX_METRIC_POINTS`` ceiling and fails closed past
-    it rather than materializing an unbounded read, the way `/series` caps its grid.
+    """A series is diffed per generation (a changed series_start is a counter reset); a generation
+    starting in the window is diffed from zero.
     """
     try:
         points = await storage.metric_points(filters=scope, limit=_MAX_METRIC_POINTS)
@@ -350,7 +293,6 @@ async def _metric_increments(
 
 
 def _fold_behavior(counts: BehaviorCounts) -> AgentTelemetryBehavior:
-    """Shape the storage layer's grouped counts into the response body."""
     behavior = AgentTelemetryBehavior(sessions=counts.sessions)
     by_tool: dict[str | None, int] = defaultdict(int)
     for group in counts.groups:
@@ -417,10 +359,7 @@ async def agent_telemetry_summary(
 
     outcome_totals, outcomes_by_bucket = await _metric_increments(storage, scope, bucket, start)
     behavior = _fold_behavior(await storage.behavior_counts(filters=scope))
-    # Requests, not rows, the same way /api/v1/usage/summary counts them: a routed
-    # request writes one row per recovered attempt, and counting those would
-    # deflate the error rate against a request volume the Usage page never shows.
-    # Every workspace, as the telemetry storage read beside it covers.
+    # Counts requests, not rows: a routed request writes one row per recovered attempt.
     cost, requests = await usage_service.cost_and_requests(
         UsageFilters(
             start_date=start, end_date=end, user_id=user_id, api_key_id=api_key_id, source_label=session_label
@@ -481,12 +420,6 @@ async def _summary_series(
     start: datetime,
     end: datetime,
 ) -> list[AgentTelemetrySeriesPoint]:
-    """Merge the per-bucket outcome increments with bucketed behavior and spend.
-
-    Behavior comes back already bucketed on the canonical UTC grid, and the
-    spend beside it is bucketed on the same grid here, which is what lets the
-    two line up in one point regardless of where telemetry is stored.
-    """
     behavior_rows = await storage.behavior_counts_by_bucket(filters=scope, bucket=bucket)
     usage_bucket = bucket_expr(dialect_name(db), bucket, UsageLog.timestamp)
     usage_rows = (
@@ -569,11 +502,8 @@ async def agent_telemetry_series(
     scope = _scope(start_date=start, end_date=end, user_id=user_id, api_key_id=api_key_id, name=name)
     counts = await storage.grouped_row_counts(filters=scope, group_by=group_by, bucket=bucket, top_n=SERIES_TOP_N)
 
-    # The fold reconciles the ranked groups against every matching row, so the
-    # stacked series adds up to the total whatever storage ranked. It is encoded
-    # as (key NULL, flag) rather than a sentinel key, which no value could be
-    # trusted never to collide with; the flag then separates a real NULL group
-    # that ranked in the top N from the remainder.
+    # The fold is encoded as (key NULL, flag) rather than a sentinel key; the flag separates a real
+    # NULL group in the top N from the remainder.
     groups = [AgentTelemetryGroupRow(key=group.key, rows=group.rows) for group in counts.groups]
     folded = counts.total - sum(group.rows for group in groups)
     if folded > 0:

@@ -40,8 +40,8 @@ import { type ApiMocks, pathOf, route } from "./apiRouting"
  * earlier version guessed instead -- "has a `status` or `body` key, therefore it is
  * an envelope" -- which is wrong here in a way that is very hard to read back:
  * plenty of the gateway's own DTOs carry a `status` field of their own
- * (`organizationContext`, `organizationMember`, `workspaceMember` and
- * `activationAttempt` all do), so an ordinary body was taken apart as an envelope
+ * (`organizationContext`, `organizationMember` and `workspaceMember` all
+ * do), so an ordinary body was taken apart as an envelope
  * and served as `new Response(null, { status: "active" })`. The story rendered
  * empty with nothing in the console to say why.
  *

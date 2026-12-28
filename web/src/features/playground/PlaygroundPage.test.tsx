@@ -150,16 +150,16 @@ function twoWorkspaces(): OrganizationContext {
  * its own tests.
  */
 function WorkspacePicker() {
-  const { memberships, select } = useSelectedWorkspace()
+  const { workspaces, select } = useSelectedWorkspace()
   return (
     <div>
-      {memberships.map((membership) => (
+      {workspaces.map((workspace) => (
         <button
-          key={membership.workspace_id}
+          key={workspace.workspace_id}
           type="button"
-          onClick={() => select(membership.workspace_id)}
+          onClick={() => select(workspace.workspace_id)}
         >
-          Select {membership.name}
+          Select {workspace.name}
         </button>
       ))}
     </div>
@@ -800,6 +800,35 @@ describe("sending a question", () => {
     await user.click(screen.getByRole("button", { name: "Send message" }))
 
     expect(await screen.findByText(/1,200 in · 34 out/)).toBeInTheDocument()
+  })
+
+  it("shows the cost the gateway settled for the turn", async () => {
+    mockApi()
+    mockStream([
+      delta("ok"),
+      JSON.stringify({
+        choices: [],
+        usage: {
+          prompt_tokens: 1201,
+          completion_tokens: 195,
+          total_tokens: 1396,
+          cost_usd: "0.000539",
+          pricing_source: "deployment",
+          tool_cost_usd: "0.000000",
+        },
+      }),
+      "[DONE]",
+    ])
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+
+    await user.type(await screen.findByLabelText("Message"), "hi")
+    await user.click(screen.getByRole("button", { name: "Send message" }))
+
+    expect(
+      await screen.findByText(/1,201 in · 195 out · \$0\.0005 ·/),
+    ).toBeInTheDocument()
   })
 
   it("shows the tools the gateway ran, with their arguments and results", async () => {

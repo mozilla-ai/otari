@@ -1,43 +1,3 @@
-"""OTLP receiver for LLM usage telemetry (traces, logs, and metrics).
-
-Any application instrumented for GenAI telemetry can ship its usage to Otari over
-OTLP and have it recorded as imported usage: priced at Otari's own rates, budget
-exempt, idempotent, and content-free. Two signal endpoints, one mapping:
-
-- ``POST /otlp/v1/traces`` accepts spans, the shape most GenAI instrumentation emits
-  (OpenLLMetry, OpenLIT, native SDK OpenTelemetry).
-- ``POST /otlp/v1/logs`` accepts log events, the shape Claude Code emits (its
-  ``api_request`` event rides the logs signal, not traces).
-
-A third endpoint, ``POST /otlp/v1/metrics``, receives the metrics signal. It carries no
-usage: it records the content-free outcome counters (lines changed, commits, pull
-requests, active time) that give recorded spend a denominator.
-
-Attribute mapping prefers the OpenTelemetry GenAI semantic conventions
-(``gen_ai.provider.name``, ``gen_ai.request.model``, ``gen_ai.usage.*``) with
-``otari.*`` for session/client attribution, and special-cases two coding agents
-that ride the logs signal with their own attribute names: Claude Code
-(``api_request``) and Codex (``codex.api_request`` / ``codex.sse_event``). The
-provenance ``source`` is the client (``otari.client_name``, or ``claude_code`` /
-``codex`` for the special cases). Only the numeric usage is read; prompts,
-responses, and user identity are never persisted.
-
-Claude Code reports cache reads/writes additively (outside ``input_tokens``);
-Codex reports cached tokens as a subset of ``input_tokens``, as the GenAI
-conventions say every emitter should. A GenAI span is read by its instrumentation
-scope where that says which (``cache_in_input``). Each mapped event carries
-``cache_tokens_in_prompt`` so the pricing layer de-includes the inclusive shape
-instead of double-charging cache reads.
-
-Both protobuf and JSON OTLP payloads are accepted (optionally gzip-encoded), and a
-standard OTLP export response is returned. Authentication requires a budget-exempt
-API key: OTLP events carry no user attribution of their own, so usage binds to the
-key's user. The master key is refused here (it has no user to bind to; use
-``POST /api/v1/usage/external-events`` with an explicit ``user_id`` instead). Point the
-exporter's endpoint at the Otari root; the exporter appends the signal path
-(``/otlp/v1/traces`` or ``/otlp/v1/logs``) itself.
-"""
-
 import base64
 import hashlib
 import json
@@ -125,36 +85,22 @@ _JSON = "application/json"
 _PROTOBUF = ("application/x-protobuf", "application/octet-stream")
 _DEFAULT_SOURCE = "otel"
 
-# Request bounds. OTLP exporters batch to a few MiB per export; the cap keeps one
-# request from expanding without bound in memory (gzip bombs decompress fully
-# before parsing) or driving an unbounded number of row inserts. Both limits are
-# well above anything a real exporter sends, and a 413 is terminal for OTLP
-# clients (4xx responses are not retried), so oversized exports fail loudly
-# instead of retry-looping.
+# A 413 is terminal for OTLP clients (4xx is not retried), and the cap bounds gzip bombs that
+# decompress fully before parsing.
 _MAX_BODY_BYTES = 8 * 1024 * 1024
 _MAX_EVENTS_PER_EXPORT = 10 * MAX_EVENTS_PER_BATCH
-# The metrics endpoint's own bound, deliberately independent of the event cap
-# above. A metric's attribute cardinality is caller-controlled: one metric name
-# fans out into a data point per attribute combination, so the body-size cap
-# alone does not bound how many rows an export asks for.
+# Independent of the event cap: one metric fans out into a data point per attribute combination, so
+# body size alone does not bound rows.
 _MAX_METRIC_DATA_POINTS = 10 * MAX_EVENTS_PER_BATCH
 
-# Codex rides the logs signal (like Claude Code) but with its own attribute names.
-# Its per-request usage lands in one of two events depending on transport: the
-# websocket/Responses path emits ``codex.sse_event`` (final usage on the
-# ``response.completed`` kind), the HTTP ``/models`` path emits ``codex.api_request``
-# with the ``gen_ai.usage.*`` names. Both carry a bare ``model`` (not
-# ``gen_ai.request.model``), so the generic GenAI mapping would skip them.
+# Codex rides the logs signal like Claude Code but with its own attribute names.
 _CODEX_USAGE_EVENTS = ("codex.api_request", "codex.sse_event")
 
-# The share of a cache write Anthropic bills at the 1h rate, where an emitter passes its usage through.
 _CACHE_WRITE_1H = "anthropic.usage.cache_creation.ephemeral_1h_input_tokens"
 
-# ``Status.code`` of a span that ended in error (``STATUS_CODE_ERROR`` in the OTLP schema).
 _STATUS_CODE_ERROR = 2
 
-# OTLP/JSON id fields, with their size in bytes. The OTLP spec encodes them as hex,
-# while protobuf's JSON mapping reads every bytes field as base64.
+# OTLP/JSON encodes ids as hex, while protobuf's JSON mapping reads every bytes field as base64.
 _JSON_ID_BYTES = {"traceId": 16, "spanId": 8, "parentSpanId": 8}
 _HEX = re.compile(r"[0-9A-Fa-f]+")
 
@@ -167,9 +113,8 @@ def _decode_body(body: bytes, content_encoding: str | None) -> bytes:
     if len(body) > _MAX_BODY_BYTES:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "OTLP payload too large")
     if content_encoding and "gzip" in content_encoding.lower():
-        # Streamed with an output cap: gzip.decompress would expand a gzip bomb
-        # fully in memory, and a corrupt body must be a client error (4xx), not a
-        # 500 the exporter retries forever.
+        # Streamed with an output cap so a gzip bomb cannot expand in memory; a corrupt body must be
+        # a 4xx, not a 500 the exporter retries forever.
         decompressor = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
         try:
             decoded = decompressor.decompress(body, _MAX_BODY_BYTES)
@@ -184,7 +129,6 @@ def _decode_body(body: bytes, content_encoding: str | None) -> bytes:
 
 
 def _parse(body: bytes, content_type: str, message: Message) -> Message:
-    """Parse an OTLP request body (protobuf or JSON) into ``message``."""
     if content_type in _PROTOBUF:
         try:
             message.ParseFromString(body)
@@ -215,14 +159,13 @@ def _hex_id_to_base64(item: Any) -> None:
         return
     for field, size in _JSON_ID_BYTES.items():
         value = item.get(field)
-        # Hex of the right length is never a valid base64 id of that size, so an
-        # exporter that sends base64 anyway is still read as it was before.
+        # Hex of the right length is never valid base64 of that size, so an exporter sending base64
+        # is still read as before.
         if isinstance(value, str) and len(value) == 2 * size and _HEX.fullmatch(value):
             item[field] = base64.b64encode(bytes.fromhex(value)).decode()
 
 
 def _hex_ids_to_base64(document: Any) -> None:
-    """Rewrite the hex span and trace ids of an OTLP/JSON body as protobuf's JSON mapping reads them."""
     for resource in _json_items(document, "resourceSpans"):
         for scope in _json_items(resource, "scopeSpans"):
             for span in _json_items(scope, "spans"):
@@ -236,11 +179,6 @@ def _hex_ids_to_base64(document: Any) -> None:
 
 
 def _any_value(value: Any, *, arrays: bool = False) -> Any:
-    """Unwrap an OTLP AnyValue protobuf into a Python scalar (or None).
-
-    With ``arrays``, an array becomes a tuple of its elements, each unwrapped the
-    same way, so a nested array or map is a None inside it.
-    """
     kind = value.WhichOneof("value")
     if kind == "string_value":
         return value.string_value
@@ -256,9 +194,8 @@ def _any_value(value: Any, *, arrays: bool = False) -> Any:
 
 
 def _attributes(kv_list: Any, *, arrays: bool = False) -> dict[str, Any]:
-    # Only a trace asks for arrays. The usage and telemetry readers stringify or
-    # hash what they get (a metric's series key is every attribute's str()), so an
-    # array there would change what they store.
+    # Only a trace asks for arrays: usage and telemetry readers stringify or hash attributes, so an
+    # array would change what they store.
     return {kv.key: _any_value(kv.value, arrays=arrays) for kv in kv_list}
 
 
@@ -272,7 +209,6 @@ def _nanos_to_dt(nanos: int) -> datetime | None:
 
 
 def _resolve_timestamp(attrs: dict[str, Any], default: datetime | None) -> datetime | None:
-    # Claude Code carries an explicit event.timestamp; otherwise use the span/record time.
     ts = attrs.get("event.timestamp")
     if isinstance(ts, str):
         try:
@@ -284,21 +220,16 @@ def _resolve_timestamp(attrs: dict[str, Any], default: datetime | None) -> datet
 
 def _sanitize_source(name: str) -> str:
     slug = re.sub(r"[^A-Za-z0-9._:-]+", "-", name).strip("-")[:64]
-    # "gateway" is reserved for usage Otari served itself; a client claiming it would
-    # masquerade as those rows (and fail the ingest schema with a 500).
+    # "gateway" is reserved for usage Otari served itself; a client claiming it would masquerade as
+    # those rows and fail the ingest schema.
     if not slug or is_reserved_source(slug):
         return _DEFAULT_SOURCE
     return slug
 
 
 def _codex_event_id(attrs: dict[str, Any], explicit: Any) -> str:
-    """A stable idempotency key for a Codex usage event.
-
-    Codex's websocket/Responses event has no per-request id (only a
-    ``conversation.id`` shared across turns), so derive a deterministic key from
-    the conversation, the event timestamp, and the token counts. Replays hash to
-    the same value; distinct turns differ by timestamp. When an explicit id is
-    present (e.g. ``gen_ai.response.id`` on the HTTP path) it is used verbatim.
+    """Codex's websocket event has no per-request id, so the key hashes conversation, timestamp and
+    token counts: replays match, distinct turns differ.
     """
     if explicit:
         return str(explicit)
@@ -324,23 +255,15 @@ def _build_event(
     duration_ms: float | None,
     scope: str = "",
 ) -> tuple[str, ExternalUsageEvent] | None:
-    """Map span/log attributes onto a (source, event), or None to skip.
-
-    Special-cases Claude Code and Codex (which use their own attribute names on the
-    logs signal), otherwise reads the GenAI semantic conventions. Records with no
-    LLM usage (no model/provider/tokens) are skipped, so non-LLM spans and other
-    log events are ignored.
-    """
     provider: Any
     duration: Any
-    # Claude Code's events carry no 5m/1h cache-write split, so each of their writes books at the
-    # cache-write rate. That is below the 2x input a Claude model's 1h write costs, so an imported
-    # estimate never reads above true cost.
+    # Claude Code events carry no 5m/1h split, so writes book at the cache-write rate, below a 1h
+    # write's cost, and estimates never exceed true cost.
     cache_write_1h = 0
     reasoning = 0
     event_name = attrs.get("event.name")
     if event_name == "api_request":
-        # Claude Code: cache reads/writes are additive (outside input_tokens).
+        # Claude Code reports cache reads and writes additively (outside input_tokens).
         source = CLAUDE_CODE_USAGE_SOURCE
         provider = "anthropic"
         model = attrs.get("model")
@@ -353,9 +276,8 @@ def _build_event(
         duration = attrs.get("duration_ms", duration_ms)
         cache_tokens_in_prompt = False
     elif event_name in _CODEX_USAGE_EVENTS:
-        # Codex: bare model/provider_name, OpenAI-shaped token counts (cached is a
-        # subset of input). Only the Responses ``response.completed`` event carries
-        # final usage; other sse_event kinds (deltas, rate limits) are skipped.
+        # Codex reports OpenAI-shaped counts (cached is a subset of input); only the Responses
+        # response.completed event carries final usage.
         if event_name == "codex.sse_event" and attrs.get("event.kind") != "response.completed":
             return None
         source = "codex"
@@ -368,7 +290,7 @@ def _build_event(
             reasoning = token_count(attrs.get("reasoning_token_count"))
             event_id = _codex_event_id(attrs, None)
             duration = duration_ms
-        else:  # codex.api_request (HTTP /models path)
+        else:
             input_tokens = token_count(attrs.get("gen_ai.usage.input_tokens"))
             output_tokens = token_count(attrs.get("gen_ai.usage.output_tokens"))
             cache_read = token_count(attrs.get("gen_ai.usage.cache_read.input_tokens"))
@@ -400,9 +322,9 @@ def _build_event(
     if not (event_id and model and provider and timestamp):
         return None
     if not (input_tokens or output_tokens or cache_read or cache_write):
-        return None  # not an LLM call worth recording
-    # A caller names its own session label, so one that is not identifier-shaped loses
-    # the label rather than the usage, as the Claude mapper already does.
+        return None
+    # A caller names its own session label, so a non-identifier-shaped one loses the label rather
+    # than the usage.
     label = str(session) if session else None
     if label and (len(label) > 256 or not re.fullmatch(_IDENT_PATTERN, label)):
         label = None
@@ -420,7 +342,7 @@ def _build_event(
             cache_write_1h_tokens=cache_write_1h,
             reasoning_tokens=reasoning,
             cache_tokens_in_prompt=cache_tokens_in_prompt,
-            # A log can report a negative duration as well; it books as none rather than being skipped.
+            # A log can report a negative duration; it books as none rather than being skipped.
             duration_ms=max(0, int(duration)) if duration is not None else None,
             session_label=label,
         )
@@ -430,14 +352,13 @@ def _build_event(
 
 
 def _span_duration_ms(span: Any) -> float | None:
-    """The elapsed time a span reports, floored at zero so clock skew books no negative duration."""
+    """Floored at zero so clock skew books no negative duration."""
     if not (span.start_time_unix_nano and span.end_time_unix_nano):
         return None
     return float(max(0, (span.end_time_unix_nano - span.start_time_unix_nano) / 1_000_000))
 
 
 def _otlp_span(span: Any, scope: str) -> OtlpSpan:
-    """Read the fields a trace keeps out of one received span."""
     return OtlpSpan(
         trace_id=span.trace_id.hex(),
         span_id=span.span_id.hex(),
@@ -452,11 +373,8 @@ def _otlp_span(span: Any, scope: str) -> OtlpSpan:
 
 
 def _require_import_key(api_key: APIKey | None) -> APIKey:
-    """Reject master-key OTLP exports before any parsing work.
-
-    OTLP payloads carry no user attribution, so ingestion binds usage to the API
-    key's user. The master key has no user: accepting it would 200 while every
-    event is rejected downstream, and the exporter would silently drop the data.
+    """The master key has no user to bind usage to: accepting it would 200 while every event is
+    rejected and the exporter silently drops data.
     """
     if api_key is None:
         raise HTTPException(
@@ -469,23 +387,14 @@ def _require_import_key(api_key: APIKey | None) -> APIKey:
 
 
 def _capture_telemetry(api_key: APIKey, config: GatewayConfig) -> bool:
-    """Whether content-free agent telemetry is captured for this key.
-
-    One toggle governs one table: the per-key override wins, otherwise the
-    deployment setting. Both the behavioral events on the logs signal and the
-    outcome metrics on the metrics signal answer to it.
-    """
     if api_key.capture_agent_telemetry is not None:
         return api_key.capture_agent_telemetry
     return config.capture_agent_telemetry
 
 
 def _point_value(point: Any) -> Any:
-    """Read an OTLP NumberDataPoint's value, whichever arm it arrived on.
-
-    None when neither arm is set: proto3 would report the unset ``as_int`` as 0,
-    and a spurious 0 inside a cumulative series reads as a reset the series start
-    never announced, clamping one diff and re-counting the whole total on the next.
+    """None when neither arm is set: proto3 reports an unset as_int as 0, which a cumulative series
+    would read as a reset.
     """
     arm = point.WhichOneof("value")
     if arm is None:
@@ -494,16 +403,13 @@ def _point_value(point: Any) -> Any:
 
 
 async def _release_after_auth(db: AsyncSession) -> None:
-    """End the transaction the key lookup opened before reading the export.
-
-    Otherwise the connection sits idle in that transaction while the body uploads
-    and parses, so slow exporters alone could take the pool sign-in needs.
+    """Ends the key lookup's transaction so slow exporters uploading a body cannot hold connections
+    and starve the pool sign-in needs.
     """
     await release_session(db)
 
 
 async def _content_generation(traces: TraceService, config: GatewayConfig, workspace_id: uuid.UUID) -> int | None:
-    """The workspace's content generation, or None where content is off or it cannot be read."""
     if not config.trace_content_enabled:
         return None
     try:
@@ -521,7 +427,6 @@ def _record_priced(
     spans: list[OtlpSpan] | None = None,
     event_spans: dict[tuple[str, str], tuple[str, str]] | None = None,
 ) -> None:
-    """Hand each priced event's cost to its session: the session's cost is the ledger's."""
     writer: TraceWriter | None = getattr(request.app.state, "trace_writer", None)
     if writer is None or not priced:
         return
@@ -544,10 +449,6 @@ async def _ingest(
     config: GatewayConfig,
     priced: list[PricedEvent] | None = None,
 ) -> int:
-    """Group events by their derived source and ingest each group (chunked).
-
-    Returns the number of rejected events, for the OTLP partial-success response.
-    """
     if len(pairs) > _MAX_EVENTS_PER_EXPORT:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Too many usage events in one OTLP export")
     rejected = 0
@@ -591,9 +492,8 @@ async def receive_traces(
 ) -> Response:
     """Ingest LLM usage from OTLP spans (GenAI semantic conventions)."""
     api_key = _require_import_key(auth_result[0])
-    # As the export is let in, before its body uploads: an upload that outlasts an
-    # erasure of its user, or a deletion or turning off of its workspace's content,
-    # is measured from here, so what it carries is never stored.
+    # Taken as the export is let in, before its body uploads, so an upload outlasting an erasure or
+    # content turn-off stores nothing.
     admitted_at = datetime.now(UTC)
     writer: TraceWriter | None = getattr(request.app.state, "trace_writer", None)
     generation = await _content_generation(traces, config, api_key.workspace_id) if writer is not None else None
@@ -628,7 +528,6 @@ async def receive_traces(
                     continue
                 attrs = _attributes(span.attributes)
                 if scope == HOOK_SCOPE:
-                    # A judge's calls are made for the agent's session, so they are booked to it.
                     attrs = {
                         **attrs,
                         "otari.client_name": HOOK_USAGE_SOURCE,
@@ -658,12 +557,10 @@ async def receive_traces(
             response.partial_success.rejected_spans = rejected
             response.partial_success.error_message = f"{rejected} usage event(s) rejected (see gateway logs)"
 
-    # Only an export whose usage was taken is recorded, best-effort and off the
-    # request path; the writer is absent where nothing records traces.
     spans = [_otlp_span(span, scope) for scope, span in received] if writer is not None else []
     if writer is not None and received:
-        # The switch after the generation: content captured while the switch is
-        # turned off then carries the generation the turning off ends.
+        # Read after the generation so content captured while the switch is off carries the
+        # generation that turning off ends.
         keeps_content = generation is not None and await workspace_keeps_trace_content(
             db, config, api_key.workspace_id, api_key.user_id
         )
@@ -694,7 +591,8 @@ async def receive_logs(
 ) -> Response:
     """Ingest LLM usage from OTLP log events (Claude Code, Codex, or GenAI logs)."""
     api_key = _require_import_key(auth_result[0])
-    # Before the body uploads, so an upload that outlasts its user's erasure stores no telemetry.
+    # Taken before the body uploads, so an upload that outlasts its user's erasure stores no
+    # telemetry.
     admitted_at = datetime.now(UTC)
     await _release_after_auth(db)
     content_type = _content_type(request)
@@ -730,10 +628,8 @@ async def receive_logs(
                     if behavioral is not None:
                         telemetry.append(behavioral)
 
-    # Usage and behavioral events insert a row each and are disjoint by event name,
-    # so the bound is on their total: checked per-list, one export could persist
-    # twice _MAX_EVENTS_PER_EXPORT rows. The narrower check inside _ingest still
-    # covers /otlp/v1/traces, which has no behavioral path.
+    # Usage and behavioral events insert a row each, so the bound is on their total; per-list checks
+    # would let one export persist twice the cap.
     if len(pairs) + len(telemetry) > _MAX_EVENTS_PER_EXPORT:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Too many events in one OTLP export")
 
@@ -776,7 +672,7 @@ async def receive_metrics(
     with it off, the export still succeeds and simply stores nothing.
     """
     api_key = _require_import_key(auth_result[0])
-    # Before the body uploads, so an upload that outlasts its user's erasure stores nothing.
+    # Taken before the body uploads, so an upload outlasting its user's erasure stores nothing.
     admitted_at = datetime.now(UTC)
     await _release_after_auth(db)
     content_type = _content_type(request)
@@ -793,9 +689,8 @@ async def receive_metrics(
                 data = metric.WhichOneof("data")
                 if data == "sum":
                     points = metric.sum.data_points
-                    # A gauge is a level, not a running total, so its points are
-                    # increments; an unspecified temporality is read the same way,
-                    # since summing it as cumulative would invent growth.
+                    # A gauge is a level, so its points are increments; an unspecified temporality
+                    # is read the same way, since cumulative would invent growth.
                     temporality = (
                         CUMULATIVE
                         if metric.sum.aggregation_temporality
@@ -806,7 +701,7 @@ async def receive_metrics(
                     points = metric.gauge.data_points
                     temporality = DELTA
                 else:
-                    continue  # histograms and summaries carry no outcome counter
+                    continue
                 seen_points += len(points)
                 if seen_points > _MAX_METRIC_DATA_POINTS:
                     raise HTTPException(
@@ -817,7 +712,7 @@ async def receive_metrics(
                 for point in points:
                     timestamp = _nanos_to_dt(point.time_unix_nano)
                     if timestamp is None:
-                        continue  # a point with no time cannot be ordered or deduped
+                        continue
                     mapped = map_metric_point(
                         metric.name,
                         _point_value(point),

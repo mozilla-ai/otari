@@ -26,7 +26,10 @@ from gateway.models.tenancy import (
     WorkspaceAssignmentRequest,
 )
 from gateway.repositories.organizations import NewInvitation, OrganizationRepositories
-from gateway.repositories.organizations.organization_invitation_repository import OrganizationInvitationRepository
+from gateway.repositories.organizations.organization_invitation_repository import (
+    OrganizationInvitationRepository,
+    SendRequest,
+)
 from gateway.repositories.tenancy import (
     OrganizationDomainRepository,
     OrganizationMemberRepository,
@@ -486,6 +489,34 @@ async def test_accept_refuses_a_declined_link_and_leaves_it_for_the_admin(store:
 
     async with store.uow:
         assert await store.repositories.invitations.get(invitation_id) is not None
+
+
+async def test_accept_takes_the_link_a_resend_minted_after_a_decline(store: _Store) -> None:
+    organization = await store.organization()
+    invitation_id = await store.invitation(organization)
+    user_id, member_id = await store.member(organization)
+    service = store.acceptance(admission=_RecordingAdmission(member_id))
+    await service.decline("plain-token")
+
+    async with store.uow:
+        result = await store.repositories.invitations.request_send(
+            invitation_id,
+            organization.id,
+            SendRequest(
+                expires_at=store.clock.now + timedelta(days=7),
+                invited_by_user_id=None,
+                next_send_at=store.clock.now,
+                requested_at=store.clock.now,
+                token_hash=hash_token("resent-token"),
+            ),
+            expected_send_count=1,
+        )
+        assert result.sent is True
+
+    await service.accept("resent-token", by=AcceptingPerson(email="ada@example.com", user_id=user_id))
+
+    async with store.uow:
+        assert await store.repositories.invitations.get(invitation_id) is None
 
 
 async def test_accept_is_refused_where_single_sign_on_does_not_admit_the_account(store: _Store) -> None:

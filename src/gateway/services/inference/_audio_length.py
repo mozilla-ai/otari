@@ -1,12 +1,3 @@
-"""The length of an uploaded audio file, read from the file itself.
-
-A transcription priced per minute or per second is billed on the length the
-provider reports. A model that reports tokens instead states no length, so the
-upload is measured here. The format is recognized by the file's own bytes, not
-by its name, and a file that cannot be read measures nothing. tinytag reads
-every format but WebM, which :mod:`._webm_length` reads.
-"""
-
 from decimal import Decimal
 from typing import BinaryIO, cast
 
@@ -16,9 +7,8 @@ from gateway.services.inference._webm_length import webm_seconds
 
 _EBML_MAGIC = b"\x1a\x45\xdf\xa3"
 
-# The most reads and seeks one measurement may make. A real file states its
-# length in far fewer; a crafted one that has the parser hunt for a frame
-# header byte by byte through the whole upload stops here instead.
+# A crafted file could make the parser hunt for a frame header byte by byte; the operation bound
+# stops that.
 MAX_FILE_OPERATIONS = 100_000
 
 
@@ -27,8 +17,6 @@ class _OverBudgetError(Exception):
 
 
 class _BoundedReader:
-    """``audio``, refusing a read or a seek past :data:`MAX_FILE_OPERATIONS`."""
-
     def __init__(self, audio: BinaryIO) -> None:
         self._audio = audio
         self._left = MAX_FILE_OPERATIONS
@@ -51,12 +39,7 @@ class _BoundedReader:
 
 
 def audio_seconds(audio: BinaryIO) -> Decimal | None:
-    """The length of the audio in ``audio``, in seconds, or ``None`` when it cannot be read or is empty.
-
-    Reads only what the format needs to state its length, so a long file is
-    not read whole, and gives up past a bounded number of reads. Blocking; run
-    it off the event loop.
-    """
+    """Blocking; run it off the event loop."""
     reader = cast("BinaryIO", _BoundedReader(audio))
     try:
         is_webm = reader.read(len(_EBML_MAGIC)) == _EBML_MAGIC

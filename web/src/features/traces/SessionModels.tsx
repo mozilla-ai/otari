@@ -92,6 +92,7 @@ export function SessionModels({ models }: { models: readonly SessionModel[] }) {
       </span>
       <span
         aria-hidden
+        title={hasOtherModels ? undefined : main.name}
         className={
           hasOtherModels
             ? "truncate text-body decoration-foreground/60 decoration-dotted underline-offset-4 group-hover/models:underline"

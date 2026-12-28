@@ -45,8 +45,10 @@ Otari never guesses from content.
   `hermes-agent`, `kimi-code`, `qwen-code`, `github-copilot`, `zed` and `curl`.
 - An SDK is shown by its own name, whichever of its clients sent the request:
   `AsyncOpenAI/Python` and `AzureOpenAI/Python` show as `openai`, and
-  `AnthropicBedrock/Python` as `anthropic`. Clients named `otari-<language>`,
-  such as `otari-rust`, show the Otari logo beside their name in Traces.
+  `AnthropicBedrock/Python` as `anthropic`. Otari's own clients (`otari-python`,
+  `otari-ts`, `otari-go`, `otari-rust`, `otari-vscode`, `otari-cli` and the
+  Playground) show the Otari logo beside their name in Traces. Any other client
+  named `otari-…` does not.
 - A session also records the client's language and version, from the request
   that opened it. The language comes from the SDK's own header
   (`x-stainless-lang`, `x-fern-language`), else from the `User-Agent`: a
@@ -221,6 +223,46 @@ text is never kept.
 Anthropic charges no fee for a fetch beyond tokens, so a `web_fetch` node shows
 no charge and the model request's search charges are unchanged.
 
+### Provider-run code execution
+
+Code that Anthropic runs in its own sandbox appears for Anthropic's dated
+`code_execution_<date>` declaration on Messages, Chat Completions, and
+Responses. Code that OpenAI runs appears for `code_interpreter` on the
+Responses endpoint. These nodes appear only when the provider runs the code:
+the [code-execution executor](tools.md#code-execution-executor) decides who
+does. Under `auto`, Otari forwards Anthropic's declaration on Messages. On
+Chat Completions and Responses, it forwards the declaration only when no
+sandbox is configured. To request forwarding on either endpoint, send
+`Otari-Code-Execution: provider` if the workspace has not pinned an executor.
+Code Otari runs in its own sandbox is a timed tool span instead, never also a
+`provider-run` node.
+
+Each call is one node marked `provider-run` under the model attempt that made
+it, with the same timing, ordering, and outcome rules as a
+[provider-run search](#provider-run-web-search). Anthropic names each call
+`bash_code_execution` (a shell command) or `text_editor_code_execution` (a file
+viewed, created, or edited), or `code_execution` (Python) for
+`code_execution_20250522`; OpenAI's is a `code_interpreter` node. An
+Anthropic error reports its error code, such as `unavailable` or
+`file_not_found`; a failed OpenAI call is an error with no code.
+
+Where the request keeps content, the input is the code or command:
+`{"type": "bash", "command": "..."}`, `{"type": "text_editor", "command":
+"create", "path": "...", "file_text": "..."}`, or `{"type": "python", "code":
+"..."}`. Keeping tool output also adds the result: the return code, stderr, and
+stdout of a command, what an editor command reported, or OpenAI's logs and
+image URLs. Anthropic's encrypted stdout is never kept, and OpenAI includes
+outputs only when the request asks for `code_interpreter_call.outputs`. Input
+and output each stay within the trace content limit of 4,000 characters; a
+longer stdout, file, or log is cut from its end, so the result keeps its
+beginning. Produced file IDs and container IDs are never kept.
+
+These nodes show no charge: the provider bills a container session, not a run.
+The model request lists the session under **Tool charges**, labeled
+`<provider>:code_execution` with its sessions marked as estimated, or as not
+priced where no price applies
+([Code a provider runs itself](tools.md#code-a-provider-runs-itself)).
+
 ### Search charge
 
 A `web_search` node can show what Otari charged for that one search: `search
@@ -229,8 +271,8 @@ a search the provider ran both can. The figure is the per-search rate of the
 charge line on its model request's usage, not a share of a total. It is never
 added to a span, turn, or session cost, and never to a tool-cost estimate,
 because the model request's cost already includes it. The model request lists
-its web search charges under **Search charges**, with each line's searches and
-cost.
+its web search charges under **Tool charges**, with each line's searches and
+cost, beside any container sessions its provider ran code in.
 
 A node shows a figure only when all of these hold:
 
@@ -428,15 +470,46 @@ included. This is narrower than [who sees a session](#who-sees-a-session): a
 workspace owner can open colleagues' sessions on the **Traces** page, but their
 Tasks tab lists only their own branches.
 
-The API read behind the tab, `GET /api/v1/organizations/me/receipts`, is wider
-than the tab. Like the usage reads, it covers every workspace of the
-organization for an organization owner or admin, joined or not, and for
-everyone else the workspaces they belong to. So without a `user_id` filter, a
-workspace member also gets the task totals of colleagues in that workspace:
-repository, branch and cost, never content. The detail read,
-`GET /api/v1/organizations/me/receipts/detail`, has the same scope and lists
-each session of the branch with its user, trace id and cost. The tab adds the
-user filter for everyone but an organization owner or admin.
+The API behind the tab follows [session visibility](#who-sees-a-session).
+`GET /api/v1/organizations/me/receipts` totals the cost of each branch using
+only sessions you can see. For example, if two members worked on the same
+branch, each sees their own share and a workspace admin sees both.
+`GET /api/v1/organizations/me/receipts/detail` lists the same sessions with
+their user, trace ID and cost.
+
+## Task budgets
+
+A task budget is what one user means to spend on one branch of one repository.
+To set one and read it, see [Give a task a budget](task-budgets.md).
+
+- A budget belongs to one user in one workspace. Two people on the same branch
+  each have their own. Nobody sets a budget for someone else.
+- The budget in force is the one the user set. With none set, it is read from
+  history: the cost that three of four of the user's other branches in the same
+  repository stay under, rounded up to the cent. History needs five other
+  branches with a cost. Below that, there is no budget.
+- The spend counted is the user's own spend on the branch, in every session,
+  as far back as reports are kept (`trace_session_max_age_days`, 90 by default).
+  It is the spend [a receipt counts](#what-a-receipt-counts), so it has the
+  same limits. The **Tasks** tab shows a row's cost in the period you picked,
+  so the budget's spend can be more than that cost.
+- No request is refused for a budget. An agent is told the budget by
+  `otari hook`, and only after `otari receipts on`: on every prompt, and after
+  a tool call the first time the spend passes 50%, 80% and 100%.
+- When the budget runs out between two prompts, the hook denies the agent's
+  next tool call once and tells it to ask. The call after that passes. A
+  session is paused once for each budget amount, so a raised budget can pause
+  it again.
+- `otari hook` reads the budget from a file on the machine, never from the
+  network. A background process rewrites the file at most once every 10
+  seconds while the agent works. So the spend an agent reads can be that old.
+- A budget set by hand is kept until `trace_session_max_age_days` after it was
+  last set, and goes with its user's account.
+- The key reads its user's budget with `GET /api/v1/agent-tasks/budget` and
+  sets it with `PUT /api/v1/agent-tasks/budget`. Both take the `agents:write`
+  scope, as the branch report does. A signed-in person sets their own with
+  `PUT /api/v1/organizations/me/receipts/budget`. That call keeps the budget in
+  the workspace where they last reported the branch.
 
 ## Who reads content
 

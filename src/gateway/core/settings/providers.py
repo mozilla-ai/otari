@@ -1,20 +1,5 @@
-"""The providers domain's settings.
-
-Only the hosted providers declared in configuration live here so far; the
-``providers:`` block of named instances is still on ``GatewayConfig`` in
-``core/config.py``.
-
-``hosted_providers`` is keyed by the hosted provider's name and takes the
-fields the hosted-providers API body takes, ``provider`` naming the any-llm
-implementation where it differs from the name. An entry is never written to the
-database and never encrypted: it is read from this block on every use, and a
-stored row of the same name wins over it. ``${VAR}`` interpolation reaches it as it
-reaches the rest of a configuration file, and ``OTARI_HOSTED_PROVIDERS`` sets
-the whole block as JSON, replacing the file's block rather than merging into it
-(``load_config`` applies it).
-
-Validation errors name the entry and the field and never the value, because a
-value here may be a key.
+"""A stored row of the same name wins over a config entry; OTARI_HOSTED_PROVIDERS replaces the
+file's block whole.
 """
 
 import uuid
@@ -35,11 +20,7 @@ _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 def https_or_loopback_problem(url: str) -> str | None:
-    """Why ``url`` may not carry a credential, or None: it must be https, or http on this machine.
-
-    Userinfo is refused as well, so no credential is written into an address
-    that is logged or shown.
-    """
+    """Userinfo is refused so no credential is written into an address that is logged or shown."""
     try:
         parsed = urlsplit(url)
         host = parsed.hostname
@@ -54,7 +35,6 @@ def https_or_loopback_problem(url: str) -> str | None:
     return "must use https (http is accepted for localhost only)"
 
 
-# What a ``hosted_providers:`` entry may not carry, with the reason it is refused.
 _REFUSED_KEYS = {
     "provider_type": "a hosted provider names its implementation in 'provider'",
 }
@@ -96,8 +76,6 @@ class _HostedProviderEntryShape(BaseModel):
 
 @dataclass(frozen=True)
 class HostedProviderEntry:
-    """One hosted provider declared in configuration, validated."""
-
     name: str
     provider: str
     api_key: str | None = field(repr=False)
@@ -105,21 +83,15 @@ class HostedProviderEntry:
     client_args: dict[str, Any] | None = field(repr=False)
     enabled: bool
     restricted_to_organization_id: uuid.UUID | None
-    # Model ids the provider offers when it cannot list them itself.
     models: tuple[str, ...]
-    # The countries whose requests it serves, or None for every country.
     supported_countries: tuple[str, ...] | None = None
-    # Where the upstream keeps request data (a country code, ``EU`` or ``GLOBAL``), or None when undeclared.
     data_location: str | None = None
-    # The operator's declaration that the upstream keeps no prompt or completion data.
     zero_data_retention: bool = False
-    # The upstream's own policies, linked from the public Providers pages.
     terms_url: str | None = None
     privacy_url: str | None = None
 
 
 def _entry_error(name: str, exc: ValidationError) -> ValueError:
-    """The first problem with an entry, named by its field and never by its value."""
     problems = []
     for error in exc.errors(include_input=False, include_url=False):
         where = ".".join(str(part) for part in error["loc"])
@@ -128,16 +100,8 @@ def _entry_error(name: str, exc: ValidationError) -> ValueError:
 
 
 def parse_hosted_providers(raw: Mapping[str, Any]) -> dict[str, HostedProviderEntry]:
-    """Validate the ``hosted_providers:`` block into one entry per name.
-
-    Raises:
-        ValueError: an entry names no any-llm implementation, has a name a
-            hosted provider cannot take, carries a key it may not, or holds a
-            field of the wrong shape.
-    """
     entries: dict[str, HostedProviderEntry] = {}
     for name, entry in raw.items():
-        # A bare ``ollama:`` is an entry with every field at its default.
         entry = {} if entry is None else entry
         if not isinstance(entry, Mapping):
             msg = f"hosted_providers.{name} must be a mapping of settings."
@@ -179,9 +143,8 @@ def parse_hosted_providers(raw: Mapping[str, Any]) -> dict[str, HostedProviderEn
 class ProviderSettings(BaseModel):
     """The hosted providers this deployment serves on credentials it was configured with."""
 
-    # ``Any`` values rather than a model: a validation error carries the input
-    # it refused, and an input here may be a key. ``parse_hosted_providers``
-    # validates the entries with errors that name a field and never a value.
+    # ``Any`` values rather than a model: a validation error carries the refused input, which may be
+    # a key.
     hosted_providers: Annotated[dict[str, Any], OMITTED] = Field(
         default_factory=dict,
         # Each entry may carry a key, so the block stays out of the config's repr.
@@ -197,7 +160,6 @@ class ProviderSettings(BaseModel):
         ),
     )
 
-    # Read once at startup by the import it gates, so it is no setting the dashboard shows or changes.
     import_configured_providers: Annotated[bool, OMITTED] = Field(
         default=True,
         description=(
@@ -219,7 +181,6 @@ class ProviderSettings(BaseModel):
     @field_validator("platform_url", mode="before")
     @classmethod
     def _platform_url(cls, value: Any) -> Any:
-        """Trim the address, read null as off, and refuse one a device code may not be sent to."""
         if value is None:
             return ""
         if not isinstance(value, str):
@@ -238,19 +199,12 @@ class ProviderSettings(BaseModel):
 
     @property
     def platform_connect_available(self) -> bool:
-        """Whether this deployment offers connecting to otari.ai at all."""
         return bool(self.platform_url)
 
     @field_validator("hosted_providers", mode="before")
     @classmethod
     def _empty_block_is_no_providers(cls, value: Any) -> Any:
-        """Read a ``hosted_providers:`` block with every entry commented out as no providers."""
         return {} if value is None else value
 
     def hosted_provider_entries(self) -> dict[str, HostedProviderEntry]:
-        """The configured hosted providers, validated.
-
-        Raises:
-            ValueError: the block holds an entry ``parse_hosted_providers`` refuses.
-        """
         return parse_hosted_providers(self.hosted_providers)

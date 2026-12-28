@@ -1,5 +1,3 @@
-"""The inference domain's repositories, as one service receives them."""
-
 from dataclasses import dataclass
 from typing import Self
 
@@ -12,8 +10,6 @@ from gateway.repositories.inference.video_job_repository import VideoJobReposito
 
 @dataclass(frozen=True)
 class InferenceRepositories:
-    """The inference domain's repositories, all on one Unit of Work."""
-
     idempotency: IdempotencyRepository
     country_database: CountryDatabaseRepository
     video_jobs: VideoJobRepository
@@ -21,7 +17,6 @@ class InferenceRepositories:
 
     @classmethod
     def on(cls, uow: UnitOfWork) -> Self:
-        """Build every repository on this Unit of Work."""
         return cls(
             idempotency=IdempotencyRepository(uow),
             country_database=CountryDatabaseRepository(uow),

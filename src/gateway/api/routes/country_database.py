@@ -1,10 +1,3 @@
-"""The country file stored in the database (``/api/v1/settings/country-database``). Operator-gated.
-
-An operator uploads a MaxMind DB country file from the dashboard instead of
-mounting one into every container. The replica that served the upload reads it
-at once, and every other replica within 30 seconds.
-"""
-
 from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -22,7 +15,6 @@ router = APIRouter(
 )
 
 _READ_CHUNK_BYTES = 1024 * 1024
-# The service's 32 MiB file limit, plus room for the multipart framing around the file.
 _MAX_BODY_BYTES = 33 * 1024 * 1024
 _TOO_LARGE = "The file is larger than 32 MiB"
 _UPLOAD_SCHEMA = {

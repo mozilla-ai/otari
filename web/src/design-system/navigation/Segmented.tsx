@@ -29,6 +29,7 @@ export function Segmented({
   options,
   value,
   onChange,
+  onReselect,
   size = "sm",
   isFullWidth = false,
 }: {
@@ -36,6 +37,11 @@ export function Segmented({
   options: { value: string; label: string }[]
   value: string
   onChange: (next: string) => void
+  /**
+   * The selected segment was pressed again. A native radio reports no change
+   * then, so a control showing a default uses this to record it as a choice.
+   */
+  onReselect?: () => void
   /** Match adjacent 32px or 36px controls; both retain 44px mobile targets. */
   size?: "sm" | "md"
   /**
@@ -81,6 +87,7 @@ export function Segmented({
               value={option.value}
               checked={selected}
               onChange={() => onChange(option.value)}
+              onClick={selected ? onReselect : undefined}
               className="sr-only"
             />
             {option.label}

@@ -1,33 +1,12 @@
-"""The catalog grouped by model: one entry per model, one offering per selector.
-
-``GET /api/v1/models`` answers an SDK, so it is flat and OpenAI-shaped: one object per
-selector, and ``nebius:zai-org/GLM-5.3`` and ``fireworks:accounts/fireworks/models/glm-5p3``
-are two unrelated rows. This router answers a person choosing a model. It reads
-the same merged catalog (``models.build_merged_catalog``, so the two cannot
-disagree about which selectors the caller may see), folds the selectors by
-``services.model_identity``, and joins what a chooser needs onto each: the
-models.dev description and capabilities, the provider's context and output
-limits, and the price *this viewer* would be charged, with the rung it comes
-from named.
-
-That last part is the one thing the flat listing gets wrong for a tenant: it
-prices from the deployment list, while a request from an organization holding a
-negotiated override is billed at the override. Here the organization is
-resolved the way settlement resolves it (the session's active organization, or
-the API key's workspace's), never from a header.
-
-Metadata is served to every catalog reader, where ``GET /api/v1/models/metadata``
-is operator-only. That gate is inherited from the deployment-wide router the
-route sits on and describes the operator's configured providers; a model's
-public description and capabilities describe the model, and a member choosing
-one needs them as much as an operator does.
+"""The viewer's organization comes from the session or the API key's workspace, never a header, so
+shown prices match settlement.
 """
 
 import uuid
-from collections.abc import Iterable
+from collections.abc import Container, Iterable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from enum import StrEnum
+from functools import partial
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -41,6 +20,7 @@ from gateway.api.deps import (
     OrganizationServiceDep,
     OrgProviderKeyServiceDep,
     UsageServiceDep,
+    WorkspaceHostedAccessServiceDep,
     get_config,
     get_db,
     get_session_identity,
@@ -58,6 +38,7 @@ from gateway.models.tenancy import User as TenancyUser
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.schemas.catalog import (
     CatalogCapabilities,
+    CatalogCredential,
     CatalogFacets,
     CatalogModelSummary,
     CatalogProviderDetail,
@@ -66,6 +47,8 @@ from gateway.schemas.catalog import (
     CatalogProviderSummary,
     CatalogQuery,
     ModelMetadataOverrideRequest,
+    ProviderFilterPreview,
+    ProviderFilterPreviewRequest,
 )
 from gateway.services.catalog import (
     ModelMetadataOverrideService,
@@ -75,6 +58,7 @@ from gateway.services.catalog import (
     current_selector_index,
     model_selector_for_slug,
     query_catalog,
+    resolve_catalog_offerings,
     short_selector_for,
 )
 from gateway.services.merged_catalog_service import (
@@ -103,7 +87,15 @@ from gateway.services.pricing_service import (
     normalize_effective_at,
     pricing_key_forms,
 )
-from gateway.services.providers import HostedProviderService
+from gateway.services.providers import (
+    HostedProviderService,
+    catalog_before_filters,
+    catalog_identity,
+    filter_vendor_of,
+    preview_filters,
+    split_by_filters,
+    unfiltered_catalog,
+)
 from gateway.services.selector_index_service import (
     offering_implementation,
     offering_seed,
@@ -112,37 +104,22 @@ from gateway.services.selector_index_service import (
 )
 from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
 from gateway.services.usage_and_telemetry import OfferingSpeed, UsageService
+from gateway.types.filter_level import FilterLevel
 from gateway.types.model_endpoint import ModelEndpoint
 from gateway.types.models_dev import ModelsDevCatalog, models_dev_provider_id
 
-# ``verify_catalog_reader_or_public`` rather than ``verify_catalog_reader``: a
-# visitor reads too while ``public_catalog`` is on, and is answered from what
-# the deployment itself serves. Every other route in the process keeps its gate.
 router = APIRouter(
     prefix="/catalog",
     tags=["catalog"],
     dependencies=[Depends(verify_catalog_reader_or_public)],
 )
-# The one write on the catalog: an operator asking for the short spellings to
-# be re-indexed now rather than on the next tick, after pricing or providers
-# changed.
 operator_router = APIRouter(
     prefix="/catalog",
     tags=["catalog"],
     dependencies=[Depends(require_deployment_operator)],
 )
 
-# The anonymous caller, as the dependency hands it over; the routes below read
-# it as "nobody" rather than as a key that failed to verify.
 CatalogCaller = tuple[APIKey | None, bool] | None
-
-
-class CatalogCredential(StrEnum):
-    """Whose key serves a catalog offering, which also says who may price it."""
-
-    DEPLOYMENT = "deployment"
-    ORGANIZATION = "organization"
-    HOSTED = "hosted"
 
 
 class OfferingSpeedInfo(BaseModel):
@@ -189,7 +166,6 @@ class OfferingSpeedInfo(BaseModel):
 def _metadata_override(
     selector: str, credential: CatalogCredential, organization_id: uuid.UUID | None
 ) -> ModelMetadataOverrideRequest | None:
-    """The override the offering's key holder set, as the edit form reads it back."""
     owner = organization_id if credential is CatalogCredential.ORGANIZATION else None
     override = ModelMetadataOverrideService.current(selector, owner)
     return ModelMetadataOverrideRequest.model_validate(asdict(override)) if override is not None else None
@@ -281,6 +257,17 @@ class CatalogOffering(BaseModel):
         ),
     )
     speed_7d: OfferingSpeedInfo | None = None
+    provider_filtered: bool = Field(
+        default=False,
+        description=(
+            "Whether the organization's or the workspace's provider or model maker filters exclude this offering. "
+            "A filtered offering is listed so the page can say why it is not used, and never serves."
+        ),
+    )
+    filtered_by: FilterLevel | None = Field(
+        default=None,
+        description="Whose filters exclude a `provider_filtered` offering: the organization's wherever both do.",
+    )
 
 
 class CatalogElsewhere(BaseModel):
@@ -298,6 +285,13 @@ class CatalogModelDetail(CatalogModelSummary):
     )
     offerings: list[CatalogOffering]
     also_available_from: list[CatalogElsewhere]
+    hidden_by_provider_filters: bool = Field(
+        default=False,
+        description=(
+            "Whether the organization's or workspace's filters exclude every offering, so the model cannot be "
+            "called. The prices are then every offering's."
+        ),
+    )
 
 
 class CatalogResponse(BaseModel):
@@ -314,12 +308,17 @@ class CatalogResponse(BaseModel):
     count: int = Field(description="Models matching all filters before paging.")
     models: list[CatalogModelSummary]
     facets: CatalogFacets | None = Field(default=None, description="Present when include_facets is requested.")
+    hidden_by_provider_filters: int = Field(
+        default=0,
+        description=(
+            "How many models the organization's and workspace's provider and model maker filters hide, before the "
+            "request's own filters. Zero where neither sets any."
+        ),
+    )
 
 
 @dataclass
 class _Offering:
-    """An offering with the metadata it carried, before the wire shape drops it."""
-
     wire: CatalogOffering
     metadata: ModelCatalogEntry | None
     model_id: str
@@ -379,10 +378,6 @@ async def _group(
     organizations: OrganizationService,
     workspace_id: uuid.UUID | None = None,
 ) -> _Grouped:
-    """The merged catalog's offerings grouped into models, each priced at the viewer's rate.
-
-    ``workspace_id`` is the one a session asked the catalog to be narrowed to; an API key's own workspace narrows it.
-    """
     catalog = merged.models_dev
     now = normalize_effective_at(None)
     real = real_offerings(merged)
@@ -397,8 +392,6 @@ async def _group(
     )
     configured_types = {models_dev_provider_id(config.provider_instance_type(i)) for i in config.providers}
     zero_retention = await viewer_zero_data_retention(hosted_providers, org_provider_keys, organization_id)
-    # The workspace the merged catalog was narrowed to, which is the one whose accepted locations bound
-    # where a listed model is served from.
     narrowing_workspace = (
         workspace_id if session_identity is not None else (caller[0].workspace_id if caller and caller[0] else None)
     )
@@ -412,8 +405,6 @@ async def _group(
         implementation = offering_implementation(instance, provider_type)
         route = private_route(implementation, instance)
         if is_private_provider(implementation) and (route is None or not private_allowed):
-            # Its relay serves another instance, or the caller's workspace may not use private inference:
-            # no request of theirs reaches it.
             continue
         credential = _get_credential(
             config,
@@ -436,7 +427,6 @@ async def _group(
                 zero_data_retention=declared,
                 data_locations=hosted_locations.of(instance, credential.value),
                 private_inference=None if route is None else PrivateInference.of(implementation, route, model_id),
-                # From the merged catalog, so the flat listing reports the same limits.
                 context_window=obj.context_window,
                 max_output_tokens=obj.max_output_tokens,
                 metadata_override=_metadata_override(obj.id, credential, organization_id),
@@ -470,13 +460,7 @@ async def _with_speed(
     usage_service: UsageService,
     organizations: OrganizationService,
 ) -> list[CatalogOffering]:
-    """One model's offerings with how fast each answered the viewer's organization lately.
-
-    Queried for these selectors alone rather than the whole catalog's: a usage
-    row is matched on two unindexed columns, and a detail read asks about one
-    model. A visitor has no organization, and a viewer that does not read usage
-    may not read this one's, so both get the offerings as they are.
-    """
+    """Queried for these selectors alone: a usage row is matched on two unindexed columns."""
     if grouped.organization_id is None or not viewer_reads_usage(caller):
         return [member.wire for member in members]
     offerings = [(member.wire.selector, member.wire.provider, member.model_id) for member in members]
@@ -493,11 +477,6 @@ async def _with_speed(
 
 
 def _get_credential(config: GatewayConfig, instance: str, *, hosted: bool) -> CatalogCredential:
-    """Returns whose key serves an offering.
-
-    ``config`` refuses the reserved hosted instance name in ``providers:``,
-    so an offering carrying it came from an overlay.
-    """
     if instance == HOSTED_OFFERING_INSTANCE:
         return CatalogCredential.HOSTED
     if instance in config.providers:
@@ -510,16 +489,8 @@ def _first(values: Iterable[str | None]) -> str | None:
 
 
 def _rates_at_context(pricing: ModelPricingInfo, at_context: int | None) -> tuple[float, float]:
-    """The input and output rate a request of ``at_context`` tokens is metered at.
-
-    Through the cost core's own tier selection, so a compare-at rate on the list
-    page cannot drift from the rate settlement charges. No context asked for
-    means the base rates.
-    """
     if at_context is None:
         return (pricing.input_price_per_million, pricing.output_price_per_million)
-    # ``effective_rates`` reads a tier as a mapping; a stored row keeps them as
-    # dicts already, while a configured one arrives as the model.
     tiers = [tier if isinstance(tier, dict) else tier.model_dump() for tier in pricing.pricing_tiers]
     rates = effective_rates(pricing.model_copy(update={"pricing_tiers": tiers}), at_context)
     return (float(rates.input_price_per_million), float(rates.output_price_per_million))
@@ -531,23 +502,19 @@ def _summary(
     at_context: int | None = None,
     *,
     organization_id: uuid.UUID | None = None,
+    described_by: list[_Offering] | None = None,
 ) -> CatalogModelSummary:
-    """Fold a group's offerings into the model they are offerings of.
-
-    A limit is the largest any offering serves, because the model can do that
-    much somewhere; the list page says "up to". A capability is true when any
-    offering reports it. Deprecated is the one conjunction: a model is retired
-    when everyone who describes it says so, not when one reseller has moved on.
+    """``described_by`` is every offering of the model where filters leave ``members`` fewer: what
+    the model is does not change with who may serve it, only its prices and providers do.
     """
-    described = [member.metadata for member in members if member.metadata is not None]
+    about = described_by or members
+    described = [member.metadata for member in about if member.metadata is not None]
     priced = [member.wire.pricing for member in members if member.wire.pricing is not None]
     price_unit = common_price_unit(pricing.unit for pricing in priced)
     rates = [_rates_at_context(pricing, at_context) for pricing in priced] if price_unit else []
-    # The description from the offering whose spelling won the name, so the two
-    # read as one source; any offering's when none of them named the model.
     winners = [entry for entry in described if entry.name and entry.name.rsplit("/", 1)[-1] == identity.name]
-    contexts = [member.wire.context_window for member in members if member.wire.context_window is not None]
-    outputs = [member.wire.max_output_tokens for member in members if member.wire.max_output_tokens is not None]
+    contexts = [member.wire.context_window for member in about if member.wire.context_window is not None]
+    outputs = [member.wire.max_output_tokens for member in about if member.wire.max_output_tokens is not None]
     resolves_to = model_selector_for_slug(identity.id, organization_id=organization_id)
     return CatalogModelSummary(
         id=identity.id,
@@ -557,7 +524,7 @@ def _summary(
         vendor=identity.vendor,
         description=_first(entry.description for entry in [*winners, *described]),
         family=_first(entry.family for entry in described),
-        type=catalog_model_type([(member.wire.provider_type, member.type) for member in members], identity.vendor),
+        type=catalog_model_type([(member.wire.provider_type, member.type) for member in about], identity.vendor),
         capabilities=CatalogCapabilities(
             reasoning=any(entry.reasoning for entry in described),
             tool_call=any(entry.tool_call for entry in described),
@@ -591,13 +558,6 @@ def _summary(
 
 
 def _elsewhere(grouped: _Grouped, key: str, offered_types: set[str]) -> list[CatalogElsewhere]:
-    """Providers models.dev lists for this model that nothing here reaches.
-
-    A scan of the whole dataset, a few thousand entries, once per detail read.
-    Cheap, and it answers "should I add a provider" with the same identity rule
-    that grouped the offerings, so it cannot name a provider that would then
-    land in a different group.
-    """
     if grouped.catalog is None:
         return []
     found: dict[str, str] = {}
@@ -657,27 +617,47 @@ async def list_catalog(
     models every organization reaches, at the deployment's rates, and nothing
     that belongs to a tenant.
     """
-    merged = await _merged_for(db, config, caller, session_identity, model_provider, query.workspace_id)
-    grouped = await _group(
+    group = _Grouper(
         db,
         config,
-        merged,
         caller=caller,
         session_identity=session_identity,
+        model_provider=model_provider,
         hosted_providers=hosted_providers,
         org_provider_keys=org_provider_keys,
         organizations=organizations,
         workspace_id=query.workspace_id,
     )
-    models = [
-        _summary(
-            identity,
-            [grouped.offerings[selector] for selector in identity.selectors],
-            query.at_context,
-            organization_id=grouped.organization_id,
-        )
-        for identity in grouped.identities.values()
-    ]
+    grouped = await group()
+    unfiltered = await group.without_provider_filters()
+    if unfiltered is None:
+        models = [
+            _summary(
+                identity,
+                [grouped.offerings[selector] for selector in identity.selectors],
+                query.at_context,
+                organization_id=grouped.organization_id,
+            )
+            for identity in grouped.identities.values()
+            if query.provider_filters != "hidden"
+        ]
+        hidden: list[ModelIdentity] = []
+    else:
+        kept, hidden = split_by_filters(grouped.offerings, unfiltered.identities.values())
+        listed = hidden if query.provider_filters == "hidden" else kept
+        models = [
+            _summary(
+                identity,
+                [grouped.offerings[selector] for selector in identity.selectors if selector in grouped.offerings]
+                or [unfiltered.offerings[selector] for selector in identity.selectors],
+                query.at_context,
+                organization_id=unfiltered.organization_id,
+                described_by=[unfiltered.offerings[selector] for selector in identity.selectors],
+            )
+            for identity in listed
+        ]
+    for model in models:
+        _narrow_resolves_to(model, grouped.offerings, (unfiltered or grouped).organization_id)
     page = query_catalog(models, query)
     return CatalogResponse(
         default_pricing=default_pricing_enabled(),
@@ -686,7 +666,16 @@ async def list_catalog(
         count=page.count,
         models=page.models,
         facets=page.facets,
+        hidden_by_provider_filters=len(hidden),
     )
+
+
+def _narrow_resolves_to(summary: CatalogModelSummary, kept: Container[str], organization_id: uuid.UUID | None) -> None:
+    """The selector index knows no filters, so its pick may be an offering they exclude."""
+    if summary.resolves_to is None or summary.resolves_to in kept:
+        return
+    ranked = resolve_catalog_offerings(summary.id, organization_id=organization_id)
+    summary.resolves_to = next((selector for selector in ranked if selector in kept), None)
 
 
 @router.get("/models/{model_id:path}", openapi_extra=key_scope(None))
@@ -705,6 +694,10 @@ async def get_catalog_model(
         uuid.UUID | None,
         Query(description="For a signed-in caller, only the offerings a request billed to this workspace may call."),
     ] = None,
+    include_filtered: Annotated[
+        bool,
+        Query(description="Include blocked offerings to explain organization policy. They cannot serve requests."),
+    ] = False,
     include_speed: Annotated[
         bool,
         Query(description="Fill each offering's `speed_7d`, for a caller that reads usage."),
@@ -725,53 +718,133 @@ async def get_catalog_model(
     key's when it holds ``usage:read``. It is opt-in because it is read from the
     organization's usage rows, which costs a busy organization seconds.
     """
-    merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id)
-    grouped = await _group(
+    group = _Grouper(
         db,
         config,
-        merged,
         caller=caller,
         session_identity=session_identity,
+        model_provider=model_provider,
         hosted_providers=hosted_providers,
         org_provider_keys=org_provider_keys,
         organizations=organizations,
         workspace_id=workspace_id,
     )
-    identity = next((identity for identity in grouped.identities.values() if identity.id == model_id), None)
-    if identity is None:
+    grouped = await group()
+    # A model keeps the ID the list gives it, which comes from the unfiltered group.
+    unfiltered = await group.without_provider_filters()
+    shown = catalog_identity(
+        model_id, grouped.identities.values(), unfiltered.identities.values() if unfiltered is not None else None
+    )
+    allowed = (
+        [grouped.offerings[selector] for selector in shown.selectors if selector in grouped.offerings] if shown else []
+    )
+    if shown is None or not (allowed or include_filtered):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Model '{model_id}' not found")
-
-    members = [grouped.offerings[selector] for selector in identity.selectors]
-    summary = _summary(identity, members, organization_id=grouped.organization_id)
-    # The cheapest offering first, unpriced ones last, so the comparison the
-    # page exists for is the order the rows arrive in.
+    source = unfiltered if unfiltered is not None and include_filtered else grouped
+    members = [source.offerings[selector] for selector in shown.selectors if selector in source.offerings]
+    # The headline is the allowed offerings'; the table lists every offering and marks the filtered ones.
+    summary = _summary(shown, allowed or members, organization_id=source.organization_id, described_by=members)
+    kept = {member.wire.selector for member in allowed}
+    organization_kept = kept
+    if unfiltered is not None and workspace_id is not None and len(allowed) < len(members):
+        organization_kept = set(kept) | set((await group.without_workspace_filters()).offerings)
+    _narrow_resolves_to(summary, kept, source.organization_id)
     offerings = sorted(
-        await _with_speed(grouped, members, caller, usage_service=usage_service, organizations=organizations)
-        if include_speed
-        else [member.wire for member in members],
+        (
+            offering.model_copy(
+                update={
+                    "provider_filtered": unfiltered is not None and offering.selector not in kept,
+                    "filtered_by": None
+                    if unfiltered is None or offering.selector in kept
+                    else "workspace"
+                    if offering.selector in organization_kept
+                    else "organization",
+                }
+            )
+            for offering in (
+                await _with_speed(source, members, caller, usage_service=usage_service, organizations=organizations)
+                if include_speed
+                else [member.wire for member in members]
+            )
+        ),
         key=lambda o: (o.pricing is None, o.pricing.input_price_per_million if o.pricing else 0.0, o.selector),
     )
     return CatalogModelDetail(
         **summary.model_dump(),
         default_pricing=default_pricing_enabled(),
         offerings=offerings,
-        also_available_from=_elsewhere(
-            grouped, identity.key, {models_dev_provider_id(o.provider_type) for o in offerings}
-        ),
+        also_available_from=_elsewhere(source, shown.key, {models_dev_provider_id(o.provider_type) for o in offerings}),
+        hidden_by_provider_filters=not allowed,
     )
+
+
+class _Grouper:
+    """Builds a caller's grouped catalog, and the same catalog with the organization's filters lifted."""
+
+    def __init__(
+        self,
+        db: AsyncSession,
+        config: GatewayConfig,
+        *,
+        caller: CatalogCaller,
+        session_identity: TenancyUser | None,
+        model_provider: ModelProviderPort,
+        hosted_providers: HostedProviderService,
+        org_provider_keys: OrgProviderKeyService,
+        organizations: OrganizationService,
+        workspace_id: uuid.UUID | None,
+    ) -> None:
+        self.db = db
+        self.config = config
+        self.caller = caller
+        self.session_identity = session_identity
+        self.model_provider = model_provider
+        self.hosted_providers = hosted_providers
+        self.org_provider_keys = org_provider_keys
+        self.organizations = organizations
+        self.workspace_id = workspace_id
+
+    async def __call__(self) -> _Grouped:
+        merged = await _merged_for(
+            self.db, self.config, self.caller, self.session_identity, self.model_provider, self.workspace_id
+        )
+        return await _group(
+            self.db,
+            self.config,
+            merged,
+            caller=self.caller,
+            session_identity=self.session_identity,
+            hosted_providers=self.hosted_providers,
+            org_provider_keys=self.org_provider_keys,
+            organizations=self.organizations,
+            workspace_id=self.workspace_id,
+        )
+
+    async def without_workspace_filters(self) -> _Grouped:
+        return await unfiltered_catalog(self, "workspace")
+
+    async def without_provider_filters(self) -> _Grouped | None:
+        """None unless a filter applies to a signed-in caller's organization or chosen workspace."""
+        identity = self.session_identity
+        if identity is None:
+            return None
+
+        async def organization_id() -> uuid.UUID:
+            if identity.active_organization_id is not None:
+                return identity.active_organization_id
+            return (await self.organizations.get_active_organization_for_user(identity)).id
+
+        return await catalog_before_filters(self, self.workspace_id, organization_id)
 
 
 @dataclass
 class _Instance:
-    """One provider instance's share of the grouped catalog."""
-
     provider_type: str
     models: dict[str, tuple[ModelIdentity, list[_Offering]]]
     """The instance's offerings, with the model they are offerings of, by that model's identity key."""
 
 
 def _instances(grouped: _Grouped) -> dict[str, _Instance]:
-    """The grouped catalog split by provider instance, so a provider is listed only where a model is."""
     instances: dict[str, _Instance] = {}
     for identity in grouped.identities.values():
         for selector in identity.selectors:
@@ -793,10 +866,11 @@ async def _provider_summaries(
 ) -> dict[str, tuple[CatalogProviderSummary, _Instance]]:
     profiles = await hosted_providers.profiles()
     summaries: dict[str, tuple[CatalogProviderSummary, _Instance]] = {}
-    for name, instance in _instances(grouped).items():
+    instances = _instances(grouped)
+    for name, hosted in profiles.items():
+        instances.setdefault(name, _Instance(hosted.implementation, {}))
+    for name, instance in instances.items():
         profile = profiles.get(name)
-        # An offering names its instance's implementation only where the
-        # selector index knows it; a hosted provider's own record always does.
         provider_type = profile.implementation if profile else instance.provider_type
         summaries[name] = (
             CatalogProviderSummary(
@@ -812,6 +886,78 @@ async def _provider_summaries(
     return summaries
 
 
+@router.post("/provider-filters/preview", openapi_extra=key_scope(None))
+async def preview_provider_filters(
+    body: ProviderFilterPreviewRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    caller: Annotated[CatalogCaller, Depends(verify_catalog_reader_or_public)],
+    session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
+    model_provider: ModelProviderPortDep,
+    hosted_providers: HostedProviderServiceDep,
+    org_provider_keys: OrgProviderKeyServiceDep,
+    organizations: OrganizationServiceDep,
+    provider_access: WorkspaceHostedAccessServiceDep,
+) -> ProviderFilterPreview:
+    """How many models an organization or workspace keeps under filters not saved yet, for the settings dialog.
+
+    Only a signed-in caller who may change those filters may ask: an organization owner or admin, or for a
+    workspace also its owner or admin. The catalog is the caller's active organization's. The organization's
+    saved filters are counted around a workspace's draft and lifted around its own, and a workspace's saved
+    filters are lifted either way.
+    """
+    if session_identity is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sign in to preview provider filters.")
+    organization_id, baseline = await provider_access.preview_scope(
+        user=session_identity, workspace_id=body.workspace_id
+    )
+    group = partial(
+        _Grouper,
+        db,
+        config,
+        caller=caller,
+        session_identity=session_identity,
+        model_provider=model_provider,
+        hosted_providers=hosted_providers,
+        org_provider_keys=org_provider_keys,
+        organizations=organizations,
+    )
+    grouped = await unfiltered_catalog(group(workspace_id=None))
+    # What the workspace's own switches and data policy leave, which the counts start from.
+    reachable = (
+        (await unfiltered_catalog(group(workspace_id=body.workspace_id))).offerings
+        if body.workspace_id is not None
+        else None
+    )
+    key_names = await org_provider_keys.key_names(organization_id)
+    slug_providers = await org_provider_keys.slug_providers(organization_id)
+    return preview_filters(
+        body,
+        grouped.identities.values(),
+        key_names,
+        slug_providers,
+        lambda selector: grouped.offerings[selector].wire,
+        lambda name, provider_type: _filter_display_name(grouped, name, provider_type),
+        lambda selector: _filter_maker(grouped.offerings[selector].wire, slug_providers),
+        baseline,
+        reachable,
+    )
+
+
+def _filter_maker(offering: CatalogOffering, slug_providers: Mapping[str, str]) -> str:
+    """Looked up under the implementation dispatch uses, which a hosted provider's name can differ from."""
+    implementation = slug_providers.get(offering.provider) or offering_implementation(
+        offering.provider, offering.provider_type
+    )
+    return filter_vendor_of(implementation, offering.selector.split(":", 1)[-1])
+
+
+def _filter_display_name(grouped: _Grouped, name: str, provider_type: str) -> str:
+    """A hosted provider is often named for the models.dev provider it is, whatever its implementation."""
+    known = grouped.catalog.providers.get(models_dev_provider_id(name)) if grouped.catalog else None
+    return known.name if known is not None and known.name else _provider_display_name(grouped, name, provider_type)
+
+
 @router.get("/providers", openapi_extra=key_scope(None))
 async def list_catalog_providers(
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -824,15 +970,14 @@ async def list_catalog_providers(
     organizations: OrganizationServiceDep,
     workspace_id: Annotated[
         uuid.UUID | None,
-        Query(description="For a signed-in caller, only the providers a request billed to this workspace may call."),
+        Query(description="For a signed-in caller, only count models a request billed to this workspace may call."),
     ] = None,
     skip: Annotated[int, Query(ge=0, description="Number of providers to skip.")] = 0,
     limit: Annotated[int, Query(ge=1, le=1000, description="Maximum number of providers to return.")] = 100,
 ) -> CatalogProvidersResponse:
-    """The provider instances offering a model this caller may use, with each one's policy links.
+    """List all hosted providers and any other providers with models visible to the caller.
 
-    Read from the same grouped catalog as ``GET /catalog/models``, so a provider
-    is listed exactly when that listing shows one of its models.
+    Model counts include only models visible in ``GET /catalog/models`` and may be zero.
     """
     merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id)
     grouped = await _group(
@@ -873,8 +1018,7 @@ async def get_catalog_provider(
 ) -> CatalogProviderDetail:
     """One provider instance and a page of the models it offers this caller, at the caller's rates.
 
-    An instance offering the caller nothing answers 404, the same as one that
-    does not exist, so the route cannot be used to probe for a restricted provider.
+    A hosted provider with no visible models returns an empty list.
     """
     merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id)
     grouped = await _group(
@@ -894,7 +1038,6 @@ async def get_catalog_provider(
     summary, instance = found
     models: list[CatalogProviderModel] = []
     for identity, members in instance.models.values():
-        # The model as this instance alone offers it, folded the way the list folds every offering.
         folded = _summary(identity, members, organization_id=grouped.organization_id)
         models.append(
             CatalogProviderModel(

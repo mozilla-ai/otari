@@ -4,6 +4,7 @@ import list looks deleted to Alembic, which proposes dropping its tables.
 
 from gateway.models import (  # noqa: F401
     api_keys,
+    audit,
     budgets,
     catalog,
     files,

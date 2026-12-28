@@ -9,7 +9,6 @@ import {
   login,
   MASTER_KEY,
   nav,
-  openAccountMenu,
   openDeployment,
   openListed,
   openNested,
@@ -165,7 +164,7 @@ test.describe("dashboard core flows", () => {
     await openNested(page, "Providers", "Web search")
     await expect(pageHeading(page, "Web search providers")).toBeVisible()
     // The organization's own budgets, though this caller also operates the
-    // deployment: those are Deployment budgets, on the deployment rail.
+    // deployment: those are Deployment budgets, in the Deployment group.
     await nav(page)
       .getByRole("link", { name: "Spend & budgets", exact: true })
       .click()
@@ -183,13 +182,11 @@ test.describe("dashboard core flows", () => {
     await expect(pageHeading(page, "Inference providers")).toBeVisible()
     await expect(page).not.toHaveURL(/model=/)
 
-    // The deployment's own rail, which neither loop above reaches: it is entered
-    // from the account menu rather than from a row, and the menu closes on the
-    // way, so the rail is what carries you between its pages once you are
-    // in. Exact, because the organization rail also carries "Org settings".
-    const menu = await openAccountMenu(page)
-    await menu.getByRole("link", { name: "Deployment" }).click()
-    await expect(pageHeading(page, "Settings")).toBeVisible()
+    // The Deployment group, which neither loop above reaches: it is collapsed
+    // until it is opened or one of its pages is current.
+    await openDeployment(page)
+    await nav(page).getByRole("link", { name: "Gateway", exact: true }).click()
+    await expect(pageHeading(page, "Gateway")).toBeVisible()
     await nav(page).getByRole("link", { name: "Accounts", exact: true }).click()
     await expect(pageHeading(page, "Accounts")).toBeVisible()
     await nav(page)
@@ -202,7 +199,7 @@ test.describe("dashboard core flows", () => {
     await expect(pageHeading(page, "Deployment budgets")).toBeVisible()
     // The way out names where it goes. Queried on the page rather than inside
     // the Sidebar landmark: the back row is in the scope band above the nav, the
-    // same place the workspace switcher sits on the other rail.
+    // same place the workspace switcher sits on the workspace rail.
     await expect(page.getByRole("link", { name: /^Back to / })).toBeVisible()
   })
 

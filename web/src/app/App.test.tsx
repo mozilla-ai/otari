@@ -9,6 +9,11 @@ import {
 import { API_ROOT, apiFetch, siteFetch } from "@/shared/api/client"
 import { currentRoute } from "@/shared/helpers/appLocation"
 import { bootstrap } from "@/tests/fixtures"
+// The pages the app loads lazily, loaded here so that compiling them is not
+// counted in a `findBy` wait.
+import "@/features/home/Home"
+import "@/features/models/PublicCatalogPage"
+import "@/features/providers/PublicProvidersPage"
 
 vi.mock("@/shared/api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/shared/api/client")>()
@@ -55,9 +60,8 @@ describe("App", () => {
     renderApp(bootstrap())
 
     expect(screen.getByRole("status")).toHaveTextContent("Loading page…")
-    expect(
-      await screen.findByText("Lazy overview", undefined, { timeout: 3000 }),
-    ).toBeInTheDocument()
+    await vi.dynamicImportSettled()
+    expect(await screen.findByText("Lazy overview")).toBeInTheDocument()
     expect(document.title).toBe("Activity · Otari")
   })
 
@@ -110,12 +114,13 @@ describe("App", () => {
         path.startsWith("/invitations/validate")
       ) {
         return {
-          email: "ada@example.com",
+          invited_email: "ada@example.com",
+          inviter_email: null,
+          inviter_name: null,
           organization_name: "Acme",
+          proven_domains: [],
           role: "member",
-          expires_at: "2026-01-08T00:00:00+00:00",
-          next_step: "sign_in",
-          ways_in: [],
+          workspace_names: [],
         } as never
       }
       return [] as never
@@ -259,10 +264,9 @@ describe("App", () => {
     )
     renderApp(bootstrap({ oauth_providers: ["google"] }))
 
-    expect(
-      await screen.findByText("Lazy overview", undefined, { timeout: 3000 }),
-    ).toBeInTheDocument()
-    expect(currentRoute()).toBe("/")
+    await waitFor(() => expect(currentRoute()).toBe("/"))
+    await vi.dynamicImportSettled()
+    expect(await screen.findByText("Lazy overview")).toBeInTheDocument()
     expect(screen.queryByText("Checking with the gateway…")).toBeNull()
   })
 
@@ -340,12 +344,13 @@ describe("App", () => {
     vi.mocked(apiFetch).mockImplementation(async (path) => {
       if (path === "/invitations/validate") {
         return {
-          email: "ada@example.com",
+          invited_email: "ada@example.com",
+          inviter_email: null,
+          inviter_name: null,
           organization_name: "Acme",
+          proven_domains: [],
           role: "member",
-          expires_at: "2026-01-08T00:00:00+00:00",
-          next_step: "sign_in",
-          ways_in: [],
+          workspace_names: [],
         } as never
       }
       return [] as never
@@ -354,8 +359,8 @@ describe("App", () => {
     renderApp(bootstrap())
     expect(await screen.findByText("Lazy overview")).toBeInTheDocument()
 
-    // The router hears the route change too, and its catch-all must not send
-    // the path to the overview before the page above it can read it.
+    // The router hears the route change too, and its catch-all must not rewrite
+    // the path before the page above it can read it.
     window.history.replaceState(null, "", "/accept-invitation?token=abc123")
     expect(await screen.findByText("ada@example.com")).toBeInTheDocument()
     expect(currentRoute()).toBe("/accept-invitation?token=abc123")
@@ -380,15 +385,16 @@ describe("App", () => {
       ) {
         const body = init?.body ? JSON.parse(String(init.body)) : {}
         return {
-          email:
+          invited_email:
             body.token === "first-token"
               ? "ada@example.com"
               : "bob@example.com",
+          inviter_email: null,
+          inviter_name: null,
           organization_name: "Acme",
+          proven_domains: [],
           role: "member",
-          expires_at: "2026-01-08T00:00:00+00:00",
-          next_step: "sign_in",
-          ways_in: [],
+          workspace_names: [],
         } as never
       }
       return [] as never

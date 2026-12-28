@@ -10,7 +10,7 @@ import { useCallback, useRef, useState } from "react"
  * key). Pass everything the operator can change; the shape is the guard.
  *
  * The seed is the draft on mount, so the component that owns the draft has to
- * be the one that remounts per open. See feedback.md, "A draft is fresh on
+ * be the one that remounts per open. See dialogs.md, "A draft is fresh on
  * every open and untouched through the exit".
  *
  * `reset()` re-seeds to the draft as it stands, for a form that stays open past

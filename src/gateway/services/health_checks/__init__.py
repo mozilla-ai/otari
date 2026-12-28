@@ -1,5 +1,3 @@
-"""The health-checks domain pings every model the hosted providers serve and emails the alert list what changed."""
-
 from gateway.services.health_checks._probe import HealthCheckOffering
 from gateway.services.health_checks._service import HealthCheckService, ListOfferings
 from gateway.services.health_checks._unavailable_models import UnavailableModelListener

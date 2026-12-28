@@ -1,5 +1,3 @@
-"""The scheduled health checks: their settings, a run, and what the Health page shows."""
-
 import asyncio
 import uuid
 from collections import defaultdict
@@ -37,14 +35,11 @@ from gateway.services.health_checks._summary import FailureStreak, failure_strea
 from gateway.services.mail import Mailer
 from gateway.services.upstream_redaction import redact_upstream_message
 
-# Results are kept this long, which is what the page's history shows.
 RETENTION = timedelta(hours=48)
 HISTORY = timedelta(hours=24)
-# An ended outage outlives the results it was read from.
 RECOVERY_RETENTION = timedelta(days=90)
 # A run unfinished after this long belongs to a replica that died mid-run.
 ABANDONED_AFTER = timedelta(hours=1)
-# Where an alert links to, the dashboard route of the Health page.
 HEALTH_PAGE = "/health-checks"
 HOSTED_PROVIDERS_PAGE = "/admin/hosted-providers"
 
@@ -53,8 +48,6 @@ ListOfferings = Callable[[], Awaitable[Sequence[HealthCheckOffering]]]
 
 
 class HostedRoster(Protocol):
-    """What the checks need of the hosted providers: which models they serve, and switching models off."""
-
     async def serveable_models(self, *, organization_id: uuid.UUID | None) -> dict[str, frozenset[str]]: ...
 
     async def switch_off_models(self, models: Mapping[str, Collection[str]]) -> int: ...
@@ -111,8 +104,6 @@ def _result_public(row: HealthCheckResult, streak: FailureStreak | None = None) 
 
 
 class HealthCheckService:
-    """Reads and changes the settings, starts a run when one is due, and reports the latest results."""
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -139,7 +130,6 @@ class HealthCheckService:
             return _settings_public(await self._settings.get_or_create())
 
     async def update_settings(self, request: HealthCheckSettingsUpdate) -> HealthCheckSettingsPublic:
-        """Change the settings. Turning the checks on runs them within a poll."""
         now = self._clock()
         changes = request.model_dump(exclude_unset=True, exclude_none=True)
         async with self._uow:
@@ -152,7 +142,6 @@ class HealthCheckService:
             return _settings_public(row)
 
     async def request_run(self) -> HealthCheckSettingsPublic:
-        """Ask for a run now, whether or not the schedule is on. A worker picks it up within a poll."""
         async with self._uow:
             row = await self._settings.get_or_create()
             row = await self._settings.update(row, {"run_requested": True})
@@ -179,10 +168,6 @@ class HealthCheckService:
             )
 
     async def disable_failing(self) -> int:
-        """Stop serving every model the latest results show failing. Returns how many were switched off.
-
-        Its rows and prices stay on the Hosted providers page, where it is switched back on.
-        """
         now = self._clock()
         async with self._uow:
             failing: dict[str, set[str]] = defaultdict(set)
@@ -192,13 +177,8 @@ class HealthCheckService:
             return await self._hosted.switch_off_models(failing) if failing else 0
 
     async def _latest_results(self, last: HealthCheckRun | None, now: datetime) -> list[HealthCheckResult]:
-        """Each model's newest result: the last run's, plus what it deferred, from the last run that checked them.
-
-        Without the second part a failing reasoning model would vanish from the
-        page on every run that leaves reasoning models out, while the alert list
-        still counts it as failing. Only what the last run deferred is carried,
-        so a model the deployment stopped serving leaves the page with it.
-        Called inside an open unit of work.
+        """The last run's results plus what it deferred, so a failing reasoning model does not
+        vanish from the page on runs that leave reasoning models out.
         """
         if last is None:
             return []
@@ -211,16 +191,12 @@ class HealthCheckService:
         return sorted(latest, key=lambda result: result.selector)
 
     async def run_if_due(self, list_offerings: ListOfferings) -> HealthCheckRunPublic | None:
-        """Claim a due run and carry it out, or return None when none is due or another replica claimed it.
-
-        The probes run outside any transaction, because a run takes up to a minute per offering. A model its
-        provider refuses to serve is switched off, as a request meeting that refusal would.
-        """
+        """The probes run outside any transaction, because a run takes up to a minute per offering."""
         now = self._clock()
         async with self._uow:
             settings = await self._settings.get_or_create()
-            # A run still going holds the next one back, so two never send the same alert. A due run waits, and
-            # a requested one stays requested, until it finishes or is abandoned.
+            # A running run holds the next one back so two never send the same alert; a due run
+            # waits until it finishes or is abandoned.
             if await self._runs.latest_unfinished(now - ABANDONED_AFTER) is not None:
                 return None
             number = await self._settings.claim_due_run(now, now + timedelta(minutes=settings.interval_minutes))
@@ -246,8 +222,8 @@ class HealthCheckService:
                 targets, prompt=prompt, max_tokens=max_tokens, reasoning_max_tokens=reasoning_max_tokens
             )
         except BaseException:
-            # Left in place, the run would read as running, and hold the next one back, for ABANDONED_AFTER.
-            # A shutdown cancels the run mid-probe too, so the delete is shielded from that cancellation.
+            # A shutdown cancels the run mid-probe too, so the delete is shielded; left in place the
+            # run would hold the next one back for ``ABANDONED_AFTER``.
             await asyncio.shield(self._forget_run(run_id))
             raise
 
@@ -295,11 +271,8 @@ class HealthCheckService:
         return public
 
     async def _switch_off_refused(self, outcomes: Sequence[ProbeOutcome]) -> set[str]:
-        """Switch off each model its provider refused this run, as a request meeting the refusal would.
-
-        Every offering is reached on the deployment's own credential, so the refusal counts. Returns the selectors
-        now off, which leave the run's alert with nothing to fix. One that could not be switched off stays in it,
-        and the next run tries again.
+        """A model that could not be switched off stays in the run's alert and the next run tries
+        again.
         """
         off: set[str] = set()
         for outcome in outcomes:
@@ -316,14 +289,7 @@ class HealthCheckService:
         return off
 
     async def switch_off_unavailable(self, provider: str, model: str, refusal: str) -> bool:
-        """Switch ``provider:model`` off for a refusal on the deployment's own credential, and email the alert list.
-
-        The alert goes out once, from the call that switched the model off,
-        with the provider's ``refusal`` redacted and capped.
-        Returns whether this call switched it off.
-
-        NOTE: The caller must pass only a refusal the provider gave on the deployment's own credential.
-        """
+        """The caller must pass only a refusal the provider gave on the deployment's own credential."""
         if not await self._hosted.switch_off_unavailable(provider, model):
             return False
         selector = f"{provider}:{model}"
@@ -365,11 +331,6 @@ class HealthCheckService:
     async def _streaks(
         self, selectors: set[str], now: datetime, *, before: uuid.UUID | None = None
     ) -> dict[str, FailureStreak]:
-        """The failure streaks of ``selectors``, read only for them so a page poll stays small.
-
-        ``before`` leaves that run out, which is how an alert reads the streak a recovery ended.
-        Called inside an open unit of work.
-        """
         if not selectors:
             return {}
         runs = [run for run in await self._runs.finished_since(now - RETENTION) if run.id != before]
@@ -379,13 +340,8 @@ class HealthCheckService:
     async def _alert(
         self, run_id: uuid.UUID, outcomes: Sequence[ProbeOutcome], offered: set[str], checked_at: datetime
     ) -> None:
-        """Email the alert list what this run changed, then remember it as told.
-
-        Remembered only once at least one address took the email, so a failed
-        send is retried by the next run rather than lost. With nobody to tell,
-        or no way to send, the change is remembered all the same: adding an
-        address later should start from what is failing then, not replay every
-        change since the checks began.
+        """Remembered even with nobody to tell, so an address added later starts from what is
+        failing then, not every change since the checks began.
         """
         async with self._uow:
             settings = await self._settings.get_or_create()
@@ -424,10 +380,6 @@ class HealthCheckService:
     async def _record_recoveries(
         self, run_id: uuid.UUID, outcomes: Sequence[ProbeOutcome], recovered_at: datetime
     ) -> None:
-        """Keep a row for each model this run found answering after a streak of failures.
-
-        Called inside an open unit of work, once the run's results are stored.
-        """
         answered = {outcome.target.selector: outcome for outcome in outcomes if outcome.status == "pass"}
         ended = await self._streaks(set(answered), recovered_at, before=run_id)
         await self._recoveries.add_all(

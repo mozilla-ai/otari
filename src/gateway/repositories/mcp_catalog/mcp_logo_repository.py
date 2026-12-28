@@ -1,5 +1,3 @@
-"""Data access for ``mcp_logos``. Flushes, never commits."""
-
 from collections.abc import Collection
 from datetime import datetime
 from typing import NamedTuple, Never
@@ -16,8 +14,6 @@ from gateway.repositories.base_repository import BaseRepository
 
 
 class StoredLogoState(NamedTuple):
-    """What a list needs of a stored logo: everything but the image."""
-
     status: str
     etag: str | None
     luminance: float | None
@@ -25,8 +21,6 @@ class StoredLogoState(NamedTuple):
 
 
 class McpLogoRepository(BaseRepository[McpLogo, Never, Never]):
-    """Repository for the logos the gateway fetched."""
-
     def __init__(self, db: AsyncSession | UnitOfWork) -> None:
         super().__init__(db, McpLogo)
 
@@ -34,7 +28,6 @@ class McpLogoRepository(BaseRepository[McpLogo, Never, Never]):
         return await self.db.get(McpLogo, key, populate_existing=True)
 
     async def states(self, keys: Collection[str]) -> dict[str, StoredLogoState]:
-        """The stored logos for ``keys``, by key, without their images."""
         if not keys:
             return {}
         rows = await self.db.execute(
@@ -69,7 +62,6 @@ class McpLogoRepository(BaseRepository[McpLogo, Never, Never]):
         return row
 
     async def store_not_found(self, key: str, *, fetched_at: datetime, retry_at: datetime) -> McpLogo:
-        """Record that no logo was found. A logo found before is kept, and only looked for again later."""
         row = await self._row(key, fetched_at)
         row.retry_at = retry_at
         if row.status != LOGO_OK:
@@ -78,10 +70,8 @@ class McpLogoRepository(BaseRepository[McpLogo, Never, Never]):
         return row
 
     async def _row(self, key: str, fetched_at: datetime) -> McpLogo:
-        """The row for ``key``, inserted as missing when there is none.
-
-        Two replicas can look for one logo at once. The insert skips a key that is already
-        there, so the one that loses the race inserts nothing and updates the winner's row.
+        """The insert skips a key that is already there, so the replica that loses the race updates
+        the winner's row.
         """
         row = await self.find(key)
         if row is not None:

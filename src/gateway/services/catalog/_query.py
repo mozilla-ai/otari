@@ -1,5 +1,3 @@
-"""Pure selection over authorized summaries assembled from the catalog's sources."""
-
 import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -17,10 +15,8 @@ from gateway.types.price_unit import PRICE_UNITS, PriceUnit
 
 
 def common_price_unit(units: Iterable[PriceUnit]) -> PriceUnit | None:
-    """The one unit a model's priced offerings all bill in, ``None`` where they bill in several or none.
-
-    A model's cheapest price compares offerings priced in one unit, never a
-    token price with an image price, so a model with no common unit has none.
+    """A model's cheapest price compares offerings in one unit, never a token price with an image
+    price.
     """
     distinct = set(units)
     return distinct.pop() if len(distinct) == 1 else None
@@ -47,12 +43,8 @@ def _pricing_matches(model: CatalogModelSummary, pricing: str) -> bool:
 
 
 def _search_matches(model: CatalogModelSummary, term: str) -> bool:
-    """Every word of ``term`` is in the model's name, vendor, id, or the last segment of a selector.
-
-    The title a card prints, ``<vendor>: <name>``, is one more text to match, and a
-    term with a colon or a slash may be a pasted selector. A provider's name alone
-    matches nothing, not even inside a path like Fireworks' ``accounts/fireworks/models/...``:
-    a provider serves other vendors' models, and the provider filter covers it.
+    """A provider's name alone matches nothing, since a provider serves other vendors' models and
+    the provider filter covers it.
     """
     if (":" in term or "/" in term) and any(term in selector.casefold() for selector in model.selectors):
         return True
@@ -77,7 +69,6 @@ def _source_matches(model: CatalogModelSummary, source: str) -> bool:
 def _matching_models(
     models: Sequence[CatalogModelSummary], query: CatalogQuery, *, now: datetime | None = None
 ) -> list[CatalogModelSummary]:
-    """Select over the complete authorized catalog, independently of its page."""
     term = (query.search or "").strip().casefold()
     today = (now or datetime.now(UTC)).date()
     released_after = (today - timedelta(days=query.released_within_days)).isoformat()
@@ -126,7 +117,6 @@ def _matching_models(
 
 
 def _sorted_models(models: Sequence[CatalogModelSummary], query: CatalogQuery) -> list[CatalogModelSummary]:
-    """Unknown values sort last in either direction; names and ids break ties."""
     ordered = sorted(models, key=lambda model: (model.name.casefold(), model.id))
     if query.sort == "name":
         return ordered if query.direction == "asc" else list(reversed(ordered))
@@ -146,8 +136,7 @@ def _sorted_models(models: Sequence[CatalogModelSummary], query: CatalogQuery) -
 
     known = [model for model in ordered if value(model) is not None]
     unknown = [model for model in ordered if value(model) is None]
-    # Each sort column has one concrete value type; the presence flag leaves
-    # the key comparable without turning a missing price into a real zero.
+    # The presence flag keeps the key comparable without turning a missing price into a real zero.
     known.sort(key=lambda model: value(model) or 0, reverse=query.direction == "desc")
     if query.sort in ("input", "output"):
         # A price compares only with prices in its unit: token prices first, then each other unit's.
@@ -156,7 +145,6 @@ def _sorted_models(models: Sequence[CatalogModelSummary], query: CatalogQuery) -
 
 
 def _catalog_facets(models: Sequence[CatalogModelSummary]) -> CatalogFacets:
-    """Choices come from the whole catalog, so a filter that matches nothing can still be undone."""
     vendor_slugs: dict[str, str | None] = {}
     for model in models:
         vendor = model.vendor or ""
@@ -177,7 +165,6 @@ def _catalog_facets(models: Sequence[CatalogModelSummary]) -> CatalogFacets:
 def query_catalog(
     models: Sequence[CatalogModelSummary], query: CatalogQuery, *, now: datetime | None = None
 ) -> CatalogPage:
-    """Filter and count the authorized catalog, then return one deterministically sorted page."""
     matched = _matching_models(models, query, now=now)
     facets = _catalog_facets(models) if query.include_facets else None
     ordered = _sorted_models(matched, query)

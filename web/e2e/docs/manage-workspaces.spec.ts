@@ -7,8 +7,11 @@ import { docScreenshot } from "./fixtures"
 test("create a workspace", async ({ page }) => {
   await login(page)
   const menu = await openAccountMenu(page)
-  await menu.getByRole("link", { name: "Organization settings" }).click()
-  await nav(page).getByRole("link", { name: "Workspaces" }).click()
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("link", { name: "Workspaces" })
+    .click()
   const workspace = page.getByRole("row", { name: /Default workspace/ })
   // The last workspace's Delete is there, refused: an organization keeps one.
   const remove = await rowMenuItem(workspace, /^Delete/)

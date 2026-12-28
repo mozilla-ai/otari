@@ -144,6 +144,17 @@ id = "GHSA-qhq2-c99f-cqjv"  # Read-only handles can strand strict lock claims on
 effectiveUntil = 2027-02-07
 reason = "Windows only; the image and CI run Linux."
 
+# pillow 13.0.0 is the newest release and the advisory's last affected
+# version, so no bump exists yet. It is a SIGFPE in ImageMath's integer divide
+# and modulo, which the gateway never calls: pillow is reached only through
+# Image.open, size, load, thumbnail and convert, for logo sniffing and for the
+# RGB conversion before OCR. Drop this entry once pillow publishes a fix.
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"  # ImageMath integer divide and modulo can trigger a hardware exception
+effectiveUntil = 2027-02-26
+reason = "ImageMath is never called; pillow is used only to open, size, resize and convert images."
+
 [[IgnoredVulns]]
 id = "GHSA-v72p-9mx4-gh3c"  # ReadWriteLock write holds overlap on read-only SQLite header
 effectiveUntil = 2027-02-07

@@ -1,10 +1,3 @@
-"""``any-search``: run one search from the command line, keys from the environment.
-
-any-search fake "latest stable python release" --max-results 2
-any-search fake "latest stable python release" --json
-any-search --describe exa
-"""
-
 import argparse
 import asyncio
 import json
@@ -93,8 +86,6 @@ def _describe(metadata: ProviderMetadata) -> str:
 
 
 class _Describe(argparse.Action):
-    """Print a provider's metadata and exit while parsing, as --help does, so no query is needed."""
-
     def __call__(
         self,
         parser: argparse.ArgumentParser,
@@ -154,7 +145,6 @@ def _render(result: SearchResult, *, as_json: bool, raw: bool) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the command; return its exit status."""
     install_log_filter()
     parser = _parser()
     args = parser.parse_args(argv)

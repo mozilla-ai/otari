@@ -1,5 +1,3 @@
-"""Data access for the rate-limit rules stored through the dashboard. Flushes, never commits."""
-
 from collections.abc import Sequence
 
 from sqlalchemy import select
@@ -13,10 +11,8 @@ from gateway.schemas.rate_limits import RateLimitRuleCreate, RateLimitRuleUpdate
 
 
 class RateLimitRuleNameTaken(Exception):
-    """The primary key refused a name another writer stored first.
-
-    Raised here rather than letting ``IntegrityError`` travel, because the
-    service that maps it to its domain error may not import a database library.
+    """Raised in place of IntegrityError because the service that maps it may not import a database
+    library.
     """
 
     def __init__(self, name: str) -> None:
@@ -25,16 +21,12 @@ class RateLimitRuleNameTaken(Exception):
 
 
 class RateLimitRuleRepository(BaseRepository[StoredRateLimitRule, RateLimitRuleCreate, RateLimitRuleUpdate]):
-    """Repository for ``rate_limit_rules`` rows."""
-
     def __init__(self, db: AsyncSession | UnitOfWork):
         super().__init__(db, StoredRateLimitRule)
 
     async def list_all(self) -> Sequence[StoredRateLimitRule]:
-        """Every stored rule, in name order. The table holds a handful, so it is read whole.
-
-        ``populate_existing`` so a refresh on a long-lived session reads what is
-        committed rather than what its identity map loaded earlier.
+        """populate_existing so a refresh on a long-lived session reads what is committed, not its
+        identity map.
         """
         result = await self.db.execute(
             select(StoredRateLimitRule).order_by(StoredRateLimitRule.name).execution_options(populate_existing=True)
@@ -42,11 +34,6 @@ class RateLimitRuleRepository(BaseRepository[StoredRateLimitRule, RateLimitRuleC
         return result.scalars().all()
 
     async def add(self, row: StoredRateLimitRule) -> StoredRateLimitRule:
-        """Stage a new rule, flushed so the primary key answers while the caller can name it.
-
-        Raises:
-            RateLimitRuleNameTaken: a rule with this name is already stored.
-        """
         self.db.add(row)
         try:
             await self.db.flush()

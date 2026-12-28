@@ -13,8 +13,6 @@ from gateway.repositories.budgets.workspace_budget_default_repository import Wor
 
 @dataclass(frozen=True)
 class BudgetRepositories:
-    """The budgets domain's repositories, all on one Unit of Work."""
-
     budgets: BudgetRepository
     ceilings: ScopedBudgetRepository
     member_policies: WorkspaceBudgetDefaultRepository
@@ -23,7 +21,6 @@ class BudgetRepositories:
 
     @classmethod
     def on(cls, uow: AsyncSession | UnitOfWork) -> Self:
-        """Build every repository on this Unit of Work, or on a session read outside any block."""
         return cls(
             budgets=BudgetRepository(uow),
             ceilings=ScopedBudgetRepository(uow),

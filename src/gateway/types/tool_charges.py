@@ -13,6 +13,7 @@ from typing import Literal, NamedTuple
 __all__ = [
     "GATEWAY_TOOL_PRICING_PROVIDER",
     "ORGANIZATION_KEY_LABEL_PREFIX",
+    "PROVIDER_CODE_EXECUTION_TOOL",
     "PROVIDER_WEB_SEARCH_TOOL",
     "InstanceRateKey",
     "LabelCalls",
@@ -20,6 +21,7 @@ __all__ = [
     "describe_rate_key",
     "gateway_tool_pricing_key",
     "instance_rate_key",
+    "provider_code_execution_label",
     "provider_web_search_label",
 ]
 
@@ -42,6 +44,15 @@ def provider_web_search_label(provider: str) -> str:
     return f"{provider}:{PROVIDER_WEB_SEARCH_TOOL}"
 
 
+# The tool a provider-run code execution is counted under, beside the gateway's own sandbox runs.
+PROVIDER_CODE_EXECUTION_TOOL = "code_execution"
+
+
+def provider_code_execution_label(provider: str) -> str:
+    """The label, and rate key, of sessions a model's provider ran code in (``anthropic:code_execution``)."""
+    return f"{provider}:{PROVIDER_CODE_EXECUTION_TOOL}"
+
+
 def is_provider_web_search_key(rate_key: "RateKey") -> bool:
     """Whether ``rate_key`` is the row of searches a model's provider ran itself, never the gateway's own."""
     return (
@@ -51,9 +62,22 @@ def is_provider_web_search_key(rate_key: "RateKey") -> bool:
     )
 
 
-def is_provider_web_search(label: str | None, rate_keys: "tuple[RateKey, ...] | None") -> bool:
-    """Whether calls under ``label`` and ``rate_keys`` are searches a model's provider ran, not the gateway."""
-    return label is not None and rate_keys == (label,) and is_provider_web_search_key(label)
+def is_provider_code_execution_key(rate_key: "RateKey") -> bool:
+    """Whether ``rate_key`` is the row of code a model's provider ran in its own container, never the gateway's."""
+    return (
+        isinstance(rate_key, str)
+        and rate_key.endswith(f":{PROVIDER_CODE_EXECUTION_TOOL}")
+        and not rate_key.startswith(f"{GATEWAY_TOOL_PRICING_PROVIDER}:")
+    )
+
+
+def is_provider_run(label: str | None, rate_keys: "tuple[RateKey, ...] | None") -> bool:
+    """Whether calls under ``label`` and ``rate_keys`` are a model's provider's own tool work, not the gateway's."""
+    return (
+        label is not None
+        and rate_keys == (label,)
+        and (is_provider_web_search_key(label) or is_provider_code_execution_key(label))
+    )
 
 
 def gateway_tool_pricing_key(tool: str) -> str:

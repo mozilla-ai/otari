@@ -1,5 +1,5 @@
 name: "Agent Setup"
-description: "Install repo dependencies for the Claude Code automation workflows"
+description: "Install repo dependencies for the automation workflows"
 runs:
   using: composite
   steps:
