@@ -9,6 +9,7 @@ from _alembic_support import parent_of
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, create_engine, event, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 _ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
 _REVISION = "a8c3e5f7b1d4"
@@ -93,3 +94,22 @@ def test_the_files_are_untouched_both_ways(before: tuple[Config, Engine]) -> Non
     with engine.connect() as connection:
         assert connection.execute(files).all() == old
     command.upgrade(config, _REVISION)
+
+
+def test_a_downgrade_cut_short_keeps_the_table_and_can_be_run_again(before: tuple[Config, Engine]) -> None:
+    config, engine = before
+    command.upgrade(config, _REVISION)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TRIGGER cut_short BEFORE UPDATE ON alembic_version BEGIN SELECT RAISE(ABORT, 'cut short'); END"
+            )
+        )
+    with pytest.raises(IntegrityError, match="cut short"):
+        command.downgrade(config, _PREVIOUS)
+
+    assert "vector_store_file_publications" in inspect(engine).get_table_names()
+    with engine.begin() as connection:
+        connection.execute(text("DROP TRIGGER cut_short"))
+    command.downgrade(config, _PREVIOUS)
+    assert "vector_store_file_publications" not in inspect(engine).get_table_names()

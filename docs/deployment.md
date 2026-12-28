@@ -680,8 +680,10 @@ either version are searchable through both while the two run together.
 
 Older instances keep working while they stay up, but once the migration has run
 they cannot be restarted: an older `otari worker`, and an older gateway with
-automatic migrations, refuse a database revision they do not know. Start a worker
-of the new version before you stop the old ones.
+automatic migrations, refuse a database revision they do not know. So upgrade in
+this order: run the migration, with `otari migrate` or by starting an API instance
+of the new version with automatic migrations; start the new workers, which never
+migrate by themselves; then stop the old instances.
 
 While the table is being filled, PostgreSQL holds back writes to
 `vector_store_files`: attaching or removing a file waits, and so does a worker
