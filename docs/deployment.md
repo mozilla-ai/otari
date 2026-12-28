@@ -606,6 +606,10 @@ Before going back to an older version:
    `vector_store_database_api_key` for every instance and worker, or set them to
    a Qdrant database. An older version refuses a `postgresql://` URL and does
    not start.
+4. Save what the [forgotten stores](vector-stores.md#forgetting-a-store-whose-database-is-gone)
+   list shows for the reason `database_not_allowed`, then run the schema
+   downgrade, which records those as `unreachable`. An older version on the newer
+   schema cannot list forgotten stores while one still has that reason.
 
 ### Downgrading below retried vector store removals
 

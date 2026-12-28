@@ -75,7 +75,7 @@ def _stored(test_db: Session) -> VectorDatabaseConnection:
     ("sent", "stored"),
     [
         (f"postgresql://otari:{_PASSWORD}@1.1.1.1:6543/app", _ADDRESS),
-        (f"postgres://otari:{_PASSWORD}@1.1.1.1:6543/app?sslmode=require&channel_binding=require", _ADDRESS),
+        (f"postgres://otari:{_PASSWORD}@1.1.1.1:6543/app?sslmode=require", _ADDRESS),
         (f"postgresql://otari:{_PASSWORD}@1.1.1.1/app?schema=mine", "postgresql://otari@1.1.1.1:5432/app?schema=mine"),
     ],
 )
@@ -98,6 +98,7 @@ def test_a_pasted_string_is_taken_apart(
         ({"api_base": f"postgresql://otari:{_PASSWORD}@1.1.1.1/app?sslmode=disable"}, "TLS"),
         ({"api_base": f"postgresql://otari:{_PASSWORD}@1.1.1.1/app?sslmode=prefer"}, "sslmode"),
         ({"api_base": f"postgresql://otari:{_PASSWORD}@1.1.1.1/app?sslrootcert=/etc/passwd"}, "ca_certificate"),
+        ({"api_base": f"postgresql://otari:{_PASSWORD}@1.1.1.1/app?channel_binding=require"}, "channel_binding"),
         ({"api_base": f"postgresql://otari:{_PASSWORD}@1.1.1.1/app?host=/tmp"}, "parameters"),
         ({"api_base": f"postgresql://otari:{_PASSWORD}/x@1.1.1.1/app"}, "percent-encoded"),
         ({"api_base": f"postgresql://otari:{_PASSWORD}%00@1.1.1.1/app"}, "NUL"),

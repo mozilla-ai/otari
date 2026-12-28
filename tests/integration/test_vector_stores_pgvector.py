@@ -174,7 +174,9 @@ class _Tenant:
 
     def string_for(self, database: str) -> str:
         """As a provider shows it: the password inside, and ``sslmode=require``."""
-        named = dataclasses.replace(self.address, host=_HOST, port=self.port, sslmode="require", database=database)
+        named = dataclasses.replace(
+            self.address, host=_HOST, port=self.port, sslmode="require", sslrootcert=None, database=database
+        )
         return str(named).replace("@", f":{quote(_PASSWORD, safe='')}@", 1)
 
 
@@ -300,7 +302,7 @@ def test_a_workspace_connects_ingests_searches_and_removes(
     workspace_id = _workspace(test_db, api_key_obj)
     connection = _connect(client, master_key_header, workspace_id, api_base=tenant.string, ca_certificate=tenant.pem)
     assert connection["api_base"] == str(
-        dataclasses.replace(tenant.address, host=_HOST, port=tenant.port, sslmode="verify-full")
+        dataclasses.replace(tenant.address, host=_HOST, port=tenant.port, sslmode="verify-full", sslrootcert=None)
     )
     assert (connection["has_api_key"], connection["has_ca_certificate"]) == (True, True)
 

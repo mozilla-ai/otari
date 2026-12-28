@@ -8,7 +8,15 @@ from typing import Any
 import pytest
 from postgres_fake import FakePostgres, HangUp, Refuse, Silence, certificate_for, serving
 
-from any_vector import AnyVectorError, AuthenticationError, NotFoundError, ProviderError, ProviderTimeoutError, postgres
+from any_vector import (
+    AnyVector,
+    AnyVectorError,
+    AuthenticationError,
+    NotFoundError,
+    ProviderError,
+    ProviderTimeoutError,
+    postgres,
+)
 from any_vector.postgres import (
     MAX_CA_CERTIFICATE_CHARS,
     PostgresAddress,
@@ -27,12 +35,33 @@ SECRET = "hunter2-SECRET"
 
 def test_an_address_reads_back_the_same_however_it_was_spelled() -> None:
     address, password = PostgresAddress.split(
-        " postgres://us%40er:p%2Fw%40d@DB.Example.com./my%20db?sslmode=verify-full&channel_binding=require "
+        " postgres://us%40er:p%2Fw%40d@DB.Example.com./my%20db?sslmode=verify-full&channel_binding=prefer "
     )
     assert password == "p/w@d"
     assert (address.host, address.port, address.user, address.database) == ("db.example.com", 5432, "us@er", "my db")
     assert str(address) == "postgresql://us%40er@db.example.com:5432/my%20db"
     assert PostgresAddress.parse(str(address)) == address
+
+
+@pytest.mark.parametrize(
+    ("query", "named"),
+    [
+        ("channel_binding=require", "channel_binding"),
+        ("sslmode=require&sslrootcert=/ca.pem", "sslrootcert"),
+        ("sslmode=disable&sslrootcert=/ca.pem", "sslrootcert"),
+        ("sslcrl=/crl.pem", "takes only the parameters"),
+        ("require_auth=scram-sha-256", "takes only the parameters"),
+    ],
+)
+def test_an_address_asking_for_a_check_that_is_not_made_is_refused(query: str, named: str) -> None:
+    with pytest.raises(ValueError, match=named):
+        PostgresAddress.parse(f"postgresql://u@h/db?{query}")
+
+
+@pytest.mark.parametrize("sslmode", ["disable", "require"])
+def test_a_ca_certificate_that_would_not_be_used_is_refused(sslmode: str) -> None:
+    with pytest.raises(ValueError, match="ca_certificate is read only with"):
+        AnyVector.create("pgvector", api_base=f"postgresql://u@h/db?sslmode={sslmode}", api_key="x", ca_certificate="x")
 
 
 def test_an_address_keeps_its_schema_and_sslmode() -> None:
@@ -65,6 +94,8 @@ def test_an_address_keeps_its_schema_and_sslmode() -> None:
         f"postgresql://u@h/db?password={SECRET}",
         f"postgresql://u:{SECRET}%00@h/db",
         f"postgresql://u@h/db?sslmode={SECRET}",
+        f"postgresql://u@h/db?channel_binding={SECRET}",
+        f"postgresql://u@h/db?sslmode=disable&sslrootcert=/{SECRET}",
         f"postgresql://u@h/db?schema=a&schema={SECRET}",
         f"postgresql://u@h/db?schema=pg_{SECRET}",
         "postgresql://u@h/db?schema=information_schema",

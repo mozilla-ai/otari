@@ -39,7 +39,14 @@ from any_vector._types import (
     ProviderMetadata,
     Record,
 )
-from any_vector.postgres import PostgresAddress, PostgresPools, PostgresServer, Session, check_ca_certificate
+from any_vector.postgres import (
+    VERIFYING_SSL_MODES,
+    PostgresAddress,
+    PostgresPools,
+    PostgresServer,
+    Session,
+    check_ca_certificate,
+)
 
 NAME = "pgvector"
 MINIMUM_VERSION = (0, 8, 0)
@@ -179,6 +186,8 @@ class PgvectorProvider(AnyVector):
         assert self._api_key is not None
         if "\0" in self._api_key:
             raise ValueError("api_key must not hold a NUL character")
+        if ca_certificate is not None and self._address.sslmode not in VERIFYING_SSL_MODES:
+            raise ValueError("ca_certificate is read only with sslmode verify-ca or verify-full")
         certificate = None if ca_certificate is None else check_ca_certificate(ca_certificate)
         self._server = PostgresServer(self._address, self._api_key, certificate)
         self._own_pools = PostgresPools() if client is None else None

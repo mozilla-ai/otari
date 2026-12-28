@@ -142,28 +142,64 @@ Otari makes one table per store, in a schema named `otari`, and touches nothing
 else. To use another schema, add `?schema=<name>` to the address. A connection
 that stores use cannot change its schema, any more than its server.
 
-A table belongs to the user that made it, and only its owner can drop it. Before
-you connect as another user, give it the tables, or deleting a store will leave
-its table behind even though the connection test and searches work. In that
-database, as a superuser or as a member of both roles:
+#### Change the password or the user
 
-```sql
-GRANT USAGE, CREATE ON SCHEMA otari TO otari_new;
-DO $$
-DECLARE
-  store regclass;
-BEGIN
-  FOR store IN
-    SELECT oid FROM pg_class
-    WHERE relnamespace = 'otari'::regnamespace AND relowner = 'otari'::regrole AND relkind = 'r'
-  LOOP
-    EXECUTE format('ALTER TABLE %s OWNER TO otari_new', store);
-  END LOOP;
-END $$;
-```
+**The same user with a new password** is always accepted. Change it in
+PostgreSQL, then send it as `api_key` with `PATCH`, or set
+`vector_store_database_api_key` for the deployment's database and restart. Calls
+fail with `authentication` between the two.
 
-This hands over the tables the old user `otari` owns in the schema `otari`, with
-their indexes, and nothing else.
+**Another user** is part of the address, so on a workspace's connection it is a
+move: `PUT` and `PATCH` answer 409 while any store is recorded on the
+connection, an empty one included. Do not hand the tables to another user or
+take rights from the current one while there are stores: Otari goes on signing
+in as the current user. To replace it, delete the workspace's stores, change the
+connection, and keep the old user as it is for a day, since Otari still signs in
+as it to remove what those stores left. The new user needs the rights above.
+
+The deployment's database takes another user while stores are on it. A table
+belongs to the user that made it, and only its owner can drop it, so go in this
+order:
+
+1. In that database, as a superuser, make the new user a member of the old one.
+   It can then use and drop every table there is:
+
+   ```sql
+   CREATE ROLE otari_new LOGIN PASSWORD '<password>';
+   GRANT otari TO otari_new;
+   GRANT USAGE, CREATE ON SCHEMA otari TO otari_new;
+   ```
+
+   Give it directly any other right the old user was granted, such as `CONNECT`.
+2. Change the user in `vector_store_database_url`, and the password. Stop every
+   instance and worker before the first one starts with the new user: one still
+   on the old user cannot use a store made with the new one.
+3. Once they all run as the new user, hand over the tables the old one owns in
+   the schema, with their indexes, and nothing else:
+
+   ```sql
+   DO $$
+   DECLARE
+     store regclass;
+   BEGIN
+     FOR store IN
+       SELECT oid FROM pg_class
+       WHERE relnamespace = 'otari'::regnamespace AND relowner = 'otari'::regrole AND relkind = 'r'
+     LOOP
+       EXECUTE format('ALTER TABLE %s OWNER TO otari_new', store);
+     END LOOP;
+   END $$;
+   ```
+
+4. Then retire the old user:
+
+   ```sql
+   ALTER SCHEMA otari OWNER TO otari_new;
+   REVOKE otari FROM otari_new;
+   ALTER ROLE otari NOLOGIN;
+   ```
+
+#### What a connection test says
 
 `POST .../test` says what is missing. `last_probe.error` is one of these, beside
 the general ones such as `authentication`, `network` and `timeout`:
@@ -182,6 +218,10 @@ the general ones such as `authentication`, `network` and `timeout`:
 Otari always verifies the server's certificate and its host name, as
 `sslmode=verify-full` does. An address that asks for `require` or `verify-ca` is
 accepted and verified in full all the same; one that asks for less is refused.
+
+Otari does not support channel binding, so an address with
+`channel_binding=require`, as Neon shows it, is refused. Remove that parameter;
+the certificate and the host name are still verified.
 
 Some providers sign their servers' certificates with an authority of their own,
 which no system knows, Amazon RDS and Supabase among them. Download the
@@ -274,7 +314,8 @@ and `vector_store_database_api_key` the user's password. The server's
 certificate is verified unless the URL says otherwise: add `?sslmode=disable`
 for a server without TLS, `?sslmode=require` for TLS with a certificate that is
 not checked, or `?sslrootcert=/path/to/ca.pem` to name the authority that signed
-it. Give it a database of its own rather than the gateway's: a large ingestion
+it. `sslrootcert` goes with `verify-ca` or `verify-full`, the default, and is
+refused beside another `sslmode`. Give it a database of its own rather than the gateway's: a large ingestion
 would compete with every request for it.
 
 ```yaml
@@ -292,7 +333,8 @@ database later does not move the stores already on the deployment's.
 The store records the database by `vector_store_database_name` when it is set,
 and by the URL otherwise. Changing `vector_store_database_api_key` is always
 fine. With a name, the URL's host, port and scheme can change too, as long as
-the name stays; on PostgreSQL the user can change even without one. Without one, a new URL reads as another database: deleting a
+the name stays; on PostgreSQL the user can change even without one, in
+[this order](#change-the-password-or-the-user). Without one, a new URL reads as another database: deleting a
 store made before still answers at once, but the worker does not look for its
 chunks on the new server, where it would find nothing and lose track of the
 ones still on the old one. It keeps trying for a day, then lists the removal

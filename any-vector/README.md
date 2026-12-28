@@ -216,7 +216,8 @@ AnyVector.create("pgvector", api_base="postgresql://user@host:5432/database", ap
 - **Address.** `postgresql://user@host:port/database`. The password goes in `api_key`, and an
   address holding one is refused; `PostgresAddress.split` takes a pasted string apart. Three
   parameters are read, and any other is refused: `schema` (`otari` when not given), `sslmode` and
-  `sslrootcert` (a file on this machine).
+  `sslrootcert` (a file on this machine, for `verify-ca` and `verify-full` only).
+  `channel_binding` is accepted as `prefer` or `disable`, and refused as `require`, which is not supported.
 - **TLS.** `verify-full` unless the address says otherwise: `disable`, `require` (encrypted, with
   the server not checked) or `verify-ca`. `ca_certificate` is the PEM text of the authority that
   signed the server's certificate, for one the system does not know. It replaces the system's
@@ -245,6 +246,10 @@ AnyVector.create("pgvector", api_base="postgresql://user@host:5432/database", ap
 - **Many calls at once.** Those bounds are for one call, and calls add up. `max_row_bytes` on
   `PostgresPools` bounds the rows all of its calls hold together. Past it the call holding the most
   ends with the tag `busy`, and can be made again. It has no value unless you give one.
+- **Names.** An index is named after its table: `<collection>_pkey`, `<collection>_embedding_idx`,
+  `<collection>_keywords_idx` and `<collection>_metadata_<key>_idx`. Tables and indexes share one set of
+  names, so choose collection names that neither equal nor extend another's with these endings: such a
+  collection can be refused, or go without an index.
 - **Tables.** A collection is a table in `schema`, with columns `id`, `text`, `metadata` (`jsonb`),
   `embedding` and `keywords`, an HNSW index on the vectors, a GIN index on the words and one B-tree
   index per key in `indexed_keys`. The distance and keyword language are kept in the table's

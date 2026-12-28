@@ -62,6 +62,8 @@ def test_the_deployments_password_may_be_in_either_place(url: str) -> None:
         {"vector_store_database_url": "postgresql://u:p@h/app", "vector_store_database_api_key": "p"},
         {"vector_store_database_url": "postgresql://u:p@h"},
         {"vector_store_database_url": "https://h", "vector_store_database_api_key": "p"},
+        {"vector_store_database_url": "postgresql://u:p@h/app?channel_binding=require"},
+        {"vector_store_database_url": "postgresql://u:p@h/app?sslmode=require&sslrootcert=/ca.pem"},
         {"vector_store_database_url": "postgresql://u:p@h/app", "vector_store_database_provider": "qdrant"},
     ],
 )

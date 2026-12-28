@@ -33,6 +33,7 @@ _HOST = re.compile(r"[A-Za-z0-9._:-]+")
 
 SslMode = Literal["disable", "require", "verify-ca", "verify-full"]
 _SSL_MODES: tuple[SslMode, ...] = ("disable", "require", "verify-ca", "verify-full")
+VERIFYING_SSL_MODES: tuple[SslMode, ...] = ("verify-ca", "verify-full")
 
 type Resolver = Callable[[str, int], Awaitable[Sequence[str]]]
 """Given a host and a port, the IP addresses that may be dialed. Asked for every new connection."""
@@ -91,8 +92,9 @@ class PostgresAddress:
         options = dict(query)
         if len(options) != len(query):
             raise ValueError("a PostgreSQL address gives each parameter once")
-        # Neon's connection strings carry it. It asks libpq for more than TLS verified against the host name gives.
-        options.pop("channel_binding", None)
+        # libpq's other two values ask for nothing: ``prefer`` is its default.
+        if options.pop("channel_binding", "prefer") not in ("prefer", "disable"):
+            raise ValueError("a PostgreSQL address must not require channel_binding, which is not supported; remove it")
         schema = options.pop("schema", DEFAULT_SCHEMA)
         sslmode = options.pop("sslmode", "verify-full")
         sslrootcert = options.pop("sslrootcert", None)
@@ -100,6 +102,8 @@ class PostgresAddress:
             raise ValueError("a PostgreSQL address takes only the parameters schema, sslmode and sslrootcert")
         if sslmode not in _SSL_MODES:
             raise ValueError(f"sslmode must be one of {', '.join(_SSL_MODES)}")
+        if sslrootcert and sslmode not in VERIFYING_SSL_MODES:
+            raise ValueError("sslrootcert is read only with sslmode verify-ca or verify-full")
         address = cls(
             host=host.lower(),
             port=port or DEFAULT_PORT,
