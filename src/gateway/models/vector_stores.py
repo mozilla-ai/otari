@@ -381,6 +381,8 @@ class VectorStoreJob(Base):
     file_id: Mapped[str | None] = mapped_column(String(255), default=None)
     kind: Mapped[str] = mapped_column(String(32), nullable=False, default=VectorStoreJobKind.INGEST_FILE)
     reindex_id: Mapped[str | None] = mapped_column(String(64), default=None)
+    # The run's ``pauses`` as the file failed: before which pause that was, whatever the workers' clocks say.
+    failed_after_pauses: Mapped[int | None] = mapped_column(Integer, default=None)
     # Whoever resumed the re-index agreed to leave this failed file out.
     waived: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     api_key_id: Mapped[str | None] = mapped_column(
@@ -458,13 +460,15 @@ class VectorStoreReindex(Base):
     to_index_version: Mapped[int] = mapped_column(Integer, nullable=False)
     # Named once, when the run starts: a name built later could differ if the store's own changed meanwhile.
     to_collection: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Set before the call that makes it: from then on it may exist, in the account the key was for.
+    to_collection_attempted: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     to_embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
     to_embedding_target: Mapped[str | None] = mapped_column(String(), default=None)
     to_embedding_dimension: Mapped[int | None] = mapped_column(Integer, default=None)
     to_dimension_requested: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     to_text_limit: Mapped[int | None] = mapped_column(Integer, default=None)
     skip_failed_files: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
-    paused_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    pauses: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     closing_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     wait_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     rate_limited_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)

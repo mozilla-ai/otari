@@ -395,20 +395,21 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 heartbeat_at=None,
                 last_error=None,
                 waived=False,
+                failed_after_pauses=None,
                 updated_at=now,
             )
             .execution_options(synchronize_session=False)
         )
 
-    async def waive_failures(self, reindex_id: str, *, until: datetime) -> None:
-        """The run may end without the files that had failed by then."""
+    async def waive_failures(self, reindex_id: str, *, before_pause: int) -> None:
+        """The run may end without the files that had failed before its pause of this number."""
         await self.db.execute(
             update(VectorStoreJob)
             .where(
                 VectorStoreJob.reindex_id == reindex_id,
                 VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE,
                 VectorStoreJob.status == VectorStoreJobStatus.FAILED,
-                VectorStoreJob.updated_at <= until,
+                VectorStoreJob.failed_after_pauses < before_pause,
             )
             .values(waived=True)
             .execution_options(synchronize_session=False)
@@ -540,9 +541,11 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         )
         return result.scalar_one_or_none() is not None
 
-    async def release(self, job_id: uuid.UUID, attempt: int, now: datetime, *, error: str | None = None) -> bool:
+    async def release(
+        self, job_id: uuid.UUID, attempt: int, now: datetime, *, error: str | None = None, all_tries: bool = False
+    ) -> bool:
         """The attempt is counted as uncounted rather than taken back, so a late step of the
-        released attempt cannot pass for the next claim's.
+        released attempt cannot pass for the next claim's. With ``all_tries`` so are those before it.
         """
         result = await self.db.execute(
             update(VectorStoreJob)
@@ -553,7 +556,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             )
             .values(
                 status=VectorStoreJobStatus.QUEUED,
-                uncounted_attempts=VectorStoreJob.uncounted_attempts + 1,
+                uncounted_attempts=VectorStoreJob.attempts if all_tries else VectorStoreJob.uncounted_attempts + 1,
                 claimed_by=None,
                 heartbeat_at=None,
                 run_after=now,

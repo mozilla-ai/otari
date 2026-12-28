@@ -121,11 +121,14 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         return [(version, collection) for version, collection in result.all()]
 
     async def collections_on_connection(self, connection_id: uuid.UUID) -> list[str]:
-        """What active runs build for stores that have no collection recorded: all that ties those to the account."""
+        """What active runs made, or may have, for stores that have no collection recorded: all that ties those to the
+        account.
+        """
         result = await self.db.execute(
             select(VectorStoreReindex.to_collection)
             .where(
                 VectorStoreReindex.vector_store_id.in_(stores_without_collection(connection_id)),
+                VectorStoreReindex.to_collection_attempted.is_(True),
                 VectorStoreReindex.status.in_(ACTIVE_REINDEX),
             )
             .order_by(VectorStoreReindex.created_at.desc(), VectorStoreReindex.id)

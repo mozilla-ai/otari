@@ -59,6 +59,7 @@ def upgrade() -> None:
         sa.Column("from_text_limit", sa.Integer(), nullable=True),
         sa.Column("to_index_version", sa.Integer(), nullable=False),
         sa.Column("to_collection", sa.String(length=255), nullable=False),
+        sa.Column("to_collection_attempted", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("to_embedding_model", sa.String(length=255), nullable=False),
         sa.Column("to_embedding_target", sa.String(), nullable=True),
         sa.Column("to_embedding_dimension", sa.Integer(), nullable=True),
@@ -66,7 +67,7 @@ def upgrade() -> None:
         sa.Column("to_text_limit", sa.Integer(), nullable=True),
         sa.Column("skip_failed_files", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("closing_since", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("paused_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("pauses", sa.Integer(), server_default=sa.text("0"), nullable=False),
         sa.Column("wait_until", sa.DateTime(timezone=True), nullable=True),
         sa.Column("rate_limited_since", sa.DateTime(timezone=True), nullable=True),
         sa.Column("close_after", sa.DateTime(timezone=True), nullable=True),
@@ -105,6 +106,7 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("embedding_text_limit", sa.Integer(), nullable=True))
     with op.batch_alter_table(_JOBS) as batch_op:
         batch_op.add_column(sa.Column("reindex_id", sa.String(length=64), nullable=True))
+        batch_op.add_column(sa.Column("failed_after_pauses", sa.Integer(), nullable=True))
         batch_op.add_column(sa.Column("waived", sa.Boolean(), server_default=sa.text("false"), nullable=False))
         batch_op.create_foreign_key(_JOB_FK, _RUNS, ["reindex_id"], ["id"], ondelete="CASCADE")
         batch_op.drop_constraint(_KIND, type_="check")
@@ -154,6 +156,7 @@ def downgrade() -> None:
             "(kind = 'ingest_file' AND file_id IS NOT NULL) OR (kind = 'reindex_store' AND file_id IS NULL)",
         )
         batch_op.drop_column("waived")
+        batch_op.drop_column("failed_after_pauses")
         batch_op.drop_column("reindex_id")
     with op.batch_alter_table("vector_stores") as batch_op:
         batch_op.drop_column("embedding_text_limit")

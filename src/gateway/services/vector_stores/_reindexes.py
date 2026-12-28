@@ -132,8 +132,8 @@ async def resume_reindex(
         },
     )
     repos.jobs.after_commit(work_queued.raise_)
-    if skip_failed_files and run.paused_at is not None:
-        await repos.jobs.waive_failures(run.id, until=run.paused_at)
+    if skip_failed_files:
+        await repos.jobs.waive_failures(run.id, before_pause=run.pauses)
     await repos.jobs.requeue_reindex(run.id, now, keep_waived=skip_failed_files)
     await repos.jobs.wake_reindex(run.id, now)
     return run

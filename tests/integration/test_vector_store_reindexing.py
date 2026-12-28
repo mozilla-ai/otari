@@ -2972,7 +2972,7 @@ def test_a_file_that_failed_after_the_pause_is_not_left_out_by_the_resume(
 ) -> None:
     run_id = _prepared(client, worker, ready, api_key_obj)
     failed = update(VectorStoreJob).where(VectorStoreJob.reindex_id == run_id, VectorStoreJob.file_id == filled[0])
-    test_db.execute(failed.values(status="failed", updated_at=clock()))
+    test_db.execute(failed.values(status="failed", failed_after_pauses=0))
     test_db.commit()
     embeddings.fails = _down
     for _ in range(6):
@@ -2980,7 +2980,7 @@ def test_a_file_that_failed_after_the_pause_is_not_left_out_by_the_resume(
         clock.now += timedelta(minutes=16)
     assert _run(test_db, run_id).reason == "embedding_model"
     later = update(VectorStoreJob).where(VectorStoreJob.reindex_id == run_id, VectorStoreJob.file_id == filled[1])
-    test_db.execute(later.values(status="failed", updated_at=clock()))
+    test_db.execute(later.values(status="failed", failed_after_pauses=1))
     test_db.commit()
 
     embeddings.fails = lambda _model, _texts: None
@@ -3134,18 +3134,51 @@ def test_a_copy_a_dead_worker_left_gets_its_turn_among_steady_uploads(
     assert _served(test_db, filled[0]) == {1, 2}
 
 
+@pytest.mark.parametrize("ahead", [timedelta(hours=1), timedelta(hours=-1)])
 @pytest.mark.parametrize("failed_first", [True, False])
-def test_a_failure_and_a_pause_that_meet_are_dated_in_the_order_they_happened(
+def test_which_came_first_of_a_failure_and_a_pause_never_depends_on_the_workers_clocks(
     client: TestClient,
     api_key_obj: dict[str, Any],
-    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    failed_first: bool,
+    ahead: timedelta,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    running = update(VectorStoreJob).where(VectorStoreJob.reindex_id == run_id, VectorStoreJob.file_id.in_(filled))
+    test_db.execute(running.values(status="running", attempts=1, heartbeat_at=clock()))
+    test_db.commit()
+    failing, pausing = (worker._copies._claim_of(_job_of(test_db, run_id, file_id)) for file_id in filled)
+
+    def fail() -> None:
+        clock.now += ahead
+        _call(client, lambda: worker._copies._leave_out(failing, None, "refused"))
+        clock.now -= ahead
+
+    if failed_first:
+        fail()
+    _call(client, lambda: worker._copies._pause_for(pausing, None, VectorStoreReindexReason.EMBEDDING_MODEL))
+    if not failed_first:
+        fail()
+    assert (_run(test_db, run_id).status, _failed_jobs(test_db, run_id)) == ("paused", 1)
+
+    _resume(client, ready, run_id, api_key_obj, clock, skip_failed_files=True)
+    left = _job_of(test_db, run_id, filled[0])
+    assert (left.status, left.waived) == (("failed", True) if failed_first else ("queued", False))
+
+
+def test_a_pause_that_lands_while_a_failure_waits_comes_first(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
     ready: str,
     filled: tuple[str, str],
     worker: VectorStoreReindexing,
     clock: Clock,
     test_db: Session,
     monkeypatch: pytest.MonkeyPatch,
-    failed_first: bool,
 ) -> None:
     run_id = _prepared(client, worker, ready, api_key_obj)
     job = update(VectorStoreJob).where(VectorStoreJob.reindex_id == run_id, VectorStoreJob.file_id == filled[0])
@@ -3154,37 +3187,21 @@ def test_a_failure_and_a_pause_that_meet_are_dated_in_the_order_they_happened(
     claim = worker._copies._claim_of(_job_of(test_db, run_id, filled[0]))
     by_id_held = VectorStoreRepository.by_id_held
 
-    async def after_the_other(self: VectorStoreRepository, store_id: str) -> VectorStore | None:
-        """What the other worker commits while this one waits for the store."""
+    async def after_the_pause(self: VectorStoreRepository, store_id: str) -> VectorStore | None:
         monkeypatch.setattr(VectorStoreRepository, "by_id_held", by_id_held)
-        clock.now += timedelta(seconds=1)
-        if failed_first:
-            test_db.execute(job.values(status="failed", updated_at=clock()))
-        else:
-            paused = update(VectorStoreReindex).where(VectorStoreReindex.id == run_id)
-            test_db.execute(paused.values(status="paused", reason="embedding_model", paused_at=clock()))
+        paused = update(VectorStoreReindex).where(VectorStoreReindex.id == run_id)
+        test_db.execute(paused.values(status="paused", reason="embedding_model", pauses=1))
         test_db.commit()
-        clock.now += timedelta(seconds=1)
         return await by_id_held(self, store_id)
 
-    if failed_first:
-        others = update(VectorStoreJob).where(VectorStoreJob.file_id == filled[1], VectorStoreJob.reindex_id == run_id)
-        test_db.execute(others.values(status="failed", updated_at=clock()))
-        test_db.commit()
-        clock.now += timedelta(seconds=6)
-        monkeypatch.setattr(VectorStoreRepository, "by_id_held", after_the_other)
-        assert _steer(client, worker) is True
-    else:
-        monkeypatch.setattr(VectorStoreRepository, "by_id_held", after_the_other)
-        _call(client, lambda: worker._copies._leave_out(claim, None, "refused"))
-    assert _run(test_db, run_id).status == "paused"
-    assert _job_of(test_db, run_id, filled[0]).status == "failed"
-
+    monkeypatch.setattr(VectorStoreRepository, "by_id_held", after_the_pause)
+    _call(client, lambda: worker._copies._leave_out(claim, None, "refused"))
     _resume(client, ready, run_id, api_key_obj, clock, skip_failed_files=True)
     left = _job_of(test_db, run_id, filled[0])
-    assert (left.status, left.waived) == (("failed", True) if failed_first else ("queued", False))
+    assert (left.status, left.waived) == ("queued", False)
 
 
+@pytest.mark.parametrize("refused", [True, False])
 def test_an_upload_the_old_model_refuses_after_the_move_is_tried_with_the_new_one(
     client: TestClient,
     api_key_header: dict[str, str],
@@ -3195,18 +3212,23 @@ def test_an_upload_the_old_model_refuses_after_the_move_is_tried_with_the_new_on
     worker: VectorStoreReindexing,
     clock: Clock,
     test_db: Session,
+    refused: bool,
 ) -> None:
     run_id = _prepared(client, worker, ready, api_key_obj)
     _work(client, worker)
     late = _attach(client, api_key_header, ready, content=b"A late harbor note.")
     test_db.execute(update(VectorStoreReindex).values(closing_since=None))
+    # On its last try.
+    spent = worker._limits.max_attempts - 1
+    test_db.execute(update(VectorStoreJob).where(VectorStoreJob.file_id == late).values(attempts=spent))
     test_db.commit()
     clock.now += timedelta(seconds=6)
 
     async def move_and_refuse() -> None:
         embeddings.before = None
         assert await worker.steer_once()
-        raise InvalidRequestError("content policy", provider_name="openai")
+        if refused:
+            raise InvalidRequestError("content policy", provider_name="openai")
 
     embeddings.before = move_and_refuse
     assert _call(client, worker.run_once) is True

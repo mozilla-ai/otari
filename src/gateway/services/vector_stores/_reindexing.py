@@ -658,17 +658,20 @@ class _FileCopies(VectorStoreIngestion):
         assert claim.reindex_id is not None
         async with self._tx() as repos:
             await repos.stores.by_id_held(claim.store_id)
-            # A resume leaves out what failed before the pause, so the two are dated one after the other.
-            await repos.reindexes.locked(claim.reindex_id)
+            run = await repos.reindexes.locked(claim.reindex_id)
             _store, _row, job = await self._hold(repos, claim)
             now = self._clock()
             if job is not None:
                 await self._settle(
                     repos,
                     claim,
-                    {"status": VectorStoreJobStatus.FAILED, "last_error": message[:1024], "updated_at": now},
+                    {
+                        "status": VectorStoreJobStatus.FAILED,
+                        "last_error": message[:1024],
+                        "failed_after_pauses": None if run is None else run.pauses,
+                        "updated_at": now,
+                    },
                 )
-                run = await repos.reindexes.by_id(claim.reindex_id)
                 if run is not None and run.status == VectorStoreReindexStatus.COMPLETED:
                     await repos.jobs.wake_reindex(run.id, now)
         if job is None:
@@ -869,14 +872,11 @@ class VectorStoreReindexing(VectorStoreIngestion):
 
     async def _prepare(self, step: _Step, run: VectorStoreReindex) -> None:
         async with self._tx() as repos:
-            # Waits for a key being changed by someone who may not have seen this run, and so did not refuse it.
-            await repos.connections.for_workspace_locked(run.workspace_id)
             store = await repos.stores.by_id_held(step.store_id)
             if store is None or store.removing_at is not None:
                 raise _Lost
-            database = await self._database_of(repos, store)
-            region = store.collection_region or region_of(database)
-            database = replace(database, region=region)
+            # One that cannot be used is found before the model is paid to be measured.
+            await self._database_of(repos, store)
             strategies = await repos.files.chunking_strategies(store.id)
         longest = max(_chunk_sizes(strategy)[0] for strategy in strategies or [{}])
         acting = await self._embedder.identify(run.api_key_id, run.workspace_id, run.user_id)
@@ -887,9 +887,19 @@ class VectorStoreReindexing(VectorStoreIngestion):
                 f"The embedding model {run.to_embedding_model} does not resolve on this deployment.",
             )
         limit, dimension = await self._measure(step, run, acting, model, longest)
-        self._check_fits(store, run, database, model, dimension)
         collection = run.to_collection
-        await self._still_queued(step)
+        async with self._tx() as repos:
+            # Held while the key is read: whoever changes it either did before, or sees that the index may exist.
+            await repos.connections.for_workspace_locked(run.workspace_id)
+            store, current = await _led(repos, step)
+            if current.status != VectorStoreReindexStatus.QUEUED:
+                raise _Lost
+            database = await self._database_of(repos, store)
+            region = store.collection_region or region_of(database)
+            database = replace(database, region=region)
+            self._check_fits(store, current, database, model, dimension)
+            first = not current.to_collection_attempted
+            await repos.reindexes.change(current, {"to_collection_attempted": True})
         try:
             async with opened(self._databases, database, deadline=OPERATION_SECONDS) as client:
                 await client.create_collection(
@@ -901,7 +911,13 @@ class VectorStoreReindexing(VectorStoreIngestion):
                 f"The vector database refused an index of {dimension} dimensions.",
             ) from None
         except (AnyVectorError, ValueError, TimeoutError) as exc:
-            raise self._database_failure(exc) from None
+            failure = self._database_failure(exc)
+            if first and isinstance(failure, IngestionRefusedError):
+                # Refused, so nothing was made: a paused run does not tie the connection to this key's account.
+                async with self._tx() as repos:
+                    _held, current = await _led(repos, step)
+                    await repos.reindexes.change(current, {"to_collection_attempted": False})
+            raise failure from None
         async with self._tx() as repos:
             held, current = await _led(repos, step)
             if current.status != VectorStoreReindexStatus.QUEUED:
@@ -1334,7 +1350,7 @@ async def _pause(
             "status": VectorStoreReindexStatus.PAUSED,
             "reason": reason,
             "error": (error or _WHY[reason])[:1024],
-            "paused_at": now,
+            "pauses": run.pauses + 1,
             "closing_since": None,
         },
     )

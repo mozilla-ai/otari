@@ -1004,14 +1004,18 @@ class VectorStoreService:
         the old key with the removals that still need it. Whether any did."""
         if check.probed == _probed(row) and check.missed is None:
             return False
-        if await self._repos.stores.collections_on_connection(
-            row.id
-        ) or await self._repos.reindexes.collections_on_connection(row.id):
+        stores = await self._repos.stores.collections_on_connection(row.id)
+        if stores or await self._repos.reindexes.collections_on_connection(row.id):
+            otherwise = (
+                "delete or forget the stores first"
+                if stores
+                else "first cancel the re-indexes of the stores that are still empty: they may have made an index there"
+            )
             raise VectorDatabaseSettingRefusedError(
                 "api_key",
                 f"must be for the {row.provider} account that holds this workspace's vector stores, which could not "
                 f"be confirmed ({check.missed or 'the connection changed meanwhile'}). Use a key for that account, "
-                "or delete or forget the stores first",
+                f"or {otherwise}",
             )
         now = _now()
         late_until = now + late_writes_window(self._config)
