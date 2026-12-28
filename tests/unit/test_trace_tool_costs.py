@@ -95,8 +95,8 @@ def test_a_call_costs_its_request_its_result_written_once_and_read_again_until_t
 
 
 def test_gateway_loop_tools_do_not_take_the_next_requests_context_growth() -> None:
-    first = replace(_request("r1", 0, written=2_000, output=100), origin="gateway", end_time=_at(3))
-    search = replace(_tool("search", 1), origin="gateway", tool_type="web_search")
+    first = replace(_request("r1", 0, written=2_000, output=100), origin="gateway", request_id="req-1", end_time=_at(3))
+    search = replace(_tool("search", 1), origin="gateway", tool_type="web_search", request_id="req-1")
     second = replace(_request("r2", 5, read=2_000, written=1_200), origin="gateway")
     third = replace(_request("r3", 8, read=3_200), origin="gateway")
     assert tool_costs([first, search, second, third]) == ()
@@ -108,14 +108,18 @@ def test_gateway_loop_tools_do_not_take_the_next_requests_context_growth() -> No
     assert cost.calls_sharing_request == 1
 
 
-def test_a_gateway_mcp_call_is_estimated_only_where_the_gateway_did_not_serve_the_model() -> None:
+def test_standalone_mcp_estimates_survive_gateway_requests_in_the_session() -> None:
     first = _request("r1", 0, written=2_000, output=100)
-    call = replace(_tool("call", 1), origin="gateway", tool_type="mcp")
+    call = replace(_tool("call", 1), origin="gateway", tool_type="mcp", request_id="mcp-1")
     second = _request("r2", 3, read=2_000, written=1_200)
+    unrelated = replace(_request("r3", 5, model="other"), origin="gateway", request_id="req-3")
 
     [cost] = tool_costs([first, call, second])
     assert cost.span_id == "call"
-    assert tool_costs([replace(first, origin="gateway"), call, replace(second, origin="gateway")]) == ()
+    assert tool_costs([first, call, second, unrelated]) == (cost,)
+    gateway_first = replace(first, origin="gateway", request_id="req-1")
+    gateway_second = replace(second, origin="gateway", request_id="req-2")
+    assert tool_costs([gateway_first, call, gateway_second]) == (cost,)
 
 
 def test_native_observations_do_not_change_surrounding_tool_estimates() -> None:
