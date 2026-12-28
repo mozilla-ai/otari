@@ -11,6 +11,16 @@ from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 WORKER_CONCURRENCY = 8
 
 
+def hosted_provider_at(address: str) -> str | None:
+    """The hosted provider whose own host ``address`` names, whatever its scheme, port or path."""
+    host = (urlsplit(address.strip()).hostname or "").rstrip(".")
+    for provider in AnyVector.get_supported_providers():
+        fixed = AnyVector.get_provider_metadata(provider).default_api_base
+        if fixed is not None and urlsplit(fixed).hostname == host:
+            return provider
+    return None
+
+
 class VectorStoreSettings(BaseModel):
     vector_store_database_provider: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
         default=None,
@@ -240,6 +250,10 @@ class VectorStoreSettings(BaseModel):
         provider, url = self.vector_store_database_provider, self.vector_store_database_url
         if provider is None or not url:
             return self
+        hosted = hosted_provider_at(url)
+        if hosted not in (None, provider):
+            msg = f"vector_store_database_url is {hosted}'s own address: set vector_store_database_provider to {hosted}"
+            raise ValueError(msg)
         wants_postgres = AnyVector.get_provider_metadata(provider).transport == "postgres"
         if wants_postgres != (not url.strip().lower().startswith("http")):
             kind = "a postgresql" if wants_postgres else "an http or https"

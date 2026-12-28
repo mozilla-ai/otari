@@ -493,6 +493,33 @@ def test_a_pinecone_shaped_change_to_another_database_dials_nothing(
     assert dialed == []
 
 
+@pytest.mark.parametrize("method", ["put", "patch", "patch naming the provider"])
+@pytest.mark.parametrize(
+    "address", ["https://api.pinecone.io", "https://API.pinecone.io.:6333/v1", "http://api.pinecone.io"]
+)
+def test_pinecones_address_is_refused_for_another_provider(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    workspace_id: str,
+    dialed: list[str],
+    method: str,
+    address: str,
+) -> None:
+    stored = {"provider": "qdrant", "api_base": "https://1.1.1.1:6333", "api_key": "k"}
+    assert _connect(client, master_key_header, workspace_id, **stored).status_code == 200
+    dialed.clear()
+    fields = {"api_base": address, "api_key": _SECRET}
+    if method == "put":
+        refused = _connect(client, master_key_header, workspace_id, provider="qdrant", **fields)
+    else:
+        body = fields if method == "patch" else {"provider": "qdrant", **fields}
+        refused = cast(httpx.Response, client.patch(_url(workspace_id), json=body, headers=master_key_header))
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["detail"] == "api_base is pinecone's own address: set provider to pinecone"
+    assert dialed == []
+    assert client.get(_url(workspace_id), headers=master_key_header).json()["api_base"] == stored["api_base"]
+
+
 def test_a_removal_keeps_the_key_of_the_project_its_chunks_are_in(
     client: TestClient,
     master_key_header: dict[str, str],

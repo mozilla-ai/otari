@@ -67,7 +67,8 @@ Rules the connection follows:
   reached over TLS, with the server's certificate verified.
 - **The key is encrypted** with `OTARI_SECRET_KEY`, as provider keys are.
 - **Some providers have one address.** Leave `api_base` out for Pinecone; any
-  other value is refused. Every other provider needs it.
+  other value is refused. Every other provider needs it, and none takes
+  Pinecone's address.
 - **A connection that stores use cannot move.** Its `provider` and `api_base`
   are fixed while any store is recorded on it, an empty one included; its key,
   `ca_certificate` and defaults can change. A new `api_base` on a connection that holds a key needs the key in the

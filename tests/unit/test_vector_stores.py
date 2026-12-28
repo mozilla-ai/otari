@@ -16,7 +16,7 @@ from any_vector import (
     ProviderTimeoutError,
     WriteNotConfirmedError,
 )
-from gateway.core.settings.vector_stores import VectorStoreSettings
+from gateway.core.settings.vector_stores import VectorStoreSettings, hosted_provider_at
 from gateway.exceptions.vector_stores_exceptions import VectorDatabaseSettingRefusedError
 from gateway.schemas.vector_stores import (
     AutoChunkingStrategy,
@@ -304,3 +304,26 @@ def test_the_deployments_pinecone_address_must_use_https(scheme: str) -> None:
         vector_store_database_provider="qdrant", vector_store_database_url=f"{scheme}://qdrant.internal:6333"
     )
     assert kept.vector_store_database_url == f"{scheme}://qdrant.internal:6333"
+
+
+@pytest.mark.parametrize(
+    ("provider", "url"),
+    [
+        ("qdrant", "https://api.pinecone.io"),
+        ("qdrant", "http://API.Pinecone.io.:6333/path"),
+        ("pgvector", "postgresql://otari@api.pinecone.io/app"),
+    ],
+)
+def test_the_deployments_address_of_a_hosted_provider_needs_that_provider(provider: str, url: str) -> None:
+    with pytest.raises(ValidationError, match="set vector_store_database_provider to pinecone"):
+        VectorStoreSettings(
+            vector_store_database_provider=provider, vector_store_database_url=url, vector_store_database_api_key="k"
+        )
+
+
+def test_every_provider_with_an_address_of_its_own_is_known_by_it() -> None:
+    for provider in AnyVector.get_supported_providers():
+        fixed = AnyVector.get_provider_metadata(provider).default_api_base
+        if fixed is not None:
+            assert hosted_provider_at(fixed) == provider
+    assert hosted_provider_at("https://api.pinecone.io.example.com") is None

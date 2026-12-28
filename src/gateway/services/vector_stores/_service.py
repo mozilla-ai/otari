@@ -21,6 +21,7 @@ from any_vector import (
 )
 from any_vector.postgres import PostgresAddress, check_ca_certificate
 from gateway.core.config import GatewayConfig
+from gateway.core.settings.vector_stores import hosted_provider_at
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import WorkspaceNotFoundError
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
@@ -326,6 +327,9 @@ def _checked_certificate(ca_certificate: str | None) -> str | None:
 
 
 def _check_fits(provider: str, api_base: str, *, has_key: bool, has_certificate: bool) -> None:
+    hosted = hosted_provider_at(api_base)
+    if hosted not in (None, provider):
+        raise VectorDatabaseSettingRefusedError("api_base", f"is {hosted}'s own address: set provider to {hosted}")
     if speaks_postgres(provider):
         if not is_postgres_address(api_base):
             raise VectorDatabaseSettingRefusedError(
