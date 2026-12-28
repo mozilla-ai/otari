@@ -11018,7 +11018,7 @@
         "type": "object"
       },
       "ForgottenVectorStorePublic": {
-        "description": "What Otari left in a vector database and no longer tries to delete: where the chunks may still be, and who\nforgot them when.\n\nA workspace manager forgetting a store leaves a record with ``reason`` null and ``forgotten_by`` the manager.\nA removal Otari gave up on leaves one with ``forgotten_by`` ``otari`` and ``reason`` saying why:\n``connection_removed`` (the workspace's connection was gone with nothing kept of it), ``database_changed`` (the\ndeployment's database is no longer the store's) or ``unreachable`` (the database could not be reached for a\nday). With ``file_id`` set, the record is of that file's chunks in the\nlisted collections, those whose ``ingestion_id`` is one of ``generations``; without, of the collections whole.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former\ndeployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``\nis the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten;\n``created_by`` is shown to workspace owners and admins only, and null for anyone else. The name of a private\nstore is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.",
+        "description": "What Otari left in a vector database and no longer tries to delete: where the chunks may still be, and who\nforgot them when.\n\nA workspace manager forgetting a store leaves a record with ``reason`` null and ``forgotten_by`` the manager.\nA removal Otari gave up on leaves one with ``forgotten_by`` ``otari`` and ``reason`` saying why:\n``connection_removed`` (the workspace's connection was gone with nothing kept of it), ``database_changed`` (the\ndeployment's database is no longer the store's), ``database_not_allowed`` (the deployment does not allow\nworkspaces a database of this kind, so it was not contacted) or ``unreachable`` (the database could not be\nreached for a day). With ``file_id`` set, the record is of that file's chunks in the\nlisted collections, those whose ``ingestion_id`` is one of ``generations``; without, of the collections whole.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former\ndeployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``\nis the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten;\n``created_by`` is shown to workspace owners and admins only, and null for anyone else. The name of a private\nstore is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.",
         "properties": {
           "api_base": {
             "anyOf": [
@@ -27025,6 +27025,7 @@
         "enum": [
           "connection_removed",
           "database_changed",
+          "database_not_allowed",
           "unreachable"
         ],
         "title": "RemovalGivenUp",
@@ -36098,6 +36099,10 @@
             "title": "Has Api Key",
             "type": "boolean"
           },
+          "has_ca_certificate": {
+            "title": "Has Ca Certificate",
+            "type": "boolean"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -36163,6 +36168,7 @@
           "region",
           "has_api_key",
           "last4",
+          "has_ca_certificate",
           "default_embedding_model",
           "default_embedding_dimension",
           "last_probe",
@@ -36200,6 +36206,19 @@
               }
             ],
             "title": "Api Key"
+          },
+          "ca_certificate": {
+            "anyOf": [
+              {
+                "maxLength": 262144,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "PostgreSQL only: the PEM certificates of the authority that signed the database server's certificate, for one that public authorities do not vouch for, as Amazon RDS and Supabase use. Certificates only, never a private key. They replace the public authorities for this connection.",
+            "title": "Ca Certificate"
           },
           "default_embedding_dimension": {
             "anyOf": [
@@ -36273,7 +36292,7 @@
                 "type": "null"
               }
             ],
-            "description": "The database's URL. It must reach public addresses only. Leave it out for pinecone, which has one address; every other provider needs it.",
+            "description": "The database's URL, such as `https://host:6333` for Qdrant or `postgresql://user@host:5432/database` for PostgreSQL. It must reach public addresses only. The password in a PostgreSQL address is stored as `api_key` is, encrypted, and never shown again. Leave it out for pinecone, which has one address; every other provider needs it.",
             "title": "Api Base"
           },
           "api_key": {
@@ -36286,8 +36305,21 @@
                 "type": "null"
               }
             ],
-            "description": "The database's key, if it takes one.",
+            "description": "The database's key, if it takes one. For PostgreSQL, the user's password, which it requires.",
             "title": "Api Key"
+          },
+          "ca_certificate": {
+            "anyOf": [
+              {
+                "maxLength": 262144,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "PostgreSQL only: the PEM certificates of the authority that signed the database server's certificate, for one that public authorities do not vouch for, as Amazon RDS and Supabase use. Certificates only, never a private key. They replace the public authorities for this connection.",
+            "title": "Ca Certificate"
           },
           "default_embedding_dimension": {
             "anyOf": [
@@ -36316,7 +36348,7 @@
             "title": "Default Embedding Model"
           },
           "provider": {
-            "description": "The any-vector provider, such as qdrant or pinecone.",
+            "description": "The any-vector provider: qdrant, pinecone, or pgvector where the deployment sets `vector_store_workspace_postgres_enabled`.",
             "maxLength": 64,
             "minLength": 1,
             "title": "Provider",
@@ -79010,7 +79042,7 @@
         ]
       },
       "put": {
-        "description": "Connect the workspace's vector database, or replace the connection. Workspace owners and admins only.\n\n``api_base`` must reach public addresses only. A connection that vector stores use cannot move to another\ndatabase; only its key and defaults can change.",
+        "description": "Connect the workspace's vector database, or replace the connection. Workspace owners and admins only.\n\n``api_base`` must reach public addresses only. A connection that vector stores use cannot move to another\ndatabase; only its key, its CA certificate and defaults can change. The password in a PostgreSQL ``api_base`` is\ntaken out of it and kept as ``api_key`` is.",
         "operationId": "vector-stores-put_vector_database_connection",
         "parameters": [
           {
