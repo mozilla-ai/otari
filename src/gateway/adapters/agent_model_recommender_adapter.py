@@ -33,6 +33,7 @@ from gateway.schemas.inference import DecisionResponse
 from gateway.services.inference import (
     DecisionProvider,
     DecisionProviderError,
+    UnknownDecisionProviderError,
     decision_body,
     decision_provider_for,
     decision_provider_from_hosted,
@@ -96,13 +97,16 @@ class DecisionProviderRecommender(AgentModelRecommenderPort):
             credential = current_recommender_hosted_credential()
             if credential is None:
                 raise RecommenderNotConfiguredError(NOT_CONFIGURED)
-            provider = decision_provider_from_hosted(
-                credential.response_provider,
-                credential.upstream,
-                api_key=credential.api_key,
-                api_base=credential.api_base,
-                timeout_s=TIMEOUT_SECONDS,
-            )
+            try:
+                provider = decision_provider_from_hosted(
+                    credential.response_provider,
+                    credential.upstream,
+                    api_key=credential.api_key,
+                    api_base=credential.api_base,
+                    timeout_s=TIMEOUT_SECONDS,
+                )
+            except UnknownDecisionProviderError:
+                raise RecommenderNotConfiguredError(NOT_CONFIGURED) from None
         else:
             provider = decision_provider_for(
                 stored.provider,

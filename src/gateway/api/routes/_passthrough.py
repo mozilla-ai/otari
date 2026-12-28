@@ -1712,12 +1712,15 @@ class SelectorDecision:
                 )
                 if credential is not None:
                     credential = await ensure_hosted_country(country_gate, credential)
-                    self._provider = decision_provider_from_hosted(
-                        credential.response_provider,
-                        credential.upstream,
-                        api_key=credential.api_key,
-                        api_base=credential.api_base,
-                    )
+                    try:
+                        self._provider = decision_provider_from_hosted(
+                            credential.response_provider,
+                            credential.upstream,
+                            api_key=credential.api_key,
+                            api_base=credential.api_base,
+                        )
+                    except UnknownDecisionProviderError as exc:
+                        raise DecisionUnavailableError(str(exc)) from exc
                     self._model = model
                     return DecisionQuote(
                         provider=self._provider.name, model=self._model, provider_type=self._provider.provider

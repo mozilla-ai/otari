@@ -2,6 +2,7 @@ import uuid
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Literal
+from urllib.parse import urlsplit
 
 from gateway.core.config import DECISION_PROVIDERS_SELF_HOSTED, REGION_SEPARATOR, GatewayConfig
 from gateway.core.settings.inference import data_location_admitted
@@ -310,9 +311,22 @@ def _has_usable_credential(source: HostedSource) -> bool:
     credentials = source.region_credentials(quiet=True)
     if not credentials:
         return False
-    if source.implementation in DECISION_PROVIDERS_SELF_HOSTED:
-        return any(bool(cred.api_base) for cred in credentials)
-    return any(cred.api_key is not None for cred in credentials)
+    self_hosted = source.implementation in DECISION_PROVIDERS_SELF_HOSTED
+    for cred in credentials:
+        if self_hosted:
+            if not cred.api_base:
+                continue
+        elif cred.api_key is None:
+            continue
+        if cred.api_base is None:
+            return True
+        try:
+            scheme = urlsplit(cred.api_base).scheme.lower()
+        except ValueError:
+            continue
+        if scheme == "https" or (scheme == "http" and self_hosted and not cred.api_key):
+            return True
+    return False
 
 
 def _to_hosted_decision_provider(

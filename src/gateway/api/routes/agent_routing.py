@@ -38,6 +38,7 @@ from gateway.schemas.routing import (
     RecommendationRefusal,
     SubagentOutcomeReport,
 )
+from gateway.services.inference import UnknownDecisionProviderError, decision_provider_from_hosted
 from gateway.services.providers import ensure_hosted_country, hosted_credential_for
 from gateway.services.routing import (
     ROUTER_LABEL,
@@ -93,6 +94,15 @@ class _RecommenderCall:
             ):
                 raise DecisionUnavailableError("No subagent recommender is configured on this deployment.")
             credential = await ensure_hosted_country(country_gate, credential)
+            try:
+                decision_provider_from_hosted(
+                    credential.response_provider,
+                    credential.upstream,
+                    api_key=credential.api_key,
+                    api_base=credential.api_base,
+                )
+            except UnknownDecisionProviderError as exc:
+                raise DecisionUnavailableError(str(exc)) from exc
             self._hosted_credential = credential
             return DecisionQuote(
                 provider=quote.provider,

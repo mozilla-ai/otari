@@ -8,10 +8,11 @@ import json
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlsplit
 
 import httpx
 
-from gateway.core.config import DECISION_PROVIDERS
+from gateway.core.config import DECISION_PROVIDERS, DECISION_PROVIDERS_SELF_HOSTED
 from gateway.core.metered_pricing import quantize_cost
 from gateway.services.provider_kwargs import split_selector
 
@@ -104,6 +105,22 @@ def _normalize_hosted_api_base(implementation: str, api_base: str | None) -> str
     return trimmed
 
 
+def _validate_hosted_api_base(name: str, implementation: str, api_base: str | None, api_key: str | None) -> None:
+    self_hosted = implementation in DECISION_PROVIDERS_SELF_HOSTED
+    if api_base is None:
+        if self_hosted:
+            msg = f"Hosted decision provider '{name}' requires an api_base."
+            raise UnknownDecisionProviderError(msg)
+        return
+    try:
+        scheme = urlsplit(api_base).scheme.lower()
+    except ValueError:
+        scheme = ""
+    if scheme != "https" and not (scheme == "http" and self_hosted and not api_key):
+        msg = f"Hosted decision provider '{name}' api_base must use https when it carries an api_key."
+        raise UnknownDecisionProviderError(msg)
+
+
 def decision_provider_from_hosted(
     name: str,
     implementation: str,
@@ -118,11 +135,13 @@ def decision_provider_from_hosted(
             f"(one of: {', '.join(DECISION_PROVIDERS)})."
         )
         raise UnknownDecisionProviderError(msg)
+    normalized = _normalize_hosted_api_base(implementation, api_base)
+    _validate_hosted_api_base(name, implementation, normalized, api_key)
     return decision_provider_for(
         name,
         implementation,
         api_key=api_key,
-        api_base=_normalize_hosted_api_base(implementation, api_base),
+        api_base=normalized,
         timeout_s=timeout_s,
     )
 

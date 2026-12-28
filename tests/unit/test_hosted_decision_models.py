@@ -32,7 +32,11 @@ from gateway.repositories.routing import AgentRecommenderRepository
 from gateway.schemas.inference import DecisionRequest
 from gateway.schemas.routing import AgentRecommenderCreate, AgentRecommenderUpdate
 from gateway.services.health_checks._offerings import list_hosted_offerings
-from gateway.services.inference import decision_provider_from_hosted, resolve_decision_provider
+from gateway.services.inference import (
+    UnknownDecisionProviderError,
+    decision_provider_from_hosted,
+    resolve_decision_provider,
+)
 from gateway.services.model_access import _known_prefix
 from gateway.services.model_discovery_service import _supports_list_models
 from gateway.services.pricing import latest_model_rates
@@ -781,3 +785,105 @@ async def test_concurrent_replace_keeps_newest_and_standalone_survives_hosted_er
         await service.update(standalone.id, AgentRecommenderUpdate(enabled=True))
     assert active_agent_recommender() is not None
     assert active_agent_recommender().model == "model-c"  # type: ignore[union-attr]
+
+
+def test_hosted_decision_endpoints_require_https_for_credentials() -> None:
+    for impl in ("typesafe", "openrouter", "llamacpp"):
+        with pytest.raises(UnknownDecisionProviderError, match="https"):
+            decision_provider_from_hosted("p", impl, api_key="secret", api_base="http://internal.example/v1")
+
+    with pytest.raises(UnknownDecisionProviderError, match="https"):
+        decision_provider_from_hosted("ts", "typesafe", api_key=None, api_base="http://internal.example/v1")
+
+    ok_https = decision_provider_from_hosted("ts", "typesafe", api_key="secret", api_base="https://internal.example/v1")
+    assert ok_https.url == "https://internal.example/v1/systemone"
+
+    ok_llama = decision_provider_from_hosted(
+        "llama", "llamacpp", api_key=None, api_base="http://host.docker.internal:8080/v1"
+    )
+    assert ok_llama.url == "http://host.docker.internal:8080/v1/systemone"
+
+
+@pytest.mark.asyncio
+async def test_selector_decision_and_recommender_refuse_http_credentialed_hosted_provider(
+    db_env: tuple[UnitOfWork, GatewayConfig],
+) -> None:
+    uow, config = db_env
+    session = uow._session  # noqa: SLF001
+    cfg_with_fallback = GatewayConfig(
+        providers={},
+        decision_providers={"typesafe": {"provider": "typesafe", "api_key": "cfg-key"}},
+    )
+    http_cred = HostedCredential(
+        api_key="hosted-key",
+        api_base="http://plain.example/v1",
+        response_provider="typesafe",
+        implementation="typesafe",
+    )
+    call = SelectorDecision(
+        cfg_with_fallback, _decision_request("typesafe:jev-latest"), _StubModelProviderPort(credential=http_cred)
+    )
+    with pytest.raises(DecisionUnavailableError, match="https"):
+        await call.resolve(organization_id=None, workspace_id=None)
+
+    ts_http = HostedProvider(
+        name="ts-http",
+        provider="typesafe",
+        encrypted_api_key=encrypt_key("ts-key"),
+        api_base="http://plain.example/v1",
+        enabled=True,
+    )
+    async with uow:
+        session.add(ts_http)
+        await session.flush()
+        ts_http_id = ts_http.id
+        session.add(HostedProviderModel(provider="ts-http", model="jev-latest", enabled=True))
+
+    service = AgentRecommenderService(uow, AgentRecommenderRepository(uow), config=config)
+    with pytest.raises(InvalidAgentRecommenderError, match="no usable credential"):
+        await service.create(AgentRecommenderCreate(hosted_provider_name="ts-http", model="jev-latest"))
+
+    # Even if a stored row somehow targets an http credentialed provider, _RecommenderCall refuses it.
+    async with uow:
+        await AgentRecommenderRepository(uow).insert(
+            hosted_provider_name="ts-http",
+            hosted_provider_id=ts_http_id,
+            provider="typesafe",
+            model="jev-latest",
+            api_base=None,
+            encrypted_api_key=None,
+            api_key_last4=None,
+            input_price_per_million=Decimal("0.1"),
+            output_price_per_million=Decimal("0.1"),
+            enabled=True,
+        )
+    adapter = DecisionProviderRecommender()
+    # Force quote through _RecommenderCall with a matching http credential.
+    from gateway.ports.agent_model_recommender_port import Quote
+
+    rec_port = _StubModelProviderPort(
+        credential=HostedCredential(
+            api_key="ts-key",
+            api_base="http://plain.example/v1",
+            response_provider="ts-http",
+            implementation="typesafe",
+            provider_id=ts_http_id,
+        )
+    )
+    with patch.object(
+        adapter,
+        "quote",
+        return_value=Quote(
+            provider="otari",
+            model="subagent-router",
+            charge=Decimal("0.1"),
+            served_by="ts-http",
+            served_model="jev-latest",
+            hosted_provider_name="ts-http",
+            hosted_provider_id=ts_http_id,
+            hosted_implementation="typesafe",
+        ),
+    ):
+        rec_call = _RecommenderCall(adapter, _spawn(), {"haiku": None, "sonnet": None}, model_provider=rec_port)
+        with pytest.raises(DecisionUnavailableError, match="https"):
+            await rec_call.resolve(organization_id=uuid.uuid4(), workspace_id=None)
