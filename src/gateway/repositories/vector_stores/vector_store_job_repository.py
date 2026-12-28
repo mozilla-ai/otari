@@ -541,11 +541,22 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         )
         return result.scalar_one_or_none() is not None
 
-    async def release(
-        self, job_id: uuid.UUID, attempt: int, now: datetime, *, error: str | None = None, all_tries: bool = False
-    ) -> bool:
+    async def forgive_ingestion(self, store_id: str) -> None:
+        """The store's unfinished uploads get all their tries again, those running or left by a dead worker too."""
+        await self.db.execute(
+            update(VectorStoreJob)
+            .where(
+                VectorStoreJob.vector_store_id == store_id,
+                VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
+                VectorStoreJob.status.in_((VectorStoreJobStatus.QUEUED, VectorStoreJobStatus.RUNNING)),
+            )
+            .values(uncounted_attempts=VectorStoreJob.attempts)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def release(self, job_id: uuid.UUID, attempt: int, now: datetime, *, error: str | None = None) -> bool:
         """The attempt is counted as uncounted rather than taken back, so a late step of the
-        released attempt cannot pass for the next claim's. With ``all_tries`` so are those before it.
+        released attempt cannot pass for the next claim's. One forgiven while it ran is not counted twice.
         """
         result = await self.db.execute(
             update(VectorStoreJob)
@@ -556,7 +567,13 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             )
             .values(
                 status=VectorStoreJobStatus.QUEUED,
-                uncounted_attempts=VectorStoreJob.attempts if all_tries else VectorStoreJob.uncounted_attempts + 1,
+                uncounted_attempts=case(
+                    (
+                        VectorStoreJob.uncounted_attempts < VectorStoreJob.attempts,
+                        VectorStoreJob.uncounted_attempts + 1,
+                    ),
+                    else_=VectorStoreJob.attempts,
+                ),
                 claimed_by=None,
                 heartbeat_at=None,
                 run_after=now,

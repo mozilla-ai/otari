@@ -1068,6 +1068,8 @@ class VectorStoreReindexing(VectorStoreIngestion):
             or len(widths) != 1
             or 0 in widths
             or not all(_is_finite(value) for vector in vectors for value in vector)
+            # They would be alike whatever the text, as if its end had been ignored.
+            or not all(math.hypot(*vector) for vector in vectors)
         ):
             raise IngestionRetryableError(
                 "The new embedding model answered with unusable vectors.",
@@ -1170,6 +1172,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
                     **NO_NEXT_INDEX,
                 },
             )
+            await repos.jobs.forgive_ingestion(store.id)
             left_out = await _show_left_out(
                 repos, store, run, now=now, late_until=now + late_writes_window(self._config)
             )

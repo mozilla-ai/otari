@@ -3310,6 +3310,75 @@ def test_an_upload_the_old_model_refuses_after_the_move_is_tried_with_the_new_on
     assert _served(test_db, late) == {2}
 
 
+@pytest.mark.parametrize("left_by_a_dead_worker", [False, True])
+def test_an_upload_waiting_when_the_store_moves_gets_all_its_tries_with_the_new_model(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    left_by_a_dead_worker: bool,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    _work(client, worker)
+    late = _attach(client, api_key_header, ready, content=b"A late harbor note.")
+    spent = worker._limits.max_attempts - (0 if left_by_a_dead_worker else 1)
+    waiting = {"status": "running", "heartbeat_at": clock()} if left_by_a_dead_worker else {"run_after": clock.now}
+    job = update(VectorStoreJob).where(VectorStoreJob.file_id == late)
+    test_db.execute(job.values(attempts=spent, **waiting))
+    test_db.commit()
+    clock.now += timedelta(seconds=6)
+    _steer(client, worker)
+    assert _run(test_db, run_id).status == "completed"
+
+    clock.now += worker._limits.lease + timedelta(minutes=1)
+    embeddings.fails = _down
+    assert _call(client, worker.run_once) is True
+    test_db.expire_all()
+    row = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == late)).scalar_one()
+    assert (row.status, row.attempts, row.attempts - row.uncounted_attempts) == ("queued", spent + 1, 1)
+    embeddings.fails = lambda _model, _texts: None
+    clock.now += timedelta(hours=1)
+    _work(client, worker)
+    assert _served(test_db, late) == {2}
+
+
+def test_a_model_that_answers_with_zeros_pauses_the_run(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answer = TwoModels.__call__
+
+    async def zeros(self: TwoModels, **kwargs: Any) -> Any:
+        response = await answer(self, **kwargs)
+        for item in response.data:
+            item.embedding = [0.0] * len(item.embedding)
+        return response
+
+    run_id = _start(client, ready, api_key_obj)
+    with monkeypatch.context() as patched:
+        patched.setattr(TwoModels, "__call__", zeros)
+        for _ in range(12):
+            _steer(client, worker)
+            clock.now += timedelta(minutes=16)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "embedding_model")
+    _resume(client, ready, run_id, api_key_obj, clock)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+
+
 def test_a_passage_stored_in_its_smallest_parts_is_cut_again_for_a_model_that_takes_less(
     client: TestClient,
     api_key_header: dict[str, str],

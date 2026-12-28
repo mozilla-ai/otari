@@ -933,7 +933,7 @@ class VectorStoreIngestion:
                 await _settled(self._on_lost(claim, target))
             except _IndexMoved:
                 logger.info("File %s of vector store %s goes back in the queue", claim.file_id, claim.store_id)
-                await _settled(self._hand_back(claim, all_tries=True))
+                await _settled(self._hand_back(claim))
             except IngestionRefusedError as exc:
                 await _settled(self._refused(claim, target, exc))
             except IngestionRetryableError as exc:
@@ -1000,10 +1000,10 @@ class VectorStoreIngestion:
         if released:
             logger.info("Handed back ingestion job %s at shutdown", claim.job_id)
 
-    async def _hand_back(self, claim: _Claim, error: str | None = None, *, all_tries: bool = False) -> None:
-        """Queue the file again without counting the try, or any with ``all_tries``."""
+    async def _hand_back(self, claim: _Claim, error: str | None = None) -> None:
+        """Queue the file again without counting the try."""
         async with self._tx() as repos:
-            await repos.jobs.release(claim.job_id, claim.attempt, self._clock(), error=error, all_tries=all_tries)
+            await repos.jobs.release(claim.job_id, claim.attempt, self._clock(), error=error)
 
     @staticmethod
     async def _hold(
@@ -1774,7 +1774,7 @@ class VectorStoreIngestion:
                     )
                 if store is not None and target is not None and not self._uses(store, target):
                     # The model the store has now may take what the former one refused.
-                    await repos.jobs.release(claim.job_id, claim.attempt, now, all_tries=True)
+                    await repos.jobs.release(claim.job_id, claim.attempt, now)
                     return
                 checkpoint: dict[str, Any] | None = None
                 kept_chunks = kept_bytes = 0
