@@ -5,8 +5,8 @@ time. A run queues one job to steer it (``reindex_store``) and one per file
 (``reindex_file``, a new kind), which name it in ``reindex_id``. An instance of
 the earlier version takes neither kind.
 
-``vector_stores.embedding_text_limit`` is the most tokens the store's model takes
-in one text, where Otari knows it.
+``vector_stores.embedding_text_limit`` is the most tokens to send the store's model
+in one text, which a re-index finds out.
 
 Downgrading is refused while a store has a second index, which the earlier version
 would neither finish nor drop. Otherwise each file's own row is given what its store
@@ -64,6 +64,7 @@ def upgrade() -> None:
         sa.Column("failures_accepted", sa.Integer(), server_default="0", nullable=False),
         sa.Column("closing_since", sa.DateTime(timezone=True), nullable=True),
         sa.Column("wait_until", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("rate_limited_since", sa.DateTime(timezone=True), nullable=True),
         sa.Column("close_after", sa.DateTime(timezone=True), nullable=True),
         sa.Column("completed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("old_index_kept_until", sa.DateTime(timezone=True), nullable=True),

@@ -60,6 +60,7 @@ from gateway.services.vector_stores._ingestion import (
     _chunk_sizes,
     _Claim,
     _detachable,
+    _IndexMoved,
     _Lost,
     _now,
     _Piece,
@@ -89,6 +90,10 @@ _CATCH_UP_EVERY = timedelta(minutes=1)
 _CATCH_UP_CLOSELY_FOR = timedelta(minutes=30)
 _CATCH_UP_LATER_EVERY = timedelta(hours=1)
 _RATE_LIMIT_WAIT = timedelta(minutes=1)
+# Some providers answer a spent quota as a rate limit, which no wait ends.
+_LONGEST_RATE_LIMITED = timedelta(hours=1)
+# A run that ended has nobody to resume it, so a file it still has to bring over is tried again, every so often.
+_LATE_FILE_WAIT = timedelta(hours=1)
 # How long a file of a run waits, while uploads keep coming, before one goes ahead of them.
 _LONGEST_STARVED = timedelta(minutes=10)
 _READ_BATCH = 256
@@ -309,6 +314,19 @@ class _FileCopies(VectorStoreIngestion):
             target.usage_as_ingested,
         )
 
+    async def _may_spend(self, claim: _Claim, target: _Target) -> None:
+        """Not once the run is paused or another key pays for it. What was paid for is still written."""
+        assert isinstance(target, _CopyTarget) and claim.reindex_id is not None
+        await self._still_current(claim, target)
+        async with self._tx() as repos:
+            run = await repos.reindexes.by_id(claim.reindex_id)
+        if (
+            run is None
+            or run.status not in (VectorStoreReindexStatus.IN_PROGRESS, VectorStoreReindexStatus.COMPLETED)
+            or (run.api_key_id, run.user_id) != (target.payer.api_key_id, target.payer.user_id)
+        ):
+            raise _IndexMoved
+
     async def _publish(self, claim: _Claim, target: _CopyTarget, source: _Source) -> None:
         async with self._tx() as repos:
             _store, row, _job = await self._held(repos, claim, target)
@@ -348,18 +366,54 @@ class _FileCopies(VectorStoreIngestion):
     async def _retry_or_fail(self, claim: _Claim, target: _Target | None, exc: IngestionRetryableError) -> None:
         assert claim.reindex_id is not None
         if isinstance(exc, IngestionRateLimitedError):
-            async with self._tx() as repos:
-                await repos.reindexes.hold_back(claim.reindex_id, self._clock() + _RATE_LIMIT_WAIT)
+            await self._hold_back(claim, progressed=target is not None and bool(target.written))
             await self._hand_back(claim)
             return
         if claim.spent < self._limits.max_attempts:
             await self._try_later(claim, target, exc.message)
             return
         async with self._tx() as repos:
+            run = await repos.reindexes.by_id(claim.reindex_id)
+        if run is not None and run.status == VectorStoreReindexStatus.COMPLETED and run.old_index_removed_at is None:
+            await self._start_over_later(claim, target, exc.message)
+            return
+        async with self._tx() as repos:
             others_pass = await repos.jobs.any_done_since(claim.reindex_id, self._clock() - _MAX_BACKOFF)
         await self._leave_out(claim, target, exc.message)
         if not others_pass:
             await self._pause_for(claim, target, exc.reason or VectorStoreReindexReason.UNEXPECTED)
+
+    async def _hold_back(self, claim: _Claim, *, progressed: bool) -> None:
+        """The whole run waits, and pauses once it has done nothing but wait for an hour."""
+        assert claim.reindex_id is not None
+        now = self._clock()
+        async with self._tx() as repos:
+            await repos.stores.by_id_held(claim.store_id)
+            run = await repos.reindexes.locked(claim.reindex_id)
+            if run is None:
+                return
+            since = run.rate_limited_since
+            if since is None or progressed or await repos.jobs.any_done_since(run.id, since):
+                since = now
+            if run.status == VectorStoreReindexStatus.IN_PROGRESS and now - since >= _LONGEST_RATE_LIMITED:
+                await _pause(repos, run, VectorStoreReindexReason.EMBEDDING_MODEL)
+                return
+            await repos.reindexes.change(run, {"wait_until": now + _RATE_LIMIT_WAIT, "rate_limited_since": since})
+
+    async def _start_over_later(self, claim: _Claim, target: _Target | None, message: str) -> None:
+        """With all its tries again, and what it wrote kept."""
+        now = self._clock()
+        async with self._tx() as repos:
+            _store, _row, job = await self._hold(repos, claim)
+            if job is not None:
+                values = _queued_again(now + _LATE_FILE_WAIT, now)
+                await self._settle(
+                    repos, claim, values | {"uncounted_attempts": claim.attempt, "last_error": message[:1024]}
+                )
+        if job is None:
+            await self._on_lost(claim, target)
+            return
+        self._OUTCOMES.labels(outcome="retried").inc()
 
     async def _pause_for(self, claim: _Claim, target: _Target | None, reason: VectorStoreReindexReason) -> str | None:
         """The run's status as it was. A file still held to the key a resume replaced says nothing of the new one."""
@@ -384,7 +438,7 @@ class _FileCopies(VectorStoreIngestion):
             except _Lost:
                 await self._on_lost(claim, target)
                 return
-            removed = await self._delete_file_chunks(claim, target)
+            removed = await self._delete_file_chunks(claim, target, index_version=target.index_version)
         async with self._tx() as repos:
             _store, _row, job = await self._hold(repos, claim)
             if job is not None:
@@ -546,6 +600,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
         """
         now = self._clock()
         async with self._tx() as repos:
+            await repos.stores.by_id_held(step.store_id)
             run = await repos.reindexes.locked(step.reindex_id)
             if run is None:
                 return
@@ -739,6 +794,10 @@ class VectorStoreReindexing(VectorStoreIngestion):
                 raise _CannotMove(
                     exc.reason, f"{run.to_embedding_model} does not take the embedding_dimension asked for."
                 ) from None
+            if exc.reason is None:
+                raise IngestionRefusedError(
+                    exc.code, exc.message, reason=VectorStoreReindexReason.EMBEDDING_MODEL
+                ) from None
             raise
         widths = {len(vector) for vector in vectors}
         if (
@@ -908,11 +967,12 @@ async def _pause(repos: VectorStoreRepositories, run: VectorStoreReindex, reason
 
 
 async def _close_or_open(repos: VectorStoreRepositories, run: VectorStoreReindex, left: int, now: datetime) -> None:
+    held_back = run.wait_until is not None and run.wait_until > now
     if run.closing_since is not None:
-        if now - run.closing_since >= LONGEST_CLOSING:
+        if held_back or now - run.closing_since >= LONGEST_CLOSING:
             await repos.reindexes.change(run, {"closing_since": None, "close_after": now + _CLOSE_AGAIN_AFTER})
             logger.info("Re-index %s lets uploads through again and will close later", run.id)
-    elif left <= _CLOSING_FILES and (run.close_after is None or run.close_after <= now):
+    elif left <= _CLOSING_FILES and not held_back and (run.close_after is None or run.close_after <= now):
         await repos.reindexes.change(run, {"closing_since": now})
 
 

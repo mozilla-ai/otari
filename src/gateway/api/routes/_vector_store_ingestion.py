@@ -218,10 +218,16 @@ def _refusal(exc: HTTPException, country: str | None) -> Exception:
             "The embedding model's credentials were rejected.",
             reason=VectorStoreReindexReason.EMBEDDING_MODEL,
         )
+    # The provider refused these inputs rather than the caller: a content filter does, for one file's text.
+    about_the_text = code in (
+        status.HTTP_400_BAD_REQUEST,
+        status.HTTP_413_CONTENT_TOO_LARGE,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+    )
     return IngestionRefusedError(
         "server_error",
         f"The embedding call was refused (HTTP {code}).",
-        reason=VectorStoreReindexReason.EMBEDDING_MODEL,
+        reason=None if about_the_text else VectorStoreReindexReason.EMBEDDING_MODEL,
     )
 
 

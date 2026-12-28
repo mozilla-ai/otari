@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import Select, delete, false, func, or_, select, update
+from sqlalchemy import Select, delete, false, func, or_, select
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
@@ -113,14 +113,3 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
             .limit(1)
         )
         return result.scalar_one_or_none() is not None
-
-    async def hold_back(self, reindex_id: str, until: datetime) -> None:
-        await self.db.execute(
-            update(VectorStoreReindex)
-            .where(
-                VectorStoreReindex.id == reindex_id,
-                or_(VectorStoreReindex.wait_until.is_(None), VectorStoreReindex.wait_until < until),
-            )
-            .values(wait_until=until)
-            .execution_options(synchronize_session=False)
-        )

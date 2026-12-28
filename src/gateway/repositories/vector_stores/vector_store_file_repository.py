@@ -293,11 +293,21 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         await self.db.flush()
 
     async def served_generations(self, vector_store_id: str, file_id: str) -> list[uuid.UUID]:
-        """The generations of the file that an index of its store serves, which no cleanup may delete."""
+        """The generations of the file that an index of its store serves, which no cleanup may delete. An older
+        instance records its own on the file's row alone.
+        """
         result = await self.db.execute(
-            select(VectorStoreFilePublication.generation).where(
+            select(VectorStoreFilePublication.generation)
+            .where(
                 VectorStoreFilePublication.vector_store_id == vector_store_id,
                 VectorStoreFilePublication.file_id == file_id,
+            )
+            .union(
+                select(VectorStoreFile.published_generation).where(
+                    VectorStoreFile.vector_store_id == vector_store_id,
+                    VectorStoreFile.file_id == file_id,
+                    VectorStoreFile.published_generation.is_not(None),
+                )
             )
         )
         return list(result.scalars())
@@ -316,7 +326,9 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         return served
 
     async def record_publications(self, vector_store_id: str, index_version: int) -> None:
-        """Record what the files' own rows say this index serves, where an older instance wrote only those."""
+        """Record what the files' own rows say this index serves, where an older instance wrote only those. Each
+        insert locks its file, so they go in the order a purge locks files.
+        """
         await self.db.execute(
             insert(VectorStoreFilePublication)
             .from_select(
@@ -328,7 +340,8 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
                     VectorStoreFile.published_generation,
                     VectorStoreFile.chunk_count,
                     VectorStoreFile.usage_bytes,
-                ).where(
+                )
+                .where(
                     *_published(vector_store_id, index_version),
                     VectorStoreFile.index_version == index_version,
                     ~exists().where(
@@ -336,7 +349,8 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
                         VectorStoreFilePublication.file_id == VectorStoreFile.file_id,
                         VectorStoreFilePublication.index_version == index_version,
                     ),
-                ),
+                )
+                .order_by(VectorStoreFile.file_id),
             )
             .execution_options(synchronize_session=False)
         )

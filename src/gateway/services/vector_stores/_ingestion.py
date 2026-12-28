@@ -459,7 +459,7 @@ class _Lost(Exception): ...
 
 
 class _IndexMoved(Exception):
-    """The store no longer uses the index this attempt writes to."""
+    """This attempt is over before the file is: its store left the index it writes to, or its re-index stopped."""
 
 
 def _now() -> datetime:
@@ -865,9 +865,7 @@ class VectorStoreIngestion:
             except _Lost:
                 await _settled(self._on_lost(claim, target))
             except _IndexMoved:
-                logger.info(
-                    "Vector store %s moved to another index; file %s starts over", claim.store_id, claim.file_id
-                )
+                logger.info("File %s of vector store %s goes back in the queue", claim.file_id, claim.store_id)
                 await _settled(self._hand_back(claim))
             except IngestionRefusedError as exc:
                 await _settled(self._refused(claim, target, exc))
@@ -1091,7 +1089,6 @@ class VectorStoreIngestion:
         if target.pinned:
             if await self._embedder.resolve(target.acting, target.model) != target.model:
                 raise _pin_lost(target)
-            self._limit_texts(target)
             return
         reached = await self._embedder.resolve(target.acting, target.model)
         if reached is None:
@@ -1099,11 +1096,6 @@ class VectorStoreIngestion:
                 "server_error", f"The store's embedding model {target.model} does not resolve on this deployment."
             )
         target.model = reached
-        self._limit_texts(target)
-
-    def _limit_texts(self, target: _Target) -> None:
-        if target.text_limit is None:
-            target.text_limit = safe_text_limit(self._embedder.text_limit(target.model))
 
     async def _pin(
         self,
@@ -1245,7 +1237,7 @@ class VectorStoreIngestion:
         is sent, since admission can wait and each call is billed.
         """
         assert target.acting is not None
-        await self._still_current(claim, target)
+        await self._may_spend(claim, target)
         try:
             vectors = await _detachable(
                 self._embedder.embed(
@@ -1254,7 +1246,7 @@ class VectorStoreIngestion:
                     [piece.text for piece in pieces],
                     target.country,
                     target.requested_dimension,
-                    before_sending=partial(self._still_current, claim, target),
+                    before_sending=partial(self._may_spend, claim, target),
                 )
             )
         except EmbeddingTargetMovedError:
@@ -1282,6 +1274,10 @@ class VectorStoreIngestion:
         """
         async with self._tx() as repos:
             await self._held(repos, claim, target)
+
+    async def _may_spend(self, claim: _Claim, target: _Target) -> None:
+        """Whether to send, and pay for, another embedding call."""
+        await self._still_current(claim, target)
 
     async def _ensure_collection(self, claim: _Claim, target: _Target, dimension: int) -> None:
         """Creating a collection is idempotent in any-vector, so two files finding none create the
@@ -1759,9 +1755,9 @@ class VectorStoreIngestion:
             await self._delete_chunks(claim, target, written)
         logger.info("Ingestion of file %s in vector store %s stopped: it was removed", claim.file_id, claim.store_id)
 
-    async def _delete_file_chunks(self, claim: _Claim, target: _Target) -> bool:
+    async def _delete_file_chunks(self, claim: _Claim, target: _Target, *, index_version: int | None = None) -> bool:
         """Generations are read under the claim's lock, so a re-attached file's new generations and
-        a successor's are never among them.
+        a successor's are never among them. With ``index_version``, only that index's.
         """
         async with self._tx() as repos:
             _store, _row, job = await self._hold(repos, claim)
@@ -1769,6 +1765,7 @@ class VectorStoreIngestion:
                 claim.store_id,
                 claim.file_id,
                 besides=await repos.files.served_generations(claim.store_id, claim.file_id),
+                index_version=index_version,
                 generation=target.generation if job is None else None,
             )
         here = written.setdefault(target.index_version, WrittenChunks())

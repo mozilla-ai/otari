@@ -449,6 +449,7 @@ class VectorStoreReindex(Base):
     failures_accepted: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     closing_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     wait_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    rate_limited_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     close_after: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     completed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     old_index_kept_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
