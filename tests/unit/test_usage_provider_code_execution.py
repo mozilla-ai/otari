@@ -247,3 +247,51 @@ def test_folded_code_containers_survives_copy_without_reaching_the_client() -> N
     assert folded_code_containers(usage) == frozenset({"cntr_1", "cntr_2"})
     assert folded_code_containers(usage.model_copy()) == frozenset({"cntr_1", "cntr_2"})
     assert "_otari_code_containers" not in usage.model_dump()
+
+
+def test_provider_stream_code_containers_ignores_failed_items_on_attached_response() -> None:
+    from gateway.services.tools import provider_stream_code_containers
+
+    failed_event = SimpleNamespace(
+        type="response.failed",
+        response=SimpleNamespace(
+            output=[
+                {
+                    "type": "code_interpreter_call",
+                    "id": "ci_failed",
+                    "status": "failed",
+                    "container_id": "cntr_failed",
+                },
+                {
+                    "type": "code_interpreter_call",
+                    "id": "ci_running",
+                    "status": "in_progress",
+                    "container_id": "cntr_running",
+                },
+            ],
+            usage=None,
+        ),
+    )
+    mixed_event = SimpleNamespace(
+        type="response.incomplete",
+        response=SimpleNamespace(
+            output=[
+                {
+                    "type": "code_interpreter_call",
+                    "id": "ci_failed",
+                    "status": "failed",
+                    "container_id": "cntr_failed",
+                },
+                {
+                    "type": "code_interpreter_call",
+                    "id": "ci_done",
+                    "status": "completed",
+                    "container_id": "cntr_done",
+                },
+            ],
+            usage=None,
+        ),
+    )
+
+    assert provider_stream_code_containers(failed_event) == set()
+    assert provider_stream_code_containers(mixed_event) == {"cntr_done"}

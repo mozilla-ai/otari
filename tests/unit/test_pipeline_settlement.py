@@ -5529,7 +5529,13 @@ def _responses_completed_event(*, container_id: str = "cntr_1") -> Any:
     )
 
 
-def _responses_stream_response(stream: AsyncIterator[Any], config: GatewayConfig) -> Any:
+def _responses_stream_response(
+    stream: AsyncIterator[Any],
+    config: GatewayConfig,
+    *,
+    provider: str = "openai",
+    provider_type: str = "openai",
+) -> Any:
     from gateway.api.routes import responses as responses_route
 
     return build_streaming_response(
@@ -5541,8 +5547,8 @@ def _responses_stream_response(stream: AsyncIterator[Any], config: GatewayConfig
         log_writer=cast(Any, object()),
         api_key_id="k1",
         model="gpt-4o",
-        provider="openai",
-        provider_type="openai",
+        provider=provider,
+        provider_type=provider_type,
         user_id=None,
         rate_limit_info=None,
         reservation=_reservation(),
@@ -5672,3 +5678,29 @@ async def test_cut_responses_stream_ignores_failed_and_gateway_code_calls(
 
     (logged,) = settlement.logged
     assert logged.get("provider_code_sessions", 0) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["allow_free", "fail"])
+async def test_missing_usage_responses_stream_passes_resolved_provider_type(
+    monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _responses_code_done_event(call_id="ci_1", container_id="cntr_1")
+
+    await _drain(
+        _responses_stream_response(
+            stream(),
+            GatewayConfig(stream_missing_usage_policy=cast(Any, policy)),
+            provider="team-openai",
+            provider_type="openai",
+        )
+    )
+
+    (logged,) = settlement.logged
+    assert logged["provider"] == "team-openai"
+    assert logged["provider_type"] == "openai"
+    assert logged["provider_code_sessions"] == 1

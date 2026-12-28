@@ -39,7 +39,7 @@ def _provider_code_container(item: Any, *, completed_only: bool = False) -> str 
     return None
 
 
-def provider_code_containers(response: Any) -> set[str]:
+def provider_code_containers(response: Any, *, completed_only: bool = False) -> set[str]:
     """The containers OpenAI ran code in, one session each, since its usage counts none.
 
     OpenAI bills a container per session, however many calls ran in it, so its
@@ -47,7 +47,7 @@ def provider_code_containers(response: Any) -> set[str]:
     """
     containers: set[str] = set()
     for item in getattr(response, "output", None) or []:
-        container_id = _provider_code_container(item)
+        container_id = _provider_code_container(item, completed_only=completed_only)
         if container_id is not None:
             containers.add(container_id)
     return containers
@@ -68,7 +68,7 @@ def provider_stream_code_containers(chunk: Any) -> set[str]:
             containers.add(container_id)
     response_obj = getattr(chunk, "response", None)
     if response_obj is not None:
-        containers.update(provider_code_containers(response_obj))
+        containers.update(provider_code_containers(response_obj, completed_only=True))
         containers.update(folded_code_containers(getattr(response_obj, "usage", None)))
     return containers
 
