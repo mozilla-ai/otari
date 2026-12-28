@@ -6,6 +6,8 @@ import math
 from typing import Any
 
 from any_llm.types.completion import CompletionUsage
+from openai.types.responses.response_usage import InputTokensDetails
+from openresponses_types.types import InputTokensDetails as OpenResponsesInputTokensDetails
 from pydantic import Field
 
 
@@ -138,6 +140,16 @@ def cache_read_tokens_reported_of(usage: CompletionUsage) -> bool:
 def reported_cache_read_tokens_of(usage: CompletionUsage) -> int | None:
     """The cache-read count for tracing, or None when the provider did not report one."""
     return cache_read_tokens_of(usage) if cache_read_tokens_reported_of(usage) else None
+
+
+def reported_responses_cache_read_tokens_of(
+    details: InputTokensDetails | OpenResponsesInputTokensDetails | None,
+) -> int | None:
+    # The Responses SDK requires a numeric cached_tokens field on the wire.
+    # Synthesized defaults keep the field unset internally.
+    if details is None or "cached_tokens" not in details.model_fields_set:
+        return None
+    return details.cached_tokens
 
 
 def cache_write_tokens_of(usage: CompletionUsage) -> int:

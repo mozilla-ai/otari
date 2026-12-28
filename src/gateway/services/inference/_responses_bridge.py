@@ -33,7 +33,7 @@ from openai.types.responses import (
 )
 from pydantic import BaseModel, TypeAdapter
 
-from gateway.core.usage import provider_web_searches_of
+from gateway.core.usage import provider_web_searches_of, reported_cache_read_tokens_of
 from gateway.log_config import logger
 from gateway.services.inference._upstream_errors import (
     upstream_body_message,
@@ -604,7 +604,10 @@ class _ResponseEcho:
             "output": output,
             "usage": _responses_usage(usage),
         }
-        return Response.model_validate(body)
+        response = Response.model_validate(body)
+        if response.usage is not None and reported_cache_read_tokens_of(usage) is None:
+            response.usage.input_tokens_details.model_fields_set.discard("cached_tokens")
+        return response
 
 
 _INCOMPLETE_REASONS = {"length": "max_output_tokens", "content_filter": "content_filter"}

@@ -68,7 +68,7 @@ from gateway.api.routes._unavailable_files import report_unavailable_files
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import ErrorKind
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.core.usage import GatewayUsage, folded_code_sessions
+from gateway.core.usage import GatewayUsage, folded_code_sessions, reported_responses_cache_read_tokens_of
 from gateway.models.guardrails import RequestedGuardrails
 from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
 from gateway.schemas.inference import SettledCost
@@ -216,7 +216,7 @@ def _usage_to_completion_usage(
     details = getattr(usage, "input_tokens_details", None)
     cache_read_tokens = (getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
     cache_write_tokens = (getattr(details, "cache_write_tokens", 0) or 0) if details is not None else 0
-    cache_read_tokens_reported = details is not None and getattr(details, "cached_tokens", None) is not None
+    cache_read_tokens_reported = reported_responses_cache_read_tokens_of(details) is not None
     output_details = getattr(usage, "output_tokens_details", None)
     return GatewayUsage(
         prompt_tokens=getattr(usage, "input_tokens", 0) or 0,

@@ -15,7 +15,7 @@ from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, Comple
 from any_llm.types.responses import Response
 
 from gateway.api.routes.responses import _ADAPTER
-from gateway.core.usage import cache_read_tokens_of
+from gateway.core.usage import cache_read_tokens_of, reported_cache_read_tokens_of
 from gateway.services.inference import (
     REASONING_ITEM_ID_PREFIX,
     aresponses_via_chat_completions,
@@ -284,6 +284,28 @@ async def test_anthropic_native_tools_preserve_options_alongside_functions(strea
     ]
     assert captured["tool_choice"] == "auto"
     assert function == {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("cached_tokens", [None, 0])
+async def test_bridged_usage_preserves_reported_cache_reads(stream: bool, cached_tokens: int | None) -> None:
+    usage = {**_USAGE, "prompt_tokens_details": {"cached_tokens": cached_tokens}}
+    if stream:
+        source: Any = _aiter([_chunk({"content": "ok"}, "stop"), _chunk(None, usage=usage)])
+    else:
+        source = _completion({"content": "ok"}).model_copy(update={"usage": CompletionUsage.model_validate(usage)})
+    result = await _call({}, source, provider="mistral", model="mistral-small-latest", input_data="hi", stream=stream)
+    if stream:
+        result = [event async for event in result][-1]
+        captured = _ADAPTER.extract_stream_usage(result)
+        response = result.response
+    else:
+        captured = _ADAPTER.extract_usage(result)
+        response = result
+    assert captured is not None
+    assert reported_cache_read_tokens_of(captured) == cached_tokens
+    assert response.model_dump()["usage"]["input_tokens_details"]["cached_tokens"] == 0
 
 
 @pytest.mark.asyncio
@@ -721,15 +743,18 @@ async def test_tool_loop_replays_its_own_turn_through_the_bridge() -> None:
 
 
 @pytest.mark.asyncio
-async def test_streaming_tool_loop_runs_a_bridged_tool_call() -> None:
+@pytest.mark.parametrize("cached_tokens", [None, 0])
+async def test_streaming_tool_loop_runs_a_bridged_tool_call(cached_tokens: int | None) -> None:
+    first_usage = {**_USAGE, "prompt_tokens_details": {"cached_tokens": cached_tokens}}
+    final_usage = {**_USAGE, "prompt_tokens_details": None}
     turns = iter(
         [
             [
                 _chunk({"tool_calls": [{"index": 0, **_TOOL_CALL}]}),
                 _chunk({}, finish_reason="tool_calls"),
-                _chunk(None, usage=_USAGE),
+                _chunk(None, usage=first_usage),
             ],
-            [_chunk({"content": "done"}, finish_reason="stop"), _chunk(None, usage=_USAGE)],
+            [_chunk({"content": "done"}, finish_reason="stop"), _chunk(None, usage=final_usage)],
         ]
     )
     sent: list[list[dict[str, Any]]] = []
@@ -761,6 +786,9 @@ async def test_streaming_tool_loop_runs_a_bridged_tool_call() -> None:
     assert types[-1] == "response.completed"
     assert "function_call" not in [getattr(getattr(event, "item", None), "type", None) for event in events]
     assert events[-1].response.output_text == "done"
+    captured = _ADAPTER.extract_stream_usage(events[-1])
+    assert captured is not None
+    assert reported_cache_read_tokens_of(captured) == cached_tokens
 
 
 # ---------- /responses missing on a custom api_base ----------
