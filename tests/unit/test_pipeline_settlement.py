@@ -110,6 +110,7 @@ from gateway.services.inference import (
     aresponses_via_chat_completions,
 )
 from gateway.services.inference._messages_responses_bridge import ResponsesStreamFailedError
+from gateway.services.log_writer import _llm_call
 from gateway.services.mcp_loop import AnsweredRounds, LoopRounds
 from gateway.services.pricing import NO_FACTS
 from gateway.services.pricing_service import ResolvedPricing
@@ -123,7 +124,7 @@ from gateway.services.tools._mcp_admission import (
     duplicate_mcp_server_name_detail,
 )
 from gateway.services.tools._web_admission import WEB_FETCH_NOT_ENABLED_DETAIL, WorkspaceWebExecutors
-from gateway.services.traces import SessionRef
+from gateway.services.traces import RequestTrace, SessionRef
 from gateway.types.attempt import Attempt
 
 ADAPTERS = [
@@ -2206,6 +2207,33 @@ async def _settle_openrouter(
     return writer.put_rows[0], logged
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [0, 48])
+async def test_gateway_span_includes_rates_even_for_unused_cache_meters(
+    monkeypatch: pytest.MonkeyPatch, cached: int
+) -> None:
+    _stub_pricing(monkeypatch, _openrouter_rate(origin=None))
+    row, _ = await _settle_openrouter({**_OPENROUTER_USAGE, "prompt_tokens_details": {"cached_tokens": cached}})
+    trace = RequestTrace(
+        request_id="req-1",
+        workspace_id=uuid.uuid4(),
+        user_id=None,
+        api_key_id=None,
+        endpoint=row.endpoint,
+        started_at=row.timestamp,
+        max_spans=10,
+    )
+    trace.record_llm_call(_llm_call(row))
+
+    [span] = trace.spans
+    assert {key: value for key, value in span.attributes.items() if key.startswith("otari.llm.rate.")} == {
+        "otari.llm.rate.input": "0.15",
+        "otari.llm.rate.output": "0.6",
+        "otari.llm.rate.cache_read": "0.075",
+        "otari.llm.rate.cache_write": "0.15",
+    }
+
+
 # 10,000 prompt tokens and 1,000 output: $0.0015 + $0.0006 at the seeded OpenRouter rate.
 _LEFT_HOLD = EstimateInputs(prompt_chars=40_000, max_output_tokens=1_000, default_output_tokens=10)
 
@@ -2269,6 +2297,7 @@ async def test_a_charge_openrouter_states_settles_in_place_of_a_rate_nobody_chos
     assert logged == LoggedUsage(Decimal("0.000010"), "reported", None, tool_cost=Decimal(0))
     assert (row.pricing_source, row.pricing_reference, row.pricing_effective_at) == ("reported", None, None)
     assert (row.billing_meters, row.pricing_breakdown) == (None, None)
+    assert not _llm_call(row).token_rates
     assert row.calculated_at == row.timestamp
     assert pipeline.inline_settlement(logged) is not None
 

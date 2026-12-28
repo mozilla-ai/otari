@@ -283,6 +283,7 @@ async def test_a_settlement_settles_once() -> None:
             refund=refund,
             savepoint=lambda: nullcontext(),
             discard=discard,
+            price_tools=_never_priced,
             label="tinfoil:gpt-oss-120b",
             hold=Decimal(1),
             hold_tokens=1,
@@ -391,6 +392,10 @@ async def test_an_answer_left_with_chunks_unsent_is_not_delivered() -> None:
 
     assert response.complete
     assert not delivered
+
+
+async def _never_priced(*args: Any) -> Any:
+    raise AssertionError
 
 
 async def _settle_nothing() -> None:

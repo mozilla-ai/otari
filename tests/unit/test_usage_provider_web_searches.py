@@ -5,7 +5,8 @@ import pytest
 from anthropic.types.message_delta_usage import MessageDeltaUsage
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionUsage
 from any_llm.types.messages import MessageDeltaEvent, MessageResponse, MessageUsage
-from openai.types.responses import ResponseUsage
+from openai.types.responses import Response, ResponseUsage
+from openai.types.responses.response import ToolUsage, ToolUsageWebSearch
 
 from gateway.api.routes.chat import _ChatAdapter
 from gateway.api.routes.messages import _messages_stream_usage, _MessagesAdapter
@@ -75,13 +76,48 @@ def _responses_usage(**extra: Any) -> ResponseUsage:
     )
 
 
-def _search_call(item_id: str) -> dict[str, Any]:
-    return {"type": "web_search_call", "id": item_id, "status": "completed"}
+def _search_call(item_id: str, action: dict[str, Any] | None = None) -> dict[str, Any]:
+    call: dict[str, Any] = {"type": "web_search_call", "id": item_id, "status": "completed"}
+    if action is not None:
+        call["action"] = action
+    return call
 
 
 def test_a_responses_response_carries_the_searches_openai_reports() -> None:
     result = SimpleNamespace(
         usage=_responses_usage(tool_usage={"web_search": {"num_requests": 2}}), output=[_search_call("ws_1")]
+    )
+
+    usage = _ResponsesAdapter().extract_usage(result)  # type: ignore[arg-type]
+
+    assert usage is not None
+    assert provider_web_searches_of(usage) == 2
+
+
+def test_a_responses_response_reads_the_searches_openai_reports_beside_usage() -> None:
+    """OpenAI reports the count in a top-level ``tool_usage`` beside ``usage``, not under it."""
+    result = Response.model_construct(
+        usage=_responses_usage(),
+        output=[_search_call("ws_1"), _search_call("ws_2")],
+        tool_usage=ToolUsage.model_construct(web_search=ToolUsageWebSearch(num_requests=4)),
+    )
+
+    usage = _ResponsesAdapter().extract_usage(result)
+
+    assert usage is not None
+    assert provider_web_searches_of(usage) == 4
+
+
+def test_the_item_fallback_counts_only_billed_searches() -> None:
+    """OpenAI bills a search, not a call that only opens or reads a page."""
+    result = SimpleNamespace(
+        usage=_responses_usage(),
+        output=[
+            _search_call("ws_1", {"type": "search", "query": "q"}),
+            _search_call("ws_2", {"type": "open_page", "url": "https://example.test"}),
+            _search_call("ws_3", {"type": "find_in_page", "url": "https://example.test", "pattern": "p"}),
+            _search_call("ws_4"),
+        ],
     )
 
     usage = _ResponsesAdapter().extract_usage(result)  # type: ignore[arg-type]
