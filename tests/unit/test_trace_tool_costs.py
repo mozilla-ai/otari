@@ -108,6 +108,16 @@ def test_gateway_loop_tools_do_not_take_the_next_requests_context_growth() -> No
     assert cost.calls_sharing_request == 1
 
 
+def test_a_gateway_mcp_call_is_estimated_only_where_the_gateway_did_not_serve_the_model() -> None:
+    first = _request("r1", 0, written=2_000, output=100)
+    call = replace(_tool("call", 1), origin="gateway", tool_type="mcp")
+    second = _request("r2", 3, read=2_000, written=1_200)
+
+    [cost] = tool_costs([first, call, second])
+    assert cost.span_id == "call"
+    assert tool_costs([replace(first, origin="gateway"), call, replace(second, origin="gateway")]) == ()
+
+
 def test_native_observations_do_not_change_surrounding_tool_estimates() -> None:
     spans = [
         _turn(),

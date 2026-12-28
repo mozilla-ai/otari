@@ -129,9 +129,11 @@ def tool_costs(spans: Sequence[SpanRecord]) -> tuple[ToolCost, ...]:
     # the one that read its result (the first to start after it ended).
     starts = {context: [request.start for request in requests] for context, requests in contexts.items()}
     placed: list[tuple[SpanRecord, list[_Request], int, int]] = []
+    gateway_served = any(span.kind == "llm" and span.origin == "gateway" for span in spans)
     for span in sorted((s for s in spans if s.kind == "tool" and s.start_time is not None), key=_start):
-        # Only client tools run between gateway requests. A gateway loop's rounds share one LLM span.
-        if span.origin == "gateway" and span.tool_type != "client":
+        # Where the gateway serves the model, its non-client tool spans run inside one LLM span (a tool loop)
+        # or repeat a client span (a call through /mcp).
+        if gateway_served and span.origin == "gateway" and span.tool_type != "client":
             continue
         context = _context_of(span, by_id)
         requests, started = contexts.get(context, []), starts.get(context, [])
