@@ -4917,10 +4917,10 @@ def test_a_claim_lost_while_an_embedding_call_is_admitted_sends_nothing(
             await asyncio.to_thread(_take_over, test_db, file_id)
         return handle
 
-    async def in_trouble(self: VectorStoreIngestion, claim: Any) -> None:
+    async def in_trouble(self: VectorStoreIngestion, claim: Any, target: Any) -> None:
         if reserved:
             raise TimeoutError
-        await still_current(self, claim)
+        await still_current(self, claim, target)
 
     async def noted(db: Any, handle: Any, *args: Any, **kwargs: Any) -> Any:
         refunded.append(handle)
@@ -5031,12 +5031,12 @@ def test_a_claim_check_in_trouble_is_not_a_write_in_doubt(
         monkeypatch.setattr(_ingestion, "OPERATION_SECONDS", 0.5)
     still_current = VectorStoreIngestion._still_current
 
-    async def in_trouble(self: VectorStoreIngestion, claim: Any) -> None:
+    async def in_trouble(self: VectorStoreIngestion, claim: Any, target: Any) -> None:
         if fake_db.state.creates:
             if check == "fails":
                 raise TimeoutError
             await asyncio.sleep(0.8)
-        await still_current(self, claim)
+        await still_current(self, claim, target)
 
     monkeypatch.setattr(VectorStoreIngestion, "_still_current", in_trouble)
     gateway_logger.addHandler(caplog.handler)

@@ -12,11 +12,19 @@ from gateway.services.vector_stores._ingestion import (
     EmbeddingInputTooLongError,
     EmbeddingTargetMovedError,
     IngestedFiles,
+    IngestionRateLimitedError,
     IngestionRefusedError,
     IngestionRetryableError,
     VectorStoreIngestion,
 )
 from gateway.services.vector_stores._membership import VectorStoreMembershipListener
+from gateway.services.vector_stores._reindexes import (
+    ReindexPayer,
+    cancel_reindex,
+    resume_reindex,
+    start_reindex,
+)
+from gateway.services.vector_stores._reindexing import ReindexSlots, VectorStoreReindexing
 from gateway.services.vector_stores._removals import VectorStoreFileRemovals, VectorStoreRemovals
 from gateway.services.vector_stores._search import (
     EmbeddedQuery,
@@ -46,12 +54,15 @@ __all__ = [
     "EmbeddingInputTooLongError",
     "EmbeddingTargetMovedError",
     "IngestedFiles",
+    "IngestionRateLimitedError",
     "IngestionRefusedError",
     "IngestionRetryableError",
     "PageRequest",
     "QueryEmbedder",
     "QueryEmbeddingUsage",
     "ReadableFiles",
+    "ReindexPayer",
+    "ReindexSlots",
     "ResolvedDatabase",
     "SearchOptions",
     "ServedFiles",
@@ -62,12 +73,16 @@ __all__ = [
     "VectorStoreIngestion",
     "VectorStoreMembershipListener",
     "VectorStoreFileRemovals",
+    "VectorStoreReindexing",
     "VectorStoreRemovals",
     "VectorStoreSearch",
     "VectorStoreService",
     "WorkspaceChecks",
     "adopt_operator_database_name",
+    "cancel_reindex",
     "close_database_clients",
     "reset_vector_store_backlog",
+    "resume_reindex",
     "run_vector_store_backlog",
+    "start_reindex",
 ]

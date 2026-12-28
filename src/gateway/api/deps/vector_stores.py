@@ -28,11 +28,12 @@ from gateway.services.vector_stores import (
     Embedder,
     IngestedFiles,
     QueryEmbedder,
+    ReindexSlots,
     StoreCaller,
     VectorDatabaseOpener,
     VectorStoreCreators,
     VectorStoreFileRemovals,
-    VectorStoreIngestion,
+    VectorStoreReindexing,
     VectorStoreSearch,
     VectorStoreService,
 )
@@ -112,7 +113,9 @@ def build_vector_store_ingestion(
     databases: VectorDatabaseOpener | None = None,
     worker: str | None = None,
     clock: Callable[[], datetime] | None = None,
-) -> VectorStoreIngestion:
+    slots: ReindexSlots | None = None,
+) -> VectorStoreReindexing:
+    """``slots`` is shared by the workers of one process."""
     # Imported here because the package root imports this module.
     from gateway.api.deps import build_file_service  # noqa: PLC0415
 
@@ -125,13 +128,14 @@ def build_vector_store_ingestion(
         async with create_unit_of_work() as uow:
             yield build_file_service(uow, backends, config)
 
-    return VectorStoreIngestion(
+    return VectorStoreReindexing(
         units=create_unit_of_work,
         files=files,
         embedder=embedder,
         databases=databases or AnyVectorDatabases(),
         config=config,
         worker=worker or _worker_name(),
+        slots=slots,
         **({"clock": clock} if clock is not None else {}),
     )
 

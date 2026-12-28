@@ -46,6 +46,8 @@ from gateway.services.vector_stores import _ingestion
         ("vector_store_ingestion_max_chunks_per_file", 0),
         ("vector_store_ingestion_kept_chunks_days", 0),
         ("vector_store_ingestion_kept_chunks_days", 366),
+        ("vector_store_reindex_kept_index_days", 0),
+        ("vector_store_reindex_kept_index_days", 366),
         ("vector_store_ingestion_max_attempts", 0),
         ("vector_store_ingestion_max_attempts", 51),
     ],

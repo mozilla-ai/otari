@@ -49,14 +49,16 @@ from gateway.models.vector_stores import (
     VectorStoreFile,
     VectorStoreFileStatus,
     VectorStoreJob,
+    VectorStoreJobKind,
     VectorStoreJobStatus,
+    VectorStoreReindexReason,
     collection_name_for,
 )
 from gateway.repositories.vector_stores import VectorStoreRepositories, WrittenChunks
 from gateway.schemas.vector_stores import DEFAULT_CHUNK_OVERLAP_TOKENS, DEFAULT_MAX_CHUNK_SIZE_TOKENS
 from gateway.services import file_extractors
 from gateway.services.files import FileScope, StagedFile
-from gateway.services.vector_stores._chunking import CHUNKER_VERSION, Chunk, chunk_text
+from gateway.services.vector_stores._chunking import CHUNKER_VERSION, Chunk, chunk_text, count_tokens
 from gateway.services.vector_stores._database import (
     CLEANUP_SECONDS,
     FILE_ID_KEY,
@@ -174,11 +176,15 @@ class IngestionRefusedError(Exception):
     the file again carries on after them.
     """
 
-    def __init__(self, code: str, message: str, *, resumable: bool = False) -> None:
+    def __init__(
+        self, code: str, message: str, *, resumable: bool = False, reason: VectorStoreReindexReason | None = None
+    ) -> None:
+        """``reason`` names what is wrong when it is not the file: it would refuse every other file too."""
         super().__init__(message)
         self.code = code
         self.message = message
         self.resumable = resumable
+        self.reason = reason
 
 
 class FilesNotHandedBackError(Exception):
@@ -186,9 +192,15 @@ class FilesNotHandedBackError(Exception):
 
 
 class IngestionRetryableError(Exception):
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, reason: VectorStoreReindexReason | None = None) -> None:
         super().__init__(message)
         self.message = message
+        self.reason = reason
+
+
+class IngestionRateLimitedError(IngestionRetryableError):
+    def __init__(self) -> None:
+        super().__init__("The embedding calls were rate limited.", reason=VectorStoreReindexReason.EMBEDDING_MODEL)
 
 
 class EmbeddingInputTooLongError(Exception): ...
@@ -210,6 +222,10 @@ class Embedder(Protocol):
     """
 
     async def resolve(self, acting: ActingKey, model: str) -> str | None: ...
+
+    def text_limit(self, target: str) -> int | None:
+        """The most tokens a resolved model takes in one text, None where Otari does not know it."""
+        ...
 
     async def identify(self, api_key_id: str | None, workspace_id: uuid.UUID, user_id: str | None) -> ActingKey: ...
 
@@ -237,6 +253,12 @@ class IngestedFiles(Protocol):
     async def staged_upload(self, file_id: str, scope: FileScope) -> StagedFile | None: ...
 
     async def read_bytes(self, staged: StagedFile) -> bytes: ...
+
+
+class Steering(Protocol):
+    async def steer_once(self) -> bool: ...
+
+    async def any_moving(self) -> bool: ...
 
 
 UnitsOfWork = Callable[[], AbstractAsyncContextManager[UnitOfWork]]
@@ -277,6 +299,7 @@ class _Claim:
     uncounted: int
     store_id: str
     file_id: str
+    reindex_id: str | None
     api_key_id: str | None
     user_id: str | None
     client_country: str | None
@@ -290,6 +313,14 @@ class _Claim:
     @property
     def spent(self) -> int:
         return self.attempt - self.uncounted
+
+
+class _Fence(Protocol):
+    @property
+    def job_id(self) -> uuid.UUID: ...
+
+    @property
+    def attempt(self) -> int: ...
 
 
 @dataclass
@@ -306,6 +337,9 @@ class _Target:
     max_tokens: int
     overlap_tokens: int
     generation: uuid.UUID
+    country: str | None = None
+    # The most tokens sent in one text, None for no known limit.
+    text_limit: int | None = None
     acting: ActingKey | None = None
     requested_dimension: int | None = None
     pinned: bool = False
@@ -339,6 +373,17 @@ class _Piece:
     def whole(cls, chunk: Chunk) -> "_Piece":
         return cls(chunk, "", chunk.text, chunk.start, chunk.end)
 
+    def fitting(self, limit: int) -> "list[_Piece]":
+        """The piece cut until each part is within ``limit`` tokens. A provider may ignore the end of a longer text
+        without a word.
+        """
+        if (self.chunk.tokens if not self.part else count_tokens(self.text)) <= limit:
+            return [self]
+        halves = self.halves()
+        if halves is None:
+            raise _too_long()
+        return [part for half in halves for part in half.fitting(limit)]
+
     def halves(self) -> "tuple[_Piece, _Piece] | None":
         text = self.text
         if len(text) < _MIN_SPLIT_CHARS or len(self.part) >= _MAX_SPLIT_DEPTH:
@@ -362,7 +407,59 @@ class _Piece:
         )
 
 
+def _too_long() -> IngestionRefusedError:
+    return IngestionRefusedError(
+        "invalid_file", "Part of the file is longer than the embedding model takes, even cut small."
+    )
+
+
+def _fitting(target: "_Target", pieces: Sequence[_Piece]) -> list[_Piece]:
+    if target.text_limit is None:
+        return list(pieces)
+    return [part for piece in pieces for part in piece.fitting(target.text_limit)]
+
+
+class _Source(Protocol):
+    """A file's passages, by ordinal."""
+
+    @property
+    def count(self) -> int: ...
+
+    @property
+    def fingerprint(self) -> str: ...
+
+    @property
+    def filename(self) -> str | None: ...
+
+    @property
+    def usage_bytes(self) -> int: ...
+
+    async def pieces(self, start: int, end: int) -> list[_Piece]: ...
+
+
+@dataclass(frozen=True)
+class _CutFile:
+    chunks: Sequence[Chunk]
+    fingerprint: str
+    filename: str | None
+
+    @property
+    def count(self) -> int:
+        return len(self.chunks)
+
+    @property
+    def usage_bytes(self) -> int:
+        return sum(len(chunk.text.encode()) for chunk in self.chunks)
+
+    async def pieces(self, start: int, end: int) -> list[_Piece]:
+        return [_Piece.whole(chunk) for chunk in self.chunks[start:end]]
+
+
 class _Lost(Exception): ...
+
+
+class _IndexMoved(Exception):
+    """The store no longer uses the index this attempt writes to."""
 
 
 def _now() -> datetime:
@@ -407,6 +504,7 @@ def _unconfigured() -> IngestionRefusedError:
         "The store's vector database is not configured, has changed since the store was created, or its key cannot "
         "be read, which an operator needs to fix.",
         resumable=True,
+        reason=VectorStoreReindexReason.VECTOR_DATABASE,
     )
 
 
@@ -443,6 +541,8 @@ def _fingerprint(text_hash: str, target: "_Target") -> str:
         target.index_version,
         sorted(target.attributes.items()),
     ]
+    if target.text_limit is not None and target.text_limit < target.max_tokens:
+        facts.append(target.text_limit)
     return hashlib.sha256(json.dumps(facts, default=str).encode()).hexdigest()
 
 
@@ -512,6 +612,7 @@ def _pin_lost(target: "_Target") -> IngestionRefusedError:
         "server_error",
         f"The store's embedding model {target.model_name}, which its chunks were embedded with, no longer resolves on "
         "this deployment. Restore its configuration, or create a new store.",
+        reason=VectorStoreReindexReason.EMBEDDING_MODEL,
     )
 
 
@@ -537,21 +638,45 @@ def _check_dimension(target: "_Target", dimension: int) -> None:
             "server_error",
             f"The embedding model returned vectors of {dimension} dimensions; the store's database holds at most "
             f"{widest}.",
+            reason=VectorStoreReindexReason.EMBEDDING_DIMENSION,
         )
     if target.dimension is not None and target.dimension != dimension:
         raise IngestionRefusedError(
             "server_error",
             f"The embedding model returned vectors of {dimension} dimensions; the store holds {target.dimension}.",
+            reason=VectorStoreReindexReason.EMBEDDING_DIMENSION,
         )
+
+
+def _unexpected() -> IngestionRetryableError:
+    return IngestionRetryableError("The file could not be ingested.")
+
+
+def _collection_missing() -> IngestionRefusedError:
+    return IngestionRefusedError(
+        "server_error",
+        "The store's collection is missing from its vector database.",
+        reason=VectorStoreReindexReason.VECTOR_DATABASE,
+    )
+
+
+def safe_text_limit(limit: int | None) -> int | None:
+    """Where to cut for a model that takes ``limit`` tokens: Otari's counts are estimates."""
+    return None if limit is None else max(1, limit * 4 // 5)
 
 
 def _collection_mismatch() -> IngestionRefusedError:
     return IngestionRefusedError(
-        "server_error", "The store's collection has another shape than the embedding model's vectors."
+        "server_error",
+        "The store's collection has another shape than the embedding model's vectors.",
+        reason=VectorStoreReindexReason.VECTOR_DATABASE,
     )
 
 
 class VectorStoreIngestion:
+    _KIND = VectorStoreJobKind.INGEST_FILE
+    _OUTCOMES = INGESTED_FILES
+
     def __init__(
         self,
         *,
@@ -589,6 +714,7 @@ class VectorStoreIngestion:
         concurrency: int,
         poll_interval: float,
         longest_wait: float | None = None,
+        steering: Callable[[], Steering] | None = None,
     ) -> None:
         """Each loop waits once before its first look, so the app it serves has finished starting.
 
@@ -596,7 +722,7 @@ class VectorStoreIngestion:
         longest a job queued by another process waits to be found. One queued by this process ends the wait, and one
         still to be retried or taken over keeps it at ``poll_interval``.
 
-        Cleanup has loops of its own: it waits on tenants' databases, which may never
+        Cleanup and ``steering`` have loops of their own: each waits on tenants' databases, which may never
         answer, and must not hold up a file.
 
         Stopping it raises ``FilesNotHandedBackError`` when a file could not be put back in the queue.
@@ -645,6 +771,9 @@ class VectorStoreIngestion:
                 for _ in range(concurrency):
                     ingestion = build()
                     group.create_task(loop("ingestion", ingestion.run_once, poll_interval, ingestion.any_unfinished))
+                if steering is not None:
+                    reindexes = steering()
+                    group.create_task(loop("re-index", reindexes.steer_once, poll_interval, reindexes.any_moving))
                 cleanup = build()
                 for _ in range(_REMOVAL_LOOPS):
                     group.create_task(loop("removal", cleanup.remove_once, poll_interval, cleanup.any_unremoved))
@@ -678,14 +807,15 @@ class VectorStoreIngestion:
         async with self._tx() as repos:
             # Read in a transaction of its own: a claim takes SQLite's one write lock, which an idle
             # worker must not take at every poll.
-            ready = await repos.jobs.any_ready(now=now, lease_expired_before=stale)
+            ready = await repos.jobs.any_ready(now=now, lease_expired_before=stale, kind=self._KIND)
         if ready:
             async with self._tx() as repos:
                 job = await repos.jobs.claim_next(
                     worker=self._worker,
                     now=now,
                     lease_expired_before=stale,
-                    workspace_cap=self._limits.workspace_cap,
+                    workspace_cap=self._limits.workspace_cap if self._KIND == VectorStoreJobKind.INGEST_FILE else 0,
+                    kind=self._KIND,
                 )
                 claim = None if job is None else self._claim_of(job)
         if claim is None:
@@ -713,6 +843,7 @@ class VectorStoreIngestion:
             job.uncounted_attempts,
             job.vector_store_id,
             job.file_id,
+            job.reindex_id,
             job.api_key_id,
             job.user_id,
             job.client_country,
@@ -729,29 +860,29 @@ class VectorStoreIngestion:
                 if target is None:
                     return
                 if claim.spent > self._limits.max_attempts:
-                    await _settled(
-                        self._fail(
-                            claim, target, "server_error", "Ingestion did not finish after several attempts.", keep=True
-                        )
-                    )
-                    return
+                    raise IngestionRetryableError("Ingestion did not finish after several attempts.")
                 await self._ingest_in_time(claim, target)
             except _Lost:
                 await _settled(self._on_lost(claim, target))
+            except _IndexMoved:
+                logger.info(
+                    "Vector store %s moved to another index; file %s starts over", claim.store_id, claim.file_id
+                )
+                await _settled(self._hand_back(claim))
             except IngestionRefusedError as exc:
-                await _settled(self._fail(claim, target, exc.code, exc.message, keep=exc.resumable))
+                await _settled(self._refused(claim, target, exc))
             except IngestionRetryableError as exc:
-                await _settled(self._retry_or_fail(claim, target, exc.message))
+                await _settled(self._retry_or_fail(claim, target, exc))
             except asyncio.CancelledError:
                 if _being_stopped():
                     raise
                 # Counted as a try like any failure: handed back as at shutdown, it could come round
                 # for ever.
                 logger.warning("Ingestion of file %s was interrupted by a cancelled step", claim.file_id)
-                await _settled(self._retry_or_fail(claim, target, "The file could not be ingested."))
+                await _settled(self._retry_or_fail(claim, target, _unexpected()))
             except Exception:
                 logger.exception("Ingestion of file %s in vector store %s failed", claim.file_id, claim.store_id)
-                await _settled(self._retry_or_fail(claim, target, "The file could not be ingested."))
+                await _settled(self._retry_or_fail(claim, target, _unexpected()))
         except asyncio.CancelledError:
             if not _being_stopped():
                 logger.warning(
@@ -768,7 +899,7 @@ class VectorStoreIngestion:
             # Bounded: its rollback can wait on a database that stopped answering.
             await _stopped(beat)
 
-    async def _heartbeat(self, claim: _Claim) -> None:
+    async def _heartbeat(self, claim: _Fence) -> None:
         interval = self._limits.lease.total_seconds() / 3
         while True:
             await asyncio.sleep(interval)
@@ -783,7 +914,7 @@ class VectorStoreIngestion:
             if not alive:
                 return
 
-    async def _release(self, claim: _Claim) -> None:
+    async def _release(self, claim: _Fence) -> None:
         async def release() -> bool:
             async with self._tx() as repos:
                 return await repos.jobs.release(claim.job_id, claim.attempt, self._clock())
@@ -804,6 +935,11 @@ class VectorStoreIngestion:
         if released:
             logger.info("Handed back ingestion job %s at shutdown", claim.job_id)
 
+    async def _hand_back(self, claim: _Claim) -> None:
+        """Queue the file again without counting the try."""
+        async with self._tx() as repos:
+            await repos.jobs.release(claim.job_id, claim.attempt, self._clock())
+
     @staticmethod
     async def _hold(
         repos: VectorStoreRepositories, claim: _Claim
@@ -816,6 +952,21 @@ class VectorStoreIngestion:
         job = await repos.jobs.held(claim.job_id, claim.attempt)
         if (store is not None and store.removing_at is not None) or (row is not None and row.removing_at is not None):
             job = None
+        return store, row, job
+
+    @staticmethod
+    def _uses(store: VectorStore, target: _Target) -> bool:
+        return store.index_version == target.index_version
+
+    async def _held(
+        self, repos: VectorStoreRepositories, claim: _Claim, target: _Target
+    ) -> tuple[VectorStore, VectorStoreFile, VectorStoreJob]:
+        """As ``_hold``, for a step that writes: held, the store cannot leave the index before the step commits."""
+        store, row, job = await self._hold(repos, claim)
+        if store is None or row is None or job is None:
+            raise _Lost
+        if not self._uses(store, target):
+            raise _IndexMoved
         return store, row, job
 
     async def _target(self, claim: _Claim) -> _Target | None:
@@ -843,6 +994,8 @@ class VectorStoreIngestion:
                 max_tokens=max_tokens,
                 overlap_tokens=overlap_tokens,
                 generation=claim.generation,
+                country=claim.client_country,
+                text_limit=store.embedding_text_limit,
                 requested_dimension=store.embedding_dimension if store.embedding_dimension_requested else None,
                 pinned=store.embedding_target is not None,
             )
@@ -864,9 +1017,16 @@ class VectorStoreIngestion:
         # never embedded or published as another's.
         acting = target.acting = await self._embedder.identify(claim.api_key_id, target.workspace_id, claim.user_id)
         await self._pin_model(target)
-        filename, chunks, text_hash = await self._cut(claim, target, FileScope(acting.user_id, target.workspace_id))
-        target.fingerprint = _fingerprint(text_hash, target)
+        source = await self._cut(claim, target, FileScope(acting.user_id, target.workspace_id))
+        await self._bring_in(claim, target, source)
+        # Checked again before publishing: the key may have been revoked or lost a scope or its
+        # owner since the last embedding call.
+        await self._embedder.confirm(acting)
+        await self._complete(claim, target, source)
 
+    async def _bring_in(self, claim: _Claim, target: _Target, source: _Source) -> None:
+        """Embed and write every passage the checkpoint does not say is written."""
+        target.fingerprint = _fingerprint(source.fingerprint, target)
         offset = 0
         checkpoint = claim.checkpoint or {}
         if checkpoint.get("fingerprint") == target.fingerprint:
@@ -879,12 +1039,13 @@ class VectorStoreIngestion:
                 await self._start_over(claim, target)
                 unchecked = {}
         await self._reach_database(claim, target)
-        while offset < len(chunks):
-            batch = chunks[offset : offset + self._limits.batch]
-            pieces = await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
+        while offset < source.count:
+            end = min(offset + self._limits.batch, source.count)
+            batch = await source.pieces(offset, end)
+            pieces = await self._embed(claim, target, _fitting(target, batch))
             await asyncio.to_thread(_check_vectors, target, pieces)
             if not target.pinned:
-                pieces = await self._pin(claim, target, text_hash, batch, pieces)
+                pieces = await self._pin(claim, target, source.fingerprint, batch, pieces)
             if self._cut_otherwise(claim, target, pieces, unchecked):
                 await self._start_over(claim, target)
                 unchecked = {}
@@ -892,14 +1053,10 @@ class VectorStoreIngestion:
                     offset = target.usage_bytes = 0
                     continue
             await self._ensure_collection(claim, target, len(pieces[0][1]))
-            await self._write(claim, target, pieces, filename)
-            offset += len(batch)
-        # Checked again before publishing: the key may have been revoked or lost a scope or its
-        # owner since the last embedding call.
-        await self._embedder.confirm(acting)
-        await self._complete(claim, target, chunks)
+            await self._write(claim, target, pieces, source.filename)
+            offset = end
 
-    async def _cut(self, claim: _Claim, target: _Target, scope: FileScope) -> tuple[str | None, list[Chunk], str]:
+    async def _cut(self, claim: _Claim, target: _Target, scope: FileScope) -> _CutFile:
         """The text goes when this returns rather than being held while every chunk is embedded."""
         filename, data, mime_type = await self._read(claim.file_id, scope)
         extracted = await self._extract(claim, data, mime_type, filename)
@@ -924,7 +1081,7 @@ class VectorStoreIngestion:
             raise IngestionRefusedError(
                 "invalid_file", f"The file makes more than {limit} chunks, the most this deployment ingests per file."
             )
-        return filename, chunks, text_hash
+        return _CutFile(chunks, text_hash, filename)
 
     async def _pin_model(self, target: _Target) -> None:
         """A pinned store checks its pin still reaches itself, so a changed alias, policy or catalog
@@ -934,6 +1091,7 @@ class VectorStoreIngestion:
         if target.pinned:
             if await self._embedder.resolve(target.acting, target.model) != target.model:
                 raise _pin_lost(target)
+            self._limit_texts(target)
             return
         reached = await self._embedder.resolve(target.acting, target.model)
         if reached is None:
@@ -941,22 +1099,25 @@ class VectorStoreIngestion:
                 "server_error", f"The store's embedding model {target.model} does not resolve on this deployment."
             )
         target.model = reached
+        self._limit_texts(target)
+
+    def _limit_texts(self, target: _Target) -> None:
+        if target.text_limit is None:
+            target.text_limit = safe_text_limit(self._embedder.text_limit(target.model))
 
     async def _pin(
         self,
         claim: _Claim,
         target: _Target,
         text_hash: str,
-        batch: Sequence[Chunk],
+        batch: Sequence[_Piece],
         pieces: list[tuple[_Piece, list[float]]],
     ) -> list[tuple[_Piece, list[float]]]:
         """The pin is conditional: if another file pinned another model first, this batch is
         embedded again with that one.
         """
         async with self._tx() as repos:
-            _store, _row, job = await self._hold(repos, claim)
-            if job is None:
-                raise _Lost
+            await self._held(repos, claim, target)
             await repos.stores.pin_embedding_target(claim.store_id, target.model)
             store = await repos.stores.by_id(claim.store_id)
         if store is None or store.embedding_target is None:
@@ -966,9 +1127,10 @@ class VectorStoreIngestion:
             return pieces
         logger.info("Vector store %s was pinned to another embedding model first; embedding with it", claim.store_id)
         target.model = store.embedding_target
+        target.text_limit = store.embedding_text_limit
         await self._pin_model(target)
         target.fingerprint = _fingerprint(text_hash, target)
-        again = await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
+        again = await self._embed(claim, target, _fitting(target, batch))
         await asyncio.to_thread(_check_vectors, target, again)
         return again
 
@@ -1050,7 +1212,7 @@ class VectorStoreIngestion:
         """A pre-generation collection gets its index here, since a database may refuse to filter on
         a key it does not index.
         """
-        await self._still_current(claim)
+        await self._still_current(claim, target)
         try:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                 if not target.collection_created:
@@ -1061,9 +1223,7 @@ class VectorStoreIngestion:
                 except NotFoundError:
                     # Only the collection lookup may say so: a not-found elsewhere is about the
                     # server.
-                    raise IngestionRefusedError(
-                        "server_error", "The store's collection is missing from its vector database."
-                    ) from None
+                    raise _collection_missing() from None
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             raise self._database_failure(exc) from None
 
@@ -1085,16 +1245,16 @@ class VectorStoreIngestion:
         is sent, since admission can wait and each call is billed.
         """
         assert target.acting is not None
-        await self._still_current(claim)
+        await self._still_current(claim, target)
         try:
             vectors = await _detachable(
                 self._embedder.embed(
                     target.acting,
                     target.model,
                     [piece.text for piece in pieces],
-                    claim.client_country,
+                    target.country,
                     target.requested_dimension,
-                    before_sending=partial(self._still_current, claim),
+                    before_sending=partial(self._still_current, claim, target),
                 )
             )
         except EmbeddingTargetMovedError:
@@ -1110,22 +1270,18 @@ class VectorStoreIngestion:
                 ]
             halves = pieces[0].halves()
             if halves is None:
-                raise IngestionRefusedError(
-                    "invalid_file", "Part of the file is longer than the embedding model takes, even cut small."
-                ) from None
+                raise _too_long() from None
             return [*await self._embed(claim, target, [halves[0]]), *await self._embed(claim, target, [halves[1]])]
         if len(vectors) != len(pieces):
             raise IngestionRetryableError("The embedding model answered with the wrong number of vectors.")
         return list(zip(pieces, vectors, strict=True))
 
-    async def _still_current(self, claim: _Claim) -> None:
+    async def _still_current(self, claim: _Claim, target: _Target) -> None:
         """Locks are released before the call goes out, so one just checked can still land after a
         removal; the removal's leftovers record covers it.
         """
         async with self._tx() as repos:
-            store, row, job = await self._hold(repos, claim)
-            if job is None or store is None or row is None:
-                raise _Lost
+            await self._held(repos, claim, target)
 
     async def _ensure_collection(self, claim: _Claim, target: _Target, dimension: int) -> None:
         """Creating a collection is idempotent in any-vector, so two files finding none create the
@@ -1135,7 +1291,7 @@ class VectorStoreIngestion:
         if target.collection_created:
             return
 
-        await self._still_current(claim)
+        await self._still_current(claim, target)
         try:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                 await client.create_collection(
@@ -1158,6 +1314,8 @@ class VectorStoreIngestion:
                 store = await repos.stores.by_id(claim.store_id)
         if job is None or store is None:
             raise _Lost
+        if not self._uses(store, target):
+            raise _IndexMoved
         if store.embedding_dimension != dimension:
             raise _collection_mismatch()
         if recorded:
@@ -1202,9 +1360,7 @@ class VectorStoreIngestion:
         # Ids are recorded before the write under this claim's fence, so a cleanup by id finds every
         # chunk that can reach the database.
         async with self._tx() as repos:
-            store, row, job = await self._hold(repos, claim)
-            if job is None or store is None or row is None:
-                raise _Lost
+            _store, _row, job = await self._held(repos, claim, target)
             await repos.chunks.record(
                 claim.store_id,
                 claim.file_id,
@@ -1227,8 +1383,7 @@ class VectorStoreIngestion:
         chunks = {piece.chunk.ordinal: piece.chunk for piece, _vector in pieces}
         usage_bytes = target.usage_bytes + sum(len(chunk.text.encode()) for chunk in chunks.values())
         async with self._tx() as repos:
-            _store, _row, job = await self._hold(repos, claim)
-            if job is None:
+            if (await self._hold(repos, claim))[2] is None:
                 raise _Lost
             await self._settle(
                 repos,
@@ -1257,7 +1412,7 @@ class VectorStoreIngestion:
         for good (``_Target.unsure``).
         """
         for attempt in range(len(_WRITE_RETRY_WAITS) + 1):
-            await self._still_current(claim)
+            await self._still_current(claim, target)
             target.sending = True
             try:
                 async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
@@ -1269,10 +1424,8 @@ class VectorStoreIngestion:
                 raise self._database_failure(exc) from None
             except NotFoundError:
                 target.sending = False
-                await self._still_current(claim)
-                raise IngestionRefusedError(
-                    "server_error", "The store's collection is missing from its vector database."
-                ) from None
+                await self._still_current(claim, target)
+                raise _collection_missing() from None
             except (AnyVectorError, TimeoutError) as exc:
                 target.unsure = True
                 if attempt == len(_WRITE_RETRY_WAITS):
@@ -1280,19 +1433,17 @@ class VectorStoreIngestion:
                 logger.warning("Vector database write failed during ingestion, trying again: %s", failure_tag(exc))
                 await asyncio.sleep(_WRITE_RETRY_WAITS[attempt])
 
-    async def _complete(self, claim: _Claim, target: _Target, chunks: Sequence[Chunk]) -> None:
+    async def _complete(self, claim: _Claim, target: _Target, source: _CutFile) -> None:
         async with self._tx() as repos:
-            _store, row, job = await self._hold(repos, claim)
-            if job is None or row is None:
-                raise _Lost
+            _store, row, _job = await self._held(repos, claim, target)
             await repos.files.change(
                 row,
                 {
                     "status": VectorStoreFileStatus.COMPLETED,
                     "last_error_code": None,
                     "last_error_message": None,
-                    "chunk_count": len(chunks),
-                    "usage_bytes": sum(len(chunk.text.encode()) for chunk in chunks),
+                    "chunk_count": source.count,
+                    "usage_bytes": source.usage_bytes,
                     "index_version": target.index_version,
                     "published_generation": target.generation,
                 },
@@ -1316,10 +1467,10 @@ class VectorStoreIngestion:
                 besides=await repos.files.served_generations(claim.store_id, claim.file_id),
                 index_version=target.index_version,
             )
-        INGESTED_FILES.labels(outcome="completed").inc()
+        self._OUTCOMES.labels(outcome="completed").inc()
         if superseded:
             await self._delete_chunks(claim, target, superseded)
-        logger.info("Ingested file %s into vector store %s: %d chunks", claim.file_id, claim.store_id, len(chunks))
+        logger.info("Ingested file %s into vector store %s: %d chunks", claim.file_id, claim.store_id, source.count)
 
     def _database_failure(self, exc: AnyVectorError | ValueError | TimeoutError) -> Exception:
         if isinstance(exc, _PERMANENT_DATABASE_ERRORS):
@@ -1330,16 +1481,30 @@ class VectorStoreIngestion:
                 "server_error",
                 f"The store's vector database connection needs fixing ({failure_reason(exc)}).",
                 resumable=True,
+                reason=VectorStoreReindexReason.VECTOR_DATABASE,
             )
         if isinstance(exc, ValueError):
-            return IngestionRefusedError("server_error", "The vector database refused the chunks.")
+            return IngestionRefusedError(
+                "server_error",
+                "The vector database refused the chunks.",
+                reason=VectorStoreReindexReason.VECTOR_DATABASE,
+            )
         logger.warning("Vector database call failed during ingestion: %s", failure_tag(exc))
-        return IngestionRetryableError(f"The vector database could not be written to ({failure_reason(exc)}).")
+        return IngestionRetryableError(
+            f"The vector database could not be written to ({failure_reason(exc)}).",
+            reason=VectorStoreReindexReason.VECTOR_DATABASE,
+        )
 
-    async def _retry_or_fail(self, claim: _Claim, target: _Target | None, message: str) -> None:
+    async def _refused(self, claim: _Claim, target: _Target | None, exc: IngestionRefusedError) -> None:
+        await self._fail(claim, target, exc.code, exc.message, keep=exc.resumable)
+
+    async def _retry_or_fail(self, claim: _Claim, target: _Target | None, exc: IngestionRetryableError) -> None:
         if claim.spent >= self._limits.max_attempts:
-            await self._fail(claim, target, "server_error", message, keep=True)
+            await self._fail(claim, target, "server_error", exc.message, keep=True)
             return
+        await self._try_later(claim, target, exc.message)
+
+    async def _try_later(self, claim: _Claim, target: _Target | None, message: str) -> None:
         try:
             async with self._tx() as repos:
                 _store, _row, job = await self._hold(repos, claim)
@@ -1360,7 +1525,7 @@ class VectorStoreIngestion:
         except _Lost:
             await self._on_lost(claim, target)
             return
-        INGESTED_FILES.labels(outcome="retried").inc()
+        self._OUTCOMES.labels(outcome="retried").inc()
         logger.info("Ingestion of file %s will be retried (attempt %d failed)", claim.file_id, claim.attempt)
 
     async def _fail(
@@ -1427,7 +1592,7 @@ class VectorStoreIngestion:
         if lost:
             await self._on_lost(claim, target)
             return
-        INGESTED_FILES.labels(outcome="failed").inc()
+        self._OUTCOMES.labels(outcome="failed").inc()
         logger.info("Ingestion of file %s in vector store %s failed: %s", claim.file_id, claim.store_id, code)
 
     async def remove_once(self) -> bool:
@@ -1575,7 +1740,7 @@ class VectorStoreIngestion:
                 and target is not None
                 and await repos.leftovers.drops_collection(claim.store_id, target.collection)
             )
-        INGESTED_FILES.labels(outcome="cancelled").inc()
+        self._OUTCOMES.labels(outcome="cancelled").inc()
         if target is None or not target.collection_created or (store_gone and not dropped):
             return
         if dropped and target.created_here:

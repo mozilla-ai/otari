@@ -113,6 +113,7 @@ from gateway.services.vector_stores._database import (
 )
 from gateway.services.vector_stores._idle import work_queued
 from gateway.services.vector_stores._removals import (
+    collections_of,
     keep_for_removals,
     late_writes_window,
     stage_file_removal,
@@ -678,9 +679,9 @@ class VectorStoreService:
             if store is None:
                 raise VectorStoreNotFoundError
             may_exist = store.collection_created or store.embedding_target is not None
-            collections = [store.collection_name] if may_exist else []
-            if store.next_index_version is not None:
-                collections.append(collection_name_for(store.id, store.next_index_version))
+            collections = await collections_of(self._repos, store)
+            if not may_exist:
+                collections.remove(store.collection_name)
             where: dict[str, Any]
             if store.connection_id is None:
                 if self._on_configured_operator_database(store.operator_database):

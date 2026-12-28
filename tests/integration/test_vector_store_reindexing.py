@@ -1,0 +1,1202 @@
+"""Moving a store to another embedding model, against Postgres and a fake tenant database.
+
+A run is driven one step at a time: ``_steer`` for the job that leads it, ``_work`` for the files. Embedding calls go
+through the embeddings route's scaffold as in ``test_vector_store_ingestion``, whose helpers these tests share.
+"""
+
+# ruff: noqa: F811
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Iterator
+from datetime import timedelta
+from typing import Any, cast
+from unittest.mock import patch
+
+import pytest
+from any_llm.exceptions import ProviderError, RateLimitError
+from fastapi.testclient import TestClient
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.orm import Session
+
+from any_vector import AuthenticationError
+from gateway.core.config import API_ROOT
+from gateway.core.unit_of_work import create_unit_of_work
+from gateway.exceptions.vector_stores_exceptions import (
+    ReindexInProgressError,
+    ReindexNotPausedError,
+    ReindexOverError,
+    ReindexUnnecessaryError,
+)
+from gateway.models.api_keys import APIKey
+from gateway.models.usage import UsageLog
+from gateway.models.vector_stores import (
+    ForgottenVectorStore,
+    VectorStore,
+    VectorStoreChunk,
+    VectorStoreFile,
+    VectorStoreFilePublication,
+    VectorStoreJob,
+    VectorStoreLeftover,
+    VectorStoreReindex,
+)
+from gateway.repositories.vector_stores import VectorStoreRepositories
+from gateway.services.vector_stores import (
+    ReindexPayer,
+    VectorStoreReindexing,
+    _ingestion,
+    _reindexing,
+    cancel_reindex,
+    resume_reindex,
+    start_reindex,
+)
+from gateway.services.vector_stores._backlog import VectorStoreBacklog
+
+from ._vector_database_fake import run_removals
+from .test_vector_store_ingestion import (
+    _DIMENSION,
+    _STORES,
+    Clock,
+    Embeddings,
+    _attach,
+    _file,
+    _secret_key,  # noqa: F401
+    _vector_of,
+    _worker,
+    ready,  # noqa: F401
+    workspace_id,  # noqa: F401
+)
+from .test_vector_store_search import SearchFakeDatabases, fake_db  # noqa: F401
+
+_SMALL = "openai:text-embedding-3-small"
+_LARGE = "openai:text-embedding-3-large"
+_WIDE = 12
+_SHORT = "A note about the harbor and nothing else."
+
+
+class TwoModels(Embeddings):
+    """The small model answers with 8 values, the large one with 12. ``reads`` cuts a model's input silently."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sent: list[tuple[str, list[str]]] = []
+        self.reads: dict[str, int] = {}
+        self.fails: Callable[[str, list[str]], Exception | None] = lambda _model, _texts: None
+
+    async def __call__(self, **kwargs: Any) -> Any:
+        model = f"{kwargs.get('provider')}:{kwargs['model']}"
+        inputs = kwargs["inputs"]
+        texts = [inputs] if isinstance(inputs, str) else list(inputs)
+        error = self.fails(model, texts)
+        if error is not None:
+            raise error
+        self.sent.append((model, texts))
+        self.dimension = _WIDE if model == _LARGE else _DIMENSION
+        seen = [text[: self.reads.get(model, len(text))] for text in texts]
+        return await super().__call__(**{**kwargs, "inputs": seen})
+
+    def passages(self, model: str) -> list[str]:
+        """What a model was sent, the samples that measure it aside."""
+        return [text for used, texts in self.sent if used == model for text in texts if "river" not in text]
+
+
+@pytest.fixture
+def embeddings() -> Iterator[TwoModels]:
+    fake = TwoModels()
+    with patch("gateway.api.routes.embeddings.aembedding", new=fake):
+        yield fake
+
+
+@pytest.fixture
+def clock() -> Clock:
+    """Ahead of the database's own clock, which dates the jobs the API queues."""
+    clock = Clock()
+    clock.now += timedelta(minutes=1)
+    return clock
+
+
+@pytest.fixture
+def worker(client: TestClient, fake_db: SearchFakeDatabases, clock: Clock) -> VectorStoreReindexing:
+    return cast(VectorStoreReindexing, _worker(client, fake_db, clock=clock))
+
+
+def _call[T](client: TestClient, step: Callable[[], Awaitable[T]]) -> T:
+    portal = client.portal
+    assert portal is not None
+    return portal.call(step)
+
+
+def _on_store[T](
+    client: TestClient, store_id: str, act: Callable[[VectorStoreRepositories, VectorStore], Awaitable[T]]
+) -> T:
+    async def acting() -> T:
+        async with create_unit_of_work() as uow, uow:
+            repos = VectorStoreRepositories.on(uow)
+            store = await repos.stores.by_id_locked(store_id)
+            assert store is not None
+            return await act(repos, store)
+
+    return _call(client, acting)
+
+
+def _start(client: TestClient, store_id: str, key: dict[str, Any], *, model: str = _LARGE, **options: Any) -> str:
+    async def start(repos: VectorStoreRepositories, store: VectorStore) -> str:
+        payer = ReindexPayer(key["id"], key["user_id"])
+        options.setdefault("dimension", None)
+        return (await start_reindex(repos, store, model=model, payer=payer, **options)).id
+
+    return _on_store(client, store_id, start)
+
+
+def _resume(client: TestClient, store_id: str, run_id: str, key: dict[str, Any], clock: Clock, **options: Any) -> None:
+    async def resume(repos: VectorStoreRepositories, _store: VectorStore) -> None:
+        run = await repos.reindexes.locked(run_id)
+        assert run is not None
+        await resume_reindex(repos, run, payer=ReindexPayer(key["id"], key["user_id"]), now=clock(), **options)
+
+    _on_store(client, store_id, resume)
+
+
+def _cancel(client: TestClient, store_id: str, run_id: str, clock: Clock) -> None:
+    async def cancel(repos: VectorStoreRepositories, store: VectorStore) -> None:
+        run = await repos.reindexes.locked(run_id)
+        assert run is not None
+        await cancel_reindex(repos, store, run, now=clock(), late_until=clock() + timedelta(hours=1))
+
+    _on_store(client, store_id, cancel)
+
+
+def _steer(client: TestClient, worker: VectorStoreReindexing) -> bool:
+    return _call(client, worker.steer_once)
+
+
+def _work(client: TestClient, worker: VectorStoreReindexing) -> int:
+    done = 0
+    while _call(client, worker.run_once):
+        done += 1
+        assert done < 100
+    return done
+
+
+def _drive(client: TestClient, worker: VectorStoreReindexing, clock: Clock, *, rounds: int = 12) -> None:
+    """Every job that is due, a few seconds at a time."""
+    for _ in range(rounds):
+        while _steer(client, worker):
+            pass
+        _work(client, worker)
+        clock.now += timedelta(seconds=6)
+
+
+def _run(test_db: Session, run_id: str) -> VectorStoreReindex:
+    test_db.expire_all()
+    run = test_db.get(VectorStoreReindex, run_id)
+    assert run is not None
+    return run
+
+
+def _store_row(test_db: Session, store_id: str) -> VectorStore:
+    test_db.expire_all()
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None
+    return store
+
+
+def _collection(databases: SearchFakeDatabases, store_id: str, version: int) -> dict[str, Any] | None:
+    return databases.state.collections.get(f"otari_{store_id}_v{version}")
+
+
+def _files_in(databases: SearchFakeDatabases, store_id: str, version: int) -> set[str]:
+    return {point.metadata["file_id"] for point in (_collection(databases, store_id, version) or {}).values()}
+
+
+def _served(test_db: Session, file_id: str) -> set[int]:
+    test_db.expire_all()
+    publications = select(VectorStoreFilePublication.index_version).where(VectorStoreFilePublication.file_id == file_id)
+    return set(test_db.execute(publications).scalars())
+
+
+def _search(client: TestClient, headers: dict[str, str], store_id: str) -> tuple[int, set[str]]:
+    response = client.post(f"{_STORES}/{store_id}/search", json={"query": "harbor"}, headers=headers)
+    return response.status_code, {hit["file_id"] for hit in response.json().get("data", [])}
+
+
+@pytest.fixture
+def filled(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    ready: str,
+    embeddings: TwoModels,
+    worker: VectorStoreReindexing,
+) -> tuple[str, str]:
+    """Two files searchable with the small model: one of several passages, one of a single one."""
+    files = (
+        _attach(client, api_key_header, ready, attributes={"team": "docs"}),
+        _attach(client, api_key_header, ready, content=_SHORT.encode(), name="harbor.txt"),
+    )
+    assert _work(client, worker) == 2
+    embeddings.sent.clear()
+    return files
+
+
+def test_a_store_moves_to_another_model_and_stays_searchable(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = dict(_collection(fake_db, ready, 1) or {})
+    # The text comes back from the store's own database, not from the files.
+    monkeypatch.setattr(
+        "gateway.services.vector_stores._ingestion.file_extractors.extract_text_sync",
+        lambda *_args: pytest.fail("read a file"),
+    )
+    run_id = _start(client, ready, api_key_obj)
+
+    assert _steer(client, worker) is True
+    assert _run(test_db, run_id).status == "in_progress"
+    assert _steer(client, worker) is True
+    assert _search(client, api_key_header, ready) == (200, set(filled))
+    assert _call(client, worker.run_once) is True
+    # One file is ready in the next index and one is not: the search still sees both, in the old one.
+    assert _search(client, api_key_header, ready) == (200, set(filled))
+    assert {model for model, texts in embeddings.sent if texts == ["harbor"]} == {_SMALL}
+    _drive(client, worker, clock)
+
+    run = _run(test_db, run_id)
+    assert (run.status, run.error, run.to_embedding_dimension) == ("completed", None, _WIDE)
+    store = _store_row(test_db, ready)
+    assert (store.index_version, store.embedding_model, store.embedding_dimension) == (2, _LARGE, _WIDE)
+    assert (store.embedding_target, store.next_index_version) == (_LARGE, None)
+    new = _collection(fake_db, ready, 2) or {}
+    assert sorted(point.text for point in new.values()) == sorted(point.text for point in old.values())
+    assert all(point.vector == _vector_of(point.text, _WIDE, _LARGE) for point in new.values())
+    kept = {"chunk_index", "start_char", "end_char", "filename", "file_id", "vector_store_id", "team"}
+    passages = {(p.text, *((key, p.metadata.get(key)) for key in sorted(kept))) for p in old.values()}
+    assert {(p.text, *((key, p.metadata.get(key)) for key in sorted(kept))) for p in new.values()} == passages
+    assert _collection(fake_db, ready, 1) == old
+    assert all(_served(test_db, file_id) == {1, 2} for file_id in filled)
+    embeddings.sent.clear()
+    assert _search(client, api_key_header, ready) == (200, set(filled))
+    assert embeddings.sent == [(_LARGE, ["harbor"])]
+    billed = select(func.count()).select_from(UsageLog).where(UsageLog.model == "text-embedding-3-large")
+    assert test_db.execute(billed).scalar_one() == 4
+    assert _file(client, api_key_header, ready, filled[0])["status"] == "completed"
+
+
+def test_asking_twice_starts_one_run_and_another_target_is_refused(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+) -> None:
+    run_id = _start(client, ready, api_key_obj)
+    assert _start(client, ready, api_key_obj) == run_id
+    with pytest.raises(ReindexInProgressError):
+        _start(client, ready, api_key_obj, dimension=4)
+
+
+def test_the_model_the_store_has_is_refused(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    ready: str,
+) -> None:
+    with pytest.raises(ReindexUnnecessaryError):
+        _start(client, ready, api_key_obj, model=_SMALL, dimension=_DIMENSION)
+
+
+def test_a_file_attached_during_a_run_is_searchable_at_once_and_moves_too(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_reindexing, "_CLOSING_FILES", 0)
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    late = _attach(client, api_key_header, ready, content=b"A late harbor note.")
+
+    # The upload goes ahead of the two files waiting.
+    assert _call(client, worker.run_once) is True
+    assert _served(test_db, late) == {1}
+    assert _search(client, api_key_header, ready)[1] == {*filled, late}
+    _drive(client, worker, clock)
+
+    assert _run(test_db, run_id).status == "completed"
+    assert _files_in(fake_db, ready, 2) == {*filled, late}
+    assert _search(client, api_key_header, ready)[1] == {*filled, late}
+
+
+def test_an_upload_running_when_the_store_moves_starts_over_in_the_new_index(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    _work(client, worker)
+    late = _attach(client, api_key_header, ready, content=b"A late harbor note.")
+    test_db.execute(update(VectorStoreReindex).values(closing_since=None))
+    test_db.commit()
+    clock.now += timedelta(seconds=6)
+
+    async def move() -> None:
+        embeddings.before = None
+        assert await worker.steer_once()
+
+    embeddings.before = move
+    assert _call(client, worker.run_once) is True
+
+    assert _run(test_db, run_id).status == "completed"
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == late)).scalar_one()
+    assert (job.status, job.attempts - job.uncounted_attempts) == ("queued", 0)
+    _work(client, worker)
+    assert _served(test_db, late) == {2}
+    assert late not in _files_in(fake_db, ready, 1)
+    assert _search(client, api_key_header, ready)[1] == {*filled, late}
+
+
+def test_a_file_an_older_worker_ends_in_the_old_index_is_brought_over_after_the_move(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    late = _attach(client, api_key_header, ready, content=b"A late harbor note.")
+    _work(client, worker)
+    test_db.execute(update(VectorStoreFile).where(VectorStoreFile.file_id == late).values(status="in_progress"))
+    test_db.commit()
+    run_id = _start(client, ready, api_key_obj)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+    # The version before publications writes the file's row alone, for the index it began on.
+    test_db.execute(delete(VectorStoreFilePublication).where(VectorStoreFilePublication.file_id == late))
+    test_db.execute(update(VectorStoreFile).where(VectorStoreFile.file_id == late).values(status="completed"))
+    test_db.commit()
+    assert late not in _search(client, api_key_header, ready)[1]
+
+    _drive(client, worker, clock, rounds=15)
+
+    assert _search(client, api_key_header, ready)[1] == {*filled, late}
+
+
+def test_what_an_older_worker_published_is_recorded_before_the_store_moves(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    test_db.execute(delete(VectorStoreFilePublication))
+    test_db.commit()
+    _start(client, ready, api_key_obj)
+    _drive(client, worker, clock)
+    assert _store_row(test_db, ready).index_version == 2
+    assert all(_served(test_db, file_id) == {1, 2} for file_id in filled)
+
+
+def test_text_missing_from_the_database_is_read_from_the_file_again(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    old = fake_db.state.collections[f"otari_{ready}_v1"]
+    texts = sorted(point.text for point in old.values())
+    old.pop(next(point.id for point in old.values() if point.metadata["file_id"] == filled[0]))
+    run_id = _start(client, ready, api_key_obj)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+    assert sorted(point.text for point in (_collection(fake_db, ready, 2) or {}).values()) == texts
+
+
+def test_a_model_that_ignores_the_end_of_a_text_gets_shorter_ones(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    embeddings.reads[_LARGE] = 420
+    run_id = _start(client, ready, api_key_obj)
+    _drive(client, worker, clock)
+
+    assert _run(test_db, run_id).status == "completed"
+    assert embeddings.passages(_LARGE)
+    assert all(len(text) <= 420 for text in embeddings.passages(_LARGE))
+    new = _collection(fake_db, ready, 2) or {}
+    parts = {point.metadata.get("chunk_part") for point in new.values()}
+    assert {"0", "1"} <= parts
+    whole = " ".join(point.text for point in (_collection(fake_db, ready, 1) or {}).values()).split()
+    assert set(" ".join(point.text for point in new.values()).split()) == set(whole)
+    assert _file(client, api_key_header, ready, filled[0])["status"] == "completed"
+    # The next upload meets the same model.
+    embeddings.sent.clear()
+    _attach(client, api_key_header, ready, content=("subject matter " * 300).encode())
+    _work(client, worker)
+    assert embeddings.passages(_LARGE) and all(len(text) <= 420 for text in embeddings.passages(_LARGE))
+
+
+def test_parts_a_model_needed_are_cut_again_only_if_the_next_one_needs_it(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    embeddings.reads[_LARGE] = 420
+    _start(client, ready, api_key_obj)
+    _drive(client, worker, clock)
+    parts = sorted(point.text for point in (_collection(fake_db, ready, 2) or {}).values())
+    _start(client, ready, api_key_obj, model=_SMALL, dimension=None)
+    _drive(client, worker, clock)
+    assert _store_row(test_db, ready).index_version == 3
+    assert sorted(point.text for point in (_collection(fake_db, ready, 3) or {}).values()) == parts
+
+
+def test_a_file_that_cannot_be_brought_over_pauses_the_run_until_somebody_decides(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    old = fake_db.state.collections[f"otari_{ready}_v1"]
+    lost = next(point for point in old.values() if point.metadata["file_id"] == filled[1])
+    del old[lost.id]
+    test_db.execute(update(VectorStoreFile).where(VectorStoreFile.file_id == filled[1]).values(attached_by=None))
+    test_db.commit()
+    run_id = _start(client, ready, api_key_obj)
+    _drive(client, worker, clock)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "files_failed")
+    assert _store_row(test_db, ready).index_version == 1
+    spent = len(embeddings.sent)
+
+    _resume(client, ready, run_id, api_key_obj, clock)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).reason == "files_failed"
+    # The file that worked is not embedded again.
+    assert len(embeddings.sent) == spent
+
+    _resume(client, ready, run_id, api_key_obj, clock, skip_failed_files=True)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+    assert _search(client, api_key_header, ready)[1] == {filled[0]}
+
+
+def test_failures_accepted_from_the_start_are_at_most_one_file_in_ten(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    def lose(file_id: str) -> None:
+        old = fake_db.state.collections[f"otari_{ready}_v1"]
+        for point_id in [point.id for point in old.values() if point.metadata["file_id"] == file_id]:
+            del old[point_id]
+        test_db.execute(update(VectorStoreFile).where(VectorStoreFile.file_id == file_id).values(attached_by=None))
+        test_db.commit()
+
+    lose(filled[1])
+    run_id = _start(client, ready, api_key_obj, skip_failed_files=True)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).reason == "files_failed"
+    for number in range(8):
+        _attach(client, api_key_header, ready, content=f"Harbor note {number}.".encode())
+    _work(client, worker)
+    _resume(client, ready, run_id, api_key_obj, clock)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+
+
+def test_a_key_that_can_no_longer_pay_pauses_the_run_and_another_carries_on(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    test_db.execute(update(APIKey).where(APIKey.id == api_key_obj["id"]).values(is_active=False))
+    test_db.commit()
+    _work(client, worker)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason, run.closing_since) == ("paused", "api_key", None)
+    assert embeddings.passages(_LARGE) == []
+    waiting = select(VectorStoreJob).where(VectorStoreJob.kind == "reindex_file")
+    assert {(job.status, job.attempts - job.uncounted_attempts) for job in test_db.execute(waiting).scalars()} == {
+        ("queued", 0)
+    }
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "paused"
+
+    test_db.execute(update(APIKey).where(APIKey.id == api_key_obj["id"]).values(is_active=True))
+    test_db.commit()
+    _resume(client, ready, run_id, api_key_obj, clock)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+
+
+def test_a_rate_limit_holds_back_the_run_and_not_the_uploads(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_reindexing, "_CLOSING_FILES", 0)
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    embeddings.fails = lambda model, _texts: RateLimitError("slow down") if model == _LARGE else None
+    assert _call(client, worker.run_once) is True
+    # The other file does not try its luck.
+    assert _call(client, worker.run_once) is False
+    late = _attach(client, api_key_header, ready, content=b"A late harbor note.")
+    assert _call(client, worker.run_once) is True
+    assert _served(test_db, late) == {1}
+
+    embeddings.fails = lambda _model, _texts: None
+    clock.now += timedelta(minutes=2)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+
+
+def test_a_model_that_is_down_pauses_the_run_once_no_file_passes(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    embeddings.fails = lambda _model, _texts: ProviderError("down", provider_name="openai")
+    for _ in range(12):
+        _work(client, worker)
+        clock.now += timedelta(minutes=16)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "embedding_model")
+
+    embeddings.fails = lambda _model, _texts: None
+    _resume(client, ready, run_id, api_key_obj, clock)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+
+
+def test_a_database_that_refuses_the_connection_pauses_the_run(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    test_db: Session,
+) -> None:
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    fake_db.state.upsert_error = AuthenticationError("fake", 401)
+    _call(client, worker.run_once)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "vector_database")
+
+
+@pytest.mark.parametrize("case", ["unknown model", "another width", "same model"])
+def test_a_target_that_cannot_work_fails_before_anything_is_embedded(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    case: str,
+) -> None:
+    if case == "unknown model":
+        run_id = _start(client, ready, api_key_obj, model="nowhere:embed")
+    elif case == "another width":
+        run_id = _start(client, ready, api_key_obj, dimension=5)
+    else:
+        test_db.execute(update(VectorStore).values(embedding_model="an-alias"))
+        test_db.commit()
+        run_id = _start(client, ready, api_key_obj, model=_SMALL)
+    _drive(client, worker, clock)
+    run = _run(test_db, run_id)
+    reasons = {
+        "unknown model": "embedding_model",
+        "another width": "embedding_dimension",
+        "same model": "nothing_to_change",
+    }
+    assert (run.status, run.reason) == ("failed", reasons[case]), run.error
+    assert embeddings.passages(_LARGE) == []
+    store = _store_row(test_db, ready)
+    assert (store.index_version, store.next_index_version) == (1, None)
+    # A new run may start, in an index of its own.
+    assert _run(test_db, _start(client, ready, api_key_obj)).to_index_version == 3
+
+
+def test_a_cancelled_run_leaves_the_store_alone_and_its_index_number_is_not_used_again(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    _call(client, worker.run_once)
+    assert _collection(fake_db, ready, 2)
+    _cancel(client, ready, run_id, clock)
+    _cancel(client, ready, run_id, clock)
+    with pytest.raises(ReindexNotPausedError):
+        _resume(client, ready, run_id, api_key_obj, clock)
+    run_removals(client, fake_db, since=clock())
+    _drive(client, worker, clock)
+
+    assert _collection(fake_db, ready, 2) is None
+    assert _run(test_db, run_id).status == "cancelled"
+    assert _store_row(test_db, ready).index_version == 1
+    assert _search(client, api_key_header, ready) == (200, set(filled))
+    recorded = select(VectorStoreChunk.index_version).distinct()
+    assert set(test_db.execute(recorded).scalars()) == {1}
+    again = _start(client, ready, api_key_obj)
+    _drive(client, worker, clock)
+    assert _run(test_db, again).status == "completed"
+    assert _store_row(test_db, ready).index_version == 3
+    with pytest.raises(ReindexOverError):
+        _cancel(client, ready, again, clock)
+
+
+def test_a_run_cancelled_while_a_file_is_embedded_writes_nothing_more(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+
+    async def cancel() -> None:
+        async with create_unit_of_work() as uow, uow:
+            repos = VectorStoreRepositories.on(uow)
+            store = await repos.stores.by_id_locked(ready)
+            run = await repos.reindexes.locked(run_id)
+            assert store is not None and run is not None
+            await cancel_reindex(repos, store, run, now=clock(), late_until=clock() + timedelta(hours=1))
+
+    embeddings.before = cancel
+    upserts = fake_db.state.upserts
+    assert _call(client, worker.run_once) is True
+    assert fake_db.state.upserts == upserts
+    assert _run(test_db, run_id).status == "cancelled"
+
+
+def test_uploads_wait_for_the_last_files_and_never_longer_than_five_minutes(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    assert _run(test_db, run_id).closing_since is not None
+    test_db.execute(update(VectorStoreReindex).values(wait_until=clock() + timedelta(hours=1)))
+    test_db.commit()
+    late = _attach(client, api_key_header, ready, content=b"A late harbor note.")
+    assert _work(client, worker) == 0
+    # Even with no worker left to end it.
+    clock.now += timedelta(minutes=5, seconds=1)
+    assert _work(client, worker) == 1
+    assert _served(test_db, late) == {1}
+    _steer(client, worker)
+    run = _run(test_db, run_id)
+    assert run.closing_since is None and run.close_after is not None
+    clock.now += timedelta(minutes=1)
+    _steer(client, worker)
+    assert _run(test_db, run_id).closing_since is None
+
+
+def test_a_file_resumes_where_a_dead_worker_left_it(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    worker = cast(
+        VectorStoreReindexing, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)
+    )
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    calls = 0
+
+    def die(model: str, _texts: list[str]) -> Exception | None:
+        nonlocal calls
+        calls += model == _LARGE
+        return ProviderError("down", provider_name="openai") if calls == 3 else None
+
+    embeddings.fails = die
+    _work(client, worker)
+    clock.now += timedelta(minutes=1)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+    passages = embeddings.passages(_LARGE)
+    assert len(passages) == len(set(passages)) == len(_collection(fake_db, ready, 2) or {})
+
+
+def test_the_old_index_goes_after_a_week_and_the_store_stays(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _start(client, ready, api_key_obj)
+    _drive(client, worker, clock)
+    clock.now += timedelta(days=6, hours=23)
+    _drive(client, worker, clock, rounds=1)
+    run_removals(client, fake_db, since=clock())
+    assert _collection(fake_db, ready, 1)
+    clock.now += timedelta(hours=1)
+    _drive(client, worker, clock, rounds=1)
+    run_removals(client, fake_db, since=clock())
+    run_removals(client, fake_db, since=clock(), later=timedelta(hours=2))
+
+    assert _collection(fake_db, ready, 1) is None
+    assert _run(test_db, run_id).old_index_removed_at is not None
+    assert all(_served(test_db, file_id) == {2} for file_id in filled)
+    assert _search(client, api_key_header, ready) == (200, set(filled))
+    assert test_db.execute(select(VectorStoreLeftover)).first() is None
+    clock.now += timedelta(days=30)
+    assert _steer(client, worker) is False
+    # The rows still name the index that is gone; another move reads the live one.
+    _start(client, ready, api_key_obj, model=_SMALL)
+    _drive(client, worker, clock)
+    assert _store_row(test_db, ready).index_version == 3
+    assert _search(client, api_key_header, ready) == (200, set(filled))
+
+
+def test_chunks_kept_for_a_failed_file_do_not_outlive_their_index(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    worker = cast(
+        VectorStoreReindexing,
+        _worker(
+            client,
+            fake_db,
+            clock=clock,
+            vector_store_ingestion_embedding_batch=1,
+            vector_store_ingestion_max_attempts=1,
+            vector_store_ingestion_kept_chunks_days=60,
+        ),
+    )
+    sent = 0
+
+    def once(_model: str, _texts: list[str]) -> Exception | None:
+        nonlocal sent
+        sent += 1
+        return ProviderError("down", provider_name="openai") if sent == 2 else None
+
+    embeddings.fails = once
+    failed = _attach(client, api_key_header, ready)
+    _work(client, worker)
+    embeddings.fails = lambda _model, _texts: None
+    row = test_db.get(VectorStoreFile, (ready, failed))
+    assert row is not None and row.status == "failed" and row.chunk_count == 1
+    _start(client, ready, api_key_obj)
+    _drive(client, worker, clock)
+    clock.now += timedelta(days=8)
+    _drive(client, worker, clock, rounds=1)
+    clock.now += timedelta(days=60)
+    assert _call(client, worker.sweep_kept) is False
+    attached = client.post(f"{_STORES}/{ready}/files", json={"file_id": failed}, headers=api_key_header)
+    assert attached.status_code in (200, 409), attached.text
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == failed)).scalar_one()
+    assert job.kept_until is None
+
+
+@pytest.mark.parametrize("when", ["during", "after"])
+@pytest.mark.parametrize("how", ["delete", "forget"])
+def test_a_deleted_or_forgotten_store_names_every_index_it_has(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    workspace_id: str,
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    when: str,
+    how: str,
+) -> None:
+    _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    _call(client, worker.run_once)
+    if when == "after":
+        _drive(client, worker, clock)
+        assert _store_row(test_db, ready).index_version == 2
+    if how == "delete":
+        assert client.delete(f"{_STORES}/{ready}", headers=api_key_header).status_code == 200
+        run_removals(client, fake_db, since=clock())
+        assert fake_db.state.collections == {}
+    else:
+        forgotten = client.post(
+            f"{API_ROOT}/workspaces/{workspace_id}/vector-stores/{ready}/forget", headers=master_key_header
+        )
+        assert forgotten.status_code == 200, forgotten.text
+        record = test_db.execute(select(ForgottenVectorStore)).scalar_one()
+        assert set(record.collection_names) == {f"otari_{ready}_v1", f"otari_{ready}_v2"}
+    _drive(client, worker, clock, rounds=1)
+    assert test_db.execute(select(VectorStoreReindex)).first() is None
+
+
+@pytest.mark.parametrize("when", ["during", "after"])
+def test_a_removed_file_leaves_every_index(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    when: str,
+) -> None:
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    _work(client, worker)
+    if when == "after":
+        _drive(client, worker, clock)
+        assert _store_row(test_db, ready).index_version == 2
+    removed = client.delete(f"{_STORES}/{ready}/files/{filled[0]}", headers=api_key_header)
+    assert removed.status_code == 200, removed.text
+    run_removals(client, fake_db, since=clock())
+    assert _files_in(fake_db, ready, 1) == _files_in(fake_db, ready, 2) == {filled[1]}
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+
+
+def test_a_store_with_no_file_moves_at_once(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _start(client, ready, api_key_obj)
+    _drive(client, worker, clock, rounds=1)
+    assert _run(test_db, run_id).status == "completed"
+    assert _store_row(test_db, ready).embedding_model == _LARGE
+
+
+def test_a_file_completed_as_the_store_is_about_to_move_is_not_left_behind(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    late = _attach(client, api_key_header, ready, content=b"A late harbor note.")
+    _work(client, worker)
+    test_db.execute(update(VectorStoreFile).where(VectorStoreFile.file_id == late).values(status="in_progress"))
+    test_db.commit()
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    _work(client, worker)
+    moving = worker._move
+
+    async def completed_first(step: Any) -> bool:
+        async with create_unit_of_work() as uow, uow:
+            row = await VectorStoreRepositories.on(uow).files.in_store_locked(ready, late)
+            assert row is not None
+            row.status = "completed"
+        return await moving(step)
+
+    monkeypatch.setattr(worker, "_move", completed_first)
+    clock.now += timedelta(seconds=6)
+    _steer(client, worker)
+    assert _run(test_db, run_id).status == "in_progress"
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+    assert _served(test_db, late) == {1, 2}
+
+
+def test_a_re_index_leaves_the_last_slot_to_uploads(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+) -> None:
+    beside = cast(VectorStoreReindexing, _worker(client, fake_db, clock=clock, name="worker-2"))
+    beside._slots = worker._slots
+    _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    second: list[bool] = []
+
+    async def meanwhile() -> None:
+        embeddings.before = None
+        second.append(await beside.run_once())
+
+    embeddings.before = meanwhile
+    assert _call(client, worker.run_once) is True
+    assert second == [False]
+    assert _call(client, beside.run_once) is True
+
+
+def test_a_re_index_uploads_keep_waiting_gets_a_turn(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_reindexing, "_CLOSING_FILES", 0)
+    worker = cast(VectorStoreReindexing, _worker(client, fake_db, clock=clock, vector_store_ingestion_concurrency=1))
+    _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    uploads = [_attach(client, api_key_header, ready, content=f"Harbor {n}.".encode()) for n in range(3)]
+
+    def ended() -> tuple[int, int]:
+        test_db.expire_all()
+        copied = [file_id for file_id in filled if _served(test_db, file_id) == {1, 2}]
+        return len([file_id for file_id in uploads if _served(test_db, file_id)]), len(copied)
+
+    _call(client, worker.run_once)
+    assert ended() == (1, 0)
+    clock.now += timedelta(minutes=10, seconds=1)
+    _call(client, worker.run_once)
+    assert ended() == (1, 1)
+    # With a single slot the next turn is an upload's, however long the other file has waited.
+    _call(client, worker.run_once)
+    assert ended() == (2, 1)
+
+
+def test_a_dead_steering_job_is_taken_over(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _start(client, ready, api_key_obj)
+    test_db.execute(
+        update(VectorStoreJob)
+        .where(VectorStoreJob.kind == "reindex_store")
+        .values(status="running", attempts=1, heartbeat_at=clock(), claimed_by="dead")
+    )
+    test_db.commit()
+    assert _steer(client, worker) is False
+    clock.now += timedelta(hours=1)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+
+
+def test_the_files_of_a_re_index_are_counted_apart_from_uploads(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+) -> None:
+    _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    clock.now += timedelta(seconds=30)
+    backlog = _call(client, VectorStoreBacklog(create_unit_of_work, lease=timedelta(minutes=5), clock=clock).read)
+    assert (backlog.files_waiting, backlog.reindex_waiting, backlog.reindex_running) == (0, 2, 0)
+    assert backlog.reindex_oldest_seconds >= 30
+
+
+def test_a_resume_while_the_steering_job_parks_itself_is_not_missed(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    test_db.execute(update(VectorStoreReindex).values(status="paused", reason="budget"))
+    test_db.commit()
+    resting = worker._rest
+
+    async def resumed_first(step: Any, wait: timedelta, *, after: str) -> None:
+        async with create_unit_of_work() as uow, uow:
+            repos = VectorStoreRepositories.on(uow)
+            run = await repos.reindexes.locked(run_id)
+            assert run is not None
+            await resume_reindex(repos, run, payer=ReindexPayer(api_key_obj["id"], api_key_obj["user_id"]), now=clock())
+        await resting(step, wait, after=after)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(worker, "_rest", resumed_first)
+        assert _steer(client, worker) is True
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+
+
+def test_the_workers_loops_carry_a_run_to_its_end(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_reindexing, "_STEP_EVERY", timedelta(0))
+    run_id = _start(client, ready, api_key_obj)
+
+    async def until_moved() -> None:
+        loops = asyncio.create_task(
+            _ingestion.VectorStoreIngestion.run_workers(
+                lambda: worker, concurrency=1, poll_interval=0.001, steering=lambda: worker
+            )
+        )
+        try:
+            async with asyncio.timeout(20):
+                while True:
+                    async with create_unit_of_work() as uow, uow:
+                        run = await VectorStoreRepositories.on(uow).reindexes.by_id(run_id)
+                        assert run is not None
+                        if run.status == "completed":
+                            return
+                    await asyncio.sleep(0.01)
+        finally:
+            loops.cancel()
+            await asyncio.gather(loops, return_exceptions=True)
+
+    _call(client, until_moved)
+    assert _store_row(test_db, ready).index_version == 2

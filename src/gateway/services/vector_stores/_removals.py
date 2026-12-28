@@ -168,7 +168,7 @@ async def _of_store(repos: VectorStoreRepositories, store: VectorStore) -> dict[
         "operator_database": store.operator_database,
         "provider": provider,
         "api_base": api_base,
-        "collection_names": _collections(store),
+        "collection_names": await collections_of(repos, store),
         "visibility": store.visibility,
         "created_by": store.created_by,
         # Managers read every record: a private store's name stays its creator's to know.
@@ -176,11 +176,40 @@ async def _of_store(repos: VectorStoreRepositories, store: VectorStore) -> dict[
     }
 
 
-def _collections(store: VectorStore) -> list[str]:
+async def collections_of(repos: VectorStoreRepositories, store: VectorStore) -> list[str]:
+    """The index searched, the one a re-index builds, and those it left that are not removed yet."""
     names = [store.collection_name]
     if store.next_index_version is not None:
         names.append(collection_name_for(store.id, store.next_index_version))
+    names.extend(collection for _version, collection in await repos.reindexes.kept_indexes(store.id))
     return names
+
+
+async def stage_index_removal(
+    repos: VectorStoreRepositories,
+    store: VectorStore,
+    version: int,
+    collection: str,
+    *,
+    now: datetime,
+    late_until: datetime,
+) -> None:
+    """Forget what one index of the store held, recording its collection for a worker to drop. The caller locks the
+    store, which no longer uses that index.
+    """
+    if version == store.index_version or collection == store.collection_name:
+        msg = f"index {version} of vector store {store.id} is the one it searches"
+        raise ValueError(msg)
+    repos.leftovers.after_commit(work_queued.raise_)
+    await repos.leftovers.add(
+        **{**await _of_store(repos, store), "collection_names": [collection]},
+        file_id=None,
+        removed_at=now,
+        run_after=now,
+        late_writes_until=late_until,
+    )
+    await repos.files.withdraw_index(store.id, version)
+    await repos.chunks.forget_index(store.id, version)
 
 
 class VectorStoreFileRemovals:
@@ -669,8 +698,10 @@ __all__ = [
     "GIVE_UP_AFTER",
     "VectorStoreFileRemovals",
     "VectorStoreRemovals",
+    "collections_of",
     "keep_for_removals",
     "late_writes_window",
     "stage_file_removal",
+    "stage_index_removal",
     "stage_store_removal",
 ]
