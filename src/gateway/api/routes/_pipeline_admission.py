@@ -144,6 +144,7 @@ from gateway.services.budgets import (
     get_budget_state,
     hold_tool_call,
     increase_reservation,
+    prepare_direct_spend_handle,
     reconcile_reservation,
     refund_reservation,
     reserve_budget,
@@ -221,6 +222,7 @@ from gateway.services.routing import (
     NoEligibleCandidatesError,
     PlanRanking,
     RoutingSignal,
+    backend_is_decisions,
     compile_catalog_plan,
     compile_policy,
     decide_ordering,
@@ -1227,30 +1229,17 @@ async def _bill_router_decision(
     endpoint: str,
     charge: DecisionCharge,
     counts_toward_budget: bool,
+    api_key: APIKey | None = None,
     request_id: str | None = None,
     tags: dict[str, str] | None = None,
     source_label: str | None = None,
     safety_identifier: str | None = None,
 ) -> None:
-    """Meter and bill the decision a routing policy's backend made for this request.
+    """Meter and bill a routing policy's decision model call.
 
-    The decision model already answered, so its cost is recorded as its own usage
-    row, priced at the rates stored with that decision model, and committed
-    directly to ``users.spend``. Like the vision describe side-call it is not gated
-    or refundable: the cost is already incurred, so refusing it here would lose it
-    and refunding the main request must not erase it.
-
-    A remembered decision reports no charge (``RouterOrdering.charge`` is ``None``),
-    so a conversation pays once for the session rather than on every turn.
-
-    The row carries the request's own ``workspace_id`` rather than one derived
-    from the key: a Playground request has no key, and deriving one would file its
-    decision under the default workspace instead of the caller's.
-
-    ``latency_ms`` is left NULL, as the vision row's is: this row bills the
-    decision model, so the enclosing request's duration would misattribute the
-    caller's wall-clock to it. ``GET /usage/requests/{id}`` relies on that NULL to
-    tell this row from the one that settles the request.
+    The call already ran, so its cost is recorded as its own usage row and settled against
+    ``users.spend`` and applicable scoped ceilings without a refundable hold. ``latency_ms`` is
+    left NULL so ``GET /usage/requests/{id}`` distinguishes it from the main request row.
     """
     cost = await log_usage(
         db=db,
@@ -1266,9 +1255,6 @@ async def _bill_router_decision(
             completion_tokens=charge.output_tokens,
             total_tokens=charge.input_tokens + charge.output_tokens,
         ),
-        # The rates stored with the decision model price it, as they price a
-        # subagent recommendation of the same model. A per-request price row for
-        # its selector still wins, because such a rate settles a call on its own.
         cost_override=charge.cost,
         counts_toward_budget=counts_toward_budget,
         request_id=request_id,
@@ -1276,16 +1262,16 @@ async def _bill_router_decision(
         source_label=source_label,
         safety_identifier=safety_identifier,
     )
+    handle = await prepare_direct_spend_handle(
+        db,
+        user_id,
+        strategy=config.budget_strategy,
+        counts_toward_budget=counts_toward_budget,
+        scope=BudgetScopeRequest(api_key=api_key, provider_instance=charge.provider, workspace_id=workspace_id),
+    )
     await _facade_attr("reconcile_reservation", reconcile_reservation, _orig_reconcile_reservation)(
         db,
-        ReservationHandle(
-            user_id=user_id,
-            estimate=ZERO,
-            reserved=False,
-            strategy=config.budget_strategy,
-            counts_toward_budget=counts_toward_budget,
-            scope_ceilings=(),
-        ),
+        handle,
         cost or Decimal(0),
     )
 
@@ -1714,6 +1700,7 @@ async def _compile_request_plan(
     safety_identifier: str | None = None,
     source_label: str | None = None,
     country_gate: CountryGate | None = None,
+    before_decision: Callable[[], Awaitable[None]] | None = None,
 ) -> CompiledPlan | None:
     """An empty plan is a 403 naming only the policy, to keep its targets off the wire; per-
     candidate reasons go to the activity log.
@@ -1772,6 +1759,30 @@ async def _compile_request_plan(
     if spec.router_backend is not None and selection_consults_router(
         spec, user_id=user_id, key_id=api_key_id, budget=budget
     ):
+        if backend_is_decisions(spec.router_backend) and before_decision is not None:
+            await before_decision()
+
+        async def _bill_charge(charge: DecisionCharge) -> None:
+            assert user_id is not None
+            await run_to_completion(
+                _bill_router_decision(
+                    db=db,
+                    log_writer=log_writer,
+                    config=config,
+                    api_key_id=api_key_id,
+                    api_key=api_key,
+                    workspace_id=workspace_id,
+                    user_id=user_id,
+                    endpoint=endpoint,
+                    charge=charge,
+                    counts_toward_budget=not (api_key is not None and api_key.exclude_from_budget),
+                    request_id=request_id,
+                    tags=tags,
+                    source_label=source_label,
+                    safety_identifier=safety_identifier,
+                )
+            )
+
         router_ordering = await decide_ordering(
             config,
             spec,
@@ -1780,30 +1791,8 @@ async def _compile_request_plan(
             allowlist=allowlist,
             signal=routing_signal() if routing_signal is not None else None,
             workspace_id=workspace_id,
+            on_charge=_bill_charge if user_id is not None else None,
         )
-        # The decision already happened, so its cost is billed here, before the
-        # compile below can refuse the request. A refusal (an empty plan, a country
-        # or allow-list gate further down) must not lose a cost the deployment has
-        # already incurred, and the remembered answer it leaves behind would
-        # otherwise serve every retry without a charge.
-        if router_ordering is not None and router_ordering.charge is not None and user_id is not None:
-            await _bill_router_decision(
-                db=db,
-                log_writer=log_writer,
-                config=config,
-                api_key_id=api_key_id,
-                workspace_id=workspace_id,
-                user_id=user_id,
-                endpoint=endpoint,
-                charge=router_ordering.charge,
-                # A routing policy never resolves a caller-owned endpoint, so the
-                # key's own flag is the whole exemption.
-                counts_toward_budget=not (api_key is not None and api_key.exclude_from_budget),
-                request_id=request_id,
-                tags=tags,
-                source_label=source_label,
-                safety_identifier=safety_identifier,
-            )
 
     try:
         return compile_policy(
@@ -1896,10 +1885,8 @@ async def _resolve_keyed_user_id(
     return user_id, None
 
 
-async def _admit_idempotent(
-    guard: IdempotencyGuard, adapter: FormatAdapter[Any, Any], *, user_id: str, api_key_id: str | None
-) -> None:
-    match await guard.admit(endpoint=adapter.endpoint, user_id=user_id, api_key_id=api_key_id):
+def _raise_idempotency_outcome(outcome: Any, adapter: FormatAdapter[Any, Any], *, user_id: str) -> None:
+    match outcome:
         case None | Claimed():
             return
         case Replay() as replay:
@@ -1925,6 +1912,20 @@ async def _admit_idempotent(
                 headers=error_headers(USER_BLOCKED),
                 fields=end_user_fields(external_id),
             )
+
+
+async def _peek_idempotent_replay(
+    guard: IdempotencyGuard, adapter: FormatAdapter[Any, Any], *, user_id: str, api_key_id: str | None
+) -> None:
+    outcome = await guard.peek_replay(endpoint=adapter.endpoint, user_id=user_id, api_key_id=api_key_id)
+    _raise_idempotency_outcome(outcome, adapter, user_id=user_id)
+
+
+async def _admit_idempotent(
+    guard: IdempotencyGuard, adapter: FormatAdapter[Any, Any], *, user_id: str, api_key_id: str | None
+) -> None:
+    outcome = await guard.admit(endpoint=adapter.endpoint, user_id=user_id, api_key_id=api_key_id)
+    _raise_idempotency_outcome(outcome, adapter, user_id=user_id)
 
 
 async def _budget_minute_limits(
@@ -2139,6 +2140,59 @@ async def resolve_request_context(
     if sponsorship is not None:
         model = sponsorship.model
         estimate_max_output_tokens = output_tokens_held(sponsorship, estimate_max_output_tokens)
+    if idempotency is not None and session_principal is None:
+        try:
+            await _peek_idempotent_replay(idempotency, adapter, user_id=user_id, api_key_id=api_key_id)
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_403_FORBIDDEN:
+                await log_gateway_rejection(
+                    error_code=error_code_of(exc.headers) or USER_BLOCKED,
+                    db=db,
+                    log_writer=log_writer,
+                    api_key_id=api_key_id,
+                    user_id=user_id,
+                    model=model,
+                    requested_model=requested_model,
+                    provider=None,
+                    endpoint=adapter.endpoint,
+                    detail=str(exc.detail),
+                    status_code=exc.status_code,
+                    started_at=started_at,
+                    request_id=request_id,
+                    tags=tags,
+                    safety_identifier=upstream_user,
+                )
+            raise
+    pre_admitted_grant: RateLimitGrant | None = None
+    pre_admitted = False
+
+    async def _admit_before_decision() -> None:
+        nonlocal pre_admitted_grant, pre_admitted
+        if pre_admitted:
+            return
+        pre_admitted = True
+        pre_estimate = EstimateInputs(
+            prompt_chars=estimate_prompt_chars,
+            max_output_tokens=estimate_max_output_tokens,
+            default_output_tokens=config.budget_estimate_default_output_tokens,
+            cache_write_ttl=estimate_cache_write_ttl,
+            facts=price_facts,
+            choices=estimate_choices,
+            stored_context_tokens=config.budget_estimate_stored_context_tokens if estimate_stored_context else None,
+        )
+        key_exempt = api_key is not None and api_key.exclude_from_budget
+        pre_admitted_grant = await admit_rate_limit_rules(
+            raw_request,
+            key_id=api_key.id if api_key is not None else None,
+            user_id=user_id,
+            estimated_tokens=pre_estimate.quota_tokens(),
+            budget_limits=None
+            if key_exempt
+            else await _facade_attr("_budget_minute_limits", _budget_minute_limits, _orig__budget_minute_limits)(
+                uow, db, user_id, config.budget_strategy
+            ),
+        )
+
     prices = _facade_attr("get_request_prices", get_request_prices, _orig_get_request_prices)(db, organization_id)
     plan = await _facade_attr("_compile_request_plan", _compile_request_plan, _orig__compile_request_plan)(
         adapter=adapter,
@@ -2158,6 +2212,7 @@ async def resolve_request_context(
         source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
         safety_identifier=upstream_user,
         country_gate=country_gate,
+        before_decision=_admit_before_decision,
     )
     if plan is not None and _facade_attr("AutomaticRouter", AutomaticRouter, _orig_AutomaticRouter).accepts(
         plan, model, config.automatic_routing
@@ -2410,16 +2465,20 @@ async def resolve_request_context(
     content = (
         read_turn_content(turn, tool_output=capture.tool_output) if turn is not None and capture is not None else None
     )
-    rate_limit_grant = await admit_rate_limit_rules(
-        raw_request,
-        key_id=api_key.id if api_key is not None else None,
-        user_id=user_id,
-        estimated_tokens=estimate_inputs.quota_tokens(),
-        budget_limits=None
-        if budget_exempt
-        else await _facade_attr("_budget_minute_limits", _budget_minute_limits, _orig__budget_minute_limits)(
-            uow, db, user_id, config.budget_strategy
-        ),
+    rate_limit_grant = (
+        pre_admitted_grant
+        if pre_admitted
+        else await admit_rate_limit_rules(
+            raw_request,
+            key_id=api_key.id if api_key is not None else None,
+            user_id=user_id,
+            estimated_tokens=estimate_inputs.quota_tokens(),
+            budget_limits=None
+            if budget_exempt
+            else await _facade_attr("_budget_minute_limits", _budget_minute_limits, _orig__budget_minute_limits)(
+                uow, db, user_id, config.budget_strategy
+            ),
+        )
     ) or open_rate_limit_grant(raw_request)
     key_refusal_hint = _key_refusal_hint(api_key, config)
     try:

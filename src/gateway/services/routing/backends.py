@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
@@ -13,6 +14,7 @@ __all__ = [
     "DECISIONS_BACKEND",
     "PRIORITY_BACKEND",
     "WEIGHTED_BACKEND",
+    "DecisionBillingError",
     "DecisionCharge",
     "PriorityRouterBackend",
     "RouterBackend",
@@ -28,6 +30,14 @@ __all__ = [
 ]
 
 PRIORITY_BACKEND = "priority"
+
+
+class DecisionBillingError(Exception):
+    """Wraps a billing failure so ``decide_ordering`` propagates it instead of declining."""
+
+    def __init__(self, cause: BaseException) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
 
 
 @dataclass
@@ -72,6 +82,7 @@ class RoutingContext:
     ``Otari-Conversation-Id``, else its prompt cache key, else a digest of its
     opening messages), for a backend that keeps a conversation on one provider.
     ``None`` when the request carries none of them."""
+    on_charge: Callable[[DecisionCharge], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass

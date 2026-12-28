@@ -646,6 +646,10 @@ async def test_the_decision_row_carries_the_request_s_own_workspace() -> None:
     with (
         patch.object(_pipeline, "log_usage", new=AsyncMock(return_value=Decimal("0.01"))) as log,
         patch.object(_pipeline, "reconcile_reservation", new=AsyncMock()),
+        patch(
+            "gateway.api.routes._pipeline_admission.prepare_direct_spend_handle",
+            new=AsyncMock(),
+        ),
     ):
         await _pipeline._bill_router_decision(
             db=AsyncMock(),
@@ -661,3 +665,344 @@ async def test_the_decision_row_carries_the_request_s_own_workspace() -> None:
 
     assert log.await_args is not None
     assert log.await_args.kwargs["workspace_id"] == workspace
+
+
+@pytest.mark.asyncio
+async def test_workspace_requiring_zero_data_retention_declines_without_asking() -> None:
+    _store()
+    with (
+        patch("gateway.services.routing.decisions.workspace_requires_zero_data_retention", return_value=True),
+        _mock_decision(_answer(CANDIDATES[1])) as mock,
+    ):
+        decision = await DecisionRouterBackend().rank(_context())
+
+    assert mock.await_count == 0
+    assert decision.ordered_models == []
+    assert "zero data retention" in decision.rationale
+
+
+@pytest.mark.asyncio
+async def test_billing_failure_keeps_pending_charge_and_retry_bills_once(config: GatewayConfig) -> None:
+    _store()
+    attempts = 0
+    billed: list[DecisionCharge] = []
+
+    async def fail_once(charge: DecisionCharge) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("db timeout")
+        billed.append(charge)
+
+    with _mock_decision(_answer(CANDIDATES[1])) as mock:
+        with pytest.raises(RuntimeError, match="db timeout"):
+            await decide_ordering(
+                config,
+                _spec(),
+                policy_name="fast",
+                user_id="user-1",
+                allowlist=None,
+                signal=RoutingSignal(conversation_id="session-retry", task="Refactor auth."),
+                workspace_id=WORKSPACE,
+                on_charge=fail_once,
+            )
+
+        second = await decide_ordering(
+            config,
+            _spec(),
+            policy_name="fast",
+            user_id="user-1",
+            allowlist=None,
+            signal=RoutingSignal(conversation_id="session-retry", task="Follow-up."),
+            workspace_id=WORKSPACE,
+            on_charge=fail_once,
+        )
+        third = await decide_ordering(
+            config,
+            _spec(),
+            policy_name="fast",
+            user_id="user-1",
+            allowlist=None,
+            signal=RoutingSignal(conversation_id="session-retry", task="Third turn."),
+            workspace_id=WORKSPACE,
+            on_charge=fail_once,
+        )
+
+    assert mock.await_count == 1
+    assert len(billed) == 1
+    assert second is not None and second.selectors == [CANDIDATES[1], CANDIDATES[0]]
+    assert third is not None and third.charge is None
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_decision_billing_finishes_settlement() -> None:
+    _store()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    finished = False
+
+    async def slow_bill(_charge: DecisionCharge) -> None:
+        nonlocal finished
+        started.set()
+        await release.wait()
+        finished = True
+
+    with _mock_decision(_answer(CANDIDATES[1])):
+        task = asyncio.create_task(DecisionRouterBackend().rank(_context(on_charge=slow_bill)))
+        await started.wait()
+        task.cancel()
+        await asyncio.sleep(0)
+        release.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert finished is True
+
+    # Follow-up must see the settled choice with no duplicate charge.
+    with _mock_decision(_answer(CANDIDATES[1])) as mock:
+        again = await DecisionRouterBackend().rank(_context(on_charge=slow_bill))
+    assert mock.await_count == 0
+    assert again.charge is None
+
+
+@pytest.mark.asyncio
+async def test_stored_selector_whitespace_matches_at_lookup() -> None:
+    apply_agent_recommenders([_row(model="  jev-latest  ")])
+
+    with _mock_decision(_answer(CANDIDATES[1])):
+        decision = await DecisionRouterBackend().rank(_context(decision_model="openrouter:jev-latest"))
+
+    assert decision.ordered_models == [CANDIDATES[1], CANDIDATES[0]]
+
+
+@pytest.mark.asyncio
+async def test_peek_replay_reads_existing_record_without_inserting() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from gateway.models.inference import IdempotencyRecord, IdempotencyState
+    from gateway.services.inference import KeyReused, Replay, StillInFlight
+    from gateway.services.inference._idempotency import IdempotentRequest, InferenceService
+    from gateway.services.secret_box import encrypt_secret
+
+    request = IdempotentRequest.of(
+        "idem-1",
+        endpoint="/v1/chat/completions",
+        body=b'{"model":"tuned"}',
+        options=[],
+        user_id="user-1",
+        api_key_id="key-1",
+    )
+    assert isinstance(request, IdempotentRequest)
+    now = datetime.now(UTC)
+
+    class _FakeKeys:
+        def __init__(self, record: IdempotencyRecord | None) -> None:
+            self.record = record
+            self.inserted = False
+
+        async def get_caller(self, _user_id: str) -> Any:
+            return type("Caller", (), {"blocked": False, "external_id": None})()
+
+        async def get_database_time(self) -> datetime:
+            return now
+
+        async def find(self, _scope: str, _key: str) -> IdempotencyRecord | None:
+            return self.record
+
+        async def insert_claim(self, _values: dict[str, Any]) -> bool:
+            self.inserted = True
+            return True
+
+    class _FakeUoW:
+        async def __aenter__(self) -> "_FakeUoW":
+            return self
+
+        async def __aexit__(self, *_args: Any) -> None:
+            return None
+
+    def _service(record: IdempotencyRecord | None) -> tuple[InferenceService, _FakeKeys]:
+        keys = _FakeKeys(record)
+        svc = InferenceService.__new__(InferenceService)
+        svc._uow = _FakeUoW()  # type: ignore[assignment]
+        svc._keys = keys  # type: ignore[assignment]
+        return svc, keys
+
+    svc, keys = _service(None)
+    assert await svc.peek_replay(request) is None
+    assert keys.inserted is False
+
+    completed = IdempotencyRecord(
+        scope=request.scope,
+        idempotency_key=request.key,
+        request_hash=request.request_hash,
+        claim_token="tok",
+        state=IdempotencyState.COMPLETED,
+        user_id="user-1",
+        api_key_id="key-1",
+        status_code=200,
+        response_body=encrypt_secret('{"ok":true}'),
+        response_headers={},
+        created_at=now - timedelta(minutes=10),
+        locked_until=now - timedelta(minutes=5),
+        expires_at=now + timedelta(hours=1),
+    )
+    svc, keys = _service(completed)
+    replayed = await svc.peek_replay(request)
+    assert isinstance(replayed, Replay)
+    assert replayed.body == '{"ok":true}'
+
+    mismatch = IdempotencyRecord(
+        scope=request.scope,
+        idempotency_key=request.key,
+        request_hash="other-hash",
+        claim_token="tok",
+        state=IdempotencyState.COMPLETED,
+        user_id="user-1",
+        api_key_id="key-1",
+        status_code=200,
+        response_body=None,
+        response_headers={},
+        created_at=now,
+        locked_until=now + timedelta(minutes=1),
+        expires_at=now + timedelta(hours=1),
+    )
+    svc, _ = _service(mismatch)
+    assert isinstance(await svc.peek_replay(request), KeyReused)
+
+    in_flight = IdempotencyRecord(
+        scope=request.scope,
+        idempotency_key=request.key,
+        request_hash=request.request_hash,
+        claim_token="tok",
+        state=IdempotencyState.IN_PROGRESS,
+        user_id="user-1",
+        api_key_id="key-1",
+        status_code=None,
+        response_body=None,
+        response_headers={},
+        created_at=now,
+        locked_until=now + timedelta(minutes=1),
+        expires_at=now + timedelta(hours=1),
+    )
+    svc, _ = _service(in_flight)
+    assert isinstance(await svc.peek_replay(request), StillInFlight)
+
+
+@pytest.mark.asyncio
+async def test_pre_admitted_rate_limit_blocks_before_decision_and_does_not_double_count() -> None:
+    from fastapi import HTTPException
+
+    from gateway.api.routes import _pipeline_admission
+
+    calls = 0
+
+    async def refuse_rate_limit(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        raise HTTPException(status_code=429, detail="rate limited")
+
+    from gateway.models.routing import RoutingConfig
+
+    config = GatewayConfig(
+        master_key="test-master-key",
+        model_discovery=False,
+        providers={"openai": {"api_key": "sk-openai"}, "anthropic": {"api_key": "sk-anthropic"}},
+        routing=RoutingConfig.model_validate({"policies": {"fast": _spec().model_dump()}}),
+    )
+    _store()
+    with _mock_decision(_answer(CANDIDATES[1])) as mock:
+        with pytest.raises(HTTPException) as exc_info:
+            await _pipeline_admission._compile_request_plan(
+                adapter=AsyncMock(endpoint="/v1/chat/completions"),
+                db=AsyncMock(),
+                log_writer=AsyncMock(),
+                config=config,
+                model="fast",
+                user_id="user-1",
+                api_key=None,
+                allowlist=None,
+                endpoint="/v1/chat/completions",
+                started_at=0.0,
+                routing_signal=lambda: RoutingSignal(conversation_id="s-rl", task="hello"),
+                workspace_id=WORKSPACE,
+                before_decision=refuse_rate_limit,
+            )
+
+    assert exc_info.value.status_code == 429
+    assert calls == 1
+    assert mock.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_require_stored_decision_model_normalizes_selector_whitespace() -> None:
+    from gateway.api.routes.routing import _require_stored_decision_model
+    from gateway.schemas.routing import DecisionModelPublic, DecisionModelsPublic
+
+    recommenders = AsyncMock()
+    recommenders.decision_models = AsyncMock(
+        return_value=DecisionModelsPublic(
+            data=[
+                DecisionModelPublic(
+                    provider="typesafe",
+                    model="jev-latest ",
+                    selector="typesafe:jev-latest ",
+                    enabled=True,
+                )
+            ]
+        )
+    )
+    await _require_stored_decision_model(recommenders, "fast", _spec(model="typesafe:jev-latest"))
+
+
+@pytest.mark.asyncio
+async def test_prepare_direct_spend_handle_exempt_and_rolls_expired_and_scoped() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from gateway.services.budgets import ZERO, BudgetScopeRequest, prepare_direct_spend_handle
+    from gateway.services.budgets._scoped_enforcement import ApplicableBudget
+
+    db = AsyncMock()
+    exempt = await prepare_direct_spend_handle(
+        db,
+        "user-1",
+        strategy="for_update",
+        counts_toward_budget=False,
+        scope=BudgetScopeRequest(api_key=None, provider_instance="typesafe", workspace_id=WORKSPACE),
+    )
+    assert exempt.counts_toward_budget is False
+    assert exempt.reserved is False
+    assert exempt.scoped_budgets == ()
+    assert db.execute.await_count == 0
+
+    user = type("User", (), {"next_budget_reset_at": datetime.now(UTC) - timedelta(minutes=5)})()
+    budget = object()
+    scoped_item = ApplicableBudget(budget_id="b-ws", scope_type="workspace", provider_key_id=None)
+    with (
+        patch(
+            "gateway.services.budgets._reservations._active_user_with_budget",
+            new=AsyncMock(return_value=(user, budget)),
+        ),
+        patch(
+            "gateway.services.budgets._reservations._cas_reset_user_budget", new=AsyncMock(return_value=user)
+        ) as cas_reset,
+        patch(
+            "gateway.services.budgets._reservations.get_scope_ceilings", new=AsyncMock(return_value=())
+        ) as get_ceilings,
+        patch(
+            "gateway.services.budgets._reservations.roll_and_list_applicable",
+            new=AsyncMock(return_value=(scoped_item,)),
+        ),
+    ):
+        handle = await prepare_direct_spend_handle(
+            db,
+            "user-1",
+            strategy="for_update",
+            counts_toward_budget=True,
+            scope=BudgetScopeRequest(api_key=None, provider_instance="typesafe", workspace_id=WORKSPACE),
+        )
+
+    assert cas_reset.await_count == 1
+    assert get_ceilings.await_count == 1
+    assert handle.reserved is False
+    assert handle.scoped_estimate == ZERO
+    assert handle.scoped_budgets == (scoped_item,)

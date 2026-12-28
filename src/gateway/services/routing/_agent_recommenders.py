@@ -33,7 +33,7 @@ class StoredRecommender:
     @property
     def selector(self) -> str:
         """The name a policy writes to name this decision model, as the decisions endpoint spells one."""
-        return f"{self.provider}:{self.model}"
+        return f"{self.provider.strip()}:{self.model.strip()}"
 
 
 @dataclass(frozen=True)
@@ -82,7 +82,7 @@ def stored_decision_model(selector: str) -> StoredRecommender | None:
     subagent recommendation never disagree about which row answers.
     """
     wanted = selector.strip().lower()
-    matches = [row for row in _store.snapshot.stored if row.selector.lower() == wanted]
+    matches = [row for row in _store.snapshot.stored if row.selector.strip().lower() == wanted]
     if not matches:
         return None
     return next((row for row in matches if row.enabled), matches[0])
@@ -103,8 +103,8 @@ def _from_row(row: AgentRecommender) -> StoredRecommender | None:
             return None
     return StoredRecommender(
         id=row.id,
-        provider=row.provider,
-        model=row.model,
+        provider=row.provider.strip(),
+        model=row.model.strip(),
         api_base=row.api_base,
         price=RecommenderPrice(
             input_price_per_million=row.input_price_per_million, output_price_per_million=row.output_price_per_million

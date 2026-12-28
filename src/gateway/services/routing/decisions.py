@@ -38,10 +38,11 @@ import uuid
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from pydantic import ValidationError
 
+from gateway.core.run_to_completion import run_to_completion
 from gateway.log_config import logger
 from gateway.schemas.inference import ChoiceQuestion, DecisionRequest, DecisionResponse
 from gateway.services.inference import (
@@ -51,8 +52,9 @@ from gateway.services.inference import (
     decision_provider_for,
     request_decision,
 )
+from gateway.services.providers import workspace_requires_zero_data_retention
 from gateway.services.routing._agent_recommenders import StoredRecommender, stored_decision_model
-from gateway.services.routing.backends import RoutingContext, RoutingDecision
+from gateway.services.routing.backends import DecisionBillingError, RoutingContext, RoutingDecision
 from gateway.types.decision_charge import DecisionCharge
 
 __all__ = [
@@ -113,6 +115,7 @@ class _Choice:
     selector: str
     confidence: float
     rationale: str
+    pending_charge: DecisionCharge | None = None
 
 
 class _SessionMemory:
@@ -279,6 +282,11 @@ class DecisionRouterBackend:
     """
 
     async def rank(self, ctx: RoutingContext) -> RoutingDecision:
+        if workspace_requires_zero_data_retention(ctx.workspace_id):
+            self._report(ctx, "zero_data_retention", "skipped because workspace requires zero data retention")
+            return RoutingDecision.decline(
+                "workspace requires zero data retention, which stored decision models do not declare"
+            )
         stored = stored_decision_model(ctx.decision_model or "") if ctx.decision_model else None
         if stored is None:
             reason = "the policy's decision model is not configured on this deployment"
@@ -312,6 +320,32 @@ class DecisionRouterBackend:
         async with _session_lock(key):
             return await self._decide(ctx, stored, pool, key, ctx.criteria)
 
+    async def _settle_charge(
+        self,
+        ctx: RoutingContext,
+        key: str | None,
+        choice: _Choice,
+        charge: DecisionCharge,
+    ) -> None:
+        """Persist ``pending_charge`` before billing so a failed write retries without re-asking."""
+        on_charge = ctx.on_charge
+        if on_charge is None:
+            if key is not None:
+                _memory.put(key, replace(choice, pending_charge=None), ctx.session_ttl_seconds)
+            return
+        if key is not None:
+            _memory.put(key, replace(choice, pending_charge=charge), ctx.session_ttl_seconds)
+
+        async def _run() -> None:
+            await on_charge(charge)
+            if key is not None:
+                _memory.put(key, replace(choice, pending_charge=None), ctx.session_ttl_seconds)
+
+        try:
+            await run_to_completion(_run())
+        except Exception as exc:
+            raise DecisionBillingError(exc) from exc
+
     async def _decide(
         self,
         ctx: RoutingContext,
@@ -322,15 +356,19 @@ class DecisionRouterBackend:
     ) -> RoutingDecision:
         """One request's decision, under the session key's lock when there is a key."""
         remembered = _memory.get(key) if key is not None else None
+        settled_pending: DecisionCharge | None = None
+        if remembered is not None and remembered.pending_charge is not None:
+            settled_pending = remembered.pending_charge
+            await self._settle_charge(ctx, key, remembered, settled_pending)
+            remembered = replace(remembered, pending_charge=None)
+
         if remembered is not None and remembered.selector in pool:
-            # The pool can change under a remembered decision (the policy is
-            # edited), so the chosen candidate leads and the pool as it stands
-            # follows. A candidate that is gone is never re-injected.
             return RoutingDecision(
                 ordered_models=self._ordered(remembered.selector, pool),
                 confidence=remembered.confidence,
                 rationale=f"{remembered.rationale} (kept for this session)",
                 log_decision=False,
+                charge=settled_pending,
             )
 
         if len(pool) < 2:
@@ -344,6 +382,7 @@ class DecisionRouterBackend:
                 confidence=1.0,
                 rationale=f"{pool[0]} is the only candidate this caller may be served",
                 log_decision=False,
+                charge=settled_pending,
             )
 
         request = build_decision_request(
@@ -362,7 +401,9 @@ class DecisionRouterBackend:
         choice, charge = await self._ask(provider, decision_body(request, stored.model), pool, ctx, stored)
         if choice is None:
             return RoutingDecision.decline("the decision model named none of the policy's candidates")
-        if key is not None:
+        if charge is not None:
+            await self._settle_charge(ctx, key, choice, charge)
+        elif key is not None:
             _memory.put(key, choice, ctx.session_ttl_seconds)
         return RoutingDecision(
             ordered_models=self._ordered(choice.selector, pool),

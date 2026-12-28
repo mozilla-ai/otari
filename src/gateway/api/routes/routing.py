@@ -284,10 +284,10 @@ async def _require_stored_decision_model(recommenders: AgentRecommenderService, 
     entry = spec.router_entry
     selector = (entry.model if entry is not None and entry.model else "").strip()
     known = await recommenders.decision_models()
-    selectors = {item.selector.lower() for item in known.data}
+    selectors = {item.selector.strip().lower() for item in known.data}
     if selector.lower() in selectors:
         return
-    listed = ", ".join(sorted(item.selector for item in known.data)) if known.data else "none"
+    listed = ", ".join(sorted(item.selector.strip() for item in known.data)) if known.data else "none"
     raise HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
         detail=(

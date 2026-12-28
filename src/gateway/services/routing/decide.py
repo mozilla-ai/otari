@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from any_llm.exceptions import AnyLLMError
@@ -17,6 +18,7 @@ from gateway.models.routing import PolicySpec
 from gateway.services.model_access import is_model_allowed
 from gateway.services.provider_kwargs import resolve_provider_selector
 from gateway.services.routing.backends import (
+    DecisionBillingError,
     RoutingContext,
     backend_is_decisions,
     backend_is_priority,
@@ -27,6 +29,7 @@ from gateway.services.routing.backends import (
 )
 from gateway.services.routing.compiler import DroppedCandidate, RouterOrdering
 from gateway.services.routing.weighted import declared_shares, describe_split, explain_ordering
+from gateway.types.decision_charge import DecisionCharge
 
 __all__ = [
     "ROUTER_DEADLINE_SECONDS",
@@ -80,6 +83,7 @@ async def decide_ordering(
     allowlist: list[str] | None,
     signal: RoutingSignal | None,
     workspace_id: uuid.UUID | None = None,
+    on_charge: Callable[[DecisionCharge], Awaitable[None]] | None = None,
 ) -> RouterOrdering | None:
     """Returns ``None`` for no router, unknown backend or no request; an empty ordering means the
     router declined.
@@ -130,10 +134,13 @@ async def decide_ordering(
         session_id=signal.conversation_id,
         session_ttl_seconds=float(config.smart_routing.session_ttl_seconds),
         affinity=_affinity(signal),
+        on_charge=on_charge,
     )
     try:
         async with asyncio.timeout(ROUTER_DEADLINE_SECONDS):
             decision = await backend.rank(context)
+    except DecisionBillingError as exc:
+        raise exc.cause from exc
     except Exception as exc:
         logger.warning(
             "Router '%s' on policy '%s' failed or timed out (%s); serving '%s'",

@@ -197,6 +197,27 @@ class InferenceService:
     def is_enabled(config: GatewayConfig) -> bool:
         return config.idempotency_retention_sec > 0 and secret_box_configured()
 
+    async def peek_replay(self, request: IdempotentRequest) -> Admission | None:
+        """Inspect an existing key without inserting or taking over a claim."""
+        async with self._uow:
+            caller = await self._keys.get_caller(request.user_id)
+            if caller is None:
+                return UnknownCaller()
+            if caller.blocked:
+                return BlockedCaller(external_id=caller.external_id)
+            now = await self._keys.get_database_time()
+            record = await self._keys.find(request.scope, request.key)
+        if record is None:
+            return None
+        stale_at = record.locked_until if record.state == IdempotencyState.IN_PROGRESS else record.expires_at
+        if _as_utc(stale_at) <= now:
+            return None
+        if record.request_hash != request.request_hash:
+            return KeyReused()
+        if record.state == IdempotencyState.COMPLETED:
+            return _replay(record)
+        return StillInFlight()
+
     async def admit(self, request: IdempotentRequest) -> Admission:
         async with self._uow:
             caller = await self._keys.get_caller(request.user_id)
