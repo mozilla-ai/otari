@@ -130,7 +130,6 @@ export type UsageTotals = Schemas["UsageTotals"]
 export type UsageSummary = Schemas["UsageSummary"]
 export type UsageGroupRow = Schemas["UsageGroupRow"]
 export type UsageSeriesPoint = Schemas["UsageSeriesPoint"]
-export type UsageGroupedSeries = Schemas["UsageGroupedSeries"]
 export type InFlightRequest = Schemas["InFlightEntry"]
 export type InFlightResponse = Schemas["InFlightResponse"]
 
@@ -731,7 +730,6 @@ export type ProviderFilterPreviewRequest =
   Schemas["ProviderFilterPreviewRequest"]
 export type ProviderFilterOption = Schemas["ProviderFilterOption"]
 export type ProviderFilterSource = Schemas["ProviderFilterSource"]
-export type VendorFilterOption = Schemas["VendorFilterOption"]
 
 // The first-request setup guide's state, and the API key it issues. The wire
 // names carry the platform's "activation" vocabulary (see
@@ -818,7 +816,6 @@ export type WorkspaceMcpServerAccessCheck =
 export type WorkspaceMcpServerKeyAccess = Schemas["WorkspaceMcpServerKeyAccess"]
 // The tools the caller may use on one server, under their own access rule.
 export type WorkspaceMcpServerMyTools = Schemas["WorkspaceMcpServerMyTools"]
-export type McpToolSummary = Schemas["McpToolSummary"]
 export type McpServerCheckFailure = Schemas["CheckFailure"]
 export type CheckWorkspaceMcpServerRequest =
   Schemas["WorkspaceMcpServerCheckRequest"]
@@ -925,7 +922,6 @@ export type OAuthSessionResponse = Schemas["OAuthSessionResponse"]
 
 // Signing in through an organization's own connection: a lookup by address,
 // an authorization redirect, and the callback that exchanges the code.
-export type SsoLookupRequest = Schemas["SsoLookupRequest"]
 export type SsoLookupResponse = Schemas["SsoLookupResponse"]
 export type SsoAuthorizeResponse = Schemas["SsoAuthorizeResponse"]
 export type SsoCallbackRequest = Defaulted<
