@@ -130,6 +130,9 @@ def tool_costs(spans: Sequence[SpanRecord]) -> tuple[ToolCost, ...]:
     starts = {context: [request.start for request in requests] for context, requests in contexts.items()}
     placed: list[tuple[SpanRecord, list[_Request], int, int]] = []
     for span in sorted((s for s in spans if s.kind == "tool" and s.start_time is not None), key=_start):
+        # Only client tools run between gateway requests. A gateway loop's rounds share one LLM span.
+        if span.origin == "gateway" and span.tool_type != "client":
+            continue
         context = _context_of(span, by_id)
         requests, started = contexts.get(context, []), starts.get(context, [])
         assert span.start_time is not None
