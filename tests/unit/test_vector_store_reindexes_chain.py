@@ -9,6 +9,7 @@ from _alembic_support import parent_of
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 _ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
 _REVISION = "ea33948b600a"
@@ -104,4 +105,28 @@ def test_a_downgrade_writes_what_the_store_serves_back_to_its_files(moved: tuple
             )
         ).all()
     assert files == [("brought", 2, _SECOND, 4), ("missing", 1, _FIRST, 3)]
+    command.upgrade(config, _REVISION)
+
+
+def _cut_short(engine: Engine, *, on: bool) -> None:
+    """While on, the last write of a migration fails: the one that moves the revision."""
+    trigger = "CREATE TRIGGER cut_short BEFORE UPDATE ON alembic_version BEGIN SELECT RAISE(ABORT, 'cut short'); END"
+    with engine.begin() as connection:
+        connection.execute(text(trigger if on else "DROP TRIGGER cut_short"))
+
+
+def test_a_migration_cut_short_changes_nothing_and_can_be_run_again(moved: tuple[Config, Engine]) -> None:
+    config, engine = moved
+    _cut_short(engine, on=True)
+    with pytest.raises(IntegrityError, match="cut short"):
+        command.downgrade(config, _PREVIOUS)
+    assert "vector_store_reindexes" in inspect(engine).get_table_names()
+    _cut_short(engine, on=False)
+    command.downgrade(config, _PREVIOUS)
+
+    _cut_short(engine, on=True)
+    with pytest.raises(IntegrityError, match="cut short"):
+        command.upgrade(config, _REVISION)
+    assert "vector_store_reindexes" not in inspect(engine).get_table_names()
+    _cut_short(engine, on=False)
     command.upgrade(config, _REVISION)

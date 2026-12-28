@@ -703,6 +703,9 @@ Rolling upgrades stay supported, and nothing needs stopping. The new version
 adds a table, `vector_store_reindexes`, and columns an older instance does not
 read. No store is re-indexed by the upgrade itself.
 
+As with the version before, older instances cannot be restarted once the
+migration has run: migrate, start the new workers, then stop the old instances.
+
 Start no re-index until every instance and worker runs the new version. An older
 worker does not know a store can change its index: a file it is ingesting when
 the store moves ends in the old index and is not searchable until a new worker

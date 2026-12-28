@@ -36,6 +36,9 @@ _ACTIVE = "status IN ('queued', 'in_progress', 'paused')"
 
 
 def upgrade() -> None:
+    if op.get_context().dialect.name == "sqlite":
+        # The driver commits each schema change by itself until a row is written.
+        op.execute("BEGIN IMMEDIATE")
     op.create_table(
         _RUNS,
         sa.Column("id", sa.String(length=64), nullable=False),
