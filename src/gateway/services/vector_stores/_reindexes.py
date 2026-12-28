@@ -20,7 +20,7 @@ from gateway.models.vector_stores import (
     VectorStoreReindex,
     VectorStoreReindexReason,
     VectorStoreReindexStatus,
-    collection_name_for,
+    collection_beside,
 )
 from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.services.vector_stores._idle import work_queued
@@ -59,7 +59,11 @@ async def start_reindex(
     # forgets the runs, but not the removals, which drop a collection by its name.
     version = max(store.index_version, await repos.reindexes.highest_version(store.id)) + 1
     named = await repos.leftovers.collections_named(store.id) | await repos.forgotten.collections_named(store.id)
-    while collection_name_for(store.id, version) in named:
+
+    def collection() -> str:
+        return collection_beside(store.collection_name, store.id, store.index_version, version)
+
+    while collection() in named:
         version += 1
     run = await repos.reindexes.add(
         vector_store_id=store.id,
@@ -73,7 +77,7 @@ async def start_reindex(
         from_embedding_model=store.embedding_model,
         from_embedding_dimension=store.embedding_dimension,
         to_index_version=version,
-        to_collection=collection_name_for(store.id, version),
+        to_collection=collection(),
         to_embedding_model=model,
         to_embedding_dimension=dimension,
         to_dimension_requested=dimension is not None,
@@ -164,6 +168,7 @@ async def abandon_reindex(
         store,
         run.to_index_version,
         run.to_collection,
+        created=run.to_embedding_target is not None,
         now=now,
         late_until=late_until,
     )

@@ -44,6 +44,7 @@ from gateway.services.vector_stores._service import (
     VectorStoreService,
     WorkspaceChecks,
     adopt_operator_database_name,
+    warn_of_another_account,
 )
 
 __all__ = [
@@ -87,4 +88,5 @@ __all__ = [
     "resume_reindex",
     "run_vector_store_backlog",
     "start_reindex",
+    "warn_of_another_account",
 ]

@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime
 from typing import Any, Never
 
@@ -12,6 +13,7 @@ from gateway.models.vector_stores import (
     VectorStoreReindexStatus,
 )
 from gateway.repositories.base_repository import BaseRepository
+from gateway.repositories.vector_stores.vector_store_repository import stores_without_collection
 
 
 def open_reindexes() -> Select[str]:
@@ -117,6 +119,18 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
             .order_by(VectorStoreReindex.from_index_version)
         )
         return [(version, collection) for version, collection in result.all()]
+
+    async def collections_on_connection(self, connection_id: uuid.UUID) -> list[str]:
+        """What active runs build for stores that have no collection recorded: all that ties those to the account."""
+        result = await self.db.execute(
+            select(VectorStoreReindex.to_collection)
+            .where(
+                VectorStoreReindex.vector_store_id.in_(stores_without_collection(connection_id)),
+                VectorStoreReindex.status.in_(ACTIVE_REINDEX),
+            )
+            .order_by(VectorStoreReindex.created_at.desc(), VectorStoreReindex.id)
+        )
+        return list(result.scalars())
 
     async def change(self, row: VectorStoreReindex, values: dict[str, Any]) -> VectorStoreReindex:
         return await self.update(row, values)

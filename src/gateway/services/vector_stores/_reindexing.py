@@ -40,6 +40,7 @@ from gateway.services.vector_stores._database import (
     ResolvedDatabase,
     VectorDatabaseOpener,
     opened,
+    region_of,
 )
 from gateway.services.vector_stores._idle import work_queued
 from gateway.services.vector_stores._ingestion import (
@@ -288,13 +289,13 @@ class _FileCopies(VectorStoreIngestion):
                 held_in=held_in,
             )
 
-    async def _ingest(self, claim: _Claim, target: _Target) -> None:
+    async def _ingest(self, claim: _Claim, target: _Target, *, ends: float | None = None) -> None:
         assert isinstance(target, _CopyTarget)
         payer = target.payer
         acting = target.acting = await self._embedder.identify(payer.api_key_id, target.workspace_id, payer.user_id)
         await self._pin_model(target)
         source = await self._passages(claim, target)
-        await self._bring_in(claim, target, source)
+        await self._bring_in(claim, target, source, ends=ends)
         await self._embedder.confirm(acting)
         await self._publish(claim, target, source)
 
@@ -872,10 +873,14 @@ class VectorStoreReindexing(VectorStoreIngestion):
 
     async def _prepare(self, step: _Step, run: VectorStoreReindex) -> None:
         async with self._tx() as repos:
+            # Waits for a key being changed by someone who may not have seen this run, and so did not refuse it.
+            await repos.connections.for_workspace_locked(run.workspace_id)
             store = await repos.stores.by_id_held(step.store_id)
             if store is None or store.removing_at is not None:
                 raise _Lost
             database = await self._database_of(repos, store)
+            region = store.collection_region or region_of(database)
+            database = replace(database, region=region)
             strategies = await repos.files.chunking_strategies(store.id)
         longest = max(_chunk_sizes(strategy)[0] for strategy in strategies or [{}])
         acting = await self._embedder.identify(run.api_key_id, run.workspace_id, run.user_id)
@@ -906,7 +911,9 @@ class VectorStoreReindexing(VectorStoreIngestion):
             current = await repos.reindexes.locked(step.reindex_id)
             if held is None or current is None or current.status != VectorStoreReindexStatus.QUEUED:
                 raise _Lost
-            await repos.stores.change(held, {"next_embedding_dimension": dimension})
+            await repos.stores.change(
+                held, {"next_embedding_dimension": dimension, "collection_region": held.collection_region or region}
+            )
             await repos.reindexes.change(
                 current,
                 {
@@ -1205,7 +1212,16 @@ async def drop_old_index(
     repos: VectorStoreRepositories, store: VectorStore, run: VectorStoreReindex, *, now: datetime, late_until: datetime
 ) -> None:
     """Have a worker drop the index a completed run left. The caller locks the store and the run."""
-    await stage_index_removal(repos, store, run.from_index_version, run.from_collection, now=now, late_until=late_until)
+    await stage_index_removal(
+        repos,
+        store,
+        run.from_index_version,
+        run.from_collection,
+        # A store's dimension is recorded with its collection.
+        created=run.from_embedding_dimension is not None,
+        now=now,
+        late_until=late_until,
+    )
     for kept in await repos.jobs.kept_on(store.id):
         if kept.file_id is None or (kept.checkpoint or {}).get("index_version") != run.from_index_version:
             continue
@@ -1374,7 +1390,9 @@ def _piece_of(ordinal: int, record: Record) -> _Piece:
     part = record.metadata.get("chunk_part")
     start, end = number("start_char"), number("end_char")
     chunk = Chunk(ordinal=ordinal, text=record.text, start=start, end=end, tokens=count_tokens(record.text))
-    return _Piece(chunk, part if isinstance(part, str) else "", record.text, start, end)
+    part = part if isinstance(part, str) else ""
+    # Cut for the former model and database: the new model's own cuts are counted from here.
+    return _Piece(chunk, part, record.text, start, end, len(part))
 
 
 def _sample(tokens: int) -> tuple[str, str]:

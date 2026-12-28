@@ -13,7 +13,7 @@ would neither finish nor drop. Otherwise each file's own row is given what its s
 serves of it, since that version reads nothing else.
 
 Revision ID: ea33948b600a
-Revises: a8c3e5f7b1d4
+Revises: c7e2a9d4f1b6
 Create Date: 2026-12-28
 """
 
@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "ea33948b600a"
-down_revision: str | Sequence[str] | None = "a8c3e5f7b1d4"
+down_revision: str | Sequence[str] | None = "c7e2a9d4f1b6"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

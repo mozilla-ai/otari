@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from gateway.core.database import database_refusal
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.vector_stores import VectorStore, VectorStoreVisibility
+from gateway.models.vector_stores import VectorStore, VectorStoreVisibility, collection_name_for
 from gateway.repositories.base_repository import BaseRepository
 
 UNIQUE_VIOLATION = frozenset({"23505", "SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY"})
@@ -91,6 +91,16 @@ class StoreAudience:
         if self.user_id is not None:
             reached = or_(reached, VectorStore.created_by == self.user_id)
         return and_(in_workspace, reached)
+
+
+def stores_without_collection(connection_id: uuid.UUID) -> Select[str]:
+    return select(VectorStore.id).where(
+        VectorStore.connection_id == connection_id, VectorStore.collection_created.is_(False)
+    )
+
+
+def _another_name(store: VectorStore) -> str:
+    return f"{collection_name_for(store.id, store.index_version)}_{uuid.uuid4().hex[:8]}"
 
 
 class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
@@ -243,13 +253,17 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         )
         return result.scalar_one_or_none()
 
-    async def record_collection(self, store_id: str, dimension: int) -> bool:
+    async def record_collection(self, store_id: str, collection: str, dimension: int) -> bool:
         """Conditional on no collection being recorded, so of two files that both created it, one
-        records it and the other reads the store again.
+        records it and the other reads the store again, and on the store not having moved off this one.
         """
         result = await self.db.execute(
             update(VectorStore)
-            .where(VectorStore.id == store_id, VectorStore.collection_created.is_(False))
+            .where(
+                VectorStore.id == store_id,
+                VectorStore.collection_name == collection,
+                VectorStore.collection_created.is_(False),
+            )
             .values(collection_created=True, embedding_dimension=dimension)
             .execution_options(synchronize_session=False)
         )
@@ -260,6 +274,81 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
             update(VectorStore)
             .where(VectorStore.id == store_id, VectorStore.embedding_target.is_(None))
             .values(embedding_target=target)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def settle_collection(
+        self, store_id: str, *, revision: int | None, region: str
+    ) -> tuple[VectorStore | None, str | None]:
+        """The store, with the name and region its collection is to be made under: those another file's worker chose,
+        unless the connection changed since. Then the store gets a new name, and the one given up is returned too."""
+        store = await self.by_id_locked(store_id)
+        if store is None or store.collection_created:
+            return store, None
+        given_up = None
+        if revision is not None and store.collection_revision != revision:
+            if store.collection_revision is not None:
+                given_up = store.collection_name
+                store.collection_name = _another_name(store)
+            store.collection_revision = revision
+            store.collection_region = region
+        elif store.collection_region is None:
+            store.collection_region = region
+        await self.db.flush()
+        return store, given_up
+
+    async def abandon_unrecorded(self, connection_id: uuid.UUID) -> list[tuple[VectorStore, str]]:
+        """Move every store off a collection a worker may have made but none recorded, before the connection's key
+        becomes one that may not reach it. Each store with the name it gave up. On SQLite a no-match write takes the
+        one write lock first."""
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStore).where(false()))
+        result = await self.db.execute(
+            select(VectorStore)
+            .where(
+                VectorStore.connection_id == connection_id,
+                VectorStore.collection_created.is_(False),
+                VectorStore.collection_revision.is_not(None),
+            )
+            .order_by(VectorStore.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        given_up = [(store, store.collection_name) for store in result.scalars()]
+        for store, _ in given_up:
+            self._move_off(store)
+        await self.db.flush()
+        return given_up
+
+    async def abandon_collection(self, store_id: str, name: str) -> bool:
+        """Move the store off a collection made with a former key, for good. False when the store has recorded it, so
+        it is the one in use."""
+        store = await self.by_id_locked(store_id)
+        if store is None or store.collection_name != name:
+            return True
+        if store.collection_created:
+            return False
+        self._move_off(store)
+        await self.db.flush()
+        return True
+
+    @staticmethod
+    def _move_off(store: VectorStore) -> None:
+        store.collection_name = _another_name(store)
+        store.collection_revision = store.collection_region = None
+
+    async def release_region(self, store_id: str, collection: str, region: str) -> None:
+        """The provider refused it, so nothing was made there and another may be chosen. The collection's name says the
+        refusal came from the account the store is still on."""
+        await self.db.execute(
+            update(VectorStore)
+            .where(
+                VectorStore.id == store_id,
+                VectorStore.collection_name == collection,
+                VectorStore.collection_region == region,
+                VectorStore.collection_created.is_(False),
+            )
+            .values(collection_region=None)
             .execution_options(synchronize_session=False)
         )
 
@@ -289,6 +378,29 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
             select(func.count()).select_from(VectorStore).where(VectorStore.connection_id == connection_id)
         )
         return int(result.scalar_one())
+
+    async def collections_on_connection(self, connection_id: uuid.UUID) -> list[str]:
+        """The collections recorded as created, the newest store's first."""
+        result = await self.db.execute(
+            select(VectorStore.collection_name)
+            .where(VectorStore.connection_id == connection_id, VectorStore.collection_created.is_(True))
+            .order_by(VectorStore.created_at.desc(), VectorStore.id)
+        )
+        return list(result.scalars())
+
+    async def collections_on_operator_database(self, identity: str, *, limit: int) -> list[str]:
+        """The oldest first: those made before a key was changed tell more than those made after."""
+        result = await self.db.execute(
+            select(VectorStore.collection_name)
+            .where(
+                VectorStore.connection_id.is_(None),
+                VectorStore.operator_database == identity,
+                VectorStore.collection_created.is_(True),
+            )
+            .order_by(VectorStore.created_at, VectorStore.id)
+            .limit(limit)
+        )
+        return list(result.scalars())
 
     async def rename_operator_database(self, old: str, new: str) -> int:
         named = VectorStore.connection_id.is_(None) & (VectorStore.operator_database == old)

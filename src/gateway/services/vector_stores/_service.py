@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import Any, ClassVar, Literal, Protocol
 from urllib.parse import urlsplit
 
@@ -16,6 +17,7 @@ from any_vector import (
     AnyVectorError,
     DimensionMismatchError,
     DistanceMismatchError,
+    NotFoundError,
 )
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
@@ -105,9 +107,13 @@ from gateway.services.vector_stores._database import (
     VectorDatabaseOpener,
     failure_reason,
     failure_tag,
+    fixed_address,
     opened,
+    operator_address,
     operator_database,
     operator_identity,
+    region_of,
+    same_database,
     tenant_database,
     without_secrets,
 )
@@ -118,6 +124,7 @@ from gateway.services.vector_stores._removals import (
     late_writes_window,
     stage_file_removal,
     stage_store_removal,
+    stage_unrecorded_collections,
 )
 from gateway.services.web_retrieval_network import RetrievalTargetError, validate_retrieval_target
 
@@ -131,6 +138,10 @@ _NO_PROBE: dict[str, Any] = {
 _OTHERS_FILES_NAMED = 5
 
 ADDRESS_CHECK_SECONDS = 10.0
+
+# One collection the new key can see settles it, so more are tried only for those deleted behind Otari's back.
+_COLLECTIONS_CHECKED = 10
+STARTUP_CHECK_SECONDS = 5.0
 
 _KEY_UNREADABLE = "key_unreadable"
 _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
@@ -266,6 +277,32 @@ def _check_provider(provider: str) -> None:
         raise VectorDatabaseSettingRefusedError("provider", f"must be one of {', '.join(supported)}")
 
 
+def _address_for(provider: str, api_base: str | None) -> str:
+    fixed = fixed_address(provider)
+    if fixed is None:
+        if api_base is None:
+            raise VectorDatabaseSettingRefusedError("api_base", f"is required for {provider}")
+        _check_url(api_base)
+        return api_base
+    if api_base is not None and api_base.rstrip("/") != fixed:
+        raise VectorDatabaseSettingRefusedError("api_base", f"cannot be set for {provider}, which has one address")
+    return fixed
+
+
+def _check_region(provider: str, region: str | None) -> None:
+    if region is None:
+        return
+    try:
+        AnyVector.get_provider_class(provider).check_region(region)
+    except ValueError as exc:
+        raise VectorDatabaseSettingRefusedError("region", f"was refused: {exc}") from None
+
+
+def _require_key(provider: str, has_key: bool) -> None:
+    if not has_key and AnyVector.get_provider_metadata(provider).requires_api_key:
+        raise VectorDatabaseSettingRefusedError("api_key", f"is required for {provider}")
+
+
 def _check_url(api_base: str) -> None:
     try:
         parts = urlsplit(api_base)
@@ -290,6 +327,16 @@ def _encrypted(api_key: str | None) -> str | None:
         return encrypt_secret(api_key)
     except SecretBoxUnavailableError:
         raise SecretBoxUnavailableTenancyError(SECRET_LABEL) from None
+
+
+@dataclass(frozen=True)
+class _KeyCheck:
+    """What a new key could see of the collections made with the old one. ``missed`` is why it is not known to be for
+    the same account, or None when it saw one; it holds for the connection as ``probed`` only.
+    """
+
+    probed: tuple[uuid.UUID, int, str, str, str | None] | None
+    missed: str | None
 
 
 class VectorStoreService:
@@ -325,18 +372,23 @@ class VectorStoreService:
     ) -> VectorDatabaseConnectionPublic:
         manager = _Manager.of(user, await self._managed_workspace(user, workspace_id))
         _check_provider(request.provider)
-        _check_url(request.api_base)
-        _require_tls_for_key(request.api_base, request.api_key is not None)
-        await self._checked_address(request.api_base)
+        api_base = _address_for(request.provider, request.api_base)
+        _check_region(request.provider, request.region)
+        _require_key(request.provider, request.api_key is not None)
+        _require_tls_for_key(api_base, request.api_key is not None)
+        await self._checked_address(api_base)
+        key_check = await self._check_new_key(manager.workspace_id, request.provider, request.api_key)
         values: dict[str, Any] = {
             "provider": request.provider,
-            "api_base": request.api_base,
+            "api_base": api_base,
+            "region": request.region,
             "encrypted_api_key": _encrypted(request.api_key),
             "last4": _last4(request.api_key),
             "default_embedding_model": request.default_embedding_model,
             "default_embedding_dimension": request.default_embedding_dimension,
             **_NO_PROBE,
         }
+        kept = False
         async with self._uow:
             await self._still_managing(manager)
             row = await self._repos.connections.for_workspace_locked(manager.workspace_id)
@@ -348,10 +400,12 @@ class VectorStoreService:
                 except WorkspaceGone:
                     raise WorkspaceNotFoundError(manager.workspace_id) from None
             else:
-                if (row.provider, row.api_base) != (request.provider, request.api_base):
-                    await self._refuse_move_in_use(row, manager.organization_id)
+                if (row.provider, row.api_base) != (request.provider, api_base):
+                    kept = await self._refuse_move_in_use(row, manager.organization_id)
+                elif fixed_address(row.provider) is not None:
+                    kept = await self._refuse_other_account_in_use(row, key_check, manager.organization_id)
                 row = await self._repos.connections.change(row, {**values, **_no_probe(row)})
-            return VectorDatabaseConnectionPublic.of(row)
+            return VectorDatabaseConnectionPublic.of(row, former_key_in_use=kept)
 
     async def update_connection(
         self, *, user: User, workspace_id: uuid.UUID, request: VectorDatabaseConnectionUpdate
@@ -367,30 +421,41 @@ class VectorStoreService:
                 raise VectorDatabaseSettingRefusedError("api_base", "cannot be cleared")
             _check_url(request.api_base)
             await self._checked_address(request.api_base)
+        key_check = _KeyCheck(None, None)
+        if "api_key" in sent:
+            key_check = await self._check_new_key(manager.workspace_id, request.provider, request.api_key)
         async with self._uow:
             await self._still_managing(manager)
             row = await self._repos.connections.for_workspace_locked(manager.workspace_id)
             if row is None:
                 raise VectorDatabaseConnectionNotFoundError
+            kept = False
             values: dict[str, Any] = {}
-            moves = ("provider" in sent and request.provider != row.provider) or (
-                "api_base" in sent and request.api_base != row.api_base
-            )
+            provider = request.provider if request.provider is not None else row.provider
+            api_base = row.api_base
+            if provider != row.provider or request.api_base is not None:
+                hosted = fixed_address(provider) is not None or fixed_address(row.provider) is not None
+                kept_base = None if hosted and provider != row.provider else row.api_base
+                api_base = _address_for(provider, request.api_base or kept_base)
+            has_key = request.api_key is not None if "api_key" in sent else row.encrypted_api_key is not None
+            if "region" in sent:
+                _check_region(provider, request.region)
+                values["region"] = request.region
+            elif provider != row.provider:
+                values["region"] = None
+            moves = (provider, api_base) != (row.provider, row.api_base)
             if moves:
-                await self._refuse_move_in_use(row, manager.organization_id)
+                kept = await self._refuse_move_in_use(row, manager.organization_id)
                 if row.encrypted_api_key is not None and "api_key" not in sent:
                     raise VectorDatabaseSettingRefusedError(
                         "api_key", "must be sent again with a new api_base, since the next call sends it there"
                     )
-                values.update(
-                    provider=request.provider if "provider" in sent else row.provider,
-                    api_base=request.api_base if "api_base" in sent else row.api_base,
-                    **_no_probe(row),
-                )
-            _require_tls_for_key(
-                request.api_base if "api_base" in sent and request.api_base is not None else row.api_base,
-                request.api_key is not None if "api_key" in sent else row.encrypted_api_key is not None,
-            )
+                values.update(provider=provider, api_base=api_base, **_no_probe(row))
+            elif "api_key" in sent and fixed_address(provider) is not None:
+                kept = await self._refuse_other_account_in_use(row, key_check, manager.organization_id)
+            _require_tls_for_key(api_base, has_key)
+            if "api_key" in sent or moves:
+                _require_key(provider, has_key)
             if "api_key" in sent:
                 values.update(
                     encrypted_api_key=_encrypted(request.api_key), last4=_last4(request.api_key), **_no_probe(row)
@@ -406,7 +471,7 @@ class VectorStoreService:
                 values["default_embedding_dimension"] = None
             if values:
                 row = await self._repos.connections.change(row, values)
-            return VectorDatabaseConnectionPublic.of(row)
+            return VectorDatabaseConnectionPublic.of(row, former_key_in_use=kept)
 
     async def delete_connection(self, *, user: User, workspace_id: uuid.UUID) -> None:
         manager = _Manager.of(user, await self._managed_workspace(user, workspace_id))
@@ -512,10 +577,10 @@ class VectorStoreService:
             if database.connection_id is not None:
                 await self._workspaces.lock_workspace(caller.workspace_id)
                 current = await self._repos.connections.for_workspace_locked(caller.workspace_id)
-                if current is None or (current.id, current.provider, current.api_base) != (
-                    database.connection_id,
-                    database.provider,
-                    database.api_base,
+                if (
+                    current is None
+                    or current.id != database.connection_id
+                    or not same_database(self._tenant_database(current, use_recorded_capabilities=False), database)
                 ):
                     raise ConnectionChangedError
             row = await self._repos.stores.add(
@@ -532,6 +597,7 @@ class VectorStoreService:
                 last_active_at=now,
                 collection_name=collection,
                 collection_created=dimension is not None,
+                collection_region=None if dimension is None else region_of(database),
                 embedding_model=model,
                 embedding_dimension=dimension,
                 embedding_dimension_requested=request.embedding_dimension is not None,
@@ -881,11 +947,76 @@ class VectorStoreService:
         except TimeoutError:
             raise VectorDatabaseSettingRefusedError("api_base", "could not be resolved in time") from None
 
-    async def _refuse_move_in_use(self, row: VectorDatabaseConnection, organization_id: uuid.UUID) -> None:
+    async def _refuse_move_in_use(self, row: VectorDatabaseConnection, organization_id: uuid.UUID) -> bool:
         """A removal still waiting on the connection keeps the database it leaves, where its chunks are."""
         if await self._repos.stores.count_on_connection(row.id):
             raise ConnectionChangeRefusedError
-        await keep_for_removals(self._repos, row, organization_id)
+        return await keep_for_removals(self._repos, row, organization_id)
+
+    async def _check_new_key(self, workspace_id: uuid.UUID, provider: str | None, api_key: str | None) -> _KeyCheck:
+        """Asks the database, outside any transaction, whether ``api_key`` sees a collection made with the key stored.
+
+        At a hosted provider every account has the same address, so a key for another account would otherwise leave
+        the stores empty, and have removals find nothing to delete and end as done.
+        """
+        async with self._uow:
+            row = await self._repos.connections.for_workspace(workspace_id)
+            if row is None or api_key is None or provider not in (None, row.provider):
+                return _KeyCheck(None, None)
+            if fixed_address(row.provider) is None:
+                return _KeyCheck(None, None)
+            probed = _probed(row)
+            try:
+                if self._tenant_database(row, use_recorded_capabilities=False).api_key == api_key:
+                    return _KeyCheck(probed, None)
+            except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
+                pass
+            database = ResolvedDatabase(
+                provider=row.provider,
+                api_base=row.api_base,
+                api_key=api_key,
+                tenant_chosen=True,
+                connection_id=row.id,
+            )
+            names = [
+                *await self._repos.stores.collections_on_connection(row.id),
+                *await self._repos.reindexes.collections_on_connection(row.id),
+                *await self._repos.leftovers.collections_waiting_on(row.id),
+            ]
+        missed = "none of them was found with it"
+        try:
+            async with self._opened(database, deadline=CLEANUP_SECONDS) as client:
+                for some in batched(names, _COLLECTIONS_CHECKED):
+                    seen = await asyncio.gather(*map(client.describe_collection, some), return_exceptions=True)
+                    if any(not isinstance(each, BaseException) for each in seen):
+                        return _KeyCheck(probed, None)
+                    for each in seen:
+                        if isinstance(each, BaseException) and not isinstance(each, NotFoundError):
+                            raise each
+        except (AnyVectorError, ValueError, TimeoutError) as exc:
+            missed = failure_reason(exc)
+        return _KeyCheck(probed, missed)
+
+    async def _refuse_other_account_in_use(
+        self, row: VectorDatabaseConnection, check: _KeyCheck, organization_id: uuid.UUID
+    ) -> bool:
+        """A key not known to be for the same account is a move: refused while a store has a collection, and leaving
+        the old key with the removals that still need it. Whether any did."""
+        if check.probed == _probed(row) and check.missed is None:
+            return False
+        if await self._repos.stores.collections_on_connection(
+            row.id
+        ) or await self._repos.reindexes.collections_on_connection(row.id):
+            raise VectorDatabaseSettingRefusedError(
+                "api_key",
+                f"must be for the {row.provider} account that holds this workspace's vector stores, which could not "
+                f"be confirmed ({check.missed or 'the connection changed meanwhile'}). Use a key for that account, "
+                "or delete or forget the stores first",
+            )
+        now = _now()
+        late_until = now + late_writes_window(self._config)
+        await stage_unrecorded_collections(self._repos, row, now=now, late_until=late_until)
+        return await keep_for_removals(self._repos, row, organization_id)
 
     async def _store(
         self, caller: StoreCaller, store_id: str, *, lock: bool = False, hold: bool = False
@@ -1130,12 +1261,11 @@ class VectorStoreService:
 
 
 async def adopt_operator_database_name(uow: UnitOfWork, config: GatewayConfig) -> None:
-    provider, url, name = (
-        config.vector_store_database_provider,
-        config.vector_store_database_url,
-        config.vector_store_database_name,
-    )
-    if provider is None or not url or name is None:
+    address, name = operator_address(config), config.vector_store_database_name
+    if address is None or name is None:
+        return
+    provider, url = address
+    if fixed_address(provider) is not None:
         return
     async with uow:
         moved = await VectorStoreRepositories.on(uow).stores.rename_operator_database(
@@ -1144,9 +1274,42 @@ async def adopt_operator_database_name(uow: UnitOfWork, config: GatewayConfig) -
     logger.info("Vector stores recorded by the shared database's URL moved to its name %s at startup: %d", name, moved)
 
 
+async def warn_of_another_account(uow: UnitOfWork, config: GatewayConfig, databases: VectorDatabaseOpener) -> None:
+    """At a hosted provider the address stays the same when the deployment's key is changed to another account's."""
+    address = operator_address(config)
+    if address is None or fixed_address(address[0]) is None:
+        return
+    database = operator_database(config)
+    assert database.operator_identity is not None
+    async with uow:
+        names = await VectorStoreRepositories.on(uow).stores.collections_on_operator_database(
+            database.operator_identity, limit=_COLLECTIONS_CHECKED
+        )
+    if not names:
+        return
+    try:
+        async with opened(databases, database, deadline=STARTUP_CHECK_SECONDS) as client:
+            for name in names:
+                try:
+                    await client.describe_collection(name)
+                except NotFoundError:
+                    continue
+                return
+    except (AnyVectorError, ValueError, TimeoutError) as exc:
+        logger.warning("Could not check the deployment's vector database key: %s", failure_reason(exc))
+        return
+    logger.warning(
+        "The deployment's %s key finds none of the vector stores recorded on %s. If it is for another account, set "
+        "vector_store_database_name to another value, or put the former key back.",
+        database.provider,
+        config.vector_store_database_name,
+    )
+
+
 __all__ = [
     "PageRequest",
     "adopt_operator_database_name",
+    "warn_of_another_account",
     "ReadableFiles",
     "StoreCaller",
     "VectorStoreService",

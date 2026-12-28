@@ -5383,6 +5383,12 @@ def test_a_managers_delete_of_a_private_store_stops_its_running_job(
 # A store with a second index: what is written to one is never cleaned up in the other.
 
 
+def _name_in(test_db: Session, store_id: str, version: int) -> str:
+    """The store's collection in this index, with whatever its present one's name has after the version."""
+    present = test_db.execute(select(VectorStore.collection_name).where(VectorStore.id == store_id)).scalar_one()
+    return re.sub(r"_v\d+", f"_v{version}", present)
+
+
 def _record_run(test_db: Session, store_id: str, version: int) -> None:
     """Every index after the first has the run that built it, which names its collection."""
     named = select(VectorStoreReindex.id).where(
@@ -5398,14 +5404,23 @@ def _record_run(test_db: Session, store_id: str, version: int) -> None:
             workspace_id=store.workspace_id,
             status="completed",
             from_index_version=1,
-            from_collection=f"otari_{store_id}_v1",
+            from_collection=_name_in(test_db, store_id, 1),
             from_embedding_model=store.embedding_model,
             to_index_version=version,
-            to_collection=f"otari_{store_id}_v{version}",
+            to_collection=_name_in(test_db, store_id, version),
             to_embedding_model=store.embedding_model,
             old_index_removed_at=datetime.now(UTC),
         )
     )
+    test_db.commit()
+
+
+def _rename_collection(test_db: Session, databases: FakeDatabases, store_id: str) -> None:
+    """As a key change before the store's first collection leaves it."""
+    old = f"otari_{store_id}_v1"
+    databases.state.collections[f"{old}_1a2b3c4d"] = databases.state.collections.pop(old)
+    databases.state.dimensions[f"{old}_1a2b3c4d"] = databases.state.dimensions.pop(old)
+    test_db.execute(update(VectorStore).values(collection_name=f"{old}_1a2b3c4d"))
     test_db.commit()
 
 
@@ -5415,7 +5430,7 @@ def _other_index(
     """Chunks of the file in another of the store's indexes, recorded as ingestion records them."""
     _record_run(test_db, store_id, version)
     generation = uuid.uuid4()
-    name = f"otari_{store_id}_v{version}"
+    name = _name_in(test_db, store_id, version)
     collection = databases.state.collections.setdefault(name, {})
     databases.state.dimensions.setdefault(name, _DIMENSION)
     for ordinal in range(points):
@@ -5443,7 +5458,7 @@ def _other_index(
 def _move_store(test_db: Session, databases: FakeDatabases, store_id: str, version: int) -> None:
     """Make another index the store's current one, as a finished re-index would."""
     _record_run(test_db, store_id, version)
-    name = f"otari_{store_id}_v{version}"
+    name = _name_in(test_db, store_id, version)
     databases.state.collections.setdefault(name, {})
     databases.state.dimensions.setdefault(name, _DIMENSION)
     test_db.execute(
@@ -5529,6 +5544,7 @@ def test_completing_a_file_leaves_its_chunks_in_the_stores_other_index_alone(
     assert [version for version, *_ in _publications(test_db, file_id)] == [1, 2]
 
 
+@pytest.mark.parametrize("renamed", [False, True])
 @pytest.mark.parametrize("by_filter", [True, False])
 def test_a_failed_files_chunks_are_deleted_from_each_index_that_holds_them(
     client: TestClient,
@@ -5538,8 +5554,11 @@ def test_a_failed_files_chunks_are_deleted_from_each_index_that_holds_them(
     ready: str,
     test_db: Session,
     by_filter: bool,
+    renamed: bool,
 ) -> None:
     """A file part way into one index when the store moved to the next, where it then fails for good."""
+    if renamed:
+        _rename_collection(test_db, fake_db, ready)
     file_id = _attach(client, api_key_header, ready)
     _other_index(test_db, fake_db, ready, file_id, version=1)
     # Another index serves this one, so it stands.
@@ -5559,8 +5578,10 @@ def test_a_failed_files_chunks_are_deleted_from_each_index_that_holds_them(
     assert _run(client, _worker(client, fake_db)) is True
 
     assert _file(client, api_key_header, ready, file_id)["status"] == "failed"
-    assert _points(fake_db, ready) == {}
-    assert len(fake_db.state.collections[f"otari_{ready}_v3"]) == 2
+    test_db.expire_all()
+    held = {version: len(fake_db.state.collections[_name_in(test_db, ready, version)]) for version in (1, 2, 3)}
+    assert held == {1: 0, 2: 0, 3: 2}
+    assert len(fake_db.state.collections) == 3
 
 
 def test_a_worker_that_loses_its_claim_while_failing_leaves_the_files_next_attachment_alone(

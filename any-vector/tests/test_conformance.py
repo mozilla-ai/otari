@@ -15,16 +15,19 @@ The capabilities a provider declares decide which searches are checked; a
 capability it does not declare must be refused before the call is sent.
 """
 
+import asyncio
 import math
 import os
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+import pinecone_live
 import pytest
+from pinecone_fake import FakePinecone
 from qdrant_fake import FakeQdrant
 
 from any_vector import (
@@ -50,10 +53,14 @@ PROVIDERS = AnyVector.get_supported_providers()
 class Scenario:
     # Builds a fresh fake of the database, as an httpx transport.
     fake: Callable[[], httpx.AsyncBaseTransport]
-    # The environment variables that name a live server and its key; the test runs live when the first is set.
-    live_url_env: str
+    # The environment variables that name a live server and its key. The test runs live when the first is set, or
+    # when the key is, for a hosted service with one address.
+    live_url_env: str | None
     live_key_env: str
     settings: dict[str, Any] = field(default_factory=dict)
+    live_settings: dict[str, Any] = field(default_factory=dict)
+    # What a hybrid search scores the hits first and second on both sides.
+    fused: tuple[float, float] = (1.0, 2 / 3)
 
 
 SCENARIOS: dict[str, Scenario] = {
@@ -62,6 +69,14 @@ SCENARIOS: dict[str, Scenario] = {
         live_url_env="ANY_VECTOR_QDRANT_URL",
         live_key_env="ANY_VECTOR_QDRANT_API_KEY",
         settings={"api_base": "http://qdrant.fake:6333"},
+    ),
+    "pinecone": Scenario(
+        fake=lambda: FakePinecone(ready_after=0).transport(),
+        live_url_env=None,
+        live_key_env=pinecone_live.KEY_ENV,
+        settings={"api_key": "fake-key"},
+        live_settings={"label": pinecone_live.LABEL},
+        fused=(1.0, 61 / 62),
     ),
 }
 
@@ -115,6 +130,17 @@ POINTS = [
 ]
 
 
+# Filled once a test opens the real Pinecone project, so a run on the fakes alone never calls it.
+_opened_live: list[str] = []
+
+
+@pytest.fixture(scope="module", autouse=True)
+def pinecone_left_clean() -> Iterator[None]:
+    yield
+    if _opened_live:
+        pinecone_live.delete_indexes()
+
+
 def _cosine(a: list[float], b: list[float]) -> float:
     dot = sum(x * y for x, y in zip(a, b, strict=True))
     return dot / (math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b)))
@@ -144,11 +170,25 @@ async def _store(
             transport = fake or scenario.fake()
             settings["client"] = await stack.enter_async_context(httpx.AsyncClient(transport=transport))
         else:
-            url = os.environ.get(scenario.live_url_env)
-            if not url:
-                pytest.skip(f"set {scenario.live_url_env} to run against a live {provider}")
-            settings = {"api_base": url, "api_key": os.environ.get(scenario.live_key_env) or None, **kwargs}
+            named_by = scenario.live_url_env or scenario.live_key_env
+            if not os.environ.get(named_by):
+                pytest.skip(f"set {named_by} to run against a live {provider}")
+            url = os.environ[scenario.live_url_env] if scenario.live_url_env else None
+            settings = {"api_base": url, "api_key": os.environ.get(scenario.live_key_env) or None}
+            settings |= {**scenario.live_settings, **kwargs}
+            if provider == "pinecone":
+                _opened_live.append(provider)
         yield await stack.enter_async_context(AnyVector.create(provider, **settings))
+
+
+async def _seen(store: AnyVector, name: str, marker: str | None) -> None:
+    """Returns once searches see the write."""
+    live = store._http._client is None
+    for _ in range(240):
+        if marker is None or await store.is_searchable(name, marker):
+            return
+        await asyncio.sleep(0.25 if live else 0)
+    raise AssertionError("the write never became searchable")
 
 
 @asynccontextmanager
@@ -159,7 +199,7 @@ async def _collection(
     name = f"anyvector_conformance_{uuid.uuid4().hex[:12]}"
     try:
         await store.create_collection(name, dimension=DIMENSION, distance=distance, indexed_keys=["file_id"])
-        await store.upsert(name, points)
+        await _seen(store, name, await store.upsert(name, points))
         yield name
     finally:
         await store.drop_collection(name)
@@ -253,7 +293,8 @@ async def test_filters_select_exactly_the_matching_records(provider: str, target
         for filter, expected in cases:
             hits = await store.search(name, [0.5, 0.5, 0.5, 0.5], limit=len(POINTS), filter=filter)
             assert {hit.id for hit in hits} == expected, filter
-            assert await store.count(name, filter) == len(expected), filter
+            if Capability.COUNT_BY_FILTER in await store.capabilities():
+                assert await store.count(name, filter) == len(expected), filter
 
 
 @pytest.mark.asyncio
@@ -262,8 +303,9 @@ async def test_delete_by_filter_leaves_nothing_of_the_file_behind(provider: str,
     async with _store(provider, target) as store, _collection(store) as name:
         if Capability.DELETE_BY_FILTER not in await store.capabilities():
             pytest.skip(f"{provider} does not delete by filter")
-        await store.delete_where(name, eq("file_id", "f2"))
-        assert await store.count(name, eq("file_id", "f2")) == 0
+        await _seen(store, name, await store.delete_where(name, eq("file_id", "f2")))
+        if Capability.COUNT_BY_FILTER in await store.capabilities():
+            assert await store.count(name, eq("file_id", "f2")) == 0
         assert await store.fetch(name, ["f2:0", "f2:1"]) == []
         hits = await store.search(name, [0.0, 1.0, 0.0, 0.0], limit=len(POINTS))
         assert "f2" not in {hit.metadata["file_id"] for hit in hits}
@@ -281,7 +323,7 @@ async def test_fetch_and_delete_by_id(provider: str, target: str) -> None:
         stored, written = records[0].vector, POINTS[5].vector
         assert stored is not None
         assert _cosine(stored, written) == pytest.approx(1.0)
-        await store.delete(name, ["f3:1", "missing"])
+        await _seen(store, name, await store.delete(name, ["f3:1", "missing"]))
         assert await store.fetch(name, ["f3:1"]) == []
         assert await store.count(name) == len(POINTS) - 1
 
@@ -294,7 +336,7 @@ async def test_any_string_is_an_id_given_back_as_written(provider: str, target: 
     async with _store(provider, target) as store, _collection(store, points=points) as name:
         assert [record.id for record in await store.fetch(name, ids)] == ids
         assert {hit.id for hit in await store.search(name, [1.0, 0.0, 0.0, 0.0], limit=10)} == set(ids)
-        await store.delete(name, ids[:1])
+        await _seen(store, name, await store.delete(name, ids[:1]))
         assert [record.id for record in await store.fetch(name, ids)] == ids[1:]
 
 
@@ -302,7 +344,8 @@ async def test_any_string_is_an_id_given_back_as_written(provider: str, target: 
 @pytest.mark.parametrize(("provider", "target"), TARGETS)
 async def test_upsert_replaces_a_record_with_the_same_id(provider: str, target: str) -> None:
     async with _store(provider, target) as store, _collection(store) as name:
-        await store.upsert(name, [Point(id="f1:0", vector=[0.0, 0.0, 0.0, 1.0], text="rewritten")])
+        marker = await store.upsert(name, [Point(id="f1:0", vector=[0.0, 0.0, 0.0, 1.0], text="rewritten")])
+        await _seen(store, name, marker)
         assert await store.count(name) == len(POINTS)
         hits = await store.search(name, [0.0, 0.0, 0.0, 1.0], limit=1)
         assert (hits[0].id, hits[0].text, hits[0].metadata) == ("f1:0", "rewritten", {})
@@ -345,7 +388,7 @@ async def test_a_collection_made_again_with_another_distance_is_scored_by_the_ne
         # Another client drops the collection and makes it again under the same name.
         await other.drop_collection(name)
         await other.create_collection(name, dimension=DIMENSION, distance=then)
-        await other.upsert(name, points)
+        await _seen(other, name, await other.upsert(name, points))
         for limit in (2, 1):
             hits = await store.search(name, query, limit=limit)
             expected = {Distance.DOT: [-0.5, -1.0], Distance.EUCLIDEAN: [1 / 2.5, 1 / 3]}[then][:limit]
@@ -387,11 +430,10 @@ async def test_keyword_and_hybrid_search_where_declared(provider: str, target: s
             assert {"f1:0", "f3:0"} <= ids
             scores = [hit.score for hit in fused]
             assert scores == sorted(scores, reverse=True)
-            # f1:0 is first on both sides and f1:1 second on both, so with Qdrant's default fusion,
-            # 1 / (rank + 2) per side from rank 0, they score 1/2 + 1/2 and 1/3 + 1/3.
+            # f1:0 is first on both sides and f1:1 second on both.
             both = await store.hybrid_search(name, [1.0, 0.0, 0.0, 0.0], "revenue", limit=2)
             assert [hit.id for hit in both] == ["f1:0", "f1:1"]
-            assert [hit.score for hit in both] == pytest.approx([1.0, 2 / 3])
+            assert [hit.score for hit in both] == pytest.approx(list(SCENARIOS[provider].fused), abs=1e-4)
             only_f3 = await store.hybrid_search(
                 name, [1.0, 0.0, 0.0, 0.0], "outage", limit=6, filter=eq("file_id", "f3")
             )
@@ -414,7 +456,8 @@ async def test_an_undeclared_capability_is_refused_before_any_request(provider: 
                 await store.count(name, eq("file_id", "f1"))
             # The calls every provider serves still work.
             assert await store.count(name) == len(POINTS)
-        assert await setup.count(name, eq("file_id", "f1")) == 2
+        if Capability.COUNT_BY_FILTER in await setup.capabilities():
+            assert await setup.count(name, eq("file_id", "f1")) == 2
 
 
 @pytest.mark.asyncio

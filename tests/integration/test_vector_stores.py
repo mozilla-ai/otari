@@ -137,7 +137,7 @@ def test_an_unknown_provider_is_refused(
 ) -> None:
     response = client.put(
         _connection_url(workspace_id),
-        json={"provider": "pinecone", "api_base": "https://1.1.1.1"},
+        json={"provider": "another", "api_base": "https://1.1.1.1"},
         headers=master_key_header,
     )
     assert response.status_code == 400
@@ -603,6 +603,7 @@ def test_attaching_needs_a_key_that_may_read_files(
     assert client.post(_STORES, json={}, headers=headers).status_code == 200
 
 
+@pytest.mark.parametrize("added", ["", "_1a2b3c4d"])
 def test_a_store_holds_a_reindex_job_and_a_second_index_beside_the_first(
     client: TestClient,
     master_key_header: dict[str, str],
@@ -610,11 +611,13 @@ def test_a_store_holds_a_reindex_job_and_a_second_index_beside_the_first(
     workspace_id: str,
     fake_db: FakeDatabases,
     test_db: Session,
+    added: str,
 ) -> None:
     _connect(client, master_key_header, workspace_id)
     store_id = client.post(_STORES, json={}, headers=api_key_header).json()["id"]
     row = test_db.get(VectorStore, store_id)
     assert row is not None
+    row.collection_name += added
     run = VectorStoreReindex(
         vector_store_id=store_id,
         workspace_id=row.workspace_id,
@@ -622,7 +625,7 @@ def test_a_store_holds_a_reindex_job_and_a_second_index_beside_the_first(
         from_collection=row.collection_name,
         from_embedding_model=row.embedding_model,
         to_index_version=2,
-        to_collection=f"otari_{store_id}_v2",
+        to_collection=f"otari_{store_id}_v2{added}",
         to_embedding_model="openai:text-embedding-3-large",
     )
     test_db.add(run)
@@ -633,7 +636,7 @@ def test_a_store_holds_a_reindex_job_and_a_second_index_beside_the_first(
     row.next_embedding_dimension = 16
     test_db.commit()
     # What a re-index worker would build beside the served index.
-    fake_db.state.collections[f"otari_{store_id}_v2"] = {}
+    fake_db.state.collections = {f"otari_{store_id}_v{version}{added}": {} for version in (1, 2)}
 
     test_db.add(VectorStoreJob(vector_store_id=store_id, file_id=None, kind="ingest_file"))
     with pytest.raises(IntegrityError):

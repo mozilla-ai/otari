@@ -9,11 +9,13 @@ from unittest.mock import patch
 import pytest
 from any_llm.exceptions import UnsupportedParameterError
 from any_llm.types.messages import MessageDeltaEvent, MessageResponse
+from openai.types.responses import Response, ResponseCompletedEvent, ResponseUsage
 from starlette.datastructures import Headers
 
 from gateway.api.routes.messages import _ADAPTER, _messages_stream_usage
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import PROVIDER_ERROR
+from gateway.core.usage import reported_cache_read_tokens_of
 from gateway.services.inference import (
     REASONING_SIGNATURE_PREFIX,
     UpstreamFailure,
@@ -28,6 +30,7 @@ from gateway.services.inference._messages_responses_bridge import (
     CONVERSATION_CACHE_KEY_FIELD,
     RESPONSES_INSTANCE_FIELD,
     ResponsesStreamFailedError,
+    _as_dict,
     responses_kwargs_for,
 )
 from gateway.services.mcp_loop_messages import anthropic_tool_loop, anthropic_tool_loop_stream
@@ -1172,6 +1175,40 @@ async def test_usage_the_provider_did_not_report_is_missing_to_metering_not_zero
     # A tool loop that folds earlier turns' tokens in bills them.
     folded = result.usage.model_copy(update={"output_tokens": 7})
     assert not usage_unreported(folded)
+
+
+@pytest.mark.parametrize("reported", [False, True])
+def test_bridge_dumps_only_reported_sdk_cache_reads(reported: bool) -> None:
+    usage = ResponseUsage.model_validate(_USAGE)
+    usage.input_tokens_details.cached_tokens = 0
+    if not reported:
+        usage.input_tokens_details.model_fields_set.discard("cached_tokens")
+    response = Response.model_construct(usage=usage)
+    event = ResponseCompletedEvent.model_construct(response=response, type="response.completed")
+    for payload in (_as_dict(response), _as_dict(event)["response"]):
+        assert ("cached_tokens" in payload["usage"]["input_tokens_details"]) is reported
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [None, 0, 7])
+async def test_bridge_preserves_reported_cache_reads(cached: int | None) -> None:
+    usage = {"input_tokens": 100, "output_tokens": 10}
+    response = _response([_message("hi")], usage=usage)
+    if cached is not None:
+        response["usage"]["input_tokens_details"] = {"cached_tokens": cached}
+    result = await _via_responses(response)
+    billed = _ADAPTER.extract_usage(result)
+    assert billed is not None
+    assert reported_cache_read_tokens_of(billed) == cached
+    assert billed.prompt_tokens == 100 - (cached or 0)
+
+    done = {"type": "response.completed", "response": response}
+    stream = await _via_responses(_aiter([{"type": "response.created", "response": response}, done]), stream=True)
+    events = [event async for event in stream]
+    delta = next(event for event in events if event.type == "message_delta")
+    streamed = _messages_stream_usage(delta)
+    assert streamed is not None
+    assert reported_cache_read_tokens_of(streamed) == cached
 
 
 @pytest.mark.asyncio
