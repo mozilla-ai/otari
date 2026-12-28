@@ -55,6 +55,20 @@ describe("the ledger", () => {
     expect(whenSpent(points, 400)).toBeUndefined()
   })
 
+  it("reads the usual pace from when every call is known", () => {
+    // The call a week ago is of a session still open when the window began.
+    const calls = [T0 - 8 * DAY, T0 - 2 * DAY, T0 - DAY]
+    const ledger = ledgerOf(
+      testActivity({
+        start: T0 - 2 * DAY,
+        sessions: [{ id: "a", calls: calls.map((at) => ({ at, cost: 1 })) }],
+      }),
+    )
+    const run = runningOf(ledger, picked(ledger, NOBODY))
+    const points = aheadOf(run, T0, T0 + 4 * DAY, DAY)
+    expect(points[points.length - 1].more).toBeCloseTo(4)
+  })
+
   it("gives the bins, the shares and the days the same total", () => {
     const activity = testActivity({
       sessions: [

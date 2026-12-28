@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_ROOT, GatewayConfig
@@ -225,6 +226,36 @@ def test_a_member_gets_nothing_of_a_session_the_list_hides_from_them(client: Tes
         assert _activity(client, world["member"], **week, **params)["sessions"]["id"] == []
     for hidden in ("colleague", "theirs", "-two"):
         assert hidden not in json.dumps(activity)
+
+
+def test_an_attempt_a_fallback_recovered_is_not_a_failed_call(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    with db_session_factory() as session:
+        answered = session.scalars(select(TraceSpan).filter_by(trace_id="s-mine", kind="llm")).one()
+        for span_id, recovered in (("llm-recovered", True), ("llm-failed", False)):
+            session.add(
+                TraceSpan(
+                    workspace_id=answered.workspace_id,
+                    trace_id="s-mine",
+                    span_id=span_id,
+                    kind="llm",
+                    origin="gateway",
+                    name="chat",
+                    outcome="error",
+                    recovered=recovered,
+                    model=f"model-{span_id}",
+                    provider="openai",
+                    start_time=answered.start_time,
+                    end_time=answered.end_time,
+                )
+            )
+        session.commit()
+
+    activity = _activity(client, world["member"])
+
+    assert sorted(model["id"] for model in activity["models"]) == ["model-llm-failed", "model-mine"]
+    assert (sum(activity["work"]["failed"]), sum(map(len, activity["work"]["took"]))) == (1, 1)
 
 
 def test_an_owner_gets_every_session_of_the_organization_and_no_other(

@@ -200,7 +200,10 @@ class ActivityWorkPublic(_FromActivity):
     model: list[int] = Field(description="Index into `models`, or -1.")
     task: list[int] = Field(description="Index into `tasks` of the branch its receipt is under, or -1.")
     took: list[list[int]] = Field(description="How long each call that did not fail took, in tenths of a second.")
-    failed: list[int] = Field(description="How many calls failed. With those of `took`, they are all the calls.")
+    failed: list[int] = Field(
+        description="How many calls failed. With those of `took`, they are all the calls: an attempt a fallback "
+        "recovered is part of the call that answered."
+    )
     ms: list[int] = Field(description="How long all of the calls took, added up.")
     tokens_in: list[int] = Field(description="Input tokens, cache reads and writes included.")
     tokens_out: list[int]

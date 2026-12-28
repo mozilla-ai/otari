@@ -83,7 +83,10 @@ export function Plot({
       const to = blocks.at + (isUp ? 1 : -1)
       blocks.onPoint(Math.max(-1, Math.min(blocks.count(bin) - 1, to)))
     } else if (event.key === "Enter" && bin >= 0) {
-      if (blocks && blocks.at >= 0) blocks.onOpen(bin, blocks.at)
+      // Fewer blocks can have been drawn since one was pointed at.
+      const isOnBlock =
+        blocks && blocks.at >= 0 && blocks.at < blocks.count(bin)
+      if (isOnBlock) blocks.onOpen(bin, blocks.at)
       else onPick?.(bin)
     } else return
     event.preventDefault()

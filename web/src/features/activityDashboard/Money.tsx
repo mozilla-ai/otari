@@ -178,13 +178,18 @@ export function Money({
   tiles: readonly HomeAccountTile[]
   limit?: OwnLimit
 }) {
-  const limitWords = limit?.onEdit ? (
-    <button type="button" onClick={limit.onEdit} className={LINK}>
-      {limit.label ? `Limit ${limit.label}` : "Set a limit"}
-    </button>
-  ) : limit?.label ? (
-    <span>Limit {limit.label}</span>
-  ) : null
+  const limitWords = (
+    <>
+      {limit?.onEdit ? (
+        <button type="button" onClick={limit.onEdit} className={LINK}>
+          {limit.label ? `Limit ${limit.label}` : "Set a limit"}
+        </button>
+      ) : limit?.label ? (
+        <span>Limit {limit.label}</span>
+      ) : null}
+      {limit?.nearer ? <span>Limit {limit.nearer}</span> : null}
+    </>
+  )
   return (
     <div className={FIGURES}>
       <Figure

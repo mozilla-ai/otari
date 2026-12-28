@@ -90,7 +90,10 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         return result.scalars().all()
 
     async def model_calls(self, sessions: Select[uuid.UUID, str]) -> AsyncIterator[tuple[TraceKey, list[StoredCall]]]:
-        """The model calls of those sessions, one session at a time, without what they said."""
+        """The model calls of those sessions, one session at a time, without what they said.
+
+        An attempt a fallback recovered is part of the call that answered, not one of its own.
+        """
         matched = sessions.subquery()
         result = await self.db.stream(
             select(
@@ -117,7 +120,7 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
                 matched,
                 and_(TraceSpan.workspace_id == matched.c.workspace_id, TraceSpan.trace_id == matched.c.trace_id),
             )
-            .where(TraceSpan.kind == "llm")
+            .where(TraceSpan.kind == "llm", TraceSpan.recovered.is_(False))
             .order_by(TraceSpan.workspace_id, TraceSpan.trace_id)
         )
         held: TraceKey | None = None

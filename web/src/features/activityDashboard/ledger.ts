@@ -60,12 +60,14 @@ export function picked(
 
 /** A running total, to ask what was spent between any two instants. */
 export interface Running {
+  /** From when every call is known: a session can have begun before the window. */
+  from: number
   at: Float64Array
   sum: Float64Array
 }
 
 export function runningOf(
-  { activity: { work } }: Ledger,
+  { activity: { start, work } }: Ledger,
   rows: Int32Array,
 ): Running {
   const at = new Float64Array(rows.length)
@@ -74,7 +76,7 @@ export function runningOf(
     at[i] = work.at[row]
     sum[i + 1] = sum[i] + work.cost[row]
   })
-  return { at, sum }
+  return { from: Math.max(start, at[0] ?? start), at, sum }
 }
 
 /** How many are before an instant. */
@@ -105,17 +107,21 @@ const WEEKS = 4
 
 /** What the hours from `start` to `end` usually cost: the same hours of the last four weeks. */
 function usually(run: Running, start: number, end: number, now: number) {
-  const first = run.at[0] ?? now
   let sum = 0
   let weeks = 0
-  for (let back = WEEK; weeks < WEEKS && start - back >= first; back += WEEK) {
+  for (
+    let back = WEEK;
+    weeks < WEEKS && start - back >= run.from;
+    back += WEEK
+  ) {
     if (end - back > now) continue
     sum += spentIn(run, start - back, end - back)
     weeks++
   }
   if (weeks) return sum / weeks
-  const held = Math.max(DAY, now - first)
-  return (run.sum[run.sum.length - 1] / held) * (end - start)
+  const held = Math.max(DAY, now - run.from)
+  const spent = run.sum[run.sum.length - 1] - spentBy(run, run.from)
+  return (spent / held) * (end - start)
 }
 
 /** From now to `end`, a day at a time: when, and how much more will have been spent by then. */

@@ -17,11 +17,13 @@ import {
 } from "@/shared/api/organizations"
 import { formatUsdHeadline } from "@/shared/helpers/format"
 
-/** A cap on the caller's spend. */
+/** The caps on the caller's spend. */
 export interface OwnLimit {
-  /** "$450 a month", or null where none is set. */
+  /** Their own, "$450 a month", or null where none is set. */
   label: string | null
-  /** The gateway's own count, or null for a cap over anything but the calendar month. */
+  /** A workspace's, where that one is nearer: "$50 a month in Core". */
+  nearer: string | null
+  /** The gateway's own count of theirs, or null for one over anything but the calendar month. */
   monthly: { max: number; spent: number } | null
   /** Absent for someone who may not change it. */
   onEdit?: () => void
@@ -34,9 +36,9 @@ const worded = (limit: AppliedLimit<LimitCeiling>) =>
   `${formatUsdHeadline(limit.max)} ${limit.per}`.trim()
 
 /**
- * The cap on the caller's own spend, and the dialog that changes it. Whoever
- * runs the organization can set one; anyone else is told theirs, or nothing
- * where there is none.
+ * The caps on the caller's spend, and the dialog that changes their own.
+ * Whoever runs the organization can set one; anyone else is told theirs, or
+ * nothing where there is none.
  */
 export function useOwnLimit(): {
   limit: OwnLimit | undefined
@@ -57,7 +59,7 @@ export function useOwnLimit(): {
   const { data: ceilings, dataUpdatedAt } = canSet ? all : own
   if (!memberId || !ceilings) return { limit: undefined, dialog: null }
 
-  const { binding } = limitsOnPerson(
+  const { binding, own: theirs } = limitsOnPerson(
     resetEndedPeriods<LimitCeiling>(ceilings, dataUpdatedAt),
     caller,
   )
@@ -72,10 +74,15 @@ export function useOwnLimit(): {
     limit:
       binding || canSet
         ? {
-            label: binding ? worded(binding) : null,
+            label: theirs && worded(theirs),
+            nearer:
+              binding && binding !== theirs
+                ? `${worded(binding)} ${binding.origin}`
+                : null,
+            // A workspace's counts what was spent there, and the page counts it all.
             monthly:
-              binding?.ceiling.reset_alignment === "calendar_month"
-                ? { max: binding.max, spent: binding.spent }
+              theirs?.ceiling.reset_alignment === "calendar_month"
+                ? { max: theirs.max, spent: theirs.spent }
                 : null,
             onEdit: canSet ? change : undefined,
           }
