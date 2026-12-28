@@ -278,15 +278,6 @@ class _Claimed:
             else f"file {self.file_id} of vector store {self.store_id}"
         )
 
-    @property
-    def database(self) -> RemovalDatabase:
-        return RemovalDatabase(
-            connection_id=self.connection_id,
-            operator_database=self.operator_database,
-            kept_database_id=self.kept_database_id,
-            api_base=self.api_base,
-        )
-
 
 def _server(database: RemovalDatabase) -> tuple[str | None, str] | None:
     return None if database.api_base is None else (database.provider, comparable_address(database.api_base))
