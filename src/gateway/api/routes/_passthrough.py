@@ -1291,6 +1291,7 @@ async def run_passthrough(
         if charge is not None:
             row.cost = charge.cost
             row.calculated_at = row.timestamp
+            row.token_rates = dict(charge.token_rates)
             if found_pricing is not None:
                 row.pricing_source, row.pricing_reference, row.pricing_effective_at = pricing_provenance(found_pricing)
             if charge.meters:

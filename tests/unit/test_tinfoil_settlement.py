@@ -40,6 +40,12 @@ PRICING = ResolvedPricing(
     ),
     "deployment",
 )
+TOKEN_RATES = {
+    "input": Decimal("0.15"),
+    "output": Decimal("0.60"),
+    "cache_read": Decimal("0.15"),
+    "cache_write": Decimal("0.15"),
+}
 
 
 class Harness:
@@ -123,6 +129,7 @@ async def test_a_search_is_one_provider_search_at_the_list_price() -> None:
     line = (row.pricing_breakdown or [])[-1]
     assert (line["label"], line["units"], line["cost"]) == ("tinfoil:web_search", 1, 0.05)
     assert line["per"] == "request"
+    assert row.token_rates == TOKEN_RATES
 
 
 async def test_however_many_searches_it_ran_the_request_is_billed_one() -> None:
@@ -143,6 +150,7 @@ async def test_a_request_that_did_not_search_has_no_tool_charge() -> None:
     assert "tools" not in (row.billing_meters or {})
     assert all(line.get("label") != "tinfoil:web_search" for line in row.pricing_breakdown or [])
     assert harness.priced == []
+    assert row.token_rates == TOKEN_RATES
 
 
 async def test_a_search_with_no_price_is_charged_at_least_what_tinfoil_reports() -> None:
@@ -154,6 +162,7 @@ async def test_a_search_with_no_price_is_charged_at_least_what_tinfoil_reports()
     assert row.cost == Decimal("0.05136655")
     assert row.tool_cost == Decimal(0)
     assert (row.billing_meters or {})["tools"]["web_search"]["billed"] == 1
+    assert not row.token_rates
 
 
 async def test_a_priced_search_is_not_floored_at_tinfoils_cost() -> None:
@@ -173,6 +182,7 @@ async def test_an_unpriced_model_is_charged_tinfoils_cost_without_counting_the_s
     assert row.tool_cost == Decimal(0)
     assert "tools" not in (row.billing_meters or {})
     assert harness.priced == []
+    assert not row.token_rates
 
 
 async def test_a_failed_price_lookup_settles_on_tinfoils_cost() -> None:
@@ -184,6 +194,7 @@ async def test_a_failed_price_lookup_settles_on_tinfoils_cost() -> None:
     assert row.tool_cost is None
     assert (row.billing_meters or {})["tools"]["web_search"]["billed"] == 1
     assert harness.reconciled == [row.cost]
+    assert not row.token_rates
 
 
 async def test_a_deployment_paid_search_is_charged_to_the_organization_with_the_request() -> None:
@@ -208,3 +219,13 @@ async def test_a_search_on_the_organizations_own_key_is_not_deployment_paid() ->
     assert [entry.deployment_paid for entry in calls] == [False]
     assert row.deployment_paid_cost is None
     assert harness.charged == []
+
+
+async def test_an_unpriced_search_under_the_token_cost_keeps_the_token_rates() -> None:
+    pricing_service.configure_default_pricing(False)
+    harness = Harness()
+
+    row = await harness.run(REPORT.replace("cost_usd=0.05136655", "cost_usd=0.000001"))
+
+    assert row.cost == TOKENS + Decimal("0.0002")
+    assert row.token_rates == TOKEN_RATES
