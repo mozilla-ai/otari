@@ -90,6 +90,20 @@ def resolve_decision_provider(config: GatewayConfig, selector: str) -> tuple[Dec
     )
 
 
+def _normalize_hosted_api_base(implementation: str, api_base: str | None) -> str | None:
+    if api_base is None:
+        return None
+    trimmed = api_base.strip().rstrip("/")
+    if not trimmed:
+        return None
+    lower = trimmed.lower()
+    if implementation in ("llamacpp", "typesafe", "openrouter") and lower.endswith("/v1"):
+        return trimmed[:-3]
+    if implementation == "gemini" and lower.endswith("/v1beta"):
+        return trimmed[:-7]
+    return trimmed
+
+
 def decision_provider_from_hosted(
     name: str,
     implementation: str,
@@ -104,7 +118,13 @@ def decision_provider_from_hosted(
             f"(one of: {', '.join(DECISION_PROVIDERS)})."
         )
         raise UnknownDecisionProviderError(msg)
-    return decision_provider_for(name, implementation, api_key=api_key, api_base=api_base, timeout_s=timeout_s)
+    return decision_provider_for(
+        name,
+        implementation,
+        api_key=api_key,
+        api_base=_normalize_hosted_api_base(implementation, api_base),
+        timeout_s=timeout_s,
+    )
 
 
 def decision_provider_for(

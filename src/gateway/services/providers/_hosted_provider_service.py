@@ -167,8 +167,12 @@ class HostedProviderService:
         organization_exists: OrganizationExists,
         metadata_overrides: ModelMetadataOverrideService,
         serving: HostedServingBuilder,
+        on_provider_deleted: Callable[[str], Awaitable[None]] | None = None,
+        after_provider_deleted: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self.metadata_overrides = metadata_overrides
+        self._on_provider_deleted = on_provider_deleted
+        self._after_provider_deleted = after_provider_deleted
         self.uow = uow
         self.config = config
         self.providers = providers
@@ -380,7 +384,16 @@ class HostedProviderService:
                 await self.models.delete_for_provider(name)
                 await self.vendors.delete_for_provider(name)
                 await self.metadata_overrides.clear_provider(name)
+            if self._on_provider_deleted is not None:
+                await self._on_provider_deleted(name)
             await self.providers.delete_row(row)
+        if self._after_provider_deleted is not None:
+            try:
+                await self._after_provider_deleted(name)
+            except Exception:
+                logger.warning(
+                    "Post-delete hook for hosted provider %r failed; periodic refresh will retry", name, exc_info=True
+                )
         if not source.shadows_config:
             self.metadata_overrides.forget_provider(name)
         forget_hosted_name(name)

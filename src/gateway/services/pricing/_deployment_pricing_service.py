@@ -248,7 +248,7 @@ async def latest_model_rates(uow: UnitOfWork, model_keys: Collection[str]) -> di
     if not model_keys:
         return {}
     async with uow:
-        versions = await ModelPricingRepository(uow).latest_versions(model_keys)
+        versions = await ModelPricingRepository(uow).latest_versions(model_keys, as_of=datetime.now(UTC))
     return {key: (row.input_price_per_million, row.output_price_per_million) for key, row in versions.items()}
 
 

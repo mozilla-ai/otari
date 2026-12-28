@@ -12,6 +12,7 @@ from gateway.repositories.providers import (
     HostedProviderModelRepository,
     HostedProviderRegionRepository,
     HostedProviderRepository,
+    HostedProviderVendorRepository,
 )
 from gateway.services.providers._hosted_credentials import (
     ResolvedHostedProvider,
@@ -20,6 +21,7 @@ from gateway.services.providers._hosted_credentials import (
     region_credential_of,
 )
 from gateway.services.providers._hosted_name_index import serving_data_locations, serving_region_data_locations
+from gateway.services.providers._hosted_vendors import vendor_of
 from gateway.services.url_safety import UnsafeURLError, validate_provider_api_base
 
 HostedSourceKind = Literal["database", "config"]
@@ -290,28 +292,64 @@ class HostedDecisionProvider:
     zero_data_retention: bool
     models: tuple[str, ...]
     api_key: str | None = field(default=None, repr=False)
+    provider_id: uuid.UUID | None = None
+    serves_unlisted_models: bool = False
+    disabled_models: frozenset[str] = frozenset()
+    disabled_vendors: frozenset[str] = frozenset()
+
+    def allows_model(self, model: str) -> bool:
+        if model in self.disabled_models:
+            return False
+        if self.disabled_vendors and vendor_of(self.implementation, model) in self.disabled_vendors:
+            return False
+        return model in self.models or self.serves_unlisted_models
 
 
-def _to_hosted_decision_provider(source: HostedSource, enabled_models: Collection[str]) -> HostedDecisionProvider:
-    credential = source.credential(quiet=True)
+def _to_hosted_decision_provider(
+    source: HostedSource,
+    states: Collection[tuple[str, str, bool, object]],
+    disabled_vendors: Collection[str],
+) -> HostedDecisionProvider:
+    enabled_models = {model for provider, model, enabled, _ in states if provider == source.name and enabled}
+    disabled_models = frozenset(
+        model for provider, model, enabled, _ in states if provider == source.name and not enabled
+    )
+    disabled_vendor_set = frozenset(disabled_vendors)
+    candidates = enabled_models | (set(source.declared_models) - disabled_models)
+    models = tuple(
+        sorted(
+            model
+            for model in candidates
+            if not (disabled_vendor_set and vendor_of(source.implementation, model) in disabled_vendor_set)
+        )
+    )
     return HostedDecisionProvider(
         name=source.name,
         implementation=source.implementation,
         enabled=source.enabled,
-        api_key=credential.api_key if credential is not None else None,
-        api_base=credential.api_base if credential is not None else None,
+        api_key=None,
+        api_base=None,
         zero_data_retention=source.zero_data_retention,
-        models=tuple(sorted(set(enabled_models) | set(source.declared_models))),
+        models=models,
+        provider_id=source.row.id if source.row is not None else None,
+        serves_unlisted_models=source.serves_unlisted_models,
+        disabled_models=disabled_models,
+        disabled_vendors=disabled_vendor_set,
     )
 
 
 async def list_hosted_decision_providers(uow: UnitOfWork, config: GatewayConfig) -> list[HostedDecisionProvider]:
     sources = HostedSources(config, HostedProviderRepository(uow), HostedProviderRegionRepository(uow))
     models_repo = HostedProviderModelRepository(uow)
+    vendors_repo = HostedProviderVendorRepository(uow)
     async with uow:
         all_sources = await sources.all()
-        enabled_by_provider = await models_repo.enabled_models_for_providers([source.name for source in all_sources])
-    return [_to_hosted_decision_provider(source, enabled_by_provider.get(source.name, ())) for source in all_sources]
+        names = [source.name for source in all_sources]
+        states = await models_repo.states_for_providers(names)
+        disabled_vendors = await vendors_repo.disabled_for_providers(names)
+    return [
+        _to_hosted_decision_provider(source, states, disabled_vendors.get(source.name, ())) for source in all_sources
+    ]
 
 
 async def get_hosted_decision_provider(
@@ -319,12 +357,14 @@ async def get_hosted_decision_provider(
 ) -> HostedDecisionProvider | None:
     sources = HostedSources(config, HostedProviderRepository(uow), HostedProviderRegionRepository(uow))
     models_repo = HostedProviderModelRepository(uow)
+    vendors_repo = HostedProviderVendorRepository(uow)
     async with uow:
         source = await sources.get(name)
         if source is None:
             return None
-        enabled_by_provider = await models_repo.enabled_models_for_providers([source.name])
-    return _to_hosted_decision_provider(source, enabled_by_provider.get(source.name, ()))
+        states = await models_repo.states_for_providers([source.name])
+        disabled_vendors = await vendors_repo.disabled_for_providers([source.name])
+    return _to_hosted_decision_provider(source, states, disabled_vendors.get(source.name, ()))
 
 
 async def refuse_unsafe_configured_endpoints(config: GatewayConfig) -> None:

@@ -2,6 +2,8 @@ import { Link } from "@tanstack/react-router"
 import { useState } from "react"
 
 import type { AgentRecommender } from "@/client"
+import { Button } from "@/design-system/actions/Button"
+import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { ComboBoxField } from "@/design-system/forms/ComboBoxField"
@@ -153,12 +155,22 @@ export function AgentRecommenderForm({
           })
         }
         options={[...SOURCE_OPTIONS]}
-        shouldReserveMessage={false}
       />
 
       {draft.mode === "hosted" ? (
         <>
-          {!decisionModels.isLoading && hostedModels.length === 0 ? (
+          {decisionModels.isError ? (
+            <div className="flex flex-col items-start gap-2">
+              <ErrorBanner error={decisionModels.error} />
+              <Button
+                variant="ghost"
+                size="sm"
+                onPress={() => void decisionModels.refetch()}
+              >
+                Retry
+              </Button>
+            </div>
+          ) : decisionModels.isSuccess && hostedModels.length === 0 ? (
             <InfoBanner tone="info">
               No hosted decision models are enabled yet. Add a TypeSafe,
               OpenRouter, Gemini, or llama.cpp provider under{" "}

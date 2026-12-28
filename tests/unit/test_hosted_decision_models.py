@@ -2,35 +2,45 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
 import gateway.models  # noqa: F401
-from gateway.api.routes._passthrough import SelectorDecision
+from gateway.adapters.agent_model_recommender_adapter import DecisionProviderRecommender
+from gateway.api.routes._passthrough import DecisionUnavailableError, SelectorDecision
+from gateway.api.routes.agent_routing import _RecommenderCall
 from gateway.core.config import GatewayConfig, hosted_provider_name_problem
 from gateway.core.settings.providers import parse_hosted_providers
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.exceptions.routing_exceptions import InvalidAgentRecommenderError
+from gateway.exceptions.routing_exceptions import InvalidAgentRecommenderError, RecommenderNotConfiguredError
 from gateway.models.pricing import API_ORIGIN, MODEL_KIND, ModelPricing
-from gateway.models.providers import HostedProvider, HostedProviderModel
+from gateway.models.providers import HostedProvider, HostedProviderDisabledVendor, HostedProviderModel
+from gateway.ports.agent_model_recommender_port import SubagentSpawn
 from gateway.ports.model_provider_port import HostedAccessDeniedError, HostedCredential, HostedModels
 from gateway.repositories.routing import AgentRecommenderRepository
 from gateway.schemas.inference import DecisionRequest
 from gateway.schemas.routing import AgentRecommenderCreate, AgentRecommenderUpdate
 from gateway.services.health_checks._offerings import list_hosted_offerings
+from gateway.services.inference import decision_provider_from_hosted, resolve_decision_provider
 from gateway.services.model_access import _known_prefix
 from gateway.services.model_discovery_service import _supports_list_models
+from gateway.services.pricing import latest_model_rates
 from gateway.services.provider_metadata_service import known_provider_detail, list_known_provider_summaries
 from gateway.services.providers import (
+    CountryNotServedError,
+    ResolvedHostedProvider,
+    list_hosted_decision_providers,
     reset_hosted_name_index,
     reset_workspace_hosted_access_cache,
 )
@@ -40,10 +50,13 @@ from gateway.services.routing import (
     AgentRecommenderService,
     active_agent_recommender,
     refresh_agent_recommenders,
+    replace_agent_recommenders,
     reset_agent_recommenders,
     stored_decision_model,
+    using_recommender_hosted_credential,
 )
 from gateway.services.secret_box import generate_secret_key
+from gateway.types.country_gate import CountryGate
 from gateway.types.models_dev import ModelsDevApi, ModelsDevCatalog, ModelsDevModel, ModelsDevProvider
 
 
@@ -66,6 +79,19 @@ def _decision_request(model: str) -> DecisionRequest:
             "state": "route this task",
             "questions": {"pick": {"type": "noul", "instructions": "yes or no?"}},
         }
+    )
+
+
+def _spawn() -> SubagentSpawn:
+    return SubagentSpawn(
+        harness="claude-code",
+        session_id="sess_1",
+        tool_use_id="tool_1",
+        agent_type="Explore",
+        description="find files",
+        prompt="locate routing tests",
+        parent_model="sonnet",
+        requested_model=None,
     )
 
 
@@ -119,9 +145,41 @@ def test_typesafe_accepted_in_hosted_provider_config_and_metadata(monkeypatch: p
 
 def test_typesafe_supports_list_models_and_known_prefix() -> None:
     assert _supports_list_models("typesafe") is True
-
     config = GatewayConfig(providers={}, decision_providers={})
     assert _known_prefix(config, "typesafe", ()) is True
+
+
+def test_hosted_api_base_strips_version_suffix_without_changing_config_contract() -> None:
+    hosted = decision_provider_from_hosted(
+        "llama-local",
+        "llamacpp",
+        api_key=None,
+        api_base="http://host.docker.internal:8080/v1",
+    )
+    assert hosted.url == "http://host.docker.internal:8080/v1/systemone"
+
+    hosted_ts = decision_provider_from_hosted(
+        "ts-proxy",
+        "typesafe",
+        api_key="k",
+        api_base="https://proxy.example/v1/",
+    )
+    assert hosted_ts.url == "https://proxy.example/v1/systemone"
+
+    hosted_gemini = decision_provider_from_hosted(
+        "gem-proxy",
+        "gemini",
+        api_key="k",
+        api_base="https://gemini.example/v1beta",
+    )
+    assert hosted_gemini.url == "https://gemini.example/v1beta/decisions"
+
+    config = GatewayConfig(
+        providers={},
+        decision_providers={"llamacpp": {"provider": "llamacpp", "api_base": "http://127.0.0.1:8080"}},
+    )
+    cfg_provider, _ = resolve_decision_provider(config, "llamacpp:jev")
+    assert cfg_provider.url == "http://127.0.0.1:8080/v1/systemone"
 
 
 @pytest.mark.asyncio
@@ -130,12 +188,14 @@ async def test_health_checks_skip_decision_only_providers() -> None:
         async def serveable_models(self, *, organization_id: uuid.UUID | None) -> dict[str, set[str]]:
             return {"ts-prod": {"jev-latest"}}
 
-        async def resolve(self, name: str, *, organization_id: uuid.UUID | None):
-            return type(
-                "Cred",
-                (),
-                {"implementation": "typesafe", "api_key": "k", "api_base": None, "client_args": None},
-            )()
+        async def resolve(self, name: str, *, organization_id: uuid.UUID | None) -> ResolvedHostedProvider | None:
+            return ResolvedHostedProvider(
+                api_key="k",
+                api_base=None,
+                client_args=None,
+                name=name,
+                implementation="typesafe",
+            )
 
     assert await list_hosted_offerings(_FakeHosted()) == []  # type: ignore[arg-type]
 
@@ -214,36 +274,37 @@ async def test_hosted_decision_models_and_recommender_lifecycle(
 ) -> None:
     uow, config = db_env
     session = uow._session  # noqa: SLF001
+    ts_row = HostedProvider(
+        name="ts-prod",
+        provider="typesafe",
+        encrypted_api_key=encrypt_key("ts-secret-key"),
+        api_base="https://api.typesafe.ai",
+        enabled=True,
+        zero_data_retention=True,
+    )
+    or_row = HostedProvider(
+        name="openrouter",
+        provider="openrouter",
+        encrypted_api_key=encrypt_key("or-secret-key"),
+        enabled=True,
+        zero_data_retention=False,
+    )
     async with uow:
-        session.add(
-            HostedProvider(
-                name="ts-prod",
-                provider="typesafe",
-                encrypted_api_key=encrypt_key("ts-secret-key"),
-                api_base="https://api.typesafe.ai",
-                enabled=True,
-                zero_data_retention=True,
-            )
-        )
-        session.add(
-            HostedProvider(
-                name="openrouter",
-                provider="openrouter",
-                encrypted_api_key=encrypt_key("or-secret-key"),
-                enabled=True,
-                zero_data_retention=False,
-            )
-        )
+        session.add_all([ts_row, or_row])
+        await session.flush()
+        ts_id = ts_row.id
         session.add_all(
             [
                 HostedProviderModel(provider="ts-prod", model="jev-latest", enabled=True),
                 HostedProviderModel(provider="openrouter", model="decider/v1", enabled=True),
                 HostedProviderModel(provider="openrouter", model="openai/gpt-4o", enabled=True),
                 HostedProviderModel(provider="openrouter", model="custom/unlisted", enabled=True),
+                HostedProviderModel(provider="openrouter", model="blocked/model", enabled=True),
+                HostedProviderDisabledVendor(provider="openrouter", vendor="blocked"),
                 ModelPricing(
                     kind=MODEL_KIND,
                     model_key="ts-prod:jev-latest",
-                    effective_at=datetime.now(UTC),
+                    effective_at=datetime.now(UTC) - timedelta(hours=1),
                     input_price_per_million=Decimal("0.25"),
                     output_price_per_million=Decimal("0.50"),
                     pricing_tiers=[],
@@ -251,8 +312,22 @@ async def test_hosted_decision_models_and_recommender_lifecycle(
                     rates={},
                     origin=API_ORIGIN,
                 ),
+                ModelPricing(
+                    kind=MODEL_KIND,
+                    model_key="ts-prod:jev-latest",
+                    effective_at=datetime.now(UTC) + timedelta(days=2),
+                    input_price_per_million=Decimal("9.99"),
+                    output_price_per_million=Decimal("9.99"),
+                    pricing_tiers=[],
+                    unit="token",
+                    rates={},
+                    origin=API_ORIGIN,
+                ),
             ]
         )
+
+    rates = await latest_model_rates(uow, ["ts-prod:jev-latest"])
+    assert rates["ts-prod:jev-latest"] == (Decimal("0.25"), Decimal("0.50"))
 
     catalog = ModelsDevCatalog(
         providers={
@@ -264,12 +339,12 @@ async def test_hosted_decision_models_and_recommender_lifecycle(
                     "decider/v1": ModelsDevModel(
                         id="decider/v1",
                         name="Decider",
-                        api=[ModelsDevApi(protocol="systemone")],
+                        api=(ModelsDevApi(protocol="systemone"),),
                     ),
                     "openai/gpt-4o": ModelsDevModel(
                         id="openai/gpt-4o",
                         name="GPT-4o",
-                        api=[ModelsDevApi(protocol="chat-completions")],
+                        api=(ModelsDevApi(protocol="chat-completions"),),
                     ),
                 },
             )
@@ -287,6 +362,8 @@ async def test_hosted_decision_models_and_recommender_lifecycle(
     assert "openrouter:decider/v1" in selectors
     assert "openrouter:custom/unlisted" in selectors
     assert "openrouter:openai/gpt-4o" not in selectors
+    assert "openrouter:blocked/model" not in selectors
+
     await refresh_hosted_name_index(uow, config)
     assert _known_prefix(config, "ts-prod", ()) is True
 
@@ -302,15 +379,34 @@ async def test_hosted_decision_models_and_recommender_lifecycle(
     active = active_agent_recommender()
     assert active is not None
     assert active.hosted_provider_name == "ts-prod"
+    assert active.hosted_provider_id == ts_id
     assert active.provider == "typesafe"
-    assert active.api_key == "ts-secret-key"
+    assert active.api_key is None
+    assert active.api_base is None
     assert active.zero_data_retention is True
     assert active.price.input_price_per_million == Decimal("0.25")
     assert stored_decision_model("ts-prod:jev-latest") == active
-    assert stored_decision_model("typesafe:jev-latest") == active
+    assert stored_decision_model("typesafe:jev-latest") is None
 
-    # Disable the backing hosted provider: disabling the recommender must still succeed.
-    from sqlalchemy import update
+    # Disabling only the model in the hosted roster deactivates the recommender on refresh.
+    async with uow:
+        await session.execute(
+            update(HostedProviderModel)
+            .where(HostedProviderModel.provider == "ts-prod", HostedProviderModel.model == "jev-latest")
+            .values(enabled=False)
+        )
+    await refresh_agent_recommenders(uow, config)
+    assert active_agent_recommender() is None
+
+    # Re-enable the model, then disable the provider itself.
+    async with uow:
+        await session.execute(
+            update(HostedProviderModel)
+            .where(HostedProviderModel.provider == "ts-prod", HostedProviderModel.model == "jev-latest")
+            .values(enabled=True)
+        )
+    await refresh_agent_recommenders(uow, config)
+    assert active_agent_recommender() is not None
 
     async with uow:
         await session.execute(update(HostedProvider).where(HostedProvider.name == "ts-prod").values(enabled=False))
@@ -320,6 +416,182 @@ async def test_hosted_decision_models_and_recommender_lifecycle(
     disabled = await service.update(created.id, AgentRecommenderUpdate(enabled=False))
     assert disabled.enabled is False
 
-    # Re-enabling a row whose hosted provider is disabled is refused.
     with pytest.raises(InvalidAgentRecommenderError, match="disabled"):
         await service.update(created.id, AgentRecommenderUpdate(enabled=True))
+
+
+@pytest.mark.asyncio
+async def test_disabled_roster_overrides_declared_models_and_dedup_keeps_active(
+    db_env: tuple[UnitOfWork, GatewayConfig],
+) -> None:
+    uow, _ = db_env
+    session = uow._session  # noqa: SLF001
+    config = GatewayConfig(
+        providers={},
+        decision_providers={},
+        hosted_providers={"typesafe": {"api_key": "cfg-key", "models": ["jev-a", "jev-b"]}},
+    )
+    async with uow:
+        session.add(HostedProviderModel(provider="typesafe", model="jev-a", enabled=False))
+    providers = await list_hosted_decision_providers(uow, config)
+    ts = next(provider for provider in providers if provider.name == "typesafe")
+    assert ts.models == ("jev-b",)
+    assert ts.allows_model("jev-a") is False
+    assert ts.allows_model("jev-b") is True
+
+    # Two standalone rows sharing selector: older disabled, newer enabled.
+    service = AgentRecommenderService(uow, AgentRecommenderRepository(uow), config=config)
+    first = await service.create(
+        AgentRecommenderCreate(provider="openrouter", model="dup-model", api_key="k1", input_price_per_million=1.0)
+    )
+    second = await service.create(
+        AgentRecommenderCreate(provider="openrouter", model="dup-model", api_key="k2", input_price_per_million=1.0)
+    )
+    await service.update(first.id, AgentRecommenderUpdate(enabled=False))
+    await service.update(second.id, AgentRecommenderUpdate(enabled=True))
+
+    with patch("gateway.services.routing._agent_recommender_service.cached_models_dev_catalog", return_value=None):
+        listed = await service.decision_models()
+    by_selector = {item.selector: item for item in listed.data}
+    assert by_selector["openrouter:dup-model"].enabled is True
+    assert by_selector["typesafe:jev-b"].enabled is False
+
+
+@pytest.mark.asyncio
+async def test_recommender_call_enforces_hosted_org_country_and_lifetime(
+    db_env: tuple[UnitOfWork, GatewayConfig],
+) -> None:
+    uow, config = db_env
+    session = uow._session  # noqa: SLF001
+    ts_row = HostedProvider(
+        name="ts-prod",
+        provider="typesafe",
+        encrypted_api_key=encrypt_key("ts-key"),
+        enabled=True,
+        supported_countries=["US"],
+    )
+    async with uow:
+        session.add(ts_row)
+        await session.flush()
+        ts_id = ts_row.id
+        session.add(HostedProviderModel(provider="ts-prod", model="jev-latest", enabled=True))
+
+    service = AgentRecommenderService(uow, AgentRecommenderRepository(uow), config=config)
+    await service.create(AgentRecommenderCreate(hosted_provider_name="ts-prod", model="jev-latest"))
+
+    adapter = DecisionProviderRecommender()
+    with pytest.raises(RecommenderNotConfiguredError):
+        await adapter.recommend(_spawn(), candidates={"haiku": None, "sonnet": None})
+
+    # Org denied / model withdrawn (port returns None).
+    call_denied = _RecommenderCall(
+        adapter, _spawn(), {"haiku": None, "sonnet": None}, model_provider=_StubModelProviderPort(credential=None)
+    )
+    with pytest.raises(DecisionUnavailableError):
+        await call_denied.resolve(organization_id=uuid.uuid4(), workspace_id=None)
+
+    # Recreated provider with a different id must be refused.
+    replaced_cred = HostedCredential(
+        api_key="other-key",
+        api_base=None,
+        response_provider="ts-prod",
+        implementation="typesafe",
+        provider_id=uuid.uuid4(),
+    )
+    call_replaced = _RecommenderCall(
+        adapter,
+        _spawn(),
+        {"haiku": None, "sonnet": None},
+        model_provider=_StubModelProviderPort(credential=replaced_cred),
+    )
+    with pytest.raises(DecisionUnavailableError):
+        await call_replaced.resolve(organization_id=uuid.uuid4(), workspace_id=None)
+
+    # Country restriction is enforced via ensure_hosted_country.
+    valid_cred = HostedCredential(
+        api_key="ts-key",
+        api_base=None,
+        response_provider="ts-prod",
+        implementation="typesafe",
+        supported_countries=("US",),
+        provider_id=ts_id,
+    )
+    call_country = _RecommenderCall(
+        adapter, _spawn(), {"haiku": None, "sonnet": None}, model_provider=_StubModelProviderPort(credential=valid_cred)
+    )
+    gate = CountryGate(country="DE")
+    with pytest.raises(CountryNotServedError):
+        await call_country.resolve(organization_id=uuid.uuid4(), workspace_id=None, country_gate=gate)
+
+    # Authorized call receives the credential only inside the context manager.
+    allowed_gate = CountryGate(country="US")
+    quote = await call_country.resolve(organization_id=uuid.uuid4(), workspace_id=None, country_gate=allowed_gate)
+    assert quote.provider == "otari"
+    assert quote.served_by == "ts-prod"
+    with (
+        using_recommender_hosted_credential(valid_cred),
+        patch(
+            "gateway.adapters.agent_model_recommender_adapter.request_decision",
+            new=AsyncMock(
+                return_value={
+                    "model": "jev-latest",
+                    "answers": {"model": {"type": "choice", "choice": "haiku"}},
+                    "usage": {"input_tokens": 10, "output_tokens": 2},
+                }
+            ),
+        ),
+    ):
+        recommendation = await adapter.recommend(_spawn(), candidates={"haiku": None, "sonnet": None})
+    assert recommendation.model == "haiku"
+
+
+@pytest.mark.asyncio
+async def test_replace_agent_recommenders_wins_over_stale_periodic_refresh(
+    db_env: tuple[UnitOfWork, GatewayConfig],
+) -> None:
+    uow, config = db_env
+    service = AgentRecommenderService(uow, AgentRecommenderRepository(uow), config=config)
+    first = await service.create(
+        AgentRecommenderCreate(provider="typesafe", model="first-model", api_key="k1", input_price_per_million=1.0)
+    )
+
+    from gateway.services.routing._agent_recommenders import _store
+
+    started = asyncio.Event()
+    proceed = asyncio.Event()
+    stale_snapshot = _store.snapshot
+
+    async def _stale_loader() -> object:
+        started.set()
+        await proceed.wait()
+        return stale_snapshot
+
+    stale_task = asyncio.create_task(_store.refresh_with(_stale_loader))  # type: ignore[arg-type]
+    await started.wait()
+
+    async with uow:
+        await AgentRecommenderRepository(uow).switch_off_all_but(uuid.uuid4())
+        await AgentRecommenderRepository(uow).insert(
+            hosted_provider_name=None,
+            hosted_provider_id=None,
+            provider="typesafe",
+            model="second-model",
+            api_base=None,
+            encrypted_api_key=encrypt_key("k2"),
+            api_key_last4=None,
+            input_price_per_million=Decimal("1.0"),
+            output_price_per_million=Decimal("0.0"),
+            enabled=True,
+        )
+
+    await replace_agent_recommenders(uow, config)
+    assert active_agent_recommender() is not None
+    assert active_agent_recommender().model == "second-model"  # type: ignore[union-attr]
+
+    proceed.set()
+    await stale_task
+
+    active = active_agent_recommender()
+    assert active is not None
+    assert active.model == "second-model"
+    assert active.id != first.id

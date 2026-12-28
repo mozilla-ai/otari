@@ -1,18 +1,24 @@
 """The scaffold asks for a price synchronously with no session, so each worker keeps a copy,
 reloaded every ``REFRESH_SECONDS``.
+
+Hosted-backed rows carry only metadata and live pricing in this snapshot; their
+credentials are authorized and resolved per request through ``ModelProviderPort``.
 """
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from gateway.core.config import DECISION_PROVIDERS, DECISION_PROVIDERS_SELF_HOSTED, GatewayConfig
+from gateway.core.config import DECISION_PROVIDERS, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.periodic_cache import PeriodicCache
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
 from gateway.log_config import logger
 from gateway.models.routing import AgentRecommender
+from gateway.ports.model_provider_port import HostedCredential
 from gateway.repositories.routing import AgentRecommenderRepository
 from gateway.services.pricing import latest_model_rates
 from gateway.services.providers import HostedDecisionProvider, list_hosted_decision_providers
@@ -22,6 +28,22 @@ from gateway.services.secret_box import SecretBoxUnavailableError, SecretDecrypt
 REFRESH_SECONDS = 30.0
 
 _configured: GatewayConfig | None = None
+_request_hosted_credential: ContextVar[HostedCredential | None] = ContextVar(
+    "recommender_hosted_credential", default=None
+)
+
+
+@contextmanager
+def using_recommender_hosted_credential(credential: HostedCredential | None) -> Iterator[None]:
+    token = _request_hosted_credential.set(credential)
+    try:
+        yield
+    finally:
+        _request_hosted_credential.reset(token)
+
+
+def current_recommender_hosted_credential() -> HostedCredential | None:
+    return _request_hosted_credential.get()
 
 
 @dataclass(frozen=True)
@@ -33,6 +55,7 @@ class StoredRecommender:
     price: RecommenderPrice
     api_key: str | None = field(default=None, repr=False)
     hosted_provider_name: str | None = None
+    hosted_provider_id: uuid.UUID | None = None
     zero_data_retention: bool = False
 
 
@@ -43,9 +66,10 @@ class _RecommenderSnapshot:
 
 
 def _index_stored(index: dict[str, StoredRecommender], stored: StoredRecommender) -> None:
-    index[f"{stored.provider}:{stored.model}".lower()] = stored
-    if stored.hosted_provider_name and stored.hosted_provider_name.lower() != stored.provider.lower():
+    if stored.hosted_provider_name is not None:
         index[f"{stored.hosted_provider_name}:{stored.model}".lower()] = stored
+    else:
+        index[f"{stored.provider}:{stored.model}".lower()] = stored
 
 
 def _from_row(
@@ -58,18 +82,19 @@ def _from_row(
         if hosted_by_name is None:
             return None
         hosted = hosted_by_name.get(row.hosted_provider_name)
-        if hosted is None or not hosted.enabled or hosted.implementation not in DECISION_PROVIDERS:
+        if (
+            hosted is None
+            or not hosted.enabled
+            or hosted.implementation not in DECISION_PROVIDERS
+            or hosted.implementation != row.provider
+            or hosted.provider_id != row.hosted_provider_id
+            or not hosted.allows_model(row.model)
+        ):
             logger.warning(
-                "The subagent router references hosted provider %r, which is missing, disabled, or unsupported; "
-                "no recommendation is served",
+                "The subagent router references hosted provider %r model %r, which is missing, replaced, "
+                "disabled, or unsupported; no recommendation is served",
                 row.hosted_provider_name,
-            )
-            return None
-        self_hosted = hosted.implementation in DECISION_PROVIDERS_SELF_HOSTED
-        if (not self_hosted and hosted.api_key is None) or (self_hosted and not hosted.api_base):
-            logger.warning(
-                "Hosted provider %r has no usable credential for the subagent router; no recommendation is served",
-                row.hosted_provider_name,
+                row.model,
             )
             return None
         price_key = f"{hosted.name}:{row.model}"
@@ -77,14 +102,17 @@ def _from_row(
         input_rate, output_rate = (
             rates if rates is not None else (row.input_price_per_million, row.output_price_per_million)
         )
+        # Never cache hosted credentials in the deployment-wide snapshot: each request resolves and
+        # authorizes them through ModelProviderPort.
         return StoredRecommender(
             id=row.id,
             provider=hosted.implementation,
             model=row.model,
-            api_base=hosted.api_base,
+            api_base=None,
             price=RecommenderPrice(input_price_per_million=input_rate, output_price_per_million=output_rate),
-            api_key=hosted.api_key,
+            api_key=None,
             hosted_provider_name=hosted.name,
+            hosted_provider_id=hosted.provider_id,
             zero_data_retention=hosted.zero_data_retention,
         )
 
@@ -186,6 +214,18 @@ async def refresh_agent_recommenders(uow: UnitOfWork, config: GatewayConfig | No
         return await _build_snapshot(uow, rows, effective_config)
 
     await _store.refresh_with(_read)
+
+
+async def replace_agent_recommenders(uow: UnitOfWork, config: GatewayConfig | None = None) -> None:
+    """Install a post-write snapshot unconditionally so an older periodic refresh cannot overwrite it."""
+    global _configured  # noqa: PLW0603
+    if config is not None:
+        _configured = config
+    effective_config = config if config is not None else _configured
+    async with uow:
+        rows = await AgentRecommenderRepository(uow).list_all()
+    snapshot = await _build_snapshot(uow, rows, effective_config)
+    _store.replace(snapshot)
 
 
 def reset_agent_recommenders() -> None:

@@ -31,13 +31,20 @@ from gateway.exceptions.routing_exceptions import (
 )
 from gateway.models.api_keys import APIKey
 from gateway.ports.agent_model_recommender_port import AgentModelRecommenderPort, ModelRecommendation, SubagentSpawn
+from gateway.ports.model_provider_port import HostedCredential, ModelProviderPort
 from gateway.schemas.routing import (
     AgentModelRecommendation,
     AgentModelRecommendationRequest,
     RecommendationRefusal,
     SubagentOutcomeReport,
 )
-from gateway.services.routing import ROUTER_LABEL, build_decision_request, candidates_for
+from gateway.services.providers import ensure_hosted_country, hosted_credential_for
+from gateway.services.routing import (
+    ROUTER_LABEL,
+    build_decision_request,
+    candidates_for,
+    using_recommender_hosted_credential,
+)
 from gateway.services.upstream_redaction import PASSTHROUGH_PROVIDER_ERROR_DETAIL
 from gateway.types.country_gate import CountryGate
 from gateway.types.key_scope import KeyScope
@@ -47,11 +54,18 @@ router = APIRouter(prefix="/routing", tags=["routing"])
 
 class _RecommenderCall:
     def __init__(
-        self, recommender: AgentModelRecommenderPort, spawn: SubagentSpawn, candidates: Mapping[str, str | None]
+        self,
+        recommender: AgentModelRecommenderPort,
+        spawn: SubagentSpawn,
+        candidates: Mapping[str, str | None],
+        *,
+        model_provider: ModelProviderPort,
     ) -> None:
         self._recommender = recommender
         self._spawn = spawn
         self._candidates = candidates
+        self._model_provider = model_provider
+        self._hosted_credential: HostedCredential | None = None
 
     async def resolve(
         self,
@@ -60,11 +74,34 @@ class _RecommenderCall:
         workspace_id: uuid.UUID | None,
         country_gate: CountryGate | None = None,
     ) -> DecisionQuote:
-        del organization_id, workspace_id, country_gate
         try:
             quote = self._recommender.quote()
         except RecommenderNotConfiguredError as exc:
             raise DecisionUnavailableError(str(exc)) from exc
+        if quote.hosted_provider_name is not None:
+            credential = await hosted_credential_for(
+                self._model_provider,
+                organization_id=organization_id,
+                workspace_id=workspace_id,
+                provider=quote.hosted_provider_name,
+                model=quote.served_model,
+            )
+            if (
+                credential is None
+                or credential.provider_id != quote.hosted_provider_id
+                or credential.upstream != quote.hosted_implementation
+            ):
+                raise DecisionUnavailableError("No subagent recommender is configured on this deployment.")
+            credential = await ensure_hosted_country(country_gate, credential)
+            self._hosted_credential = credential
+            return DecisionQuote(
+                provider=quote.provider,
+                model=quote.model,
+                provider_type=credential.upstream,
+                charge=quote.charge,
+                served_by=credential.response_provider,
+                served_model=quote.served_model,
+            )
         return DecisionQuote(
             provider=quote.provider,
             model=quote.model,
@@ -75,7 +112,8 @@ class _RecommenderCall:
 
     async def dispatch(self) -> DecisionOutcome[ModelRecommendation]:
         try:
-            recommendation = await self._recommender.recommend(self._spawn, candidates=self._candidates)
+            with using_recommender_hosted_credential(self._hosted_credential):
+                recommendation = await self._recommender.recommend(self._spawn, candidates=self._candidates)
         except RecommendationFailedError as exc:
             raise DecisionCallError(
                 str(exc),
@@ -165,7 +203,7 @@ async def recommend_model_for_agent(
         user=request.user,
         prompt_chars=decision_input_chars(question),
         default_output_tokens=ESTIMATED_OUTPUT_TOKENS_PER_QUESTION,
-        call=_RecommenderCall(recommender, spawn, candidates),
+        call=_RecommenderCall(recommender, spawn, candidates, model_provider=scaffold.model_provider),
     )
     recommendation = settled.result
     decision_id = await decisions.record(

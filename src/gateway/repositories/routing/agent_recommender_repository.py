@@ -51,6 +51,14 @@ class AgentRecommenderRepository(BaseRepository[AgentRecommender, Never, Never])
             .values(enabled=False)
         )
 
+    async def disable_for_hosted_provider(self, hosted_provider_name: str) -> int:
+        result = await self.db.execute(
+            update(AgentRecommender)
+            .where(AgentRecommender.hosted_provider_name == hosted_provider_name, AgentRecommender.enabled.is_(True))
+            .values(enabled=False)
+        )
+        return int(getattr(result, "rowcount", 0) or 0)
+
     async def delete_row(self, row: AgentRecommender) -> None:
         await self.db.delete(row)
         await self.db.flush()

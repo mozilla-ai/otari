@@ -2,6 +2,7 @@
 :class:`RecommendationUsage`.
 """
 
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -42,6 +43,9 @@ class Quote:
     charge: Decimal | None = None
     served_by: str | None = None
     served_model: str | None = None
+    hosted_provider_name: str | None = None
+    hosted_provider_id: uuid.UUID | None = None
+    hosted_implementation: str | None = None
 
     def __post_init__(self) -> None:
         if (self.served_by is None) != (self.served_model is None):

@@ -39,7 +39,7 @@ from gateway.services.providers import (
 )
 from gateway.services.routing._agent_recommender_price import RecommenderPrice
 from gateway.services.routing._agent_recommender_rules import check_recommender
-from gateway.services.routing._agent_recommenders import apply_agent_recommenders, refresh_agent_recommenders
+from gateway.services.routing._agent_recommenders import apply_agent_recommenders, replace_agent_recommenders
 from gateway.services.secret_box import SecretBoxUnavailableError, encrypt_secret
 from gateway.services.url_safety import UnsafeURLError, validate_provider_api_base
 from gateway.types.model_endpoint import models_dev_endpoints
@@ -121,9 +121,10 @@ class AgentRecommenderService:
         for row in rows:
             if not row.enabled:
                 continue
-            active_selectors.add(f"{row.provider}:{row.model}".lower())
             if row.hosted_provider_name is not None:
                 active_selectors.add(f"{row.hosted_provider_name}:{row.model}".lower())
+            else:
+                active_selectors.add(f"{row.provider}:{row.model}".lower())
 
         items: list[DecisionModelPublic] = []
         seen: set[str] = set()
@@ -169,7 +170,7 @@ class AgentRecommenderService:
                     selector=selector,
                     source="recommender",
                     zero_data_retention=False,
-                    enabled=row.enabled,
+                    enabled=key in active_selectors,
                 )
             )
         return DecisionModelsPublic(data=items)
@@ -190,6 +191,7 @@ class AgentRecommenderService:
                 rows = await self._rows.list_all()
                 row = await self._rows.insert(
                     hosted_provider_name=hosted.name,
+                    hosted_provider_id=hosted.provider_id,
                     provider=hosted.implementation,
                     model=model,
                     api_base=None,
@@ -212,6 +214,7 @@ class AgentRecommenderService:
             rows = await self._rows.list_all()
             row = await self._rows.insert(
                 hosted_provider_name=None,
+                hosted_provider_id=None,
                 provider=provider,
                 model=model,
                 api_base=api_base,
@@ -247,10 +250,12 @@ class AgentRecommenderService:
             live_rates: dict[str, tuple[Decimal, Decimal]] = {}
             provider = row.provider
             stored_hosted_name = hosted_name
+            stored_hosted_id = row.hosted_provider_id
             if not disabling_only:
                 hosted = await self._require_hosted(hosted_name)
                 provider = hosted.implementation
                 stored_hosted_name = hosted.name
+                stored_hosted_id = hosted.provider_id
                 live_rates = await latest_model_rates(self._uow, [f"{hosted.name}:{model}"])
             rates = live_rates.get(f"{stored_hosted_name}:{model}")
             input_rate = (
@@ -261,6 +266,7 @@ class AgentRecommenderService:
             )
             async with self._uow:
                 row.hosted_provider_name = stored_hosted_name
+                row.hosted_provider_id = stored_hosted_id
                 row.provider = provider
                 row.model = model
                 row.api_base = None
@@ -292,6 +298,7 @@ class AgentRecommenderService:
         encrypted = row.encrypted_api_key if keeps_key else self._encrypt(patch.api_key)
         async with self._uow:
             row.hosted_provider_name = None
+            row.hosted_provider_id = None
             row.provider = provider
             row.model = model
             row.api_base = api_base
@@ -317,7 +324,7 @@ class AgentRecommenderService:
 
     async def _sync(self, rows: Sequence[AgentRecommender]) -> None:
         if self._config is not None:
-            await refresh_agent_recommenders(self._uow, self._config)
+            await replace_agent_recommenders(self._uow, self._config)
         else:
             apply_agent_recommenders(rows)
 
