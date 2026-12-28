@@ -60,20 +60,24 @@ def attributes_match(dialect: str, attributes: Any, search_filter: SearchFilter)
     return json_member_in(dialect, attributes, search_filter.key, value if isinstance(value, list) else [value])
 
 
-def _in_index(index_version: int) -> ColumnElement[bool]:
-    """Joins a file to its publication in one index of its store."""
-    return and_(
-        VectorStoreFilePublication.vector_store_id == VectorStoreFile.vector_store_id,
-        VectorStoreFilePublication.file_id == VectorStoreFile.file_id,
-        VectorStoreFilePublication.index_version == index_version,
-    )
-
-
 def _generation_in(index_version: int) -> ColumnElement[uuid.UUID | None]:
-    # The file's row first: an instance of the version before publications writes only that.
+    """A file's generation in one index of its store, None where it has none.
+
+    The file's row counts first: an instance of the version before publications writes only that. The lookup is
+    a subquery because PostgreSQL answers a join by reading far more than the page asked for.
+    """
+    publication = (
+        select(VectorStoreFilePublication.generation)
+        .where(
+            VectorStoreFilePublication.vector_store_id == VectorStoreFile.vector_store_id,
+            VectorStoreFilePublication.file_id == VectorStoreFile.file_id,
+            VectorStoreFilePublication.index_version == index_version,
+        )
+        .correlate(VectorStoreFile)
+        .scalar_subquery()
+    )
     return case(
-        (VectorStoreFile.index_version == index_version, VectorStoreFile.published_generation),
-        else_=VectorStoreFilePublication.generation,
+        (VectorStoreFile.index_version == index_version, VectorStoreFile.published_generation), else_=publication
     )
 
 
@@ -268,10 +272,8 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         if not file_ids:
             return {}
         named = list(file_ids)
-        query = (
-            select(VectorStoreFile.file_id, _generation_in(index_version), VectorStoreFile.attributes)
-            .outerjoin(VectorStoreFilePublication, _in_index(index_version))
-            .where(*_published(vector_store_id, index_version), VectorStoreFile.file_id.in_(named))
+        query = select(VectorStoreFile.file_id, _generation_in(index_version), VectorStoreFile.attributes).where(
+            *_published(vector_store_id, index_version), VectorStoreFile.file_id.in_(named)
         )
         if matching is not None:
             dialect = dialect_name(self.db)
@@ -306,15 +308,11 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         that does not is returned too, so a caller can bound the files it reads.
         """
         dialect = dialect_name(self.db)
-        page = (
-            select(
-                VectorStoreFile.file_id,
-                _generation_in(index_version).label("generation"),
-                readable_json(dialect, VectorStoreFile.attributes).label("attributes"),
-            )
-            .outerjoin(VectorStoreFilePublication, _in_index(index_version))
-            .where(*_published(vector_store_id, index_version))
-        )
+        page = select(
+            VectorStoreFile.file_id,
+            _generation_in(index_version).label("generation"),
+            readable_json(dialect, VectorStoreFile.attributes).label("attributes"),
+        ).where(*_published(vector_store_id, index_version))
         if after is not None:
             page = page.where(VectorStoreFile.file_id > after)
         rows = page.order_by(VectorStoreFile.file_id).limit(limit).subquery()
