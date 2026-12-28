@@ -82,6 +82,7 @@ def _database_problem(
     revision: str = "head",
     allow_ahead: bool = False,
     caller: Literal["worker", "serve", "check"] = "worker",
+    timeout_s: float | None = None,
 ) -> str | None:
     """Silent whatever the log level: a driver's logs, warnings and threads can quote the URL, password included."""
     disabled, report_thread_error = logging.root.manager.disable, threading.excepthook
@@ -95,11 +96,21 @@ def _database_problem(
         kwargs["allow_ahead"] = True
     if caller != "worker":
         kwargs["caller"] = caller
+
+    async def _run_check() -> str | None:
+        coro = schema_problem(config, **kwargs)
+        if timeout_s is None:
+            return await coro
+        try:
+            return await asyncio.wait_for(coro, timeout=timeout_s)
+        except TimeoutError:
+            return "The database did not answer in time (TimeoutError)."
+
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             try:
-                problem = asyncio.run(schema_problem(config, **kwargs))
+                problem = asyncio.run(_run_check())
                 # aiosqlite's thread can outlive the event loop and then fail on it.
                 for thread in set(threading.enumerate()) - running:
                     thread.join(1)
@@ -118,17 +129,26 @@ def _wait_for_schema(
     revision: str = "head",
     timeout_s: float = 0.0,
     interval_s: float = 5.0,
-    check: Callable[[], str | None] | None = None,
+    check: Callable[[float | None], str | None] | None = None,
     sleep: Callable[[float], None] | None = None,
     monotonic: Callable[[], float] | None = None,
     on_wait: Callable[[str], None] | None = None,
 ) -> str | None:
-    probe = check or (lambda: _database_problem(config, revision=revision, allow_ahead=True, caller="check"))
+    probe = check or (
+        lambda attempt_timeout: _database_problem(
+            config,
+            revision=revision,
+            allow_ahead=True,
+            caller="check",
+            timeout_s=attempt_timeout,
+        )
+    )
     sleep_fn = time.sleep if sleep is None else sleep
     monotonic_fn = time.monotonic if monotonic is None else monotonic
     start = monotonic_fn()
     while True:
-        problem = probe()
+        remaining = None if timeout_s <= 0 else max(0.0, timeout_s - (monotonic_fn() - start))
+        problem = probe(remaining)
         if problem is None:
             return None
         elapsed = monotonic_fn() - start
@@ -137,6 +157,8 @@ def _wait_for_schema(
         if on_wait is not None:
             on_wait(problem)
         sleep_fn(min(interval_s, timeout_s - elapsed))
+        if monotonic_fn() - start >= timeout_s:
+            return problem
 
 
 def _exit_within(seconds: float, code: int) -> None:

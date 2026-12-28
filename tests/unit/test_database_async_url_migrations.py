@@ -79,6 +79,9 @@ def test_to_sync_url_normalizes_bare_postgresql_asyncpg_options() -> None:
         ("sqlite:////data/otari.db", "sqlite:////data/otari.db"),
         # A port SQLAlchemy cannot read keeps the host for the diagnostic; urlsplit still masks it.
         ("postgresql://user:pw@db:notaport/otari", "postgresql://user:***@db:notaport/otari"),
+        # Unparseable URL with "#" or "?" fails closed because urlsplit truncates before the credentials.
+        ("postgresql://user:fake#pass@db:notaport/otari", "***"),
+        ("postgresql://user:fake?pass@db:notaport/otari", "***"),
     ],
 )
 def test_redact_database_url(database_url: str, expected: str) -> None:

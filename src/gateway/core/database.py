@@ -188,6 +188,8 @@ def redact_database_url(database_url: str) -> str:
     try:
         rendered = make_url(database_url).render_as_string(hide_password=True)
     except (ArgumentError, ValueError):
+        if "#" in database_url or "?" in database_url:
+            return "***"
         return redact_url_secrets(database_url)
     return redact_url_secrets(rendered)
 

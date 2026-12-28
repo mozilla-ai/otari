@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 import time
 from pathlib import Path
@@ -151,6 +152,11 @@ def test_wait_for_schema_polls_until_ready() -> None:
     now = [0.0]
     slept: list[float] = []
     waits: list[str] = []
+    budgets: list[float | None] = []
+
+    def fake_check(attempt_timeout: float | None) -> str | None:
+        budgets.append(attempt_timeout)
+        return responses.pop(0)
 
     def fake_sleep(seconds: float) -> None:
         slept.append(seconds)
@@ -160,7 +166,7 @@ def test_wait_for_schema_polls_until_ready() -> None:
         GatewayConfig(),
         timeout_s=30.0,
         interval_s=5.0,
-        check=lambda: responses.pop(0),
+        check=fake_check,
         sleep=fake_sleep,
         monotonic=lambda: now[0],
         on_wait=waits.append,
@@ -169,23 +175,36 @@ def test_wait_for_schema_polls_until_ready() -> None:
     assert result is None
     assert slept == [5.0, 5.0]
     assert waits == ["db unreachable", "schema behind"]
+    assert budgets == [30.0, 25.0, 20.0]
 
 
 def test_wait_for_schema_single_check_never_sleeps() -> None:
+    budgets: list[float | None] = []
+
+    def fake_check(attempt_timeout: float | None) -> str | None:
+        budgets.append(attempt_timeout)
+        return "schema behind"
+
     result = gateway_cli._wait_for_schema(
         GatewayConfig(),
         timeout_s=0.0,
-        check=lambda: "schema behind",
+        check=fake_check,
         sleep=lambda _seconds: pytest.fail("a single check must not sleep"),
         monotonic=lambda: 0.0,
     )
 
     assert result == "schema behind"
+    assert budgets == [None]
 
 
 def test_wait_for_schema_times_out_and_caps_sleep_to_remaining_budget() -> None:
     now = [0.0]
     slept: list[float] = []
+    budgets: list[float | None] = []
+
+    def fake_check(attempt_timeout: float | None) -> str | None:
+        budgets.append(attempt_timeout)
+        return "still pending"
 
     def fake_sleep(seconds: float) -> None:
         slept.append(seconds)
@@ -195,13 +214,31 @@ def test_wait_for_schema_times_out_and_caps_sleep_to_remaining_budget() -> None:
         GatewayConfig(),
         timeout_s=12.0,
         interval_s=5.0,
-        check=lambda: "still pending",
+        check=fake_check,
         sleep=fake_sleep,
         monotonic=lambda: now[0],
     )
 
     assert result == "still pending"
     assert slept == [5.0, 5.0, 2.0]
+    assert budgets == [12.0, 7.0, 2.0]
+
+
+def test_database_problem_bounds_hung_schema_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def hung(*_args: object, **_kwargs: object) -> str | None:
+        await asyncio.sleep(10.0)
+        return None
+
+    monkeypatch.setattr(gateway_cli, "schema_problem", hung)
+
+    problem = gateway_cli._database_problem(
+        GatewayConfig(),
+        allow_ahead=True,
+        caller="check",
+        timeout_s=0.05,
+    )
+
+    assert problem == "The database did not answer in time (TimeoutError)."
 
 
 def test_cli_migrate_check_passes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -227,9 +264,13 @@ def test_cli_migrate_check_failure_includes_timeout_suffix(monkeypatch: pytest.M
         "_database_problem",
         lambda *_args, **_kwargs: "The database has no Otari schema yet.",
     )
-    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
-    now = iter([0.0, 0.0, 5.0])
-    monkeypatch.setattr(time, "monotonic", lambda: next(now))
+    now = [0.0]
+
+    def fake_sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(time, "sleep", fake_sleep)
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
     result = CliRunner().invoke(gateway_cli.migrate, ["--check", "--timeout", "5", "--interval", "1"])
 
