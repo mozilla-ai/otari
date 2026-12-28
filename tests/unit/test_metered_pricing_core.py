@@ -276,17 +276,18 @@ def _one_hour_writes(pricing: SimpleNamespace, tokens: int) -> Decimal:
 
 
 def test_a_claude_1h_write_bills_at_twice_the_input_rate() -> None:
-    cost, _, lines = price_billable_usage(
-        _pricing(**_HAIKU_5_5),
-        billable_usage(
-            input_tokens=0,
-            output_tokens=0,
-            cache_write_tokens=4_000,
-            cache_write_1h_tokens=3_000,
-            cache_tokens_included=False,
-        ),
+    pricing = _pricing(**_HAIKU_5_5)
+    usage = billable_usage(
+        input_tokens=0,
+        output_tokens=0,
+        cache_write_tokens=4_000,
+        cache_write_1h_tokens=3_000,
+        cache_tokens_included=False,
     )
+    cost, _, lines = price_billable_usage(pricing, usage)
 
+    trace_rates = effective_rates(pricing, usage.total_input_tokens).token_rates(usage)
+    assert trace_rates["cache_write"] * usage.cache_write_tokens / 1_000_000 == cost
     assert cost == Decimal("0.000725")
     assert [(line["meter"], line["units"], line["rate_per_million"]) for line in lines] == [
         ("cache_write", 1_000, 0.125),
@@ -402,6 +403,8 @@ def test_image_output_tokens_bill_at_the_image_price_the_block_gives() -> None:
 
     cost, _, lines = price_billable_usage(pricing, usage)
 
+    trace_rates = effective_rates(pricing, usage.total_input_tokens).token_rates(usage)
+    assert trace_rates["output"] * usage.completion_tokens / 1_000_000 == Decimal("0.034080")
     assert cost == Decimal("0.034085")
     assert [(line["meter"], line["units"]) for line in lines] == [
         ("input", 20),

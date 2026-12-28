@@ -262,6 +262,10 @@ GATE_USAGE_SEPARATOR = ":"
 RATE_METERS = ("input", "output", "cache_read", "cache_write")
 
 
+def rate_attributes(rates: Mapping[str, Decimal]) -> dict[str, str]:
+    return {f"otari.llm.rate.{meter}": format(rates[meter].normalize(), "f") for meter in RATE_METERS if meter in rates}
+
+
 @dataclass(frozen=True)
 class SpanRecord:
     """One span, projected and ready to store.
