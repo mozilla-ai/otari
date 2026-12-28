@@ -155,8 +155,9 @@ move: `PUT` and `PATCH` answer 409 while any store is recorded on the
 connection, an empty one included. Do not hand the tables to another user or
 take rights from the current one while there are stores: Otari goes on signing
 in as the current user. To replace it, delete the workspace's stores, change the
-connection, and keep the old user as it is for a day, since Otari still signs in
-as it to remove what those stores left. The new user needs the rights above.
+connection, and keep the old user as it is until [their removals
+end](#after-a-connection-is-deleted-or-moved), about a day as a rule, since
+Otari still signs in as it to remove what those stores left. The new user needs the rights above.
 
 The deployment's database takes another user while stores are on it. A table
 belongs to the user that made it, and only its owner can drop it, so go in the
@@ -312,14 +313,25 @@ connection is gone from every read, list and test straight away; a new one can
 be made at once. If data of deleted stores is still waiting to be removed from
 the database (see [Deleting](#deleting)), Otari keeps the old address and key
 until that removal ends, then erases them: about a day at most, once the window
-for late writes has passed, or once it still fails 24 hours after it was made. The key stays encrypted as
+for late writes has passed, or once it still fails 24 hours after it was made.
+The exception is a removal that Otari keeps putting off because it is itself
+busy, reading too much from PostgreSQL databases at once: that one is not given
+up, and its address and encrypted key are kept until it runs, however long that
+takes. The operator sees it as `outcome="deferred"` in the
+`otari_vector_store_removals_total` counter. The key stays encrypted as
 it was, nothing in the API or the dashboard can read or use it, and it is erased
 as soon as the last of those removals is done or given up. With nothing
 waiting, the delete erases everything at once.
 
 Pointing a connection at another `api_base` works the same way: for up to a
-day, Otari still contacts the old address with the old key to remove deleted
-stores' data there, and deletes nothing on the new one.
+day, or longer for a removal put off as above, Otari still contacts the old
+address with the old key to remove deleted stores' data there, and deletes
+nothing on the new one.
+
+On PostgreSQL those removals also use the CA certificate saved with them, which
+can no longer be changed: let them finish before you give the server a
+certificate that CA does not validate, or they are given up and listed with the
+forgotten stores, for you to delete by hand.
 
 Erasing the account that owned the workspace blanks a kept key at once, as it
 does the workspace's live keys. The removals waiting on it then fail, and are
