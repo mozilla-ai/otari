@@ -670,6 +670,22 @@ With Qdrant, step 4 finds something only for a failed file, or for a removal
 given up after a day of failures. A database that could delete only by recorded
 id would need it for completed files too; Otari supports none today.
 
+## Upgrading to vector store files recorded per index
+
+Rolling upgrades stay supported, and nothing needs stopping. The new version adds
+a table, `vector_store_file_publications`, and fills it from the files that are
+already searchable. The columns an older instance reads and writes stay as they
+are, and a new one keeps writing them and reads them first, so files ingested by
+either version are searchable through both while the two run together.
+
+While the table is being filled, PostgreSQL holds back writes to
+`vector_store_files`: attaching or removing a file waits, and so does a worker
+finishing one. Searches do not wait. With a million files that took about ten
+seconds on a laptop, and under one second with a hundred thousand.
+
+Downgrading drops the table and loses nothing: every file's own row still says
+what is searchable.
+
 ## The country file
 
 A provider that serves only some countries needs each request's country
