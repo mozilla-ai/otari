@@ -6,7 +6,7 @@ import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import Any, ClassVar, Literal, Protocol
@@ -403,6 +403,18 @@ class _KeyCheck:
     missed: str | None
 
 
+@dataclass(frozen=True)
+class _Settled:
+    """A connection as a change to it leaves it. ``api_key`` is the new one, when ``key_sent``."""
+
+    provider: str
+    api_base: str
+    api_key: str | None = field(repr=False)
+    key_sent: bool
+    certificate: str | None = field(repr=False)
+    region: str | None
+
+
 class VectorStoreService:
     def __init__(
         self,
@@ -429,6 +441,40 @@ class VectorStoreService:
             raise VectorDatabaseSettingRefusedError("provider", f"must be one of {', '.join(supported)}")
         check_workspace_provider(self._config, provider)
 
+    def _settled(self, row: VectorDatabaseConnection, request: VectorDatabaseConnectionUpdate) -> _Settled:
+        """What ``row`` becomes with the request applied, refused here when it is not a connection Otari takes. Dials
+        nothing, so a key is only ever tried at the address it ends up stored with.
+        """
+        sent = request.model_fields_set
+        for name in ("provider", "api_base"):
+            if name in sent and getattr(request, name) is None:
+                raise VectorDatabaseSettingRefusedError(name, "cannot be cleared")
+        provider = request.provider or row.provider
+        self._check_provider(provider)
+        api_base, password = row.api_base, None
+        if provider != row.provider or request.api_base is not None:
+            hosted = fixed_address(provider) is not None or fixed_address(row.provider) is not None
+            kept_base = None if hosted and provider != row.provider else row.api_base
+            api_base, password = _address_for(provider, request.api_base or kept_base)
+        api_key = _one_key(request.api_key, password)
+        key_sent = "api_key" in sent or password is not None
+        has_key = api_key is not None if key_sent else row.encrypted_api_key is not None
+        region = request.region if "region" in sent else row.region if provider == row.provider else None
+        if "region" in sent:
+            _check_region(provider, region)
+        certificate = _checked_certificate(request.ca_certificate)
+        if "ca_certificate" not in sent and speaks_postgres(provider):
+            certificate = row.ca_certificate
+        _check_fits(provider, api_base, has_key=has_key, has_certificate=certificate is not None)
+        moves = (provider, api_base) != (row.provider, row.api_base)
+        if moves and row.encrypted_api_key is not None and not key_sent:
+            raise VectorDatabaseSettingRefusedError(
+                "api_key", "must be sent again with a new api_base, since the next call sends it there"
+            )
+        if key_sent or moves:
+            _require_key(provider, has_key)
+        return _Settled(provider, api_base, api_key, key_sent, certificate, region)
+
     async def get_connection(self, *, user: User, workspace_id: uuid.UUID) -> VectorDatabaseConnectionPublic:
         workspace = await self._workspaces.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         async with self._uow:
@@ -449,7 +495,7 @@ class VectorStoreService:
         _check_fits(request.provider, api_base, has_key=api_key is not None, has_certificate=certificate is not None)
         _require_key(request.provider, api_key is not None)
         await self._checked_address(api_base)
-        key_check = await self._check_new_key(manager.workspace_id, request.provider, api_key)
+        key_check = await self._check_new_key(manager.workspace_id, request.provider, api_base, api_key)
         values: dict[str, Any] = {
             "provider": request.provider,
             "api_base": api_base,
@@ -485,73 +531,45 @@ class VectorStoreService:
     ) -> VectorDatabaseConnectionPublic:
         manager = _Manager.of(user, await self._managed_workspace(user, workspace_id))
         sent = request.model_fields_set
-        if "provider" in sent:
-            if request.provider is None:
-                raise VectorDatabaseSettingRefusedError("provider", "cannot be cleared")
-            self._check_provider(request.provider)
-        else:
-            async with self._uow:
-                stored = await self._repos.connections.for_workspace(manager.workspace_id)
-                if stored is None:
-                    raise VectorDatabaseConnectionNotFoundError
-                check_workspace_provider(self._config, stored.provider)
-        new_base: str | None = None
-        password: str | None = None
+        async with self._uow:
+            row = await self._repos.connections.for_workspace(manager.workspace_id)
+            if row is None:
+                raise VectorDatabaseConnectionNotFoundError
+            change = self._settled(row, request)
+        # Nothing is dialed before here: the request is one the connection can become.
         if "api_base" in sent:
-            if request.api_base is None:
-                raise VectorDatabaseSettingRefusedError("api_base", "cannot be cleared")
-            new_base, password = _split_password(request.api_base)
-        api_key = _one_key(request.api_key, password)
-        key_sent = "api_key" in sent or password is not None
-        certificate = _checked_certificate(request.ca_certificate)
-        if new_base is not None:
-            await self._checked_address(new_base)
-        key_check = _KeyCheck(None, None)
-        # A password sent with a PostgreSQL address is never tried at a hosted provider the connection may be on.
-        if "api_key" in sent and not (new_base is not None and is_postgres_address(new_base)):
-            key_check = await self._check_new_key(manager.workspace_id, request.provider, request.api_key)
+            await self._checked_address(change.api_base)
+        key_check = await self._check_new_key(
+            manager.workspace_id, change.provider, change.api_base, change.api_key if change.key_sent else None
+        )
         async with self._uow:
             await self._still_managing(manager)
             row = await self._repos.connections.for_workspace_locked(manager.workspace_id)
             if row is None:
                 raise VectorDatabaseConnectionNotFoundError
+            # Again, since the connection may have changed meanwhile.
+            change = self._settled(row, request)
+            provider, api_base = change.provider, change.api_base
             kept = False
             values: dict[str, Any] = {}
-            provider = row.provider if request.provider is None else request.provider
-            check_workspace_provider(self._config, provider)
-            api_base = row.api_base
-            if provider != row.provider or new_base is not None:
-                hosted = fixed_address(provider) is not None or fixed_address(row.provider) is not None
-                kept_base = None if hosted and provider != row.provider else row.api_base
-                api_base, _ = _address_for(provider, new_base or kept_base)
-            has_key = api_key is not None if key_sent else row.encrypted_api_key is not None
-            if "region" in sent:
-                _check_region(provider, request.region)
-                values["region"] = request.region
-            elif provider != row.provider:
-                values["region"] = None
-            if "ca_certificate" not in sent and speaks_postgres(provider):
-                certificate = row.ca_certificate
-            _check_fits(provider, api_base, has_key=has_key, has_certificate=certificate is not None)
-            moves = (provider, api_base) != (row.provider, row.api_base)
-            if moves:
+            if change.region != row.region:
+                values["region"] = change.region
+            if (provider, api_base) != (row.provider, row.api_base):
                 kept = await self._refuse_move_in_use(row, manager.organization_id)
-                if row.encrypted_api_key is not None and not key_sent:
-                    raise VectorDatabaseSettingRefusedError(
-                        "api_key", "must be sent again with a new api_base, since the next call sends it there"
-                    )
                 values.update(provider=provider, api_base=api_base, **_no_probe(row))
-            elif key_sent and fixed_address(provider) is not None:
+            elif change.key_sent and fixed_address(provider) is not None:
                 kept = await self._refuse_other_account_in_use(row, key_check, manager.organization_id)
-            if key_sent or moves:
-                _require_key(provider, has_key)
-            if key_sent:
-                values.update(encrypted_api_key=_encrypted(api_key), last4=_last4(provider, api_key), **_no_probe(row))
-            if certificate != row.ca_certificate:
-                values.update(ca_certificate=certificate, **_no_probe(row))
-            for field in ("default_embedding_model", "default_embedding_dimension"):
-                if field in sent:
-                    values[field] = getattr(request, field)
+            if change.key_sent:
+                values.update(
+                    encrypted_api_key=_encrypted(change.api_key),
+                    last4=_last4(provider, change.api_key),
+                    **_no_probe(row),
+                )
+            if change.certificate != row.ca_certificate:
+                values.update(ca_certificate=change.certificate, **_no_probe(row))
+            for name in ("default_embedding_model", "default_embedding_dimension"):
+                if name in sent:
+                    values[name] = getattr(request, name)
             if (
                 "default_embedding_model" in sent
                 and request.default_embedding_model != row.default_embedding_model
@@ -1045,17 +1063,20 @@ class VectorStoreService:
             raise ConnectionChangeRefusedError
         return await keep_for_removals(self._repos, row, organization_id)
 
-    async def _check_new_key(self, workspace_id: uuid.UUID, provider: str | None, api_key: str | None) -> _KeyCheck:
+    async def _check_new_key(
+        self, workspace_id: uuid.UUID, provider: str, api_base: str, api_key: str | None
+    ) -> _KeyCheck:
         """Asks the database, outside any transaction, whether ``api_key`` sees a collection made with the key stored.
 
         At a hosted provider every account has the same address, so a key for another account would otherwise leave
-        the stores empty, and have removals find nothing to delete and end as done.
+        the stores empty, and have removals find nothing to delete and end as done. ``provider`` and ``api_base`` are
+        what the connection is about to hold, and the key goes nowhere else.
         """
+        if api_key is None or api_base != fixed_address(provider):
+            return _KeyCheck(None, None)
         async with self._uow:
             row = await self._repos.connections.for_workspace(workspace_id)
-            if row is None or api_key is None or provider not in (None, row.provider):
-                return _KeyCheck(None, None)
-            if fixed_address(row.provider) is None:
+            if row is None or (row.provider, row.api_base) != (provider, api_base):
                 return _KeyCheck(None, None)
             probed = _probed(row)
             try:
@@ -1064,8 +1085,8 @@ class VectorStoreService:
             except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
                 pass
             database = ResolvedDatabase(
-                provider=row.provider,
-                api_base=row.api_base,
+                provider=provider,
+                api_base=api_base,
                 api_key=api_key,
                 tenant_chosen=True,
                 connection_id=row.id,

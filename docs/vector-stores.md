@@ -295,9 +295,9 @@ at most 32 MB in one Otari process. Past that the largest search fails with
 
 - Vectors have at most 4,000 dimensions. Up to 2,000 they are stored in full,
   and above that at half the precision, which is what pgvector can index.
-- A chunk's text and attributes are together at most 64 KB. A file with a longer
-  chunk fails. Only text full of long blank runs, cut at the largest chunk
-  sizes, comes near it.
+- A chunk's text and attributes are together at most 64 KiB. A chunk with more
+  than 32 KiB of text, such as a table padded with long runs of spaces, is cut in
+  parts, each its own record with a `chunk_part` field.
 - Vector search uses an approximate index. When it finds fewer chunks than
   asked, Otari searches again without the index, so a narrow filter still finds
   every chunk it matches.
@@ -344,7 +344,7 @@ most 5 different vector widths, and 100 stores in each. Past a limit, a file
 fails and its message names the limit. Attach it again once there is room.
 Pinecone also holds at most 100,000 bytes of text in a record. A chunk over that,
 such as a table padded with long runs of spaces, is cut in parts, each its own
-record with a `chunk_part` field. PostgreSQL does the same past 32 KiB.
+record with a `chunk_part` field.
 
 **A new key must be for the same project.** Every Pinecone project has the same
 address, so Otari looks for one of the workspace's collections with the new key

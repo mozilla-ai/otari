@@ -112,9 +112,10 @@ A host that keeps each file's chunk ids, as Otari's bookkeeping does, can delete
   match**, whatever the database or distance. Results come best first, at most `limit`, and a
   search with no match is an empty list, not an error.
 - Scores are only comparable within one kind of search. A vector search's score is a
-  similarity, a keyword search's is the database's keyword score (BM25 on Qdrant, `ts_rank` on PostgreSQL), and a hybrid
-  search's is the fusion's (reciprocal rank fusion on both), which orders hits but is not
-  a similarity. Do not hold a hybrid score to a vector search's threshold.
+  similarity, a keyword search's is the database's keyword score (BM25 on Qdrant,
+  `ts_rank` on PostgreSQL, Pinecone's own text score), and a hybrid search's is the fusion's
+  (reciprocal rank fusion on all of them), which orders hits but is not a similarity. Do not hold
+  a hybrid score to a vector search's threshold.
 - `Record(id, text, metadata, vector)` is what `fetch` returns. A cosine collection may store the
   vector scaled to unit length (Qdrant does), so compare directions, not values.
 

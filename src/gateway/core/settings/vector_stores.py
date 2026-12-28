@@ -16,7 +16,7 @@ class VectorStoreSettings(BaseModel):
         default=None,
         description=(
             "The any-vector provider of the vector database this deployment's vector stores use when a workspace "
-            "has not connected its own: qdrant or pgvector. Unset, a workspace must connect one."
+            "has not connected its own: qdrant, pgvector or pinecone. Unset, a workspace must connect one."
         ),
     )
     vector_store_database_url: Annotated[str | None, OMITTED] = Field(

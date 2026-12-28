@@ -38,6 +38,7 @@ from gateway.services.vector_stores._database import AnyVectorDatabases, OwnedDa
 from gateway.services.web_retrieval_network import SystemAddressResolver
 
 from ._vector_database_fake import run_removals, run_removals_to_the_end
+from .test_vector_database_postgres_connection import pem_and_key  # noqa: F401 - a fixture
 from .test_vector_store_ingestion import (  # noqa: F401 - embeddings is a fixture
     Clock,
     Embeddings,
@@ -375,27 +376,121 @@ def test_a_key_for_another_project_is_refused_while_stores_are_in_the_first(
     assert change("rotated-key-for-the-same").status_code == 200
 
 
-def test_a_postgresql_password_is_never_tried_at_pinecone(
+_SECRET = "a-secret-of-another-database"
+_POSTGRES = "postgresql://otari@1.1.1.1/app"
+
+
+@pytest.fixture
+def dialed(service: Service, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every host a request or a lookup names from here on."""
+    seen: list[str] = []
+    service.before = lambda request: seen.append(request.url.host)
+    lookup = SystemAddressResolver.resolve
+
+    async def resolve(self: SystemAddressResolver, host: str, port: int) -> Sequence[Any]:
+        seen.append(host)
+        return await lookup(self, host, port)
+
+    def no_pools() -> Any:
+        raise AssertionError("PostgreSQL was dialed")
+
+    monkeypatch.setattr(SystemAddressResolver, "resolve", resolve)
+    monkeypatch.setattr(_database, "_new_pools", no_pools)
+    return seen
+
+
+@pytest.mark.parametrize("method", ["put", "patch", "patch naming the provider"])
+@pytest.mark.parametrize(
+    ("fields", "named"),
+    [
+        ({"api_base": "https://mine.qdrant.example:6333", "api_key": _SECRET}, "api_base"),
+        ({"api_base": _POSTGRES, "api_key": _SECRET}, "api_base"),
+        ({"api_base": _POSTGRES.replace("@", f":{_SECRET}@")}, "api_base"),
+        ({"api_key": _SECRET, "ca_certificate": "not a certificate"}, "ca_certificate"),
+        ({"api_key": _SECRET, "region": "nowhere"}, "region"),
+    ],
+)
+def test_a_change_pinecone_cannot_take_is_refused_before_anything_is_dialed(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
     workspace_id: str,
     connected: dict[str, Any],
-    service: Service,
+    dialed: list[str],
     embeddings: Embeddings,  # noqa: F811
+    method: str,
+    fields: dict[str, Any],
+    named: str,
 ) -> None:
     _ingested(client, api_key_header)
-    sent: list[str] = []
-    service.before = lambda request: sent.append(request.headers["Api-Key"])
-    for fields in (
-        {"api_base": "postgresql://otari@1.1.1.1/app", "api_key": "a-database-password"},
-        {"api_base": "postgresql://otari:a-database-password@1.1.1.1/app"},
-    ):
-        refused = client.patch(_url(workspace_id), json=fields, headers=master_key_header)
-        assert refused.status_code == 400, refused.text
-        assert refused.json()["detail"].startswith("api_base")
-        assert "a-database-password" not in refused.text
-    assert sent == []
+    dialed.clear()
+    if method == "put":
+        refused = _connect(client, master_key_header, workspace_id, **fields)
+    else:
+        body = fields if method == "patch" else {"provider": "pinecone", **fields}
+        refused = cast(httpx.Response, client.patch(_url(workspace_id), json=body, headers=master_key_header))
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["detail"].startswith(named)
+    assert _SECRET not in refused.text
+    assert dialed == []
+
+
+def test_a_certificate_is_refused_for_pinecone_before_the_key_is_tried(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    connected: dict[str, Any],
+    dialed: list[str],
+    embeddings: Embeddings,  # noqa: F811
+    pem_and_key: tuple[str, str],  # noqa: F811
+) -> None:
+    _ingested(client, api_key_header)
+    dialed.clear()
+    body = {"api_key": _SECRET, "ca_certificate": pem_and_key[0]}
+    refused = client.patch(_url(workspace_id), json=body, headers=master_key_header)
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["detail"].startswith("ca_certificate is not supported for pinecone")
+    assert dialed == []
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"provider": "qdrant", "api_base": "https://1.1.1.1:6333", "api_key": "k"},
+        {"provider": "pgvector", "api_base": _POSTGRES, "api_key": "k"},
+    ],
+    ids=["qdrant", "pgvector"],
+)
+@pytest.mark.parametrize(
+    ("fields", "named"),
+    [
+        ({"api_key": _KEY, "region": "aws/us-east-1"}, "region"),
+        ({"provider": "pinecone", "api_base": "https://1.1.1.1:6333", "api_key": _KEY}, "api_base"),
+        ({"provider": "pinecone"}, "api_key"),
+        ({"provider": "pinecone", "api_key": _KEY}, None),
+    ],
+)
+def test_a_pinecone_shaped_change_to_another_database_dials_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    workspace_id: str,
+    dialed: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    stored: dict[str, Any],
+    fields: dict[str, Any],
+    named: str | None,
+) -> None:
+    monkeypatch.setattr(cast(Any, client.app).state.config, "vector_store_workspace_postgres_enabled", True)
+    assert _connect(client, master_key_header, workspace_id, **stored).status_code == 200
+    dialed.clear()
+    answer = client.patch(_url(workspace_id), json=fields, headers=master_key_header)
+    if named is None:
+        assert (answer.status_code, answer.json()["provider"]) == (200, "pinecone")
+    else:
+        assert answer.status_code == 400, answer.text
+        assert answer.json()["detail"].startswith(named)
+    assert dialed == []
 
 
 def test_a_removal_keeps_the_key_of_the_project_its_chunks_are_in(
