@@ -24,8 +24,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
-from any_vector import AuthenticationError, Record
+from any_vector import AuthenticationError, Record, _postgres_replies
 from any_vector import ProviderError as VectorDatabaseError
+from any_vector.providers import pgvector
 from gateway.api.deps.vector_stores import get_vector_store_search
 from gateway.core.config import API_ROOT
 from gateway.core.unit_of_work import create_unit_of_work
@@ -34,6 +35,7 @@ from gateway.exceptions.vector_stores_exceptions import (
     ReindexNotPausedError,
     ReindexOverError,
     ReindexUnnecessaryError,
+    WorkspacePostgresDisabledError,
 )
 from gateway.models.api_keys import APIKey
 from gateway.models.usage import UsageLog
@@ -1471,6 +1473,80 @@ def test_a_rate_limit_met_with_a_replaced_key_does_not_hold_back_the_new_one(
     run = _run(test_db, run_id)
     assert (run.status, run.wait_until, run.rate_limited_since) == ("in_progress", None, None)
     assert _work(client, worker) == 2
+
+
+@pytest.mark.parametrize("in_the_comparison", [False, True])
+def test_a_busy_gateway_is_never_the_files_fault_nor_pauses_the_run(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    in_the_comparison: bool,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    _only(test_db, filled[0], clock)
+
+    async def busy(_self: FakeVectorDatabase, _collection: str, _ids: list[str]) -> list[Record]:
+        raise VectorDatabaseError("pgvector", None, "busy")
+
+    if in_the_comparison:
+        claim = worker._copies._claim_of(_job_of(test_db, run_id, filled[0]))
+        test_db.execute(
+            update(VectorStoreJob).where(VectorStoreJob.id == claim.job_id).values(status="running", attempts=1)
+        )
+        test_db.commit()
+        claim = replace(claim, attempt=1)
+        target = cast(_reindexing._CopyTarget, _call(client, lambda: worker._copies._target(claim)))
+    with monkeypatch.context() as patched:
+        patched.setattr(FakeVectorDatabase, "_fetch", busy)
+        if in_the_comparison:
+            _call(client, lambda: worker._copies._leave_out_if_others_pass(claim, target, "refused"))
+        else:
+            for _ in range(worker._limits.max_attempts * 2):
+                assert _call(client, worker.run_once) is True
+                clock.now += timedelta(minutes=1)
+    job = _job_of(test_db, run_id, filled[0])
+    assert (job.status, job.attempts - job.uncounted_attempts) == ("queued", 0)
+    assert _run(test_db, run_id).status == "in_progress"
+    clock.now += timedelta(minutes=1)
+    _work(client, worker)
+    assert _served(test_db, filled[0]) == {1, 2}
+
+
+def test_a_database_the_operator_no_longer_allows_pauses_the_run(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+
+    def refused(*_args: Any, **_options: Any) -> Any:
+        raise WorkspacePostgresDisabledError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_ingestion, "tenant_database", refused)
+        patched.setattr(_ingestion, "operator_database", refused)
+        _work(client, worker)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason, _failed_jobs(test_db, run_id)) == ("paused", "vector_database", 0)
+    _resume(client, ready, run_id, api_key_obj, clock)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+
+
+def test_the_passages_read_at_once_fit_in_one_answer_of_postgresql() -> None:
+    longest = pgvector.MAX_POINT_BYTES + 16 * pgvector.MAX_DIMENSION + _postgres_replies.ROW_OVERHEAD
+    assert _reindexing._READ_BATCH * longest <= _postgres_replies.MAX_ROWS_BYTES
 
 
 def test_a_file_read_back_keeps_no_vector_of_the_index_it_leaves(

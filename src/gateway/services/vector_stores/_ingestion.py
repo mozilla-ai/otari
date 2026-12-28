@@ -228,6 +228,10 @@ class IngestionRateLimitedError(IngestionRetryableError):
         super().__init__("The embedding calls were rate limited.", reason=VectorStoreReindexReason.EMBEDDING_MODEL)
 
 
+class DatabaseBusyError(IngestionRetryableError):
+    """This process reads too much from vector databases at once, which says nothing of the file or its database."""
+
+
 class EmbeddingInputTooLongError(Exception): ...
 
 
@@ -1713,7 +1717,8 @@ class VectorStoreIngestion:
                 reason=VectorStoreReindexReason.VECTOR_DATABASE,
             )
         logger.warning("Vector database call failed during ingestion: %s", failure_tag(exc))
-        return IngestionRetryableError(
+        busy = isinstance(exc, ProviderError) and exc.tag == "busy"
+        return (DatabaseBusyError if busy else IngestionRetryableError)(
             f"The vector database could not be written to ({failure_reason(exc)}).",
             reason=VectorStoreReindexReason.VECTOR_DATABASE,
         )
@@ -1940,7 +1945,9 @@ class VectorStoreIngestion:
                 return database
             return await self._connection_of(repos, store)
         except WorkspacePostgresDisabledError as exc:
-            raise IngestionRefusedError("server_error", exc.message, resumable=True) from None
+            raise IngestionRefusedError(
+                "server_error", exc.message, resumable=True, reason=VectorStoreReindexReason.VECTOR_DATABASE
+            ) from None
         except _CONFIGURATION_ERRORS:
             raise _unconfigured() from None
 

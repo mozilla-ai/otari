@@ -48,10 +48,12 @@ from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps import build_vector_store_ingestion
 from gateway.api.routes._vector_store_ingestion import GatewayEmbedder
 from gateway.core.config import API_ROOT
+from gateway.core.unit_of_work import create_unit_of_work
 from gateway.models.api_keys import APIKey
-from gateway.models.vector_stores import VectorStoreLeftover, VectorStoreRemovalDatabase
+from gateway.models.vector_stores import VectorStoreLeftover, VectorStoreReindex, VectorStoreRemovalDatabase
+from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.services.secret_box import generate_secret_key
-from gateway.services.vector_stores import _database
+from gateway.services.vector_stores import ReindexPayer, _database, start_reindex
 from gateway.services.vector_stores._database import AnyVectorDatabases
 from gateway.services.vector_stores._removals import GIVE_UP_AFTER
 
@@ -363,6 +365,96 @@ def test_a_workspace_connects_ingests_searches_and_removes(
     test_db.expire_all()
     assert test_db.execute(select(VectorStoreRemovalDatabase)).first() is None
     assert test_db.execute(select(VectorStoreLeftover)).first() is None
+
+
+async def _embed_wider(**kwargs: Any) -> CreateEmbeddingResponse:
+    """The new model's vectors are of another size, past what pgvector indexes as ``vector``."""
+    response = await _embed(**kwargs)
+    if kwargs["model"] == "text-embedding-3-large":
+        for item in response.data:
+            item.embedding = item.embedding * 48
+    return response
+
+
+def test_a_store_moves_to_another_model_and_its_old_table_goes(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    test_db: Session,
+    tenant: _Tenant,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace_id = _workspace(test_db, api_key_obj)
+    _connect(client, master_key_header, workspace_id, api_base=tenant.string, ca_certificate=tenant.pem)
+    store_id = client.post(f"{API_ROOT}/vector_stores", json={}, headers=api_key_header).json()["id"]
+    portal = client.portal
+    assert portal is not None
+    now = datetime.datetime.now(datetime.UTC) + datetime.timedelta(minutes=1)
+    app = cast(Any, client.app)
+    worker = build_vector_store_ingestion(
+        app, app.state.config, GatewayEmbedder(app, app.state.config), clock=lambda: now
+    )
+
+    async def start() -> str:
+        async with create_unit_of_work() as uow, uow:
+            repos = VectorStoreRepositories.on(uow)
+            store = await repos.stores.by_id_locked(store_id)
+            assert store is not None
+            payer = ReindexPayer(api_key_obj["id"], api_key_obj["user_id"])
+            model = "openai:text-embedding-3-large"
+            return (await start_reindex(repos, store, model=model, dimension=None, payer=payer)).id
+
+    def run() -> VectorStoreReindex:
+        test_db.expire_all()
+        found = test_db.get(VectorStoreReindex, run_id)
+        assert found is not None
+        return found
+
+    def type_of(version: int) -> str | None:
+        """The type of the table's vectors, None without a table."""
+        column: str | None = _sql(
+            "SELECT format_type(atttypid, atttypmod) FROM pg_attribute "
+            "WHERE attrelid = to_regclass($1) AND attname = 'embedding'",
+            f'"{tenant.address.schema}"."otari_{store_id}_v{version}"',
+        )
+        return None if column is None else column.rpartition(".")[2]
+
+    with patch("gateway.api.routes.embeddings.aembedding", new=_embed_wider):
+        file_id = _ingested(client, api_key_header, store_id)
+        run_id = portal.call(start)
+        for _ in range(12):
+            while portal.call(worker.steer_once) or portal.call(worker.run_once):
+                pass
+            now += datetime.timedelta(seconds=6)
+        assert (run().status, run().error) == ("completed", None)
+        assert (type_of(1), type_of(2)) == ("vector(64)", "halfvec(3072)")
+        for mode in ("hybrid", "vector"):
+            page = _found(client, api_key_header, store_id, search_mode=mode, max_num_results=3)
+            assert _KNOWN in page["data"][0]["content"][0]["text"], page
+            assert page["data"][0]["file_id"] == file_id
+
+        now += datetime.timedelta(days=8)
+        while portal.call(worker.steer_once):
+            pass
+    assert run().old_index_removed_at is not None
+    # The worker that drops the old table has no room to read at first: it waits, and nothing is given up.
+    later = now + GIVE_UP_AFTER + datetime.timedelta(hours=1)
+    with monkeypatch.context() as patched:
+        patched.setattr(_database, "_pools", type(_database._pools)())
+        patched.setattr(
+            _database,
+            "_new_pools",
+            lambda: PostgresPools(resolve=tenant.allowed, verified_only=True, max_row_bytes=1),
+        )
+        assert run_removals(client, AnyVectorDatabases(), since=later) == 1
+    waiting = test_db.execute(select(VectorStoreLeftover)).scalar_one()
+    assert (waiting.last_error, waiting.failures) == ("busy", 0)
+    assert type_of(1) == "vector(64)"
+    assert run_removals(client, AnyVectorDatabases(), since=later, later=datetime.timedelta(minutes=2)) == 1
+    test_db.expire_all()
+    assert test_db.execute(select(VectorStoreLeftover)).first() is None
+    assert (type_of(1), type_of(2)) == (None, "halfvec(3072)")
 
 
 def test_the_connection_test_names_what_is_wrong(

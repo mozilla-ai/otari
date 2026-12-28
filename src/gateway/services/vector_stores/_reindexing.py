@@ -48,6 +48,7 @@ from gateway.services.vector_stores._ingestion import (
     _PERMANENT_DATABASE_ERRORS,
     ActingKey,
     CollectionMissingError,
+    DatabaseBusyError,
     Embedder,
     EmbeddingInputTooLongError,
     EmbeddingTargetMovedError,
@@ -117,7 +118,8 @@ _OTHERS_TRIED = 3
 _UNCLEAR_TRIES = 3
 # How long a file of a run waits, while uploads keep coming, before one goes ahead of them.
 _LONGEST_STARVED = timedelta(minutes=10)
-_READ_BATCH = 256
+# With their vectors, so that the longest PostgreSQL takes fit in the 16 MiB it may answer a call with.
+_READ_BATCH = 100
 # One in so many of a sample text's words, at its end, tells two samples apart.
 _SAMPLE_END = 32
 _SAME_TEXT_GAP = 1e-6
@@ -427,6 +429,12 @@ class _FileCopies(VectorStoreIngestion):
             await self._hold_back(claim, target, progressed=target is not None and bool(target.written))
             await self._hand_back(claim)
             return
+        if isinstance(exc, DatabaseBusyError):
+            if await self._late_too_long(claim):
+                await self._leave_out(claim, target, exc.message)
+                return
+            await self._start_over_later(claim, target, exc.message, wait=_backoff(1))
+            return
         if target is not None and target.advanced:
             await self._start_over_later(claim, target, exc.message, wait=_backoff(1))
             return
@@ -467,7 +475,7 @@ class _FileCopies(VectorStoreIngestion):
         try:
             if claim.spent > self._limits.max_attempts + _COMPARISONS_CUT_SHORT:
                 # Its worker died in the comparison each time, and each one is billed.
-                down: IngestionRefusedError | IngestionRateLimitedError | None = _model_down(
+                down: IngestionRefusedError | IngestionRetryableError | None = _model_down(
                     claim, message, "Comparing it with other files never finished."
                 )
             else:
@@ -484,7 +492,7 @@ class _FileCopies(VectorStoreIngestion):
         except Exception:
             logger.exception("Comparing file %s of a re-index with other files failed", claim.file_id)
             down = _model_down(claim, message, "Comparing it with other files failed unexpectedly.")
-        if isinstance(down, IngestionRateLimitedError):
+        if isinstance(down, IngestionRetryableError):
             await self._retry_or_fail(claim, target, down)
         elif down is not None:
             await self._refused(claim, target, down)
@@ -493,7 +501,7 @@ class _FileCopies(VectorStoreIngestion):
 
     async def _outage(
         self, claim: _Claim, target: _CopyTarget, message: str
-    ) -> IngestionRefusedError | IngestionRateLimitedError | None:
+    ) -> IngestionRefusedError | IngestionRetryableError | None:
         """What fails for every file and not this one alone. The new index is given a point of no generation a search
         reads, which goes at once. The model is given text of other files as this file's own would be, and is down
         unless it answers one of them.
@@ -521,7 +529,7 @@ class _FileCopies(VectorStoreIngestion):
         try:
             samples = await self._text_of_others(claim, target)
             target.acting = await self._embedder.identify(payer.api_key_id, target.workspace_id, payer.user_id)
-        except IngestionRefusedError as exc:
+        except (IngestionRefusedError, DatabaseBusyError) as exc:
             return exc
         except IngestionRetryableError:
             return _down(VectorStoreReindexReason.VECTOR_DATABASE)
