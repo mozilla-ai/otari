@@ -17,6 +17,7 @@ against a real server, not only against the fake.
 | Database | Provider | Vector search | Keyword search | Hybrid search | Delete by filter | Count by filter | Last run against a real server |
 |---|---|---|---|---|---|---|---|
 | Qdrant (Cloud and self-hosted) | `qdrant` | yes | v1.20+ | v1.20+ | yes | yes | 1.20.3 and 1.19.0, 2026-12-14 |
+| Pinecone (serverless, API 2026-10) | `pinecone` | yes | yes | yes | yes | no | 2026-12-28 |
 
 ## Quick start
 
@@ -44,18 +45,22 @@ async with AnyVector.create("qdrant", api_base="http://localhost:6333", api_key=
 
 ## The interface
 
-Build a client by provider name. `api_base` is required and is never read from the environment,
-so a host that passes a tenant's settings cannot end up on its own database by accident.
+Build a client by provider name. `api_base` is never read from the environment, so a host that
+passes a tenant's settings cannot end up on its own database by accident. It is required, except
+for a hosted service with one address, which `metadata.default_api_base` names.
 
 ```python
-AnyVector.create(provider, api_base=..., api_key=None, timeout=30.0, client=None, capabilities=None)
+AnyVector.create(provider, api_base=..., api_key=None, timeout=30.0, client=None, capabilities=None,
+                 region=None, label="any-vector")
 AnyVector.get_supported_providers() -> list[str]
 AnyVector.get_provider_metadata(provider) -> ProviderMetadata
 ```
 
 `client` is an `httpx.AsyncClient` the caller owns; the library sends through it and never closes
 or reconfigures it. `capabilities` lets a host pass what an earlier connection test found instead
-of asking the server again.
+of asking the server again. `region` says where the provider makes what it must make itself, on one
+whose `metadata.default_region` is set; others refuse it. `label` starts the name of anything a
+provider makes beside collections, so a customer can tell whose it is.
 
 Every provider serves these calls:
 
@@ -65,7 +70,8 @@ Every provider serves these calls:
 | `ensure_indexes(name, keys)` | Index these string metadata keys on a collection that exists, where they are not yet. Never creates the collection: a missing one is a `NotFoundError`. |
 | `describe_collection(name)` | Dimension, distance and exact record count. |
 | `drop_collection(name)` | Delete it and everything in it; returns whether it existed. |
-| `upsert(collection, points)` | Write records, replacing any with the same id. Visible to the next call (see the Qdrant notes on replicated clusters). |
+| `upsert(collection, points)` | Write records, replacing any with the same id. Returns `None` when the next call sees the write (see the Qdrant notes on replicated clusters), or a marker for `is_searchable` when reads lag writes, as on Pinecone. `delete` and `delete_where` do the same. |
+| `is_searchable(collection, marker)` | Whether searches now see that write and every earlier one to the collection. |
 | `fetch(collection, ids)` | Records by id, in the order asked; missing ids are left out. |
 | `delete(collection, ids)` | Delete by id; a missing id is not an error. |
 | `count(collection)` | Exact record count. |
@@ -196,6 +202,44 @@ One REST API for Qdrant Cloud and a self-hosted server; the key goes in the `api
   `write_consistency_factor` to its `replication_factor`, which makes a write fail rather than
   succeed on fewer replicas.
 
+## Pinecone
+
+The Documents API of serverless indexes, at version `2026-10`, pinned in one constant. Pinecone
+supports a version for at least twelve months. To move to another, read its changelog and run the
+live tests below against it.
+
+- **Collections are namespaces.** An index has one vector width, one metric and one region, fixed
+  for good. The provider makes an index the first time a collection needs that combination, named
+  `<label>-<dimension>-<distance>-<cloud>-<region>`, and every collection of the same shape shares
+  it. **It never deletes an index:** dropping a collection deletes its namespace only. Plans limit
+  both: 5 indexes and 100 namespaces per index on the free one, reported as `index_limit_reached`
+  and `namespace_limit_reached`.
+- **The key** must be able to list and create indexes and to write data. One that may not create
+  them gives `index_creation_refused`.
+- **Finding a collection.** Its index is looked up by asking each of the label's indexes, then
+  remembered in the process. Another `region` later changes where new indexes go, and collections
+  made before are still found.
+- **Hosts.** Only the control plane's address is configured. Each index's host is read from its
+  answers and refused unless it is a plain name under `pinecone.io`.
+- **Reads lag writes**, by under a second in the runs so far; Pinecone's documentation says up to a
+  minute. A write returns its place in the namespace's log, and `is_searchable` compares it with the
+  place a search has read up to.
+- **A write would make a dropped namespace again.** `upsert` checks that it exists first, which
+  leaves a short gap, so a caller that drops a collection while writes may be in flight should drop
+  it again later.
+- **Large integers.** Pinecone keeps every number as a double. An integer a double does not hold
+  exactly, which starts past 2^53, comes back exact but cannot be filtered on: a filter naming one
+  raises `ValueError`. Store such an id as a string to filter on it.
+- **Text** goes in a full-text field: at most 100,000 bytes and 10,000 words. Pinecone refuses a
+  word over 1,024 bytes, so a longer one (base64, for example) is stored with spaces put in and
+  comes back without them. Metadata is at most 40,960 bytes a record. What cannot be held is a
+  `ValueError` before anything is sent, a vector of zeros included.
+- **Keyword search** matches words as written, lowercased. `keyword_language` is refused, since a
+  language would be fixed for every collection in the index. A query is cut at 10,000 bytes.
+- **Hybrid search** fuses on the server with RRF. Scores are scaled so a hit first on both sides
+  scores 1. Euclidean scores are returned as `1 / (1 + distance)`.
+- **Not used:** Pinecone's older vector indexes, which have another API.
+
 ## Tests
 
 ```bash
@@ -214,7 +258,17 @@ ANY_VECTOR_QDRANT_URL=http://127.0.0.1:6333 uv run pytest -v -rs any-vector/test
 `ANY_VECTOR_QDRANT_API_KEY` adds a key. A live run creates and drops its own collections, named
 `anyvector_conformance_<random>` and `anyvector_server_<random>`. CI runs it weekly and on a pull
 request that changes the library, against Qdrant 1.20.3 and 1.19.0
-(`.github/workflows/otari-libs-live.yml`). The fake and the real server are held to the same tests, which
+(`.github/workflows/otari-libs-live.yml`).
+
+Against Pinecone, name a key of a project kept for tests. The run makes indexes there, named
+`anyvector-tests-...`, and deletes them at the end. CI runs it weekly, once the repository has a
+`PINECONE_API_KEY` secret:
+
+```bash
+ANY_VECTOR_PINECONE_API_KEY=... uv run pytest -v -rs any-vector/tests -k pinecone
+```
+
+The fakes and the real servers are held to the same tests, which
 is what keeps the fake honest: the first live run found that Qdrant stores cosine vectors scaled
 to unit length, which the fake now does too.
 

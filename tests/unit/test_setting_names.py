@@ -216,6 +216,7 @@ _SETTING_NAMES = frozenset(
         "vector_store_database_api_key",
         "vector_store_database_name",
         "vector_store_database_provider",
+        "vector_store_database_region",
         "vector_store_database_url",
         "vector_store_default_embedding_dimension",
         "vector_store_default_embedding_model",

@@ -148,3 +148,9 @@ class ProviderMetadata(_Frozen):
     """The widest vectors a collection can hold."""
     upsert_batch: int
     """The most records one request carries: ``upsert`` sends more than this in several, one after another."""
+    max_text_bytes: int | None = None
+    """The longest text a record can hold, in UTF-8. None where no text a caller would send reaches a limit."""
+    default_api_base: str | None = None
+    """The one address of a hosted service, used when the caller names none. None where each customer has their own."""
+    default_region: str | None = None
+    """Where collections go when the caller names no ``region``. None where a region cannot be chosen."""

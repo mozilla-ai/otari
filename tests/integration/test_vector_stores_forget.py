@@ -124,6 +124,7 @@ def test_a_store_whose_database_is_gone_is_forgotten_and_leaves_a_record(
     )
     row = test_db.get(VectorStore, store["id"])
     assert row is not None
+    row.collection_name += "_1a2b3c4d"
     row.next_index_version = 2
     test_db.commit()
     for model in (VectorStore, VectorStoreFile, VectorStoreJob, VectorStoreChunk):
@@ -141,7 +142,7 @@ def test_a_store_whose_database_is_gone_is_forgotten_and_leaves_a_record(
     assert record["provider"] == "qdrant"
     assert record["api_base"] == "https://1.1.1.1:6333/qdrant"
     assert "leak" not in forgotten.text
-    assert record["collection_names"] == [f"otari_{store['id']}_v1", f"otari_{store['id']}_v2"]
+    assert record["collection_names"] == [f"otari_{store['id']}_v{version}_1a2b3c4d" for version in (1, 2)]
     assert record["forgotten_by"]
     assert "qdrant-fake-secret" not in forgotten.text
     # Never dialed: forgetting is for a database that cannot answer.

@@ -76,3 +76,62 @@ def test_a_second_connection_lock_waits_for_the_first_and_reads_its_change(tmp_p
 
 def test_a_second_store_lock_waits_for_the_first_and_reads_its_change(tmp_path: Path) -> None:
     asyncio.run(_second_waits_for_the_first(tmp_path, "store"))
+
+
+async def _two_workers_and_a_key_change(tmp_path: Path) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'names.db'}")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(SQLModel.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        connection_id = uuid.uuid4()
+        async with sessions() as seed:
+            seed.add(
+                VectorStore(
+                    id="vs_1",
+                    workspace_id=uuid.uuid4(),
+                    connection_id=connection_id,
+                    name="n",
+                    collection_name="otari_vs_1_v1",
+                    embedding_model="m",
+                )
+            )
+            await seed.commit()
+
+        async def settled(revision: int) -> tuple[str, str | None]:
+            async with sessions() as session, UnitOfWork(session) as uow:
+                store, given_up = await VectorStoreRepository(uow).settle_collection(
+                    "vs_1", revision=revision, region="aws/us-east-1"
+                )
+                assert store is not None
+                return store.collection_name, given_up
+
+        async def recorded(name: str) -> bool:
+            async with sessions() as session, UnitOfWork(session) as uow:
+                return await VectorStoreRepository(uow).record_collection("vs_1", name, 8)
+
+        async def abandoned(uow: UnitOfWork) -> list[str]:
+            async with uow:
+                return [name for _, name in await VectorStoreRepository(uow).abandon_unrecorded(connection_id)]
+
+        first, _ = await settled(0)
+        second, given_up = await settled(2)
+        assert (given_up, second != first) == (first, True)
+        # The first worker is back from making the collection the store moved off.
+        assert await recorded(first) is False
+
+        async with sessions() as one, sessions() as other:
+            holding = UnitOfWork(one)
+            async with holding:
+                assert await VectorStoreRepository(holding).record_collection("vs_1", second, 8) is True
+                waiting = asyncio.create_task(abandoned(UnitOfWork(other)))
+                await asyncio.sleep(0.3)
+                assert not waiting.done()
+            # Recorded meanwhile, so the store keeps it.
+            assert await asyncio.wait_for(waiting, 5) == []
+    finally:
+        await engine.dispose()
+
+
+def test_a_collection_is_recorded_only_under_the_name_its_store_has_and_then_kept(tmp_path: Path) -> None:
+    asyncio.run(_two_workers_and_a_key_change(tmp_path))

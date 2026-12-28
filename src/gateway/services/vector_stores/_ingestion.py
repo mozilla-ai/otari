@@ -14,7 +14,7 @@ import threading
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from itertools import islice
@@ -31,6 +31,7 @@ from any_vector import (
     MissingSettingError,
     NotFoundError,
     Point,
+    ProviderError,
     ProviderMetadata,
     UnsupportedProviderError,
     and_,
@@ -50,14 +51,16 @@ from gateway.models.vector_stores import (
     VectorStoreFileStatus,
     VectorStoreJob,
     VectorStoreJobStatus,
-    collection_name_for,
+    collection_beside,
 )
+from gateway.repositories.tenancy import WorkspaceRepository
 from gateway.repositories.vector_stores import VectorStoreRepositories, WrittenChunks
 from gateway.schemas.vector_stores import DEFAULT_CHUNK_OVERLAP_TOKENS, DEFAULT_MAX_CHUNK_SIZE_TOKENS
 from gateway.services import file_extractors
 from gateway.services.files import FileScope, StagedFile
 from gateway.services.vector_stores._chunking import CHUNKER_VERSION, Chunk, chunk_text
 from gateway.services.vector_stores._database import (
+    ACCOUNT_FAILURES,
     CLEANUP_SECONDS,
     FILE_ID_KEY,
     GENERATION_KEY,
@@ -66,12 +69,20 @@ from gateway.services.vector_stores._database import (
     VectorDatabaseOpener,
     failure_reason,
     failure_tag,
+    fixed_address,
+    kept_values,
     opened,
     operator_database,
+    same_database,
     tenant_database,
 )
 from gateway.services.vector_stores._idle import IdlePoll, work_queued
-from gateway.services.vector_stores._removals import DATABASE_WIDE, VectorStoreRemovals
+from gateway.services.vector_stores._removals import (
+    DATABASE_WIDE,
+    VectorStoreRemovals,
+    late_writes_window,
+    stage_abandoned_collection,
+)
 
 _RESERVED_KEYS = frozenset(
     {FILE_ID_KEY, GENERATION_KEY, "vector_store_id", "chunk_index", "chunk_part", "start_char", "end_char", "filename"}
@@ -83,6 +94,11 @@ _FIRST_BACKOFF = timedelta(seconds=15)
 _MAX_BACKOFF = timedelta(minutes=15)
 _WRITE_RETRY_WAITS: tuple[float, ...] = (1.0, 4.0)
 _READ_SECONDS = 300.0
+# The longest a file waits, once written, for searches to find it before it is completed anyway.
+_SEARCHABLE_SECONDS = 120.0
+_FIRST_SEARCHABLE_WAIT = 0.25
+_PASSING_FAILURES = frozenset({"timeout", "network", "rate_limited", "server_error"})
+_LONGEST_SEARCHABLE_WAIT = 5.0
 # Encoding this many vector values holds the event loop for about 30 ms.
 _WRITE_VALUES = 100_000
 _MIN_SPLIT_CHARS = 32
@@ -317,6 +333,8 @@ class _Target:
     unsure: bool = False
     fingerprint: str = ""
     usage_bytes: int = 0
+    # The last write of this attempt that searches may not see yet.
+    marker: str | None = None
 
     @property
     def in_flight(self) -> bool:
@@ -334,15 +352,33 @@ class _Piece:
     text: str
     start: int
     end: int
+    # How many of the halvings were for the database's sake, which the model's own limit on them does not count.
+    fitted: int = 0
 
     @classmethod
     def whole(cls, chunk: Chunk) -> "_Piece":
         return cls(chunk, "", chunk.text, chunk.start, chunk.end)
 
+    def fitting(self, most_bytes: int) -> "list[_Piece]":
+        """The piece in parts of at most ``most_bytes``, which a chunk of few tokens can pass on padding alone."""
+        if len(self.text.encode()) <= most_bytes:
+            return [self]
+        halves = self._cut() if len(self.text) >= _MIN_SPLIT_CHARS else None
+        if halves is None:
+            raise IngestionRefusedError(
+                "invalid_file", "Part of the file is longer than the vector database takes, even cut small."
+            )
+        return [
+            part for half in halves if half.text for part in replace(half, fitted=len(half.part)).fitting(most_bytes)
+        ]
+
     def halves(self) -> "tuple[_Piece, _Piece] | None":
-        text = self.text
-        if len(text) < _MIN_SPLIT_CHARS or len(self.part) >= _MAX_SPLIT_DEPTH:
+        if len(self.text) < _MIN_SPLIT_CHARS or len(self.part) - self.fitted >= _MAX_SPLIT_DEPTH:
             return None
+        return self._cut()
+
+    def _cut(self) -> "tuple[_Piece, _Piece]":
+        text = self.text
         middle = len(text) // 2
         cut = middle
         for distance in range(middle // 2):
@@ -357,8 +393,8 @@ class _Piece:
         right = right_raw.lstrip()
         right_start = self.start + cut + (len(right_raw) - len(right))
         return (
-            _Piece(self.chunk, self.part + "0", left, self.start, self.start + len(left)),
-            _Piece(self.chunk, self.part + "1", right, right_start, right_start + len(right)),
+            _Piece(self.chunk, self.part + "0", left, self.start, self.start + len(left), self.fitted),
+            _Piece(self.chunk, self.part + "1", right, right_start, right_start + len(right), self.fitted),
         )
 
 
@@ -446,6 +482,10 @@ def _fingerprint(text_hash: str, target: "_Target") -> str:
     return hashlib.sha256(json.dumps(facts, default=str).encode()).hexdigest()
 
 
+def _connection_changed() -> IngestionRetryableError:
+    return IngestionRetryableError("The store's vector database connection changed while the file was ingested.")
+
+
 def _being_stopped() -> bool:
     task = asyncio.current_task()
     return task is not None and task.cancelling() > 0
@@ -524,6 +564,10 @@ def _check_vectors(target: "_Target", pieces: Sequence[tuple["_Piece", list[floa
     if not all(math.isfinite(value) for _piece, vector in pieces for value in vector):
         raise IngestionRetryableError("The embedding model answered with a vector that is not finite.")
     _check_dimension(target, widths.pop())
+
+
+async def _pause(seconds: float) -> None:
+    await asyncio.sleep(seconds)
 
 
 def _limits_of(target: "_Target") -> ProviderMetadata:
@@ -851,7 +895,7 @@ class VectorStoreIngestion:
         deadline = asyncio.timeout(self._limits.job_timeout)
         try:
             async with deadline:
-                await self._ingest(claim, target)
+                await self._ingest(claim, target, ends=deadline.when())
         except TimeoutError:
             if not deadline.expired():
                 raise
@@ -859,7 +903,7 @@ class VectorStoreIngestion:
                 f"Ingesting this file took longer than {int(self._limits.job_timeout)} seconds."
             ) from None
 
-    async def _ingest(self, claim: _Claim, target: _Target) -> None:
+    async def _ingest(self, claim: _Claim, target: _Target, *, ends: float | None = None) -> None:
         # Held to the user who attached the file from before it is read: text read as one user's is
         # never embedded or published as another's.
         acting = target.acting = await self._embedder.identify(claim.api_key_id, target.workspace_id, claim.user_id)
@@ -872,6 +916,7 @@ class VectorStoreIngestion:
         if checkpoint.get("fingerprint") == target.fingerprint:
             offset = claim.next_ordinal
             target.usage_bytes = int(checkpoint.get("usage_bytes", 0))
+            target.marker = checkpoint.get("marker")
             unchecked = await self._recorded_from(claim, target, offset)
         else:
             unchecked = await self._recorded_from(claim, target, 0)
@@ -894,6 +939,7 @@ class VectorStoreIngestion:
             await self._ensure_collection(claim, target, len(pieces[0][1]))
             await self._write(claim, target, pieces, filename)
             offset += len(batch)
+        await self._until_searchable(claim, target, ends)
         # Checked again before publishing: the key may have been revoked or lost a scope or its
         # owner since the last embedding call.
         await self._embedder.confirm(acting)
@@ -1085,6 +1131,8 @@ class VectorStoreIngestion:
         is sent, since admission can wait and each call is billed.
         """
         assert target.acting is not None
+        if (most_bytes := _limits_of(target).max_text_bytes) is not None:
+            pieces = [part for piece in pieces for part in piece.fitting(most_bytes)]
         await self._still_current(claim)
         try:
             vectors = await _detachable(
@@ -1136,6 +1184,7 @@ class VectorStoreIngestion:
             return
 
         await self._still_current(claim)
+        await self._settle_collection(claim, target)
         try:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                 await client.create_collection(
@@ -1144,18 +1193,33 @@ class VectorStoreIngestion:
         except _PERMANENT_DATABASE_ERRORS:
             raise _collection_mismatch() from None
         except (AnyVectorError, ValueError, TimeoutError) as exc:
+            if failure_tag(exc) == "region_refused" and target.database.region is not None:
+                async with self._tx() as repos:
+                    await repos.stores.release_region(claim.store_id, target.collection, target.database.region)
             raise self._database_failure(exc) from None
         # Set before it is recorded, so a store deleted meanwhile has this collection dropped.
         target.collection_created = True
         target.created_here = True
+        try:
+            moved = not await self._same_account(target)
+        except (IngestionRefusedError, IngestionRetryableError):
+            await self._leave_to_a_removal(claim, target)
+            raise
+        if moved:
+            raise await self._moved(claim, target)
         async with self._tx() as repos:
+            # Before the store, as every other writer locks them.
+            moved = await self._new_database(repos, target, lock=True) is not None
             # Recorded whatever became of this file, since a file removed meanwhile still leaves the
             # collection in a store that goes on.
             store, _row, job = await self._hold(repos, claim)
             recorded = False
-            if store is not None and store.removing_at is None:
-                recorded = await repos.stores.record_collection(claim.store_id, dimension)
+            if store is not None and store.removing_at is None and not moved:
+                recorded = await repos.stores.record_collection(claim.store_id, target.collection, dimension)
                 store = await repos.stores.by_id(claim.store_id)
+                moved = store is not None and store.collection_name != target.collection
+        if moved:
+            raise await self._moved(claim, target)
         if job is None or store is None:
             raise _Lost
         if store.embedding_dimension != dimension:
@@ -1163,6 +1227,102 @@ class VectorStoreIngestion:
         if recorded:
             logger.info("Created the collection of vector store %s with dimension %d", claim.store_id, dimension)
         target.dimension = dimension
+
+    async def _settle_collection(self, claim: _Claim, target: _Target) -> None:
+        """One name and region for all of a store's files. Two that each made the collection in another region's index
+        would leave searches seeing one of them, and one made with a former key must never be taken up again."""
+        asked = target.database.region or AnyVector.get_provider_metadata(target.database.provider).default_region
+        if asked is None:
+            return
+        async with self._units() as uow, uow:
+            repos = VectorStoreRepositories.on(uow)
+            revision = None
+            if target.database.connection_id is not None:
+                if await self._new_database(repos, target, lock=True) is not None:
+                    raise _connection_changed()
+                connection = await repos.connections.for_workspace(target.workspace_id)
+                revision = None if connection is None else connection.revision
+            store, given_up = await repos.stores.settle_collection(claim.store_id, revision=revision, region=asked)
+            if store is None:
+                raise _Lost
+            if given_up is not None:
+                # A worker that stopped may have made it. The key there is now is for the same account: one that may
+                # not be had the store moved off before it was saved.
+                await self._stage_abandoned(uow, claim, target, given_up)
+            target.collection = store.collection_name
+            target.database = replace(target.database, region=store.collection_region or asked)
+
+    async def _new_database(
+        self, repos: VectorStoreRepositories, target: _Target, *, lock: bool = False
+    ) -> ResolvedDatabase | None:
+        """The connection's database when its key is no longer the attempt's. Only a hosted provider's key says which
+        account is meant. ``lock`` holds the connection, so the key cannot change before what was made is recorded.
+        """
+        if target.database.connection_id is None or fixed_address(target.database.provider) is None:
+            return None
+        connections = repos.connections
+        read = connections.for_workspace_locked if lock else connections.for_workspace
+        connection = await read(target.workspace_id)
+        if connection is None:
+            return None
+        try:
+            current = tenant_database(connection, use_recorded_capabilities=False)
+        except _CONFIGURATION_ERRORS:
+            raise _unconfigured() from None
+        return None if same_database(current, target.database) else current
+
+    async def _same_account(self, target: _Target) -> bool:
+        """Whether the connection still leads to the collection just made. A new key that sees it is for the same
+        account, and is the one used from here on.
+        """
+        async with self._tx() as repos:
+            current = await self._new_database(repos, target)
+        if current is None:
+            return True
+        try:
+            async with opened(self._databases, current, deadline=CLEANUP_SECONDS) as client:
+                await client.describe_collection(target.collection)
+        except NotFoundError:
+            return False
+        except (AnyVectorError, ValueError, TimeoutError) as exc:
+            raise self._database_failure(exc) from None
+        target.database = current
+        return True
+
+    async def _moved(self, claim: _Claim, target: _Target) -> IngestionRetryableError:
+        target.collection_created = target.created_here = False
+        await self._leave_to_a_removal(claim, target)
+        return _connection_changed()
+
+    async def _leave_to_a_removal(self, claim: _Claim, target: _Target) -> None:
+        """Never dropped here: another worker may have recorded the collection. Otherwise the store takes another
+        name first, so nothing can be writing to this one by the time it is dropped."""
+        async with self._units() as uow, uow:
+            repos = VectorStoreRepositories.on(uow)
+            if not await repos.stores.abandon_collection(claim.store_id, target.collection):
+                return
+            if await repos.stores.by_id(claim.store_id) is None and not await repos.leftovers.drops_collection(
+                claim.store_id, target.collection
+            ):
+                return  # Forgotten, so its data stays.
+            await self._stage_abandoned(uow, claim, target, target.collection)
+
+    async def _stage_abandoned(self, uow: UnitOfWork, claim: _Claim, target: _Target, collection: str) -> None:
+        organization_id = await WorkspaceRepository(uow).get_organization_id(target.workspace_id)
+        if organization_id is None:
+            logger.warning("The collection of vector store %s was left behind: its workspace is gone", claim.store_id)
+            return
+        now = self._clock()
+        await stage_abandoned_collection(
+            VectorStoreRepositories.on(uow),
+            workspace_id=target.workspace_id,
+            organization_id=organization_id,
+            store_id=claim.store_id,
+            collection=collection,
+            now=now,
+            late_until=now + late_writes_window(self._config),
+            database=kept_values(target.database),
+        )
 
     async def _write(
         self, claim: _Claim, target: _Target, pieces: Sequence[tuple[_Piece, list[float]]], filename: str | None
@@ -1250,6 +1410,7 @@ class VectorStoreIngestion:
             "next_ordinal": next_ordinal,
             "fingerprint": target.fingerprint,
             "usage_bytes": usage_bytes,
+            "marker": target.marker,
         }
 
     async def _upsert(self, claim: _Claim, target: _Target, points: list[Point]) -> None:
@@ -1261,7 +1422,7 @@ class VectorStoreIngestion:
             target.sending = True
             try:
                 async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
-                    await client.upsert(target.collection, points)
+                    target.marker = await client.upsert(target.collection, points)
                 target.sending = False
                 return
             except _NOTHING_IN_FLIGHT as exc:
@@ -1279,6 +1440,36 @@ class VectorStoreIngestion:
                     raise self._database_failure(exc) from None
                 logger.warning("Vector database write failed during ingestion, trying again: %s", failure_tag(exc))
                 await asyncio.sleep(_WRITE_RETRY_WAITS[attempt])
+
+    async def _until_searchable(self, claim: _Claim, target: _Target, ends: float | None) -> None:
+        """Never fails the file: every chunk is written, and the database's reads catch up by themselves."""
+        if target.marker is None:
+            return
+        now = asyncio.get_running_loop().time()
+        # Half of what the attempt has left, so waiting never costs it the time to complete.
+        within = _SEARCHABLE_SECONDS if ends is None else min(_SEARCHABLE_SECONDS, max(0.0, (ends - now) / 2))
+        wait = _FIRST_SEARCHABLE_WAIT
+        try:
+            async with opened(self._databases, target.database, deadline=within) as client:
+                while not await self._is_searchable(client, target.collection, target.marker):
+                    await _pause(wait)
+                    wait = min(wait * 2, _LONGEST_SEARCHABLE_WAIT)
+        except (AnyVectorError, ValueError, TimeoutError) as exc:
+            logger.warning(
+                "Completing file %s of vector store %s before searches were seen to find it: %s",
+                claim.file_id,
+                claim.store_id,
+                failure_tag(exc),
+            )
+
+    @staticmethod
+    async def _is_searchable(client: AnyVector, collection: str, marker: str) -> bool:
+        try:
+            return await client.is_searchable(collection, marker)
+        except AnyVectorError as exc:
+            if failure_tag(exc) not in _PASSING_FAILURES:
+                raise
+            return False
 
     async def _complete(self, claim: _Claim, target: _Target, chunks: Sequence[Chunk]) -> None:
         async with self._tx() as repos:
@@ -1324,7 +1515,7 @@ class VectorStoreIngestion:
     def _database_failure(self, exc: AnyVectorError | ValueError | TimeoutError) -> Exception:
         if isinstance(exc, _PERMANENT_DATABASE_ERRORS):
             return _collection_mismatch()
-        if isinstance(exc, _CONNECTION_ERRORS):
+        if isinstance(exc, _CONNECTION_ERRORS) or (isinstance(exc, ProviderError) and exc.tag in ACCOUNT_FAILURES):
             logger.warning("Vector database refused ingestion's connection: %s", failure_tag(exc))
             return IngestionRefusedError(
                 "server_error",
@@ -1619,7 +1810,7 @@ class VectorStoreIngestion:
         first: str | None = None
         for version, chunks in written.items():
             if version != target.index_version:
-                collection = collection_name_for(claim.store_id, version)
+                collection = collection_beside(target.collection, claim.store_id, target.index_version, version)
             elif target.collection_created:
                 collection = target.collection
             else:

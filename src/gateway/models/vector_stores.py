@@ -37,6 +37,15 @@ def collection_name_for(vector_store_id: str, index_version: int) -> str:
     return f"otari_{vector_store_id}_v{index_version}"
 
 
+def collection_beside(collection: str, vector_store_id: str, index_version: int, other_version: int) -> str:
+    """The store's collection for ``other_version``, given the one for ``index_version``. What a store that changed its
+    collection's name added to it is in the names of all its versions: names change only before the first is recorded.
+    """
+    base = collection_name_for(vector_store_id, index_version)
+    added = collection.removeprefix(base) if collection.startswith(base) else ""
+    return collection_name_for(vector_store_id, other_version) + added
+
+
 class VectorStoreFileStatus(StrEnum):
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
@@ -94,6 +103,7 @@ class VectorDatabaseConnection(Base):
     )
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     api_base: Mapped[str] = mapped_column(String(1024), nullable=False)
+    region: Mapped[str | None] = mapped_column(String(64), default=None)
     encrypted_api_key: Mapped[str | None] = mapped_column(Text, default=None)
     last4: Mapped[str | None] = mapped_column(String(8), default=None)
     default_embedding_model: Mapped[str | None] = mapped_column(String(255), default=None)
@@ -156,6 +166,11 @@ class VectorStore(Base):
     last_active_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     collection_name: Mapped[str] = mapped_column(String(255), nullable=False)
     collection_created: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # Where ingestion makes the collection, at a provider with regions.
+    collection_region: Mapped[str | None] = mapped_column(String(64), default=None)
+    # The connection's ``revision`` that ``collection_name`` was chosen under, at a hosted provider. Under another,
+    # maybe another account's, a collection not recorded yet gets a new name.
+    collection_revision: Mapped[int | None] = mapped_column(Integer, default=None)
     embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
     embedding_target: Mapped[str | None] = mapped_column(String(), default=None)
     # Set when a delete of the store starts. From then on no worker sends it anything; the row goes once its
@@ -421,6 +436,11 @@ class VectorStoreLeftover(Base):
     run_after: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     late_writes_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     deleted_once: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # A salted digest of the deployment's key that delete used, at a hosted provider, where another key may be another
+    # account's.
+    deleted_account: Mapped[str | None] = mapped_column(String(64), default=None)
+    # Whether the store's collection was known to exist, so that not finding it is no proof it was deleted.
+    collection_created: Mapped[bool | None] = mapped_column(default=None)
     last_error: Mapped[str | None] = mapped_column(String(64), default=None)
     # The store's, as it was removed, for the record a removal given up leaves: who may read it.
     visibility: Mapped[str] = mapped_column(
