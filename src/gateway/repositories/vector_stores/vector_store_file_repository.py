@@ -375,6 +375,8 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         """Searchable files this index does not serve and the run has not queued, by file id, held against removal.
         One being removed is passed over.
         """
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStoreFile).where(false()))
         result = await self.db.execute(
             select(VectorStoreFile.file_id)
             .where(
