@@ -64,7 +64,6 @@ from gateway.core.error_codes import (
 from gateway.core.settings.tools import effective_web_search_max_calls
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions import TenancyError
-from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
 from gateway.exceptions.budget_exceptions import (
     SpendCeilingExceededError,
 )
@@ -409,14 +408,11 @@ def domain_error(adapter: FormatAdapter[Any, Any], exc: TenancyError) -> HTTPExc
     if exc.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR:
         logger.error("Request failed: %s", exc.message)
         return adapter.error(exc.status_code, "Internal server error", ErrorKind.API)
-    headers = error_headers(exc.error_code) if exc.error_code is not None else {}
-    if isinstance(exc, KeyScopeMissingError):
-        headers = {**headers, **exc.headers}
     return adapter.error(
         exc.status_code,
         exc.message,
         _DOMAIN_ERROR_KINDS.get(exc.status_code, ErrorKind.INVALID_REQUEST),
-        headers=headers or None,
+        headers=exc.headers,
     )
 
 
