@@ -137,7 +137,19 @@ def test_the_resolved_database_never_prints_its_key_or_url() -> None:
 def test_the_operator_provider_must_be_one_any_vector_knows() -> None:
     assert VectorStoreSettings(vector_store_database_provider="qdrant").vector_store_database_provider == "qdrant"
     with pytest.raises(ValidationError, match="must be one of"):
-        VectorStoreSettings(vector_store_database_provider="pinecone")
+        VectorStoreSettings(vector_store_database_provider="another")
+
+
+def test_the_operator_region_must_be_one_the_provider_has() -> None:
+    settings = VectorStoreSettings(
+        vector_store_database_provider="pinecone",
+        vector_store_database_name="ours",
+        vector_store_database_region="gcp/europe-west4",
+    )
+    assert settings.vector_store_database_region == "gcp/europe-west4"
+    for provider, region in (("qdrant", "aws/us-east-1"), ("pinecone", "europe-west4")):
+        with pytest.raises(ValidationError, match="vector_store_database_region was refused"):
+            VectorStoreSettings(vector_store_database_provider=provider, vector_store_database_region=region)
 
 
 def test_ipv6_addresses_keep_their_brackets_in_the_identity() -> None:
@@ -278,3 +290,17 @@ def test_an_empty_database_key_is_still_no_key() -> None:
 )
 def test_an_address_is_compared_in_one_spelling(written: str, compared: str) -> None:
     assert comparable_address(written) == compared
+
+
+@pytest.mark.parametrize("scheme", ["http", "HTTP"])
+def test_the_deployments_pinecone_address_must_use_https(scheme: str) -> None:
+    with pytest.raises(ValidationError, match="must use https for pinecone"):
+        VectorStoreSettings(
+            vector_store_database_provider="pinecone",
+            vector_store_database_url=f"{scheme}://api.pinecone.io",
+            vector_store_database_name="ours",
+        )
+    kept = VectorStoreSettings(
+        vector_store_database_provider="qdrant", vector_store_database_url=f"{scheme}://qdrant.internal:6333"
+    )
+    assert kept.vector_store_database_url == f"{scheme}://qdrant.internal:6333"

@@ -63,6 +63,8 @@ _MAX_EF_SEARCH = 1_000
 _MAX_IDENTIFIER = 63
 MAX_POINT_BYTES = 64 * 1024
 """For the id, text and metadata of a point, so that 200 of the longest fit in ``MAX_ROWS_BYTES``."""
+MAX_TEXT_BYTES = 32 * 1024
+"""The text a caller can count on, which leaves the other half of ``MAX_POINT_BYTES`` to the id and metadata."""
 MAX_METADATA_KEYS = 1_000
 # PostgreSQL writes a component in at most 16 characters.
 _MAX_VECTOR_CHARS = 32 * MAX_DIMENSION
@@ -177,6 +179,7 @@ class PgvectorProvider(AnyVector):
         max_dimension=MAX_DIMENSION,
         upsert_batch=UPSERT_BATCH,
         transport="postgres",
+        max_text_bytes=MAX_TEXT_BYTES,
     )
 
     _address: PostgresAddress

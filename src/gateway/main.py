@@ -249,10 +249,12 @@ from gateway.services.tools import (
 )
 from gateway.services.traces import RequestTraces, SpanContent, TraceWriter
 from gateway.services.vector_stores import (
+    AnyVectorDatabases,
     adopt_operator_database_name,
     close_database_clients,
     reset_vector_store_backlog,
     run_vector_store_backlog,
+    warn_of_another_account,
 )
 from gateway.services.workspace_scope import default_workspace_id
 from gateway.types.traces import TraceWrite, WriteResult
@@ -1226,6 +1228,7 @@ def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
                 await initialize_pricing_from_config(config, session, build_deployment_pricing_service(pricing_uow))
             async with create_unit_of_work() as vector_store_uow:
                 await adopt_operator_database_name(vector_store_uow, config)
+                await warn_of_another_account(vector_store_uow, config, AnyVectorDatabases())
             # Only with the stored tools applied, since the writer reads the
             # merged instance maps, where a stored instance hides the config
             # entry of its name and kind, price included.

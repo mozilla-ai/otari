@@ -5,7 +5,7 @@ import weakref
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -34,10 +34,19 @@ from gateway.exceptions.vector_stores_exceptions import (
 from gateway.log_config import logger
 from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreRemovalDatabase
 from gateway.services.providers import OwnedEndpointTransport
-from gateway.services.secret_box import SecretBoxUnavailableError, SecretDecryptionError, decrypt_secret
+from gateway.services.secret_box import (
+    SecretBoxUnavailableError,
+    SecretDecryptionError,
+    decrypt_secret,
+    encrypt_secret,
+)
 from gateway.services.web_retrieval_network import NoCookieJar, RetrievalTargetError, validate_retrieval_target
 
 SECRET_LABEL = "vector database keys"
+
+# Starts the name of what Otari makes in a customer's account beside collections, such as a Pinecone index. Fixed:
+# another value would hide the collections in the ones already made.
+DATABASE_LABEL = "otari"
 
 # The chunk metadata keys Otari writes and filters on: the file, and the generation that wrote the chunk.
 FILE_ID_KEY = "file_id"
@@ -176,6 +185,7 @@ class ResolvedDatabase:
     operator_identity: str | None = None
     operator_address_identity: str | None = None
     ca_certificate: str | None = None
+    region: str | None = None
 
     def __repr__(self) -> str:
         # The key, the address and the certificate stay out of any log line that prints this.
@@ -242,21 +252,47 @@ def comparable_address(api_base: str) -> str:
     return urlunsplit((scheme, netloc, parts.path.rstrip("/"), "", ""))
 
 
+def fixed_address(provider: str) -> str | None:
+    """The one address every customer of a hosted provider shares, where only the key tells two of them apart."""
+    return AnyVector.get_provider_metadata(provider).default_api_base
+
+
+def same_database(one: ResolvedDatabase, other: ResolvedDatabase) -> bool:
+    """Whether what is written through one is found through the other. A new key for the same account of a hosted
+    provider cannot be told from another account's, so it reads as another database.
+    """
+    if (one.provider, one.api_base) != (other.provider, other.api_base):
+        return False
+    return fixed_address(one.provider) is None or one.api_key == other.api_key
+
+
+def operator_address(config: GatewayConfig) -> tuple[str, str] | None:
+    provider = config.vector_store_database_provider
+    if provider is None:
+        return None
+    url = config.vector_store_database_url or fixed_address(provider)
+    return None if not url else (provider, url)
+
+
 def operator_database(config: GatewayConfig) -> ResolvedDatabase:
-    if config.vector_store_database_provider is None or not config.vector_store_database_url:
+    address = operator_address(config)
+    if address is None:
         raise NoVectorDatabaseError
-    provider, url = config.vector_store_database_provider, config.vector_store_database_url
+    provider, url = address
+    identity = operator_identity(provider, url, config.vector_store_database_name)
     api_base, api_key = url, config.vector_store_database_api_key
     if speaks_postgres(provider):
-        address, password = PostgresAddress.split(url)
-        api_base, api_key = str(address), password or api_key
+        postgres, password = PostgresAddress.split(url)
+        api_base, api_key = str(postgres), password or api_key
     return ResolvedDatabase(
         provider=provider,
         api_base=api_base,
         api_key=api_key,
         tenant_chosen=False,
-        operator_identity=operator_identity(provider, url, config.vector_store_database_name),
-        operator_address_identity=operator_identity(provider, url),
+        operator_identity=identity,
+        # A hosted provider's address says nothing of whose database it is.
+        operator_address_identity=identity if fixed_address(provider) else operator_identity(provider, url),
+        region=config.vector_store_database_region,
     )
 
 
@@ -278,6 +314,17 @@ def check_workspace_provider(config: GatewayConfig, provider: str) -> None:
     """
     if speaks_postgres(provider) and not config.vector_store_workspace_postgres_enabled:
         raise WorkspacePostgresDisabledError
+
+
+def kept_values(database: ResolvedDatabase) -> dict[str, Any]:
+    """What a kept copy of a connection's database holds, read back by ``kept_database``."""
+    return {
+        "connection_id": database.connection_id,
+        "provider": database.provider,
+        "api_base": database.api_base,
+        "encrypted_api_key": None if database.api_key is None else encrypt_secret(database.api_key),
+        "ca_certificate": database.ca_certificate,
+    }
 
 
 def kept_database(config: GatewayConfig, kept: VectorStoreRemovalDatabase) -> ResolvedDatabase:
@@ -310,6 +357,7 @@ def tenant_database(
         connection_id=connection.id,
         ca_certificate=connection.ca_certificate,
         capabilities=capabilities,
+        region=connection.region,
     )
 
 
@@ -363,6 +411,8 @@ class AnyVectorDatabases:
             capabilities=database.capabilities,
             ca_certificate=database.ca_certificate,
             timeout=TIMEOUT_SECONDS,
+            region=database.region,
+            label=DATABASE_LABEL,
         )
 
 
@@ -392,7 +442,21 @@ async def opened(
             logger.warning("A vector database client did not close in time and was abandoned")
 
 
+# Failures only the owner of the database's account can end.
+ACCOUNT_FAILURES = {
+    "index_limit_reached": "the account has reached its plan's limit on indexes",
+    "namespace_limit_reached": "the account has reached its plan's limit on namespaces in an index",
+    "index_creation_refused": "the key may not create indexes",
+    "region_refused": "the account cannot create an index in the connection's region",
+    "index_conflict": "the account has an index of the name Otari uses with another shape",
+    "index_preparation_failed": "an index Otari uses could not be prepared and has to be deleted in the account",
+    "index_unreadable": "the account has an index of Otari's that this version cannot read",
+    "quota_exceeded": "the account has reached a limit of its plan",
+    "payment_required": "the account has a billing problem",
+}
 _REASONS = {
+    **ACCOUNT_FAILURES,
+    "index_not_ready": "the database is still preparing an index",
     "busy": "too much is being read from vector databases at once; try again shortly",
     "certificate_refused": "the database's certificate could not be verified",
     "database_not_found": "the server has no database of that name",

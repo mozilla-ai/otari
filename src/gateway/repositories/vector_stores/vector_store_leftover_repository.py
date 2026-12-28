@@ -286,9 +286,9 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
 
     async def keep_database(
         self, connection: VectorDatabaseConnection, organization_id: uuid.UUID, *, address: str
-    ) -> None:
+    ) -> bool:
         """Copy what reaching the connection's database takes onto a kept record for the removals still waiting
-        on it there, if any, and point them at it; the connection may then go or move.
+        on it there, and point them at it; the connection may then go or move. Whether there were any.
 
         The records are locked in id order, as a worker records its claims, and the copy is written only once
         some record names it.
@@ -312,7 +312,7 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
             .execution_options(synchronize_session=False)
         )
         if named.first() is None:
-            return
+            return False
         self.db.add(
             VectorStoreRemovalDatabase(
                 id=kept_id,
@@ -327,6 +327,47 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
             )
         )
         await self.db.flush()
+        return True
+
+    async def add_on_former_key(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        connection_id: uuid.UUID,
+        provider: str,
+        api_base: str,
+        encrypted_api_key: str | None,
+        ca_certificate: str | None,
+        **values: Any,
+    ) -> None:
+        """A record that reaches the database with a key its connection no longer holds."""
+        kept = VectorStoreRemovalDatabase(
+            id=uuid.uuid4(),
+            workspace_id=values["workspace_id"],
+            organization_id=organization_id,
+            connection_id=connection_id,
+            provider=provider,
+            api_base=api_base,
+            encrypted_api_key=encrypted_api_key,
+            ca_certificate=ca_certificate,
+        )
+        self.db.add(kept)
+        await self.add(
+            connection_id=connection_id, provider=provider, api_base=api_base, kept_database_id=kept.id, **values
+        )
+
+    async def collections_waiting_on(self, connection_id: uuid.UUID) -> list[str]:
+        """The collections that removals reaching the database through the connection have not deleted from yet."""
+        result = await self.db.execute(
+            select(VectorStoreLeftover.collection_names)
+            .where(
+                VectorStoreLeftover.connection_id == connection_id,
+                VectorStoreLeftover.kept_database_id.is_(None),
+                VectorStoreLeftover.deleted_once.is_(False),
+            )
+            .order_by(VectorStoreLeftover.removed_at.desc(), VectorStoreLeftover.id)
+        )
+        return list(dict.fromkeys(name for names in result.scalars() for name in names))
 
     async def kept_database(self, kept_id: uuid.UUID) -> VectorStoreRemovalDatabase | None:
         return await self.db.get(VectorStoreRemovalDatabase, kept_id)

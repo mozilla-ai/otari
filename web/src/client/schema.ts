@@ -27744,8 +27744,15 @@ export interface components {
             /** Last4 */
             last4: string | null;
             last_probe: components["schemas"]["ConnectionProbe"];
+            /**
+             * Notice
+             * @description What still depends on the settings a change just replaced. Null anywhere else.
+             */
+            notice?: string | null;
             /** Provider */
             provider: string;
+            /** Region */
+            region: string | null;
             /**
              * Updated At
              * Format: date-time
@@ -27780,6 +27787,11 @@ export interface components {
             default_embedding_model?: string | null;
             /** Provider */
             provider?: string | null;
+            /**
+             * Region
+             * @description Applies to indexes created from now on.
+             */
+            region?: string | null;
         };
         /**
          * VectorDatabaseConnectionWrite
@@ -27788,9 +27800,9 @@ export interface components {
         VectorDatabaseConnectionWrite: {
             /**
              * Api Base
-             * @description The database's URL, such as `https://host:6333` for Qdrant or `postgresql://user@host:5432/database` for PostgreSQL. It must reach public addresses only. The password in a PostgreSQL address is stored as `api_key` is, encrypted, and never shown again.
+             * @description The database's URL, such as `https://host:6333` for Qdrant or `postgresql://user@host:5432/database` for PostgreSQL. It must reach public addresses only. The password in a PostgreSQL address is stored as `api_key` is, encrypted, and never shown again. Leave it out for pinecone, which has one address; every other provider needs it.
              */
-            api_base: string;
+            api_base?: string | null;
             /**
              * Api Key
              * @description The database's key, if it takes one. For PostgreSQL, the user's password, which it requires.
@@ -27807,9 +27819,14 @@ export interface components {
             default_embedding_model?: string | null;
             /**
              * Provider
-             * @description The any-vector provider: qdrant, or pgvector where the deployment sets `vector_store_workspace_postgres_enabled`.
+             * @description The any-vector provider: qdrant, pinecone, or pgvector where the deployment sets `vector_store_workspace_postgres_enabled`.
              */
             provider: string;
+            /**
+             * Region
+             * @description Where Otari creates indexes, as cloud/region, for a provider that has regions. Left out, pinecone uses aws/us-east-1.
+             */
+            region?: string | null;
         };
         /**
          * VectorStoreCreateRequest

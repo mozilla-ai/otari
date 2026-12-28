@@ -8,7 +8,7 @@ The version this one follows does not read ``database_not_allowed``, a reason a 
 here on, so the downgrade records those as ``unreachable``.
 
 Revision ID: a9c1e3f5b7d2
-Revises: a8c3e5f7b1d4
+Revises: c7e2a9d4f1b6
 Create Date: 2026-12-28
 
 """
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "a9c1e3f5b7d2"
-down_revision: str | Sequence[str] | None = "a8c3e5f7b1d4"
+down_revision: str | Sequence[str] | None = "c7e2a9d4f1b6"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -198,7 +198,17 @@ def _provider_of(kwargs: dict[str, Any]) -> str | None:
 
 
 def _as_dict(value: Any) -> Any:
-    return value.model_dump(exclude_none=True, warnings=False) if isinstance(value, BaseModel) else value
+    if not isinstance(value, BaseModel):
+        return value
+    response = getattr(value, "response", value)
+    details = getattr(getattr(response, "usage", None), "input_tokens_details", None)
+    # A normal dump includes the SDK's numeric placeholder for an unset cache count.
+    if isinstance(details, BaseModel) and "cached_tokens" not in details.model_fields_set:
+        exclude = {"usage": {"input_tokens_details": {"cached_tokens"}}}
+        return value.model_dump(
+            exclude_none=True, warnings=False, exclude=exclude if response is value else {"response": exclude}
+        )
+    return value.model_dump(exclude_none=True, warnings=False)
 
 
 def _instance_tag(instance: str) -> str:
@@ -581,11 +591,13 @@ def _usage(usage: Any) -> dict[str, Any] | None:
         return None
     input_tokens = int(usage.get("input_tokens") or 0)
     input_details = usage.get("input_tokens_details") or {}
-    cached = int(input_details.get("cached_tokens") or 0)
+    cached = input_details.get("cached_tokens")
+    if cached is not None:
+        cached = int(cached)
     written = int(input_details.get("cache_write_tokens") or 0)
     reasoning = int((usage.get("output_tokens_details") or {}).get("reasoning_tokens") or 0)
     out: dict[str, Any] = {
-        "input_tokens": max(input_tokens - cached - written, 0),
+        "input_tokens": max(input_tokens - (cached or 0) - written, 0),
         "cache_read_input_tokens": cached,
         "cache_creation_input_tokens": written,
         "output_tokens": int(usage.get("output_tokens") or 0),
@@ -634,8 +646,7 @@ def message_from_response(response: dict[str, Any], *, instance: str) -> Message
             "content": content,
             "stop_reason": _stop_reason(response, tool_called=tool_called, refused=refused),
             "stop_sequence": None,
-            "usage": _usage(response.get("usage"))
-            or UnreportedUsage(input_tokens=0, output_tokens=0, cache_read_input_tokens=0),
+            "usage": _usage(response.get("usage")) or UnreportedUsage(input_tokens=0, output_tokens=0),
         }
     )
 
@@ -813,8 +824,7 @@ class _StreamTranslator:
                 {
                     "type": "message_delta",
                     "delta": {"stop_reason": stop_reason, "stop_sequence": None},
-                    "usage": _usage(response.get("usage"))
-                    or UnreportedDeltaUsage(output_tokens=0, input_tokens=0, cache_read_input_tokens=0),
+                    "usage": _usage(response.get("usage")) or UnreportedDeltaUsage(output_tokens=0, input_tokens=0),
                 }
             )
         )

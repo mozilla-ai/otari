@@ -558,6 +558,18 @@ async def test_one_point_too_long_leaves_the_others_unwritten(database: Database
 
 
 @pytest.mark.asyncio
+async def test_a_text_at_the_limit_named_fits_beside_long_metadata(database: Database) -> None:
+    store = database.store()
+    most = store.metadata.max_text_bytes
+    assert most is not None
+    await store.create_collection("docs", dimension=3)
+    metadata: dict[str, str | int | float | bool] = {f"k{n:063}": "x" * 512 for n in range(16)}
+    points = [Point(id=c, vector=[1.0, 0.0, 0.0], text=c * (most // len(c.encode())), metadata=metadata) for c in "a漢"]
+    await store.upsert("docs", points)
+    assert await store.count("docs") == 2
+
+
+@pytest.mark.asyncio
 async def test_as_many_of_the_longest_points_as_a_search_asks_for_are_written_and_read_back(
     database: Database, tmp_path: Path
 ) -> None:

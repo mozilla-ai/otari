@@ -1,7 +1,7 @@
 from typing import Annotated, Self
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from any_vector import AnyVector
 from any_vector.postgres import PostgresAddress
@@ -25,12 +25,21 @@ class VectorStoreSettings(BaseModel):
             "The URL of that database. Set by the operator, so it may be a private address, unlike the URL a "
             "workspace connects, which must be public. For pgvector it is postgresql://user@host:5432/database, "
             "where sslmode, sslrootcert and schema may follow as parameters. The server's certificate is verified "
-            "unless sslmode says otherwise, and the tables go in the schema otari unless schema names another."
+            "unless sslmode says otherwise, and the tables go in the schema otari unless schema names another. Leave "
+            "it unset for pinecone, which has one address."
         ),
     )
     vector_store_database_api_key: Annotated[str | None, SECRET] = Field(
         default=None,
         description="The key of that database, if it takes one. For pgvector, the user's password.",
+    )
+    vector_store_database_region: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "Where Otari creates indexes on that database, for a provider that has regions, as cloud/region. Unset, "
+            "pinecone uses aws/us-east-1. A change applies to new indexes only."
+        ),
     )
     vector_store_database_name: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
         default=None,
@@ -41,7 +50,8 @@ class VectorStoreSettings(BaseModel):
             "by this name when it is set, so the URL's host, port or scheme can change while the name stays. "
             "Unset, a store records the URL itself, and changing it strands the stores made before. Stores recorded "
             "by the URL configured move to the name when an instance starts with it; change the URL only once every "
-            "instance runs with the name."
+            "instance runs with the name. Required for pinecone, where every project has the same URL: give it another "
+            "value with a key of another project."
         ),
     )
     vector_store_workspace_postgres_enabled: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
@@ -243,6 +253,43 @@ class VectorStoreSettings(BaseModel):
                     "vector_store_database_api_key, or in vector_store_database_url"
                 )
                 raise ValueError(msg)
+        return self
+
+    @field_validator("vector_store_database_region")
+    @classmethod
+    def _region_of_the_provider(cls, value: str | None, info: ValidationInfo) -> str | None:
+        provider = info.data.get("vector_store_database_provider")
+        if value is None or provider is None:
+            return value
+        try:
+            return AnyVector.get_provider_class(provider).check_region(value)
+        except ValueError as exc:
+            msg = f"vector_store_database_region was refused: {exc}"
+            raise ValueError(msg) from None
+
+    @model_validator(mode="after")
+    def _hosted_database_over_tls(self) -> Self:
+        provider, url = self.vector_store_database_provider, self.vector_store_database_url
+        if provider is None or url is None or AnyVector.get_provider_metadata(provider).default_api_base is None:
+            return self
+        if urlsplit(url).scheme.lower() != "https":
+            msg = f"vector_store_database_url must use https for {provider}, which takes its key on every call"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _hosted_database_is_named(self) -> Self:
+        provider = self.vector_store_database_provider
+        if (
+            provider is not None
+            and self.vector_store_database_name is None
+            and AnyVector.get_provider_metadata(provider).default_api_base is not None
+        ):
+            msg = (
+                f"vector_store_database_name is required for {provider}, where every account has the same address: "
+                "name the account, and change the name whenever you change to a key of another one"
+            )
+            raise ValueError(msg)
         return self
 
     def prepare_worker(self) -> None:

@@ -383,16 +383,27 @@ class VectorDatabaseConnectionWrite(BaseModel):
         min_length=1,
         max_length=64,
         description=(
-            "The any-vector provider: qdrant, or pgvector where the deployment sets "
+            "The any-vector provider: qdrant, pinecone, or pgvector where the deployment sets "
             "`vector_store_workspace_postgres_enabled`."
         ),
     )
-    api_base: Text = Field(
+    api_base: Text | None = Field(
+        default=None,
         min_length=1,
         max_length=MAX_API_BASE_CHARS,
         description=(
             "The database's URL, such as `https://host:6333` for Qdrant or `postgresql://user@host:5432/database` for "
-            f"PostgreSQL. It must reach public addresses only. {_PASSWORD_IN_ADDRESS}"
+            f"PostgreSQL. It must reach public addresses only. {_PASSWORD_IN_ADDRESS} Leave it out for pinecone, which "
+            "has one address; every other provider needs it."
+        ),
+    )
+    region: Text | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description=(
+            "Where Otari creates indexes, as cloud/region, for a provider that has regions. Left out, pinecone uses "
+            "aws/us-east-1."
         ),
     )
     api_key: DatabaseKey = Field(
@@ -418,6 +429,9 @@ class VectorDatabaseConnectionUpdate(BaseModel):
 
     provider: Text | None = Field(default=None, min_length=1, max_length=64)
     api_base: Text | None = Field(default=None, min_length=1, max_length=MAX_API_BASE_CHARS)
+    region: Text | None = Field(
+        default=None, min_length=1, max_length=64, description="Applies to indexes created from now on."
+    )
     api_key: DatabaseKey = Field(default=None, max_length=4096)
     ca_certificate: CaCertificate = Field(
         default=None, max_length=MAX_CA_CERTIFICATE_CHARS, description=_CA_CERTIFICATE
@@ -435,6 +449,13 @@ class ConnectionProbe(BaseModel):
     capabilities: list[str] | None
 
 
+_FORMER_KEY_IN_USE = (
+    "Data of deleted stores, or an empty collection a file was about to use, is still being removed with the address "
+    "and key this connection had before. Keep that key valid for a day, or what is left is listed with the forgotten "
+    "stores."
+)
+
+
 class VectorDatabaseConnectionPublic(BaseModel):
     """A workspace's connection as it is shown: never the key, only its last four characters."""
 
@@ -442,6 +463,7 @@ class VectorDatabaseConnectionPublic(BaseModel):
     workspace_id: uuid.UUID
     provider: str
     api_base: str
+    region: str | None
     has_api_key: bool
     last4: str | None
     has_ca_certificate: bool
@@ -450,14 +472,18 @@ class VectorDatabaseConnectionPublic(BaseModel):
     last_probe: ConnectionProbe
     created_at: datetime
     updated_at: datetime
+    notice: str | None = Field(
+        default=None, description="What still depends on the settings a change just replaced. Null anywhere else."
+    )
 
     @classmethod
-    def of(cls, row: VectorDatabaseConnection) -> Self:
+    def of(cls, row: VectorDatabaseConnection, *, former_key_in_use: bool = False) -> Self:
         return cls(
             id=row.id,
             workspace_id=row.workspace_id,
             provider=row.provider,
             api_base=row.api_base,
+            region=row.region,
             has_api_key=row.encrypted_api_key is not None,
             # Only beside a key that is still stored, so a suffix never outlives the key it came from.
             last4=row.last4 if row.encrypted_api_key is not None else None,
@@ -472,6 +498,7 @@ class VectorDatabaseConnectionPublic(BaseModel):
             ),
             created_at=_as_utc(row.created_at),
             updated_at=_as_utc(row.updated_at),
+            notice=_FORMER_KEY_IN_USE if former_key_in_use else None,
         )
 
 

@@ -18,7 +18,7 @@ from openai.types.responses.response_output_item_added_event import ResponseOutp
 from openai.types.responses.response_output_item_done_event import ResponseOutputItemDoneEvent
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails, ResponseUsage
 
-from gateway.core.usage import fold_code_sessions
+from gateway.core.usage import fold_code_sessions, reported_responses_cache_read_tokens_of
 from gateway.log_config import logger
 from gateway.services._tool_loop import (
     INVALID_ARGUMENTS_ERROR,
@@ -184,6 +184,7 @@ def _round_usage(usage: Any) -> dict[str, int]:
 def _add_round_usage(acc: dict[str, Any], usage: Any) -> None:
     for name, count in _round_usage(usage).items():
         acc[name] += count
+    acc["cache_read_reported"] |= reported_responses_cache_read_tokens_of(usage.input_tokens_details) is not None
 
 
 def _output_detail_counts(counts: dict[str, Any]) -> dict[str, int]:
@@ -193,13 +194,25 @@ def _output_detail_counts(counts: dict[str, Any]) -> dict[str, int]:
     return details
 
 
-def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
-    input_details = usage.input_tokens_details or InputTokensDetails(cached_tokens=0, cache_write_tokens=0)
-    # A round's retention breakdown no longer adds up once earlier writes join it; bridged providers
-    # report ``cached_tokens`` alone.
-    writes_details = getattr(input_details, "cache_write_tokens_details", None)
-    if counts["cache_write_tokens"] != (getattr(input_details, "cache_write_tokens", 0) or 0):
+def _input_details_with_usage(details: Any, counts: dict[str, Any]) -> Any:
+    details = details or InputTokensDetails(cached_tokens=0, cache_write_tokens=0)
+    # A round's retention breakdown no longer adds up once earlier writes join it.
+    writes_details = getattr(details, "cache_write_tokens_details", None)
+    if counts["cache_write_tokens"] != (getattr(details, "cache_write_tokens", 0) or 0):
         writes_details = None
+    details = details.model_copy(
+        update={
+            "cached_tokens": counts["cached_tokens"],
+            "cache_write_tokens": counts["cache_write_tokens"],
+            "cache_write_tokens_details": writes_details,
+        }
+    )
+    if not counts["cache_read_reported"]:
+        details.model_fields_set.discard("cached_tokens")
+    return details
+
+
+def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
     output_details = usage.output_tokens_details or OutputTokensDetails(reasoning_tokens=0)
     # The SDK declares no ``tool_usage`` field, so it is an extra; rebuilding without the extras
     # dropped the provider's own search count.
@@ -207,13 +220,7 @@ def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
     return usage.model_copy(
         update={
             "input_tokens": counts["input_tokens"],
-            "input_tokens_details": input_details.model_copy(
-                update={
-                    "cached_tokens": counts["cached_tokens"],
-                    "cache_write_tokens": counts["cache_write_tokens"],
-                    "cache_write_tokens_details": writes_details,
-                }
-            ),
+            "input_tokens_details": _input_details_with_usage(usage.input_tokens_details, counts),
             "output_tokens": counts["output_tokens"],
             "output_tokens_details": output_details.model_copy(update=_output_detail_counts(counts)),
             "total_tokens": counts["total_tokens"],
@@ -225,9 +232,7 @@ def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
 def _usage_from_counts(counts: dict[str, Any]) -> Any:
     return ResponseUsage(
         input_tokens=counts["input_tokens"],
-        input_tokens_details=InputTokensDetails(
-            cached_tokens=counts["cached_tokens"], cache_write_tokens=counts["cache_write_tokens"]
-        ),
+        input_tokens_details=_input_details_with_usage(None, counts),
         output_tokens=counts["output_tokens"],
         output_tokens_details=OutputTokensDetails.model_validate(_output_detail_counts(counts)),
         total_tokens=counts["total_tokens"],
@@ -244,8 +249,9 @@ def _with_earlier_rounds_usage(event: Any, acc: dict[str, Any], final_searches: 
     usage = getattr(response_obj, "usage", None) if response_obj is not None else None
     if usage is None or not hasattr(usage, "model_copy") or response_obj is None:
         return event
-    final = _round_usage(usage)
-    new_usage = _with_usage(usage, {name: final[name] + acc[name] for name in _USAGE_COUNTS})
+    counts = {name: acc[name] for name in (*_USAGE_COUNTS, "cache_read_reported")}
+    _add_round_usage(counts, usage)
+    new_usage = _with_usage(usage, counts)
     if acc["provider_web_searches"]:
         new_usage = with_provider_web_searches(new_usage, final_searches + acc["provider_web_searches"])
     if acc["containers"]:
@@ -413,6 +419,7 @@ class _ResponsesToolLoopStrategy:
     def new_usage_accumulator(self) -> dict[str, Any]:
         return {
             **dict.fromkeys(_USAGE_COUNTS, 0),
+            "cache_read_reported": False,
             "provider_web_searches": 0,
             "containers": set(),
             "native_items": [],
@@ -523,6 +530,7 @@ class _ResponsesToolLoopStrategy:
         # SDK's stream helper rejects repeats and restarts.
         return {
             **dict.fromkeys(_USAGE_COUNTS, 0),
+            "cache_read_reported": False,
             "provider_web_searches": 0,
             "containers": set(),
             "started": 0,
