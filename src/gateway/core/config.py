@@ -442,6 +442,52 @@ def _host_of(url: str | None) -> str:
     return urlsplit(url.strip()).hostname or ""
 
 
+def _origin_of(url: str | None) -> str:
+    """Strip any path, query or fragment so a URL with a UI path becomes a valid browser origin."""
+    if not url:
+        return ""
+    cleaned = url.strip().rstrip("/")
+    if not cleaned:
+        return ""
+    parts = urlsplit(cleaned)
+    if parts.scheme and parts.netloc:
+        return f"{parts.scheme}://{parts.netloc}"
+    return cleaned
+
+
+def _covers_host(parent: str, host: str) -> bool:
+    """The boundary check keeps 'notexample.com' from passing as a subdomain of 'example.com'."""
+    return host == parent or host.endswith(f".{parent}")
+
+
+def _derive_webauthn_rp_id(public_host: str, ui_host: str) -> str:
+    """Derive a relying-party ID from public_base_url and ui_base_url only when it is unambiguous.
+
+    Same host or a direct parent/child pair (example.com and app.example.com) yields the shorter
+    host; sibling or unrelated hosts return an empty string so startup refuses until the operator
+    chooses webauthn_rp_id explicitly.
+    """
+    if not public_host:
+        return ui_host
+    if not ui_host or _covers_host(public_host, ui_host):
+        return public_host
+    if _covers_host(ui_host, public_host):
+        return ui_host
+    return ""
+
+
+def _shared_parent_domain(first: str, second: str) -> str | None:
+    """Narrowest multi-label domain shared by two hosts, used only as a hint in startup errors."""
+    shared: list[str] = []
+    for a, b in zip(reversed(first.split(".")), reversed(second.split(".")), strict=False):
+        if a != b:
+            break
+        shared.append(a)
+    if len(shared) < 2:
+        return None
+    return ".".join(reversed(shared))
+
+
 class RelyingParty(NamedTuple):
     """Resolved once from configuration so every ceremony agrees on the ID a passkey is bound to."""
 
@@ -452,7 +498,7 @@ class RelyingParty(NamedTuple):
     def covers(self, origin: str) -> bool:
         """The boundary check keeps 'notexample.com' from passing as a subdomain of 'example.com'."""
         host = _host_of(origin)
-        return host == self.rp_id or host.endswith(f".{self.rp_id}")
+        return _covers_host(self.rp_id, host)
 
 
 # Gotcha: fields are ordered last base first, then this class's own.
@@ -1540,23 +1586,29 @@ class GatewayConfig(
     @property
     def webauthn_relying_party(self) -> RelyingParty | None:
         """Never derive the ID from the attacker-controlled ``Host`` header; it is webauthn_rp_id
-        or, once, derived from public_base_url.
+        or, once, derived from public_base_url and ui_base_url.
         """
         if not self.passkeys_enabled:
             return None
         # Lowercased to match ``_host_of``; domains are case-insensitive and a mixed-case rp_id
         # would fail ``covers`` against the origin host.
-        rp_id = (self.webauthn_rp_id or "").strip().lower() or _host_of(self.public_base_url)
+        rp_id = (self.webauthn_rp_id or "").strip().lower() or _derive_webauthn_rp_id(
+            _host_of(self.public_base_url), _host_of(self.ui_base_url)
+        )
         if not rp_id:
             return None
         origins = tuple(origin.strip().rstrip("/") for origin in self.webauthn_allowed_origins if origin.strip())
         if not origins:
-            base = (self.public_base_url or "").strip().rstrip("/")
-            if not base:
+            default_origins: list[str] = []
+            for raw_url in (self.public_base_url, self.ui_base_url):
+                origin = _origin_of(raw_url)
+                if origin and origin not in default_origins:
+                    default_origins.append(origin)
+            if not default_origins:
                 # An explicit rp_id with no address has no safe expected_origin, since defaulting to
                 # https://{rp_id} would guess the scheme and port.
                 return None
-            origins = (base,)
+            origins = tuple(default_origins)
         return RelyingParty(rp_id=rp_id, name=self.webauthn_rp_name, origins=origins)
 
     @property
@@ -2116,7 +2168,29 @@ class GatewayConfig(
             raise ValueError(msg)
         relying_party = self.webauthn_relying_party
         if relying_party is None:
-            if self.webauthn_allowed_origins and not self.public_base_url and not configured_id:
+            public_host = _host_of(self.public_base_url)
+            ui_host = _host_of(self.ui_base_url)
+            if not configured_id and public_host and ui_host and not _derive_webauthn_rp_id(public_host, ui_host):
+                suggested_parent = _shared_parent_domain(public_host, ui_host)
+                if suggested_parent:
+                    msg = (
+                        f"public_base_url ({public_host!r}) and ui_base_url ({ui_host!r}) are on different hosts "
+                        "and neither is a parent of the other, so no passkey relying-party ID can be derived safely. "
+                        f"Set webauthn_rp_id (for example {suggested_parent!r}) or serve both from a shared host."
+                    )
+                else:
+                    msg = (
+                        f"public_base_url ({public_host!r}) and ui_base_url ({ui_host!r}) share no parent domain, "
+                        "so no passkey relying-party ID can be derived. Set webauthn_rp_id or serve both under a "
+                        "common domain."
+                    )
+                raise ValueError(msg)
+            if (
+                self.webauthn_allowed_origins
+                and not self.public_base_url
+                and not self.ui_base_url
+                and not configured_id
+            ):
                 msg = (
                     "webauthn_allowed_origins is set but no relying-party ID can be derived. "
                     "Set public_base_url, or webauthn_rp_id."

@@ -205,3 +205,124 @@ def test_leftover_webauthn_settings_are_not_checked_when_passkeys_are_off() -> N
     )
     with pytest.raises(ValueError, match="webauthn_rp_id"):
         live.validate_webauthn_relying_party()
+
+
+def test_same_host_with_ui_path_derives_the_same_id_and_deduplicates_origin() -> None:
+    config = _config(
+        public_base_url="https://otari.example.com",
+        ui_base_url="https://otari.example.com/ui/",
+    )
+    relying_party = config.webauthn_relying_party
+    assert relying_party == RelyingParty(
+        rp_id="otari.example.com",
+        name="otari",
+        origins=("https://otari.example.com",),
+    )
+    config.validate_webauthn_relying_party()
+
+
+def test_same_host_on_different_ports_defaults_origins_to_both_addresses() -> None:
+    config = _config(
+        public_base_url="http://localhost:8000",
+        ui_base_url="http://localhost:3000",
+    )
+    relying_party = config.webauthn_relying_party
+    assert relying_party == RelyingParty(
+        rp_id="localhost",
+        name="otari",
+        origins=("http://localhost:8000", "http://localhost:3000"),
+    )
+    config.validate_webauthn_relying_party()
+
+
+@pytest.mark.parametrize(
+    ("public_base_url", "ui_base_url", "expected_origins"),
+    [
+        (
+            "https://example.com",
+            "https://app.example.com",
+            ("https://example.com", "https://app.example.com"),
+        ),
+        (
+            "https://api.example.com",
+            "https://example.com/dashboard",
+            ("https://api.example.com", "https://example.com"),
+        ),
+    ],
+)
+def test_one_host_being_a_suffix_of_the_other_derives_the_shorter_host(
+    public_base_url: str,
+    ui_base_url: str,
+    expected_origins: tuple[str, ...],
+) -> None:
+    config = _config(public_base_url=public_base_url, ui_base_url=ui_base_url)
+    relying_party = config.webauthn_relying_party
+    assert relying_party == RelyingParty(
+        rp_id="example.com",
+        name="otari",
+        origins=expected_origins,
+    )
+    config.validate_webauthn_relying_party()
+
+
+@pytest.mark.parametrize(
+    ("public_base_url", "ui_base_url", "suggested_parent"),
+    [
+        ("https://api.example.com", "https://app.example.com", "example.com"),
+        ("https://api.staging.example.com", "https://app.staging.example.com", "staging.example.com"),
+    ],
+)
+def test_sibling_hosts_without_an_explicit_id_are_refused_with_a_shared_parent_hint(
+    public_base_url: str,
+    ui_base_url: str,
+    suggested_parent: str,
+) -> None:
+    config = _config(public_base_url=public_base_url, ui_base_url=ui_base_url)
+    assert config.webauthn_relying_party is None
+    with pytest.raises(ValueError, match="webauthn_rp_id") as refusal:
+        config.validate_webauthn_relying_party()
+    assert repr(suggested_parent) in str(refusal.value)
+
+
+@pytest.mark.parametrize(
+    ("public_base_url", "ui_base_url"),
+    [
+        ("https://api.example.com", "https://app.other.com"),
+        ("https://api.example.com", "https://app.example.net"),
+        ("https://example.com", "https://notexample.com"),
+    ],
+)
+def test_hosts_without_a_valid_shared_parent_are_refused_without_suggesting_a_tld(
+    public_base_url: str,
+    ui_base_url: str,
+) -> None:
+    config = _config(public_base_url=public_base_url, ui_base_url=ui_base_url)
+    assert config.webauthn_relying_party is None
+    with pytest.raises(ValueError, match="webauthn_rp_id") as refusal:
+        config.validate_webauthn_relying_party()
+    assert "'com'" not in str(refusal.value)
+
+
+def test_sibling_hosts_with_an_explicit_id_default_origins_to_both_addresses() -> None:
+    config = _config(
+        public_base_url="https://api.example.com",
+        ui_base_url="https://app.example.com/ui",
+        webauthn_rp_id="example.com",
+    )
+    relying_party = config.webauthn_relying_party
+    assert relying_party == RelyingParty(
+        rp_id="example.com",
+        name="otari",
+        origins=("https://api.example.com", "https://app.example.com"),
+    )
+    config.validate_webauthn_relying_party()
+
+
+def test_sibling_hosts_are_not_refused_when_passkeys_are_off() -> None:
+    config = _config(
+        public_base_url="https://api.example.com",
+        ui_base_url="https://app.example.com",
+        passkeys_enabled=False,
+    )
+    assert config.webauthn_relying_party is None
+    config.validate_webauthn_relying_party()
