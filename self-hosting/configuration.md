@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/3f766d73b63fb100d02f6b39c74efda204953410/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/012203111d653244fc5db1b8f22c1ba3ab2d7cff/config.example.yml);
 the running dashboard's Gateway page (account menu, then **Settings**, then
 **Deployment** → **Gateway**) shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
@@ -136,6 +136,7 @@ the corresponding startup value after the database is available.
 | `vector_store_ingestion_max_running_per_workspace` | How many files of one workspace may be ingested at once, across every process sharing the database, before its other files wait behind other workspaces' (default 1, at most 1024; 0 takes files purely by age). Only a preference: with no other workspace waiting, free workers still take its files, so a deployment with one workspace uses every worker. It is not round-robin. See [Limits](https://docs.otari.ai/reference/gateway/vector-stores#limits). |
 | `vector_store_ingestion_lease_sec`, `vector_store_ingestion_max_attempts` | How long a worker that stopped answering holds a file before another takes it over (default 300 seconds, 60 to 86400), and how many tries a file gets before it fails (default 5, 1 to 50). The clocks of every process sharing the database must agree to well within two thirds of the lease. A worker stopped at shutdown tries to hand its file back at once, without using up a try; if that hand-back fails, the file waits for its lease to run out and the try counts. |
 | `vector_store_ingestion_kept_chunks_days` | How many days the chunks already embedded are kept for a file that failed on something that may pass, so that attaching it again can carry on after them (default 7, 1 to 365). After that a worker deletes them; with ingestion off in every process, they stay. |
+| `vector_store_reindex_kept_index_days` | How many days a vector store's old index stays in its database after the store moved to another embedding model (default 7, 1 to 365). After that a worker deletes it. A file that finished late in the old index and has not moved by then shows as failed and can be attached again. Both indexes take space until then. |
 | `vector_store_ingestion_job_timeout_sec` | The longest one try at a file may run (default 1800 seconds, 60 to 86400). A try that runs over is stopped and retried later. |
 | `vector_store_ingestion_max_file_bytes`, `vector_store_ingestion_max_chunks_per_file` | The largest file ingestion reads (default 64 MiB, at most 1 GiB) and the most chunks one file may make (default 20000, at most 200000); a file over either fails as `invalid_file`. |
 | `vector_store_ingestion_embedding_batch` | How many chunks are embedded in one call (default 64, at most 2048), each call one usage row. A batch the model refuses as too long is sent again in parts, each its own call. Otari does not know each provider's cap on inputs per call, so keep this at or below the lowest cap among the models your stores use (Cohere's is 96). |
@@ -966,7 +967,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/3f766d73b63fb100d02f6b39c74efda204953410/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/012203111d653244fc5db1b8f22c1ba3ab2d7cff/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -2135,7 +2136,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/3f766d73b63fb100d02f6b39c74efda204953410/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/012203111d653244fc5db1b8f22c1ba3ab2d7cff/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team
