@@ -51,6 +51,7 @@ from gateway.types.traces import (
 
 
 def build_trace_service(uow: UnitOfWork, content: SpanContent, owners: SessionOwners) -> TraceService:
+    usage = get_usage_service(uow)
     return TraceService(
         uow,
         TracesRepositories.on(uow),
@@ -58,7 +59,8 @@ def build_trace_service(uow: UnitOfWork, content: SpanContent, owners: SessionOw
         owners,
         served_context_window,
         _model_labels,
-        charges=get_usage_service(uow),
+        charges=usage,
+        session_tasks=usage.session_tasks,
     )
 
 
@@ -288,7 +290,7 @@ async def get_organization_trace_scope(
         )
         own_only = visible.workspace_ids - frozenset(managed)
     if session_identity is None:
-        return TraceScope.workspaces(visible.workspace_ids, own_only=own_only)
+        return TraceScope.workspaces(visible.workspace_ids, own_only=own_only, organization_id=visible.organization_id)
     return TraceScope.workspaces(
         visible.workspace_ids,
         reader=ContentReader(
@@ -297,6 +299,7 @@ async def get_organization_trace_scope(
             audiences=frozenset({"organization_admins"}) if visible.whole_organization else frozenset(),
         ),
         own_only=own_only,
+        organization_id=visible.organization_id,
     )
 
 

@@ -18,7 +18,11 @@ import {
 import { providerDisplayName as providerName } from "@/shared/helpers/providers"
 
 import { ExtraCost } from "./ExtraCost"
-import { formatDuration } from "./format"
+import {
+  formatDuration,
+  formatObservationDuration,
+  observationDurationMs,
+} from "./format"
 import { LevelChip } from "./LevelChip"
 import { OBSERVATION_TYPES, TypeMark } from "./observationTypes"
 import { RoutingChip } from "./RoutingChip"
@@ -226,7 +230,7 @@ function rowLabel(obs: Observation) {
   ]
     .filter(Boolean)
     .join(", ")
-  return `${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${state ? `, ${state}` : ""}${obs.executor === "provider" ? ", provider-run" : ""}${obs.isPrivate ? ", TEE" : ""}, ${obs.timing === "unavailable" ? "Timing unavailable" : formatDuration(obs.endMs - obs.startMs)}`
+  return `${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${state ? `, ${state}` : ""}${obs.executor === "provider" ? ", provider-run" : ""}${obs.isPrivate ? ", TEE" : ""}, ${formatObservationDuration(obs)}`
 }
 
 function DropLine() {
@@ -327,9 +331,7 @@ function TreeRow({
             <NameLineExtra obs={obs} />
           </span>
           <Metrics
-            durationMs={
-              obs.timing === "unavailable" ? undefined : obs.endMs - obs.startMs
-            }
+            durationMs={observationDurationMs(obs)}
             cost={obs.cost ?? 0}
             tokens={tokens}
             estimate={obs.estimate?.total}
@@ -405,9 +407,7 @@ function SearchRow({
             <NameLineExtra obs={obs} />
           </span>
           <Metrics
-            durationMs={
-              obs.timing === "unavailable" ? undefined : obs.endMs - obs.startMs
-            }
+            durationMs={observationDurationMs(obs)}
             cost={obs.cost ?? 0}
             tokens={(obs.promptTokens ?? 0) + (obs.completionTokens ?? 0)}
             searchCharge={obs.searchCharge?.amount}

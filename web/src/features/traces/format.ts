@@ -1,5 +1,7 @@
 import { formatLatency, formatNumber } from "@/shared/helpers/format"
 
+import type { ObservationTiming } from "./types"
+
 const pad = (n: number, width = 2) => String(n).padStart(width, "0")
 
 // `YYYY-MM-DD HH:mm:ss` (`.SSS` in the detail header), in local time: fixed
@@ -24,6 +26,21 @@ export function formatDuration(ms: number): string {
   }
   const hours = Math.round(minutes / 60)
   return `${Math.floor(hours / 24)}d ${pad(hours % 24)}h`
+}
+
+/** A span's measured duration, or undefined for one run outside measured time. */
+export function observationDurationMs(
+  timing: ObservationTiming,
+): number | undefined {
+  return timing.timing === "unavailable"
+    ? undefined
+    : timing.endMs - timing.startMs
+}
+
+/** A span's duration as a row or header reads it. */
+export function formatObservationDuration(timing: ObservationTiming): string {
+  const ms = observationDurationMs(timing)
+  return ms === undefined ? "Timing unavailable" : formatDuration(ms)
 }
 
 export function plural(count: number, word: string): string {

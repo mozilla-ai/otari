@@ -93,6 +93,7 @@ it: `py-(--air)`.
 | Pinned column | Its vertical line shows only while content scrolls behind it |
 | KPI strip | `border` between figures and under each full row. The last figure takes the rest of its row |
 | Two columns | One vertical line from the line above to the end of the region. Stacked on a phone, one horizontal line |
+| Bands of charts | No component has these columns, so the page draws them: one line under each band and one between two charts. Stacked on a phone, one horizontal line |
 | Framed groups | 40 of space between them, never a line |
 
 Not lines: control edges, the active-tab marker, chart axes, tree guides.
