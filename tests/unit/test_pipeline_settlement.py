@@ -5451,3 +5451,224 @@ async def test_an_absorbed_attempt_records_the_code_its_failure_was_classified_u
 
     [row] = settlement.logged
     assert (row["error_code"], row["error_reason"]) == ("rate_limited", None)
+
+
+def _responses_code_done_event(
+    *, call_id: str = "ci_1", container_id: str = "cntr_1", status: str = "completed"
+) -> Any:
+    from openai.types.responses import ResponseOutputItemDoneEvent
+
+    return ResponseOutputItemDoneEvent.model_validate(
+        {
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "sequence_number": 2,
+            "item": {
+                "id": call_id,
+                "type": "code_interpreter_call",
+                "status": status,
+                "container_id": container_id,
+                "code": "print(1)",
+                "outputs": [],
+            },
+        }
+    )
+
+
+def _responses_text_delta_event(text: str = "abcd" * 5) -> Any:
+    from openai.types.responses import ResponseTextDeltaEvent
+
+    return ResponseTextDeltaEvent.model_validate(
+        {
+            "type": "response.output_text.delta",
+            "item_id": "msg_1",
+            "output_index": 1,
+            "content_index": 0,
+            "delta": text,
+            "logprobs": [],
+            "sequence_number": 3,
+        }
+    )
+
+
+def _responses_completed_event(*, container_id: str = "cntr_1") -> Any:
+    from openai.types.responses import ResponseCompletedEvent
+
+    return ResponseCompletedEvent.model_validate(
+        {
+            "type": "response.completed",
+            "sequence_number": 4,
+            "response": {
+                "id": "resp_1",
+                "object": "response",
+                "created_at": 0,
+                "model": "gpt-4o",
+                "status": "completed",
+                "parallel_tool_calls": True,
+                "tool_choice": "auto",
+                "tools": [],
+                "output": [
+                    {
+                        "id": "ci_1",
+                        "type": "code_interpreter_call",
+                        "status": "completed",
+                        "container_id": container_id,
+                        "code": "print(1)",
+                        "outputs": [],
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 10,
+                    "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+                    "output_tokens": 5,
+                    "output_tokens_details": {"reasoning_tokens": 0},
+                    "total_tokens": 15,
+                },
+            },
+        }
+    )
+
+
+def _responses_stream_response(stream: AsyncIterator[Any], config: GatewayConfig) -> Any:
+    from gateway.api.routes import responses as responses_route
+
+    return build_streaming_response(
+        stream=stream,
+        report_refusal=lambda _exc: None,
+        adapter=responses_route._ADAPTER,
+        config=config,
+        db=cast(Any, object()),
+        log_writer=cast(Any, object()),
+        api_key_id="k1",
+        model="gpt-4o",
+        provider="openai",
+        provider_type="openai",
+        user_id=None,
+        rate_limit_info=None,
+        reservation=_reservation(),
+        prompt_chars=40,
+    )
+
+
+@pytest.mark.asyncio
+async def test_cut_responses_stream_records_the_provider_code_session_it_completed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        # Two calls in one container are one session.
+        yield _responses_code_done_event(call_id="ci_1", container_id="cntr_1")
+        yield _responses_code_done_event(call_id="ci_2", container_id="cntr_1")
+        yield _responses_text_delta_event("abcd" * 5)
+        raise httpx.RemoteProtocolError("peer closed connection")
+
+    await _drain(_responses_stream_response(stream(), GatewayConfig(stream_missing_usage_policy="estimate")))
+
+    (logged,) = settlement.logged
+    assert logged["provider_code_sessions"] == 1
+    # Token estimation is unchanged: the cut stream is still billed its estimate.
+    assert logged["usage_override"] is not None
+    assert logged["usage_override"].prompt_tokens == 10
+    assert logged["usage_override"].completion_tokens == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["fail", "allow_free"])
+async def test_cut_responses_stream_records_code_session_without_estimated_usage(
+    monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _responses_code_done_event(call_id="ci_1", container_id="cntr_1")
+        raise httpx.RemoteProtocolError("peer closed connection")
+
+    await _drain(_responses_stream_response(stream(), GatewayConfig(stream_missing_usage_policy=cast(Any, policy))))
+
+    (logged,) = settlement.logged
+    assert logged["usage_override"] is None
+    assert logged["provider_code_sessions"] == 1
+
+
+@pytest.mark.asyncio
+async def test_completed_responses_stream_counts_a_code_session_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _responses_code_done_event(call_id="ci_1", container_id="cntr_1")
+        yield _responses_completed_event(container_id="cntr_1")
+
+    await _drain(_responses_stream_response(stream(), GatewayConfig(stream_missing_usage_policy="estimate")))
+
+    (logged,) = settlement.logged
+    assert logged["usage_override"].provider_code_executions == 1
+    assert logged.get("provider_code_sessions", 0) == 0
+
+
+@pytest.mark.asyncio
+async def test_abandoned_responses_stream_records_code_session_under_allow_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _responses_code_done_event(call_id="ci_1", container_id="cntr_1")
+        await asyncio.sleep(10)
+
+    config = GatewayConfig(stream_missing_usage_policy="allow_free", stream_abandoned_usage_wait_seconds=0.0)
+    iterator = _responses_stream_response(stream(), config).body_iterator.__aiter__()
+    await iterator.__anext__()
+    await iterator.aclose()
+
+    (logged,) = settlement.logged
+    assert logged["provider_code_sessions"] == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_tool_loop_counts_a_shared_code_container_once_across_rounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.services.mcp_loop import AnsweredRounds
+
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _responses_code_done_event(call_id="ci_round2", container_id="cntr_shared")
+        yield _responses_code_done_event(call_id="ci_round2_b", container_id="cntr_new")
+        exc = httpx.RemoteProtocolError("peer closed connection")
+        AnsweredRounds(events=(_responses_completed_event(container_id="cntr_shared"),)).attach(exc)
+        raise exc
+
+    await _drain(_responses_stream_response(stream(), GatewayConfig(stream_missing_usage_policy="estimate")))
+
+    (logged,) = settlement.logged
+    assert logged["provider_code_sessions"] == 2
+
+
+@pytest.mark.asyncio
+async def test_cut_responses_stream_ignores_failed_and_gateway_code_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.services.tools import CODE_INTERPRETER_CALL_ID_PREFIX
+
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _responses_code_done_event(call_id="ci_1", container_id="cntr_failed", status="failed")
+        yield _responses_code_done_event(call_id=CODE_INTERPRETER_CALL_ID_PREFIX + "1", container_id="cntr_gateway")
+        yield _responses_text_delta_event("abcd" * 5)
+        raise httpx.RemoteProtocolError("peer closed connection")
+
+    await _drain(_responses_stream_response(stream(), GatewayConfig(stream_missing_usage_policy="estimate")))
+
+    (logged,) = settlement.logged
+    assert logged.get("provider_code_sessions", 0) == 0

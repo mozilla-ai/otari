@@ -160,11 +160,17 @@ def fold_code_sessions(usage: Any, containers: set[str]) -> None:
     # Private SDK model attributes survive model copies but are not serialized to the client.
     if usage is not None and containers:
         usage._otari_code_sessions = len(containers)
+        usage._otari_code_containers = frozenset(containers)
 
 
 def folded_code_sessions(usage: Any) -> int:
     count = getattr(usage, "__dict__", {}).get("_otari_code_sessions")
     return count if isinstance(count, int) else 0
+
+
+def folded_code_containers(usage: Any) -> frozenset[str]:
+    containers = getattr(usage, "__dict__", {}).get("_otari_code_containers")
+    return containers if isinstance(containers, frozenset) else frozenset()
 
 
 def provider_code_executions_of(usage: CompletionUsage) -> int:
