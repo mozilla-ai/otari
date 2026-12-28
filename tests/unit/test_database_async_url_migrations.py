@@ -51,6 +51,22 @@ def test_to_sync_url_drops_options_only_asyncpg_understands() -> None:
     assert "application_name=otari" in url
 
 
+def test_to_sync_url_normalizes_bare_postgresql_asyncpg_options() -> None:
+    url = to_sync_url(
+        "postgresql://user:s3cret@host:5432/db"
+        "?prepared_statement_cache_size=0&ssl=require&timeout=5&application_name=otari"
+    )
+    assert url.startswith("postgresql+psycopg2://")
+    assert "prepared_statement_cache_size" not in url
+    assert "sslmode=require" in url
+    assert "connect_timeout=5" in url
+    assert "application_name=otari" in url
+
+    preserved = to_sync_url("postgresql://user:s3cret@host:5432/db?sslmode=verify-full&ssl=require")
+    assert "sslmode=verify-full" in preserved
+    assert "ssl=require" not in preserved
+
+
 @pytest.mark.parametrize(
     ("database_url", "expected"),
     [

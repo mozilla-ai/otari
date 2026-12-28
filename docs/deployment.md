@@ -25,14 +25,16 @@ Otari publishes `mzdotai/otari` on Docker Hub. For local setup, use the
 
 ### Gate pods on migrations
 
-A deployment that starts pods with `--no-auto-migrate` and applies migrations
-from a separate Job can hold a pod until that Job has run:
+`otari serve --no-auto-migrate` checks the database schema on startup and exits
+non-zero if the image's migrations have not been applied yet. To hold a pod in
+`Init` while a separate migrations Job finishes, run `otari migrate --check` in
+an init container:
 
 ```yaml
 initContainers:
   - name: wait-for-migrations
     image: mzdotai/otari:<tag>
-    command: ["otari", "migrate", "--check", "--timeout", "60"]
+    command: ["otari", "migrate", "--check", "--timeout", "300"]
     env:
       - name: OTARI_DATABASE_URL
         valueFrom:
@@ -46,13 +48,16 @@ its config mounts, so give it the same database the Job migrates (the `env`
 above, or the mounted config file with `--config`). With nothing set, the image
 falls back to its bundled SQLite database and the check never passes.
 
-`otari migrate --check` exits 0 once the database is at the revision the image
-ships, and 1 otherwise. `--timeout` bounds the wait in seconds
-(`OTARI_MIGRATION_CHECK_TIMEOUT_S`); `--interval` sets the gap between checks
-(`OTARI_MIGRATION_CHECK_INTERVAL_S`, default 5). A database stamped with
-revisions this image does not ship is reported ready only when it holds tables
-Otari's migrations create, which is a newer release's schema during a rollback.
-Another application's database fails at once instead of waiting out the timeout.
+`otari migrate --check` exits 0 once the database is at or past the revision
+the image ships, and 1 otherwise. `--timeout` bounds how long it polls in
+seconds (`OTARI_MIGRATION_CHECK_TIMEOUT_S`, default 0 for a single check);
+`--interval` sets the gap between attempts (`OTARI_MIGRATION_CHECK_INTERVAL_S`,
+default 5). Set Kubernetes `activeDeadlineSeconds` if you need a hard deadline
+around a hung connection. A database stamped with revisions this image does not
+ship is treated as ahead so pods can still start against a newer release's
+schema during rolling deploys or rollbacks. The database user used by the check
+(and by `otari serve --no-auto-migrate`) only needs `SELECT` on
+`alembic_version`, not DDL privileges.
 
 ### Behind a reverse proxy
 

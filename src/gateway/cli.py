@@ -9,8 +9,10 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import warnings
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Literal
 
 import click
 import uvicorn
@@ -74,17 +76,30 @@ def _load_config_or_fail(config_path: str | None) -> GatewayConfig:
         raise click.ClickException(str(exc)) from exc
 
 
-def _database_problem(config: GatewayConfig) -> str | None:
+def _database_problem(
+    config: GatewayConfig,
+    *,
+    revision: str = "head",
+    allow_ahead: bool = False,
+    caller: Literal["worker", "serve", "check"] = "worker",
+) -> str | None:
     """Silent whatever the log level: a driver's logs, warnings and threads can quote the URL, password included."""
     disabled, report_thread_error = logging.root.manager.disable, threading.excepthook
     running = set(threading.enumerate())
     logging.disable(sys.maxsize)
     threading.excepthook = lambda _args: None
+    kwargs: dict[str, Any] = {}
+    if revision != "head":
+        kwargs["revision"] = revision
+    if allow_ahead:
+        kwargs["allow_ahead"] = True
+    if caller != "worker":
+        kwargs["caller"] = caller
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             try:
-                problem = asyncio.run(schema_problem(config))
+                problem = asyncio.run(schema_problem(config, **kwargs))
                 # aiosqlite's thread can outlive the event loop and then fail on it.
                 for thread in set(threading.enumerate()) - running:
                     thread.join(1)
@@ -95,6 +110,33 @@ def _database_problem(config: GatewayConfig) -> str | None:
     finally:
         threading.excepthook = report_thread_error
         logging.disable(disabled)
+
+
+def _wait_for_schema(
+    config: GatewayConfig,
+    *,
+    revision: str = "head",
+    timeout_s: float = 0.0,
+    interval_s: float = 5.0,
+    check: Callable[[], str | None] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    monotonic: Callable[[], float] | None = None,
+    on_wait: Callable[[str], None] | None = None,
+) -> str | None:
+    probe = check or (lambda: _database_problem(config, revision=revision, allow_ahead=True, caller="check"))
+    sleep_fn = time.sleep if sleep is None else sleep
+    monotonic_fn = time.monotonic if monotonic is None else monotonic
+    start = monotonic_fn()
+    while True:
+        problem = probe()
+        if problem is None:
+            return None
+        elapsed = monotonic_fn() - start
+        if elapsed >= timeout_s:
+            return problem
+        if on_wait is not None:
+            on_wait(problem)
+        sleep_fn(min(interval_s, timeout_s - elapsed))
 
 
 def _exit_within(seconds: float, code: int) -> None:
@@ -245,7 +287,11 @@ def serve(
         )
 
     logger.info("Starting Otari on %s:%s", gateway_config.host, gateway_config.port)
-    logger.info("Database: %s", gateway_config.database_url)
+    logger.info("Database: %s", redact_database_url(gateway_config.database_url))
+
+    if not gateway_config.auto_migrate:
+        if (problem := _database_problem(gateway_config, allow_ahead=True, caller="serve")) is not None:
+            raise click.ClickException(problem)
 
     if gateway_config.providers:
         logger.info("Configured providers: %s", ", ".join(gateway_config.providers.keys()))
@@ -406,29 +452,25 @@ def migrate(
 
         from alembic.util import CommandError
 
-        from gateway.core.migration_check import MigrationState, wait_for_migrations
-
         click.echo(f"Checking migrations on: {redact_database_url(gateway_config.database_url)}")
         try:
-            outcome = wait_for_migrations(
-                gateway_config.database_url,
+            problem = _wait_for_schema(
+                gateway_config,
                 revision=revision,
                 timeout_s=timeout,
                 interval_s=interval,
-                connect_timeout_s=gateway_config.db_connect_timeout,
-                on_wait=lambda pending: click.echo(f"{pending.message}; waiting..."),
+                on_wait=lambda msg: click.echo(f"{msg} Waiting..."),
             )
         except CommandError as exc:
             click.echo(f"Migration check failed: {exc}", err=True)
             sys.exit(1)
 
-        if outcome.is_ready:
-            click.echo(f"Migration check passed: {outcome.message}")
+        if problem is None:
+            click.echo("Migration check passed.")
             return
 
-        waited = timeout > 0 and outcome.state is not MigrationState.FOREIGN
-        suffix = f" after {timeout:g}s" if waited else ""
-        click.echo(f"Migration check failed{suffix}: {outcome.message}", err=True)
+        suffix = f" after {timeout:g}s" if timeout > 0 else ""
+        click.echo(f"Migration check failed{suffix}: {problem}", err=True)
         sys.exit(1)
 
     alembic_path = shutil.which("alembic")
