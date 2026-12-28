@@ -7,7 +7,7 @@ its files share one collection, and the connection revision its collection was n
 collection made with a former key is never taken up again.
 
 Revision ID: c7e2a9d4f1b6
-Revises: b4d6f8a0c2e3
+Revises: a8c3e5f7b1d4
 Create Date: 2026-12-28 00:00:00.000000
 
 """
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c7e2a9d4f1b6"
-down_revision: str | Sequence[str] | None = "b4d6f8a0c2e3"
+down_revision: str | Sequence[str] | None = "a8c3e5f7b1d4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
