@@ -19,7 +19,11 @@ from any_vector import AnyVectorError, Capability, NotFoundError, and_, in_
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
-from gateway.exceptions.vector_stores_exceptions import NoVectorDatabaseError, VectorDatabaseUnavailableError
+from gateway.exceptions.vector_stores_exceptions import (
+    NoVectorDatabaseError,
+    VectorDatabaseUnavailableError,
+    WorkspacePostgresDisabledError,
+)
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Counter
 from gateway.models.vector_stores import (
@@ -67,8 +71,11 @@ _BATCH = 50
 # The failure tags that say the database is not the one the chunks are on, rather than that it failed to answer.
 _DATABASE_CHANGED = "database_changed"
 _UNCONFIGURED = "unconfigured"
+_NOT_ALLOWED = "vector_store_workspace_postgres_enabled is false"
 # A failure of a kind the worker does not expect, retried and given up like any other.
 _UNEXPECTED = "unexpected"
+# This process was reading too much from every database at once: nothing is known of the one asked.
+_BUSY = "busy"
 # A collection known to exist is not there. At a hosted provider the deployment's key may be for another account.
 _MISSING = "collection_missing"
 # Failures of the database as a whole, which hold back every other record on it; any other is the record's own.
@@ -80,10 +87,17 @@ DATABASE_WIDE = frozenset(
         "invalid_header",
         "invalid_settings",
         "rate_limited",
+        _BUSY,
         "server_error",
+        "certificate_refused",
+        "database_not_found",
+        "extension_missing",
+        "extension_too_old",
+        "read_only",
         "payment_required",
         "unexpected_host",
         _UNCONFIGURED,
+        _NOT_ALLOWED,
         _DATABASE_CHANGED,
     }
 )
@@ -495,11 +509,14 @@ class VectorStoreRemovals:
                 tag = await self._delete_with_the_current_key(database, claims)
         try:
             async with self._tx() as repos:
+                if tag == _BUSY:
+                    await self._defer(repos, lead, claims)
+                    return
                 # In id order, as a connection delete takes them, so the two never wait on each other in a cycle.
                 for claimed in sorted(claims, key=_by_id):
                     await self._record(repos, claimed, tag, database=database, started=now, freed=freed)
-                if tag in DATABASE_WIDE:
-                    await self._hold_back_the_rest(repos, lead, claims, freed=freed)
+                if tag is not None and tag in DATABASE_WIDE:
+                    await self._hold_back_the_rest(repos, lead, claims, tag, freed=freed)
                 await repos.leftovers.erase_unused(freed)
         except Exception:
             # The claims already wait as a failure would, so they come back later rather than at once.
@@ -523,7 +540,9 @@ class VectorStoreRemovals:
             if kept is None:
                 raise _GiveUp(RemovalGivenUp.CONNECTION_REMOVED)
             try:
-                return kept_database(kept), kept_id
+                return kept_database(self._config, kept), kept_id
+            except WorkspacePostgresDisabledError:
+                raise _Unusable(_NOT_ALLOWED) from None
             except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
                 raise _Unusable(_UNCONFIGURED) from None
         if claimed.connection_id is None:
@@ -545,7 +564,9 @@ class VectorStoreRemovals:
         if claimed.api_base is None and _may_have_moved_since(connection, claimed.removed_at):
             raise _GiveUp(RemovalGivenUp.DATABASE_CHANGED)
         try:
-            return tenant_database(connection, use_recorded_capabilities=True), None
+            return tenant_database(self._config, connection, use_recorded_capabilities=True), None
+        except WorkspacePostgresDisabledError:
+            raise _Unusable(_NOT_ALLOWED) from None
         except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
             raise _Unusable(_UNCONFIGURED) from None
 
@@ -555,7 +576,7 @@ class VectorStoreRemovals:
             if connection is None:
                 return None
             try:
-                return tenant_database(connection, use_recorded_capabilities=False)
+                return tenant_database(self._config, connection, use_recorded_capabilities=False)
             except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
                 raise _Unusable(_UNCONFIGURED) from None
 
@@ -691,8 +712,29 @@ class VectorStoreRemovals:
                 _wait(claimed.failures),
             )
 
+    async def _defer(self, repos: VectorStoreRepositories, lead: _Claimed, claims: Sequence[_Claimed]) -> None:
+        """Every record on the database waits the shortest wait. None counts a failure or is given up, however old."""
+        until = self._clock() + _FIRST_WAIT
+        for claimed in sorted(claims, key=_by_id):
+            await repos.leftovers.settle(
+                claimed.id,
+                claimed.attempt,
+                {"failures": max(claimed.failures - 1, 0), "last_error": _BUSY, "run_after": until},
+            )
+        await repos.leftovers.hold_back(
+            lead.database, excluding={claimed.id for claimed in claims}, until=until, failures=0
+        )
+        REMOVALS.labels(outcome="deferred").inc(len(claims))
+        logger.info("Put off deleting what %s left: too much is being read from vector databases at once", lead.what)
+
     async def _hold_back_the_rest(
-        self, repos: VectorStoreRepositories, lead: _Claimed, claims: Sequence[_Claimed], *, freed: set[uuid.UUID]
+        self,
+        repos: VectorStoreRepositories,
+        lead: _Claimed,
+        claims: Sequence[_Claimed],
+        tag: str,
+        *,
+        freed: set[uuid.UUID],
     ) -> None:
         """Every other record on the failed database waits as long as this one, and those past the deadline go."""
         now = self._clock()
@@ -702,9 +744,8 @@ class VectorStoreRemovals:
         for row in await repos.leftovers.overdue_on(
             database, now=now, removed_before=now - GIVE_UP_AFTER, excluding=held
         ):
-            await self._give_up(
-                repos, _Claimed.of(row), _reason_of(row.last_error or ""), last_error=row.last_error, freed=freed
-            )
+            # For what fails now, whatever failed when it was last tried.
+            await self._give_up(repos, _Claimed.of(row), _reason_of(tag), last_error=tag, freed=freed)
         await repos.leftovers.hold_back(
             database, excluding=held, until=now + _wait(lead.failures), failures=lead.failures
         )
@@ -757,7 +798,9 @@ def _by_id(claimed: _Claimed) -> uuid.UUID:
 
 
 def _reason_of(tag: str) -> RemovalGivenUp:
-    return RemovalGivenUp.DATABASE_CHANGED if tag in (_DATABASE_CHANGED, _MISSING) else RemovalGivenUp.UNREACHABLE
+    if tag in (_DATABASE_CHANGED, _MISSING):
+        return RemovalGivenUp.DATABASE_CHANGED
+    return RemovalGivenUp.DATABASE_NOT_ALLOWED if tag == _NOT_ALLOWED else RemovalGivenUp.UNREACHABLE
 
 
 def _as_utc(value: datetime) -> datetime:

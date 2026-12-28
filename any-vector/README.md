@@ -2,7 +2,8 @@
 
 One interface to vector databases. Point it at a database, write records, search them. The
 library speaks each database's own HTTP API, with httpx and pydantic as its only dependencies and
-no vendor SDKs.
+no vendor SDKs. PostgreSQL speaks its own protocol, so it takes a driver, asyncpg, in the
+`any-vector[pgvector]` extra.
 
 It exists for Otari's file search, where chunk text and vectors live in the customer's own vector
 database and Otari keeps only bookkeeping. Nothing in it knows about Otari: it may not import the
@@ -17,6 +18,7 @@ against a real server, not only against the fake.
 | Database | Provider | Vector search | Keyword search | Hybrid search | Delete by filter | Count by filter | Last run against a real server |
 |---|---|---|---|---|---|---|---|
 | Qdrant (Cloud and self-hosted) | `qdrant` | yes | v1.20+ | v1.20+ | yes | yes | 1.20.3 and 1.19.0, 2026-12-14 |
+| PostgreSQL with pgvector 0.8.0+ | `pgvector` | yes | yes | yes | yes | yes | pgvector 0.8.2 on PostgreSQL 17, direct and through PgBouncer 1.26.2, 2026-12-28 |
 | Pinecone (serverless, API 2026-10) | `pinecone` | yes | yes | yes | yes | no | 2026-12-28 |
 
 ## Quick start
@@ -51,16 +53,18 @@ for a hosted service with one address, which `metadata.default_api_base` names.
 
 ```python
 AnyVector.create(provider, api_base=..., api_key=None, timeout=30.0, client=None, capabilities=None,
-                 region=None, label="any-vector")
+                 ca_certificate=None, region=None, label="any-vector")
 AnyVector.get_supported_providers() -> list[str]
 AnyVector.get_provider_metadata(provider) -> ProviderMetadata
 ```
 
 `client` is an `httpx.AsyncClient` the caller owns; the library sends through it and never closes
-or reconfigures it. `capabilities` lets a host pass what an earlier connection test found instead
-of asking the server again. `region` says where the provider makes what it must make itself, on one
-whose `metadata.default_region` is set; others refuse it. `label` starts the name of anything a
-provider makes beside collections, so a customer can tell whose it is.
+or reconfigures it. A provider whose `metadata.transport` is `postgres` takes
+`any_vector.postgres.PostgresPools` there instead, and is the only kind that takes a
+`ca_certificate` (see the pgvector section). `capabilities` lets a host pass what an earlier
+connection test found instead of asking the server again. `region` says where the provider makes
+what it must make itself, on one whose `metadata.default_region` is set; others refuse it. `label`
+starts the name of anything a provider makes beside collections, so a customer can tell whose it is.
 
 Every provider serves these calls:
 
@@ -108,9 +112,10 @@ A host that keeps each file's chunk ids, as Otari's bookkeeping does, can delete
   match**, whatever the database or distance. Results come best first, at most `limit`, and a
   search with no match is an empty list, not an error.
 - Scores are only comparable within one kind of search. A vector search's score is a
-  similarity, a keyword search's is the database's keyword score (BM25 on Qdrant), and a hybrid
-  search's is the fusion's (reciprocal rank fusion on Qdrant), which orders hits but is not
-  a similarity. Do not hold a hybrid score to a vector search's threshold.
+  similarity, a keyword search's is the database's keyword score (BM25 on Qdrant,
+  `ts_rank` on PostgreSQL, Pinecone's own text score), and a hybrid search's is the fusion's
+  (reciprocal rank fusion on all of them), which orders hits but is not a similarity. Do not hold
+  a hybrid score to a vector search's threshold.
 - `Record(id, text, metadata, vector)` is what `fetch` returns. A cosine collection may store the
   vector scaled to unit length (Qdrant does), so compare directions, not values.
 
@@ -154,7 +159,7 @@ database's error text can quote a tenant's documents.
 | `CapabilityNotSupportedError` | The call needs a capability the provider does not declare. |
 | `KeywordIndexError` | Keyword search cannot run as asked: the collection has no keyword index that scores (`create_collection` builds or repairs it), the server dropped the scoring it was asked for, or the index was built for another `keyword_language`. The `tag` says which. |
 | `ProviderTimeoutError` | No answer within `timeout`. |
-| `ProviderError` | Anything else the database refused or failed, with a `tag` such as `bad_request`, `rate_limited`, `server_error`, `network`, `foreign_point` (a record this library did not write), or `invalid_response` and `unexpected_response` (an answer not shaped as the database documents it). |
+| `ProviderError` | Anything else the database refused or failed, with a `tag` such as `bad_request`, `rate_limited`, `server_error`, `network`, `foreign_point` (a record this library did not write), or `invalid_response` and `unexpected_response` (an answer not shaped as the database documents it). PostgreSQL adds `certificate_refused`, `database_not_found`, `permission_denied`, `read_only`, `conflict`, `busy`, `reply_too_large`, `extension_missing`, `extension_too_old` and `unsupported_collection` (a table this library did not make). |
 
 A bad argument (a collection name that is not safe in a URL path, a blank keyword query, a limit
 below one, a key with a dot, an id that is not a string of 1 to 256 characters) is a `ValueError`,
@@ -201,6 +206,72 @@ One REST API for Qdrant Cloud and a self-hosted server; the key goes in the `api
   `consistency` parameters. An operator who replicates a collection should set its
   `write_consistency_factor` to its `replication_factor`, which makes a write fail rather than
   succeed on fewer replicas.
+
+## PostgreSQL with pgvector
+
+Any PostgreSQL with the pgvector extension, 0.8.0 or later, which is the first whose index scan
+goes on until enough rows pass a filter. The library never installs the extension: PostgreSQL
+wants a superuser for it, or a provider's own role. `probe` says when it is missing or too old,
+when the user may not create tables, and when the server is a read-only replica.
+
+```python
+AnyVector.create("pgvector", api_base="postgresql://user@host:5432/database", api_key="the password")
+```
+
+- **Address.** `postgresql://user@host:port/database`. The password goes in `api_key`, and an
+  address holding one is refused; `PostgresAddress.split` takes a pasted string apart. Three
+  parameters are read, and any other is refused: `schema` (`otari` when not given), `sslmode` and
+  `sslrootcert` (a file on this machine, for `verify-ca` and `verify-full` only).
+  `channel_binding` is accepted as `prefer` or `disable`, and refused as `require`, which is not supported.
+- **TLS.** `verify-full` unless the address says otherwise: `disable`, `require` (encrypted, with
+  the server not checked) or `verify-ca`. `ca_certificate` is the PEM text of the authority that
+  signed the server's certificate, for one the system does not know. It replaces the system's
+  authorities, and must hold certificates only.
+- **Connections.** `PostgresPools` keeps up to 4 connections per database and sign-in, closed after
+  30 seconds without use, and belongs to one event loop. Without a `client` the store makes its own.
+  A host that lets others choose the address passes one with `verified_only=True`, which
+  refuses any `sslmode` but `verify-full`, and with `resolve`, asked for every new connection which
+  IP addresses may be dialed. TLS is still checked against the host name.
+- **Retries.** A call whose kept connection turns out to be closed is made again on a new one. A
+  connection lost during `COMMIT` is an error instead, since the work may have been kept.
+- **Poolers.** Each call is one transaction, sets nothing outside it and prepares no named
+  statement, so a pooler in transaction mode, such as PgBouncer, works.
+- **What a server may send.** These are checks and limits, not a guarantee: connect only to
+  servers you trust. Over TLS, `_postgres_replies.py` checks and bounds every message: the
+  order, the lengths, the work signing in asks for (at most 100,000 SCRAM iterations) and the types
+  of columns and parameters. TLS 1.2 uses ECDHE only, and the server's side of the handshake is at
+  most 16 KiB, which is a chain of some ten certificates. One row is at most 1 MiB. The rows of one
+  call are at most 16 MiB, each counted as 2 KiB more than its length, so about 8,000 short ones; a
+  hybrid search reads up to eight per result. More is `reply_too_large`. Everything else is at most
+  1 MiB from one call to the next. A server that breaks one of these loses its connection, and so
+  does one that is not done by `timeout`, which here is for the whole call, an `upsert` of several
+  batches included. `tests/test_postgres_limits.py` tests these limits. A statement that takes a parameter or returns
+  a column of a new type needs that type added there. With `sslmode=disable` nothing is checked, so
+  keep that for a server you run.
+- **Many calls at once.** Those bounds are for one call, and calls add up. `max_row_bytes` on
+  `PostgresPools` bounds the rows all of its calls hold together. Past it the call holding the most
+  ends with the tag `busy`, and can be made again. It has no value unless you give one.
+- **Tables.** A collection is a table in `schema`, with columns `id`, `text`, `metadata` (`jsonb`),
+  `embedding` and `keywords`, an HNSW index on the vectors, a GIN index on the words and one B-tree
+  index per key in `indexed_keys`. The distance and keyword language are kept in the table's
+  comment; a table without that comment is left alone. A collection name over 63 characters is cut
+  and given a hash, since PostgreSQL would cut it silently.
+- **Limits.** 4,000 dimensions, the most an HNSW index takes. Up to 2,000 are stored as `vector`,
+  and more as `halfvec`, at half the precision. An indexed metadata value is at most about 2,700
+  bytes. A point's id, text and metadata (as JSON, numbers with every digit) are together at
+  most 64 KiB, so that a search for 200 can always be answered, and its metadata has at most 1,000
+  keys. `metadata.max_text_bytes` is half of that, which leaves room for the rest.
+- **Text.** PostgreSQL holds neither a NUL character nor half a surrogate pair, so the first is
+  dropped from text and metadata and the second becomes `?`. An id with either is a `ValueError`.
+- **Vector search** uses the index and is approximate. When the index returns fewer than `limit`,
+  the search runs again without it, so a narrow filter still gets every match there is.
+- **Keyword search** matches any word of the query and ranks with `ts_rank`, which weighs how often
+  a word occurs but not how rare it is. `keyword_language` names one of PostgreSQL's text search
+  configurations, for stemming and stop words. Without it the configuration is `simple`: words are
+  matched as written, lowercased, and English stop words are dropped from the query. The stop words
+  of other languages are not.
+- **Hybrid search** runs both under the filter and fuses them as Qdrant does: each side adds
+  `1 / (rank + 2)`, ranks counted from zero.
 
 ## Pinecone
 
@@ -272,10 +343,33 @@ The fakes and the real servers are held to the same tests, which
 is what keeps the fake honest: the first live run found that Qdrant stores cosine vectors scaled
 to unit length, which the fake now does too.
 
+PostgreSQL has no fake that answers SQL, so those tests run only against a real server. Its
+connections are tested without one, against `tests/postgres_fake.py`, which speaks the protocol
+only:
+
+```bash
+docker run -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=test pgvector/pgvector:pg17
+docker exec <container> psql -U postgres -c 'CREATE EXTENSION vector'
+ANY_VECTOR_PGVECTOR_URL='postgresql://postgres@127.0.0.1:5432/postgres?sslmode=disable' \
+  ANY_VECTOR_PGVECTOR_PASSWORD=test uv run pytest -v -rs any-vector/tests
+```
+
+The user must be a superuser: the tests make and drop databases and roles of their own, named
+`anyvector_test_<random>`.
+
+What PostgreSQL calls cost near their limits is a benchmark, left out unless asked for, since it
+depends on the machine. It prints how long the event loop was held, the memory added and the time
+taken, on asyncio and uvloop, and compares them with bounds set on a laptop:
+
+```bash
+ANY_VECTOR_POSTGRES_BENCHMARK=1 uv run pytest -v -s any-vector/tests/test_postgres_worst_case.py
+```
+
 ## Adding a database
 
 1. Write `src/any_vector/providers/<name>.py`: a subclass of `AnyVector` with `METADATA` and the
-   underscored calls, sending through `self._http.request`. `METADATA` says how wide a vector the
+   underscored calls, sending through `self._http.request`. A database that is not reached over HTTP
+   says so in `METADATA.transport` and overrides `_checked_address` and `_connect`. `METADATA` says how wide a vector the
    database holds (`max_dimension`) and how many records the provider puts in one request
    (`upsert_batch`). Read the database's documentation
    for ids, score direction, filter syntax and consistency, and write down in the module's
@@ -286,7 +380,8 @@ to unit length, which the fake now does too.
    numbers a typed error needs.
 4. Declare only what the database does, and read version-dependent capabilities from the server
    in `_discover_capabilities`.
-5. Add a fake of the database to `tests/` and a scenario to `SCENARIOS` in
+5. Add a fake of the database to `tests/` (none where only the database can answer, as with SQL)
+   and a scenario to `SCENARIOS` in
    `tests/test_conformance.py`; `test_every_provider_has_a_scenario` fails until you do. Add unit
    tests for the requests it sends and the answers it reads.
 6. Run the conformance suite against a real server, and add the database to the table above with

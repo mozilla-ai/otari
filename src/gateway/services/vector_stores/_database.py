@@ -17,14 +17,20 @@ from any_vector import (
     CapabilityNotSupportedError,
     DimensionMismatchError,
     DistanceMismatchError,
+    MissingSettingError,
     NotFoundError,
     ProviderError,
     ProviderTimeoutError,
     WriteNotConfirmedError,
 )
+from any_vector.postgres import DEFAULT_PORT, PostgresAddress, PostgresPools
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
-from gateway.exceptions.vector_stores_exceptions import NoVectorDatabaseError, VectorDatabaseUnavailableError
+from gateway.exceptions.vector_stores_exceptions import (
+    NoVectorDatabaseError,
+    VectorDatabaseUnavailableError,
+    WorkspacePostgresDisabledError,
+)
 from gateway.log_config import logger
 from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreRemovalDatabase
 from gateway.services.providers import OwnedEndpointTransport
@@ -34,7 +40,7 @@ from gateway.services.secret_box import (
     decrypt_secret,
     encrypt_secret,
 )
-from gateway.services.web_retrieval_network import NoCookieJar
+from gateway.services.web_retrieval_network import NoCookieJar, RetrievalTargetError, validate_retrieval_target
 
 SECRET_LABEL = "vector database keys"
 
@@ -70,12 +76,21 @@ class OwnedDatabaseTransport(OwnedEndpointTransport):
     allowed_methods = frozenset({"GET", "POST", "PUT", "DELETE"})
 
 
-type _Clients = weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]
+type _PerLoop[C: (httpx.AsyncClient, PostgresPools)] = weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, C]
 
-# One client per event loop: an httpx client's connections belong to the loop that opened them.
-_clients: _Clients = weakref.WeakKeyDictionary()
+# One client per event loop: a client's connections belong to the loop that opened them.
+_clients: _PerLoop[httpx.AsyncClient] = weakref.WeakKeyDictionary()
+_pools: _PerLoop[PostgresPools] = weakref.WeakKeyDictionary()
 # Apart from the tenants': the deployment's own database may be on a private address.
-_operator_clients: _Clients = weakref.WeakKeyDictionary()
+_operator_clients: _PerLoop[httpx.AsyncClient] = weakref.WeakKeyDictionary()
+_operator_pools: _PerLoop[PostgresPools] = weakref.WeakKeyDictionary()
+
+# Every workspace on the deployment's database shares its connections, where each connected one has its own few.
+_OPERATOR_CONNECTIONS = 10
+
+# What the calls to every workspace's PostgreSQL database may hold together, some 200 searches of 50 usual chunks. As
+# Python objects it can take several times this.
+_ROW_BYTES = 32 * 1024 * 1024
 
 
 def _new_client() -> httpx.AsyncClient:
@@ -88,7 +103,32 @@ def _new_operator_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(follow_redirects=False, timeout=TIMEOUT_SECONDS, cookies=NoCookieJar())
 
 
-def _shared(clients: _Clients, new_client: Callable[[], httpx.AsyncClient]) -> httpx.AsyncClient:
+async def public_addresses(host: str, port: int) -> list[str]:
+    """The addresses of ``host``, all of them public.
+
+    Raises:
+        RetrievalTargetError: it has none, or one that is not.
+    """
+    named = f"[{host}]" if ":" in host else host
+    return [str(address) for address in (await validate_retrieval_target(f"https://{named}:{port}/")).addresses]
+
+
+async def _dialable(host: str, port: int) -> list[str]:
+    try:
+        return await public_addresses(host, port)
+    except RetrievalTargetError:
+        raise ConnectionError("the host may not be dialed") from None
+
+
+def _new_pools() -> PostgresPools:
+    return PostgresPools(resolve=_dialable, verified_only=True, max_row_bytes=_ROW_BYTES)
+
+
+def _new_operator_pools() -> PostgresPools:
+    return PostgresPools(max_connections=_OPERATOR_CONNECTIONS)
+
+
+def _shared[C: (httpx.AsyncClient, PostgresPools)](clients: _PerLoop[C], new_client: Callable[[], C]) -> C:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -108,6 +148,14 @@ def operator_database_client() -> httpx.AsyncClient:
     return _shared(_operator_clients, _new_operator_client)
 
 
+def owned_database_pools() -> PostgresPools:
+    return _shared(_pools, _new_pools)
+
+
+def operator_database_pools() -> PostgresPools:
+    return _shared(_operator_pools, _new_operator_pools)
+
+
 async def close_database_clients() -> None:
     clients = [*_clients.values(), *_operator_clients.values()]
     _clients.clear()
@@ -115,6 +163,11 @@ async def close_database_clients() -> None:
     for client in clients:
         if not client.is_closed:
             await client.aclose()
+    pools = [*_pools.values(), *_operator_pools.values()]
+    _pools.clear()
+    _operator_pools.clear()
+    for pool in pools:
+        await pool.aclose()
 
 
 @dataclass(frozen=True)
@@ -131,14 +184,26 @@ class ResolvedDatabase:
     capabilities: tuple[str, ...] | None = None
     operator_identity: str | None = None
     operator_address_identity: str | None = None
+    ca_certificate: str | None = None
     region: str | None = None
 
     def __repr__(self) -> str:
-        # The key and the address stay out of any log line that prints this.
+        # The key, the address and the certificate stay out of any log line that prints this.
         return f"ResolvedDatabase(provider={self.provider!r}, tenant_chosen={self.tenant_chosen})"
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+_POSTGRES_SCHEMES = ("postgresql", "postgres")
+
+
+def is_postgres_address(api_base: str) -> bool:
+    return api_base.strip().partition(":")[0].lower() in _POSTGRES_SCHEMES
+
+
+def speaks_postgres(provider: str) -> bool:
+    if provider not in AnyVector.get_supported_providers():
+        return False
+    return AnyVector.get_provider_metadata(provider).transport == "postgres"
 
 
 def operator_identity(provider: str, api_base: str, name: str | None = None) -> str:
@@ -147,6 +212,8 @@ def operator_identity(provider: str, api_base: str, name: str | None = None) -> 
     """
     if name is not None:
         return f"{provider}:name={name}"
+    if is_postgres_address(api_base):
+        return f"{provider}:{hashlib.sha256(without_secrets(api_base).encode()).hexdigest()[:32]}"
     parts = urlsplit(api_base.strip())
     host = (parts.hostname or "").lower()
     if ":" in host:
@@ -158,6 +225,9 @@ def operator_identity(provider: str, api_base: str, name: str | None = None) -> 
 
 
 def without_secrets(api_base: str) -> str:
+    """Where the chunks are: for PostgreSQL the server, database and schema, whoever signs in."""
+    if is_postgres_address(api_base):
+        return PostgresAddress.split(api_base)[0].location
     parts = urlsplit(api_base)
     netloc = parts.netloc.rpartition("@")[2]
     return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
@@ -165,7 +235,7 @@ def without_secrets(api_base: str) -> str:
 
 def comparable_address(api_base: str) -> str:
     """One form for the spellings of an address that lead to the same server: its host in lower case, with no
-    trailing slash and no port that its scheme implies.
+    trailing slash and no port that its scheme implies. Every database of a PostgreSQL server compares as that server.
     """
     parts = urlsplit(api_base.strip())
     try:
@@ -176,6 +246,8 @@ def comparable_address(api_base: str) -> str:
     if ":" in host:
         host = f"[{host}]"
     scheme = parts.scheme.lower()
+    if scheme in _POSTGRES_SCHEMES:
+        return f"postgresql://{host}:{port or DEFAULT_PORT}"
     netloc = host if port is None or port == _DEFAULT_PORTS.get(scheme) else f"{host}:{port}"
     return urlunsplit((scheme, netloc, parts.path.rstrip("/"), "", ""))
 
@@ -208,10 +280,14 @@ def operator_database(config: GatewayConfig) -> ResolvedDatabase:
         raise NoVectorDatabaseError
     provider, url = address
     identity = operator_identity(provider, url, config.vector_store_database_name)
+    api_base, api_key = url, config.vector_store_database_api_key
+    if speaks_postgres(provider):
+        postgres, password = PostgresAddress.split(url)
+        api_base, api_key = str(postgres), password or api_key
     return ResolvedDatabase(
         provider=provider,
-        api_base=url,
-        api_key=config.vector_store_database_api_key,
+        api_base=api_base,
+        api_key=api_key,
         tenant_chosen=False,
         operator_identity=identity,
         # A hosted provider's address says nothing of whose database it is.
@@ -231,6 +307,15 @@ def _decrypted(encrypted_api_key: str | None) -> str | None:
         raise VectorDatabaseUnavailableError("the stored key could not be decrypted") from None
 
 
+def check_workspace_provider(config: GatewayConfig, provider: str) -> None:
+    """
+    Raises:
+        WorkspacePostgresDisabledError: a workspace may not use a database of this provider on this deployment.
+    """
+    if speaks_postgres(provider) and not config.vector_store_workspace_postgres_enabled:
+        raise WorkspacePostgresDisabledError
+
+
 def kept_values(database: ResolvedDatabase) -> dict[str, Any]:
     """What a kept copy of a connection's database holds, read back by ``kept_database``."""
     return {
@@ -238,22 +323,28 @@ def kept_values(database: ResolvedDatabase) -> dict[str, Any]:
         "provider": database.provider,
         "api_base": database.api_base,
         "encrypted_api_key": None if database.api_key is None else encrypt_secret(database.api_key),
+        "ca_certificate": database.ca_certificate,
     }
 
 
-def kept_database(kept: VectorStoreRemovalDatabase) -> ResolvedDatabase:
+def kept_database(config: GatewayConfig, kept: VectorStoreRemovalDatabase) -> ResolvedDatabase:
     """A deleted or re-pointed connection's database, dialed as the connection was."""
+    check_workspace_provider(config, kept.provider)
     return ResolvedDatabase(
         provider=kept.provider,
         api_base=kept.api_base,
         api_key=_decrypted(kept.encrypted_api_key),
         tenant_chosen=True,
         connection_id=kept.connection_id,
+        ca_certificate=kept.ca_certificate,
         capabilities=None if kept.capabilities is None else tuple(kept.capabilities),
     )
 
 
-def tenant_database(connection: VectorDatabaseConnection, *, use_recorded_capabilities: bool) -> ResolvedDatabase:
+def tenant_database(
+    config: GatewayConfig, connection: VectorDatabaseConnection, *, use_recorded_capabilities: bool
+) -> ResolvedDatabase:
+    check_workspace_provider(config, connection.provider)
     api_key = _decrypted(connection.encrypted_api_key)
     capabilities = None
     if use_recorded_capabilities and connection.last_probe_ok and connection.capabilities is not None:
@@ -264,6 +355,7 @@ def tenant_database(connection: VectorDatabaseConnection, *, use_recorded_capabi
         api_key=api_key,
         tenant_chosen=True,
         connection_id=connection.id,
+        ca_certificate=connection.ca_certificate,
         capabilities=capabilities,
         region=connection.region,
     )
@@ -275,7 +367,8 @@ def database_of_store(
     """The database ``store`` was created on: ``connection``, the row it names, or the operator's when it names none.
 
     Raises:
-        VectorDatabaseUnavailableError: it is no longer configured, is another database now, or its key cannot be read.
+        VectorDatabaseUnavailableError: it is no longer configured or allowed, is another database now, or its key
+            cannot be read.
     """
     if store.connection_id is None:
         try:
@@ -291,7 +384,7 @@ def database_of_store(
     if connection is None:  # pragma: no cover - RESTRICT keeps a store's connection while the store exists
         raise NoVectorDatabaseError
     try:
-        return tenant_database(connection, use_recorded_capabilities=True)
+        return tenant_database(config, connection, use_recorded_capabilities=True)
     except SecretBoxUnavailableTenancyError:
         raise VectorDatabaseUnavailableError("the deployment cannot open the stored key") from None
 
@@ -305,12 +398,18 @@ class VectorDatabaseOpener(Protocol):
 class AnyVectorDatabases:
     def open(self, database: ResolvedDatabase) -> AnyVector:
         """Closing it leaves the shared client open: any-vector never closes a given one."""
+        client: httpx.AsyncClient | PostgresPools
+        if speaks_postgres(database.provider):
+            client = owned_database_pools() if database.tenant_chosen else operator_database_pools()
+        else:
+            client = owned_database_client() if database.tenant_chosen else operator_database_client()
         return AnyVector.create(
             database.provider,
             api_base=database.api_base,
             api_key=database.api_key,
-            client=owned_database_client() if database.tenant_chosen else operator_database_client(),
+            client=client,
             capabilities=database.capabilities,
+            ca_certificate=database.ca_certificate,
             timeout=TIMEOUT_SECONDS,
             region=database.region,
             label=DATABASE_LABEL,
@@ -355,7 +454,18 @@ ACCOUNT_FAILURES = {
     "quota_exceeded": "the account has reached a limit of its plan",
     "payment_required": "the account has a billing problem",
 }
-_REASONS = {**ACCOUNT_FAILURES, "index_not_ready": "the database is still preparing an index"}
+_REASONS = {
+    **ACCOUNT_FAILURES,
+    "index_not_ready": "the database is still preparing an index",
+    "busy": "too much is being read from vector databases at once; try again shortly",
+    "certificate_refused": "the database's certificate could not be verified",
+    "database_not_found": "the server has no database of that name",
+    "extension_missing": "the database does not have the pgvector extension",
+    "extension_too_old": "the database's pgvector extension is older than 0.8.0",
+    "permission_denied": "the database user lacks a permission it needs",
+    "read_only": "the database is read-only",
+    "reply_too_large": "the database sent more than one request may bring back",
+}
 
 
 def failure_reason(exc: AnyVectorError | ValueError | TimeoutError) -> str:
@@ -376,8 +486,8 @@ def failure_reason(exc: AnyVectorError | ValueError | TimeoutError) -> str:
     if isinstance(exc, CapabilityNotSupportedError):
         return "the database does not support this call"
     if isinstance(exc, ProviderError):
-        return _REASONS.get(exc.tag, f"database error: {exc.tag}")
-    if isinstance(exc, ValueError):
+        return _REASONS.get(exc.tag) or f"database error: {exc.tag}"
+    if isinstance(exc, ValueError | MissingSettingError):
         return "the connection settings were refused"
     return "database error"
 
@@ -391,6 +501,6 @@ def failure_tag(exc: AnyVectorError | ValueError | TimeoutError) -> str:
         return "timeout"
     if isinstance(exc, ProviderError):
         return exc.tag[:64]
-    if isinstance(exc, ValueError):
+    if isinstance(exc, ValueError | MissingSettingError):
         return "invalid_settings"
     return type(exc).__name__[:64]

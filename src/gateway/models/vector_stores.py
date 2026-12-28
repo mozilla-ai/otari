@@ -60,6 +60,8 @@ class RemovalGivenUp(StrEnum):
     CONNECTION_REMOVED = "connection_removed"
     # The deployment's database is not configured, or is another one now.
     DATABASE_CHANGED = "database_changed"
+    # The deployment does not allow workspaces a database of this kind, so it was not contacted.
+    DATABASE_NOT_ALLOWED = "database_not_allowed"
     UNREACHABLE = "unreachable"
 
 
@@ -105,6 +107,7 @@ class VectorDatabaseConnection(Base):
     api_base: Mapped[str] = mapped_column(String(1024), nullable=False)
     region: Mapped[str | None] = mapped_column(String(64), default=None)
     encrypted_api_key: Mapped[str | None] = mapped_column(Text, default=None)
+    ca_certificate: Mapped[str | None] = mapped_column(Text, default=None)
     last4: Mapped[str | None] = mapped_column(String(8), default=None)
     default_embedding_model: Mapped[str | None] = mapped_column(String(255), default=None)
     default_embedding_dimension: Mapped[int | None] = mapped_column(Integer, default=None)
@@ -470,5 +473,6 @@ class VectorStoreRemovalDatabase(Base):
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     api_base: Mapped[str] = mapped_column(String(1024), nullable=False)
     encrypted_api_key: Mapped[str | None] = mapped_column(Text, default=None)
+    ca_certificate: Mapped[str | None] = mapped_column(Text, default=None)
     capabilities: Mapped[list[str] | None] = mapped_column(JSON, default=None)
     kept_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())

@@ -30,6 +30,7 @@ _INGESTION_REVISION = "c5e7a9b1d3f2"
 _BEFORE_VISIBILITY = "d4f7a2c9e1b5"
 _RETRY_REVISION = "f2b6d8a4c0e1"
 _BEFORE_RETRY = "d3a7c9e1f5b2"
+_CERTIFICATE_REVISION = "a9c1e3f5b7d2"
 _PUBLICATIONS_REVISION = "a8c3e5f7b1d4"
 _KEY_FK = "fk_vector_store_jobs_api_key"
 _USER_FK = "fk_vector_store_jobs_user"
@@ -530,6 +531,41 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
                 {"w": workspace_id, "p": probed_id},
             )
             connection.execute(text("DELETE FROM users WHERE user_id = 'ada'"))
+        command.upgrade(config, "head")
+
+
+def test_the_ca_certificate_columns_come_and_go_with_their_revision_on_postgresql(
+    test_db: Session, postgres_url: str
+) -> None:
+    engine = cast(Engine, test_db.get_bind())
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    before = cast(str, ScriptDirectory.from_config(config).get_revision(_CERTIFICATE_REVISION).down_revision)
+    tables = ("vector_database_connections", "vector_store_removal_databases")
+    try:
+        command.downgrade(config, before)
+        for table in tables:
+            assert "ca_certificate" not in {c["name"] for c in inspect(engine).get_columns(table)}
+        command.upgrade(config, _CERTIFICATE_REVISION)
+        for table in tables:
+            (column,) = [c for c in inspect(engine).get_columns(table) if c["name"] == "ca_certificate"]
+            assert column["nullable"] is True
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO forgotten_vector_stores (id, workspace_id, vector_store_id, collection_names, "
+                    "provider, forgotten_by, visibility, reason) VALUES "
+                    "(gen_random_uuid(), gen_random_uuid(), 'vs_x', '[]', 'pgvector', 'otari', 'workspace', "
+                    "'database_not_allowed')"
+                )
+            )
+        command.downgrade(config, before)
+        with engine.begin() as connection:
+            reasons = connection.execute(text("SELECT reason FROM forgotten_vector_stores")).scalars().all()
+            connection.execute(text("DELETE FROM forgotten_vector_stores WHERE vector_store_id = 'vs_x'"))
+        assert reasons == ["unreachable"], "the version before does not read the other"
+    finally:
+        test_db.close()
         command.upgrade(config, "head")
 
 
