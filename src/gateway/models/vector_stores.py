@@ -37,6 +37,15 @@ def collection_name_for(vector_store_id: str, index_version: int) -> str:
     return f"otari_{vector_store_id}_v{index_version}"
 
 
+def collection_beside(collection: str, vector_store_id: str, index_version: int, other_version: int) -> str:
+    """The store's collection for ``other_version``, given the one for ``index_version``. What a store that changed its
+    collection's name added to it is in the names of all its versions: names change only before the first is recorded.
+    """
+    base = collection_name_for(vector_store_id, index_version)
+    added = collection.removeprefix(base) if collection.startswith(base) else ""
+    return collection_name_for(vector_store_id, other_version) + added
+
+
 class VectorStoreFileStatus(StrEnum):
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
@@ -429,8 +438,6 @@ class VectorStoreLeftover(Base):
     deleted_once: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     # Whether the store's collection was known to exist, so that not finding it is no proof it was deleted.
     collection_created: Mapped[bool | None] = mapped_column(default=None)
-    # A collection its store was moved off before anything was written to it, not a deleted store's.
-    abandoned: Mapped[bool | None] = mapped_column(default=None)
     last_error: Mapped[str | None] = mapped_column(String(64), default=None)
     # The store's, as it was removed, for the record a removal given up leaves: who may read it.
     visibility: Mapped[str] = mapped_column(

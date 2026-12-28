@@ -1145,11 +1145,13 @@ def test_a_store_forgotten_after_a_key_change_is_not_taken_for_a_deleted_one(
     worker = _worker(client, AnyVectorDatabases(), clock=clock)
     service.before = change_the_key
     _run(client, worker)
+    test_db.expire_all()
+    left = _namespaces(service.mine)
     service.before = forget
     clock.now += timedelta(minutes=5)
     _run(client, worker)
     service.before = None
-    assert test_db.execute(select(VectorStoreLeftover.abandoned)).scalars().all() == [True]
+    assert test_db.execute(select(VectorStoreLeftover.collection_names)).scalars().all() == [left]
     assert len(_namespaces(service.other)) == 1
     run_removals_to_the_end(client, AnyVectorDatabases())
     assert _namespaces(service.mine) == []

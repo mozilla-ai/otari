@@ -51,7 +51,7 @@ from gateway.models.vector_stores import (
     VectorStoreFileStatus,
     VectorStoreJob,
     VectorStoreJobStatus,
-    collection_name_for,
+    collection_beside,
 )
 from gateway.repositories.tenancy import WorkspaceRepository
 from gateway.repositories.vector_stores import VectorStoreRepositories, WrittenChunks
@@ -1802,7 +1802,7 @@ class VectorStoreIngestion:
         first: str | None = None
         for version, chunks in written.items():
             if version != target.index_version:
-                collection = collection_name_for(claim.store_id, version)
+                collection = collection_beside(target.collection, claim.store_id, target.index_version, version)
             elif target.collection_created:
                 collection = target.collection
             else:

@@ -28,7 +28,7 @@ from gateway.models.vector_stores import (
     VectorStoreFile,
     VectorStoreLeftover,
     VectorStoreVisibility,
-    collection_name_for,
+    collection_beside,
 )
 from gateway.repositories.vector_stores import Finished, RemovalDatabase, VectorStoreRepositories
 from gateway.services.vector_stores._database import (
@@ -183,7 +183,6 @@ async def stage_abandoned_collection(
         removed_at=now,
         run_after=now,
         late_writes_until=now,
-        abandoned=True,
     )
 
 
@@ -213,7 +212,7 @@ async def _of_store(repos: VectorStoreRepositories, store: VectorStore) -> dict[
 def _collections(store: VectorStore) -> list[str]:
     names = [store.collection_name]
     if store.next_index_version is not None:
-        names.append(collection_name_for(store.id, store.next_index_version))
+        names.append(collection_beside(store.collection_name, store.id, store.index_version, store.next_index_version))
     return names
 
 

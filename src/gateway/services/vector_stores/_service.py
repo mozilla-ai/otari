@@ -58,6 +58,7 @@ from gateway.models.vector_stores import (
     VectorStoreJobKind,
     VectorStoreJobStatus,
     VectorStoreVisibility,
+    collection_beside,
     collection_name_for,
     new_vector_store_id,
 )
@@ -743,7 +744,9 @@ class VectorStoreService:
             may_exist = store.collection_created or store.embedding_target is not None
             collections = [store.collection_name] if may_exist else []
             if store.next_index_version is not None:
-                collections.append(collection_name_for(store.id, store.next_index_version))
+                collections.append(
+                    collection_beside(store.collection_name, store.id, store.index_version, store.next_index_version)
+                )
             where: dict[str, Any]
             if store.connection_id is None:
                 if self._on_configured_operator_database(store.operator_database):
