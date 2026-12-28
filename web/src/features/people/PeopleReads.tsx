@@ -1,4 +1,4 @@
-import { INVITATIONS_PAGE_SIZE } from "@/features/organization/OrganizationInvitationsTable"
+import { INVITATIONS_PAGE_SIZE } from "@/features/organization/invitationModel"
 import { canManageWorkspace } from "@/features/organization/roles"
 import { useMonth, usePeople } from "@/features/people/usePeople"
 import { useTopModels } from "@/features/usage/useTopModels"

@@ -13,8 +13,8 @@ from gateway.exceptions import (
     TenancyForbiddenError,
     TenancyNotFoundError,
     TenancyValidationError,
+    scope_challenge,
 )
-from gateway.exceptions.api_keys_exceptions import scope_challenge
 from gateway.types.key_scope import KeyScope
 
 

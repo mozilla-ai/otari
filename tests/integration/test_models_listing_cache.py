@@ -413,7 +413,7 @@ def test_one_key_s_burst_of_provider_values_does_not_queue_every_other_key_behin
     cache = client.app.state.models_listing  # type: ignore[attr-defined]
 
     def admitted(key_id: str) -> int:
-        return sum(1 for waiting in list(cache._in_flight) if waiting[0] == key_id)
+        return sum(1 for waiting in list(cache._in_flight) if waiting.key_id == key_id)
 
     def wait_until(condition: Callable[[], bool]) -> None:
         deadline = time.monotonic() + 30
@@ -464,3 +464,38 @@ def test_a_build_that_never_finishes_answers_503_to_its_callers_and_the_next_one
 
     stuck = False
     assert _listed(client, headers)
+
+
+def test_a_listing_build_gets_the_listing_timeout_not_the_pool_timeout(
+    postgres_url: str, clean_database: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deployment's short database pool timeout must not cancel a listing build that is still working."""
+    config = GatewayConfig(
+        database_url=postgres_url,
+        master_key="test-master-key",
+        auto_migrate=False,
+        require_pricing=False,
+        default_pricing=False,
+        model_discovery=False,
+        vector_store_ingestion_enabled=False,
+        db_pool_timeout=0.05,
+    )
+    mcs.clear_catalog_cache()
+    try:
+        for running in build_test_client(config):
+            _price(running, "openai:gpt-4o")
+            headers = _bearer(_key(running))
+            real = models_route._listing
+
+            async def slow(*args: Any, **kwargs: Any) -> Any:
+                await asyncio.sleep(0.25)
+                return await real(*args, **kwargs)
+
+            monkeypatch.setattr(models_route, "_listing", slow)
+            # The fixture installs its own cache; drop it so the route builds the production one.
+            del running.app.state.models_listing  # type: ignore[attr-defined]
+            response = running.get(f"{API_ROOT}/models", headers=headers)
+
+            assert response.status_code == 200, response.text
+    finally:
+        mcs.clear_catalog_cache()
