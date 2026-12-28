@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 from alembic.config import Config
@@ -18,6 +20,7 @@ from gateway.core.migration_check import (
     DatabaseState,
     MigrationCheckOutcome,
     MigrationState,
+    _cap_statement_timeout,
     alembic_script_directory,
     assess_migrations,
     read_database_state,
@@ -228,7 +231,7 @@ def test_read_database_state_bounds_the_postgres_attempt(monkeypatch: pytest.Mon
 
     with pytest.raises(OSError):
         read_database_state("postgresql+asyncpg://user:pw@localhost:5432/otari", timeout_s=10.0)
-    assert seen["connect_args"] == {"connect_timeout": 10, "options": "-c statement_timeout=10000"}
+    assert seen["connect_args"] == {"connect_timeout": 10}
 
 
 def test_read_database_state_with_async_sqlite_url(tmp_path: Path) -> None:
@@ -458,3 +461,72 @@ def test_cli_migrate_check_masks_a_password_urlsplit_misreads(monkeypatch: pytes
     assert result.exit_code == 0, result.output
     assert "fake#pass" not in result.output
     assert "Checking migrations on: postgresql://user:***@db:5432/otari?sslmode=***" in result.output
+
+
+def test_statement_timeout_gets_what_the_connection_left_of_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeConnection:
+        class dialect:
+            name = "postgresql"
+
+        def __init__(self) -> None:
+            self.executed: list[str] = []
+
+        def execute(self, statement: object) -> None:
+            self.executed.append(str(statement))
+
+    connection: Any = FakeConnection()
+    monkeypatch.setattr("gateway.core.migration_check.time", types.SimpleNamespace(monotonic=lambda: 103.0))
+
+    _cap_statement_timeout(connection, 10.0, 100.0)
+
+    assert connection.executed == ["SET statement_timeout = 7000"]
+
+
+def test_statement_timeout_leaves_a_read_the_budget_that_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeConnection:
+        class dialect:
+            name = "postgresql"
+
+        def __init__(self) -> None:
+            self.executed: list[str] = []
+
+        def execute(self, statement: object) -> None:
+            self.executed.append(str(statement))
+
+    connection: Any = FakeConnection()
+    monkeypatch.setattr("gateway.core.migration_check.time", types.SimpleNamespace(monotonic=lambda: 112.0))
+
+    _cap_statement_timeout(connection, 10.0, 100.0)
+
+    # The connection used more than the budget, so the read is cut off instead of starting over.
+    assert connection.executed == ["SET statement_timeout = 1"]
+
+
+def test_wait_for_migrations_starts_no_attempt_after_the_budget_runs_out(tmp_path: Path) -> None:
+    scripts = _make_scripts(tmp_path)
+    now = [0.0]
+    attempts: list[float | None] = []
+
+    def reader(attempt_timeout: float | None) -> DatabaseState:
+        attempts.append(attempt_timeout)
+        return DatabaseState(current_heads=("rev1",))
+
+    def fake_sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    outcome = wait_for_migrations(
+        "sqlite:///unused.db",
+        timeout_s=10.0,
+        interval_s=10.0,
+        connect_timeout_s=10.0,
+        scripts=scripts,
+        read_state=reader,
+        sleep=fake_sleep,
+        monotonic=lambda: now[0],
+    )
+
+    assert outcome.state is MigrationState.PENDING
+    # The sleep uses the whole budget, so no connection is opened with 0s of budget left.
+    assert attempts == [10.0]

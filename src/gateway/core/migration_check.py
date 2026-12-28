@@ -19,7 +19,7 @@ from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from alembic.util import CommandError
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import Connection, create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
@@ -84,25 +84,27 @@ def resolve_target_revisions(scripts: ScriptDirectory, revision: str = "head") -
 
 
 def _connect_args(database_url: str, timeout_s: float | None) -> dict[str, Any]:
-    """Bound one attempt at the database by ``timeout_s``, so a stalled host cannot outlast
+    """Bound the connection attempt by ``timeout_s``, so a stalled host cannot outlast
     ``--timeout``.
 
-    psycopg2 takes whole seconds for the connection and milliseconds for the server-side statement
-    timeout; SQLite connects to a file and has no equivalent.
+    psycopg2 takes whole seconds; SQLite connects to a file and has no equivalent.
     """
     if timeout_s is None:
         return {}
     if not make_url(to_sync_url(database_url)).drivername.startswith("postgresql"):
         return {}
-    seconds = max(1, math.ceil(timeout_s))
-    # statement_timeout is the Gateway's own server-side backstop (db_statement_timeout_ms), so a
-    # stalled catalog read cannot outlive the check either.
-    return {
-        "connect_args": {
-            "connect_timeout": seconds,
-            "options": f"-c statement_timeout={seconds * 1000}",
-        }
-    }
+    return {"connect_args": {"connect_timeout": max(1, math.ceil(timeout_s))}}
+
+
+def _cap_statement_timeout(connection: Connection, timeout_s: float | None, started: float) -> None:
+    """Bound the reads by what the connection left of the attempt budget.
+
+    Without this the connection and the reads would each get the whole budget.
+    """
+    if timeout_s is None or connection.dialect.name != "postgresql":
+        return
+    remaining_ms = max(1, math.ceil((timeout_s - (time.monotonic() - started)) * 1000))
+    connection.execute(text(f"SET statement_timeout = {remaining_ms}"))
 
 
 def read_database_state(database_url: str, *, timeout_s: float | None = None) -> DatabaseState:
@@ -114,6 +116,7 @@ def read_database_state(database_url: str, *, timeout_s: float | None = None) ->
         return DatabaseState()
     # NullPool avoids holding idle connections across init-container poll intervals
     # and stays friendly to PgBouncer transaction pooling.
+    started = time.monotonic()
     engine = create_engine(
         to_sync_url(database_url),
         poolclass=NullPool,
@@ -121,6 +124,7 @@ def read_database_state(database_url: str, *, timeout_s: float | None = None) ->
     )
     try:
         with engine.connect() as connection:
+            _cap_statement_timeout(connection, timeout_s, started)
             heads = MigrationContext.configure(connection).get_current_heads()
             tables = frozenset(inspect(connection).get_table_names())
         return DatabaseState(current_heads=heads, tables=tables)
@@ -253,4 +257,9 @@ def wait_for_migrations(
         if on_wait is not None:
             on_wait(outcome)
 
-        sleep(min(interval_s, max(0.0, timeout_s - elapsed)))
+        budget_left = timeout_s - elapsed
+        sleep_for = min(interval_s, budget_left)
+        sleep(sleep_for)
+        # A sleep that used the last of the budget leaves no time to open another connection.
+        if sleep_for >= budget_left:
+            return outcome
