@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 import os
 import re
 import shutil
@@ -8,8 +9,10 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import warnings
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Literal
 
 import click
 import uvicorn
@@ -18,9 +21,8 @@ from sqlalchemy.exc import SAWarning
 from uvicorn.config import logger
 
 from gateway.core.config import API_ROOT, GatewayConfig, load_config
-from gateway.core.database import schema_problem
+from gateway.core.database import redact_database_url, schema_problem
 from gateway.log_config import setup_logger, uvicorn_log_config
-from gateway.services.url_safety import redact_url_secrets
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -74,17 +76,41 @@ def _load_config_or_fail(config_path: str | None) -> GatewayConfig:
         raise click.ClickException(str(exc)) from exc
 
 
-def _database_problem(config: GatewayConfig) -> str | None:
+def _database_problem(
+    config: GatewayConfig,
+    *,
+    revision: str = "head",
+    allow_ahead: bool = False,
+    caller: Literal["worker", "serve", "check"] = "worker",
+    timeout_s: float | None = None,
+) -> str | None:
     """Silent whatever the log level: a driver's logs, warnings and threads can quote the URL, password included."""
     disabled, report_thread_error = logging.root.manager.disable, threading.excepthook
     running = set(threading.enumerate())
     logging.disable(sys.maxsize)
     threading.excepthook = lambda _args: None
+    kwargs: dict[str, Any] = {}
+    if revision != "head":
+        kwargs["revision"] = revision
+    if allow_ahead:
+        kwargs["allow_ahead"] = True
+    if caller != "worker":
+        kwargs["caller"] = caller
+
+    async def _run_check() -> str | None:
+        coro = schema_problem(config, **kwargs)
+        if timeout_s is None:
+            return await coro
+        try:
+            return await asyncio.wait_for(coro, timeout=timeout_s)
+        except TimeoutError:
+            return "The database did not answer in time (TimeoutError)."
+
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             try:
-                problem = asyncio.run(schema_problem(config))
+                problem = asyncio.run(_run_check())
                 # aiosqlite's thread can outlive the event loop and then fail on it.
                 for thread in set(threading.enumerate()) - running:
                     thread.join(1)
@@ -95,6 +121,44 @@ def _database_problem(config: GatewayConfig) -> str | None:
     finally:
         threading.excepthook = report_thread_error
         logging.disable(disabled)
+
+
+def _wait_for_schema(
+    config: GatewayConfig,
+    *,
+    revision: str = "head",
+    timeout_s: float = 0.0,
+    interval_s: float = 5.0,
+    check: Callable[[float | None], str | None] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    monotonic: Callable[[], float] | None = None,
+    on_wait: Callable[[str], None] | None = None,
+) -> str | None:
+    probe = check or (
+        lambda attempt_timeout: _database_problem(
+            config,
+            revision=revision,
+            allow_ahead=True,
+            caller="check",
+            timeout_s=attempt_timeout,
+        )
+    )
+    sleep_fn = time.sleep if sleep is None else sleep
+    monotonic_fn = time.monotonic if monotonic is None else monotonic
+    start = monotonic_fn()
+    while True:
+        remaining = None if timeout_s <= 0 else max(0.0, timeout_s - (monotonic_fn() - start))
+        problem = probe(remaining)
+        if problem is None:
+            return None
+        elapsed = monotonic_fn() - start
+        if elapsed >= timeout_s:
+            return problem
+        if on_wait is not None:
+            on_wait(problem)
+        sleep_fn(min(interval_s, timeout_s - elapsed))
+        if monotonic_fn() - start >= timeout_s:
+            return problem
 
 
 def _exit_within(seconds: float, code: int) -> None:
@@ -245,7 +309,11 @@ def serve(
         )
 
     logger.info("Starting Otari on %s:%s", gateway_config.host, gateway_config.port)
-    logger.info("Database: %s", gateway_config.database_url)
+    logger.info("Database: %s", redact_database_url(gateway_config.database_url))
+
+    if not gateway_config.auto_migrate:
+        if (problem := _database_problem(gateway_config, allow_ahead=True, caller="serve")) is not None:
+            raise click.ClickException(problem)
 
     if gateway_config.providers:
         logger.info("Configured providers: %s", ", ".join(gateway_config.providers.keys()))
@@ -333,7 +401,7 @@ def init_db(config: str | None, database_url: str | None) -> None:
     if database_url:
         gateway_config.database_url = database_url
 
-    click.echo(f"Initializing database: {redact_url_secrets(gateway_config.database_url)}")
+    click.echo(f"Initializing database: {redact_database_url(gateway_config.database_url)}")
 
     db_init(gateway_config)
 
@@ -351,8 +419,37 @@ def init_db(config: str | None, database_url: str | None) -> None:
 )
 @click.option("--database-url", envvar="DATABASE_URL", help="Database connection URL")
 @click.option("--revision", default="head", help="Target revision (default: head)")
-def migrate(config: str | None, database_url: str | None, revision: str) -> None:
-    """Run database migrations using Alembic."""
+@click.option(
+    "--check",
+    is_flag=True,
+    default=False,
+    help="Check that migrations are applied without running them (for init containers or readiness gates).",
+)
+@click.option(
+    "--timeout",
+    type=float,
+    default=0.0,
+    envvar="OTARI_MIGRATION_CHECK_TIMEOUT_S",
+    show_envvar=True,
+    help="Seconds to wait for migrations when --check is set (default: 0, check once).",
+)
+@click.option(
+    "--interval",
+    type=float,
+    default=5.0,
+    envvar="OTARI_MIGRATION_CHECK_INTERVAL_S",
+    show_envvar=True,
+    help="Seconds between retries while waiting with --check (default: 5).",
+)
+def migrate(
+    config: str | None,
+    database_url: str | None,
+    revision: str,
+    check: bool,
+    timeout: float,
+    interval: float,
+) -> None:
+    """Run or verify database migrations using Alembic."""
     gateway_config = _load_config_or_fail(config)
 
     if database_url:
@@ -362,12 +459,48 @@ def migrate(config: str | None, database_url: str | None, revision: str) -> None
         click.echo(f"Invalid revision format: {revision}", err=True)
         sys.exit(1)
 
+    if not check:
+        ctx = click.get_current_context()
+        for name in ("timeout", "interval"):
+            if ctx.get_parameter_source(name) is click.core.ParameterSource.COMMANDLINE:
+                raise click.UsageError(f"--{name} only applies with --check")
+
+    if check:
+        # Click parses "nan" and "inf" as floats; neither survives the bounds below.
+        if not math.isfinite(timeout) or timeout < 0:
+            raise click.BadParameter("must be a finite number >= 0", param_hint="'--timeout'")
+        if not math.isfinite(interval) or interval <= 0:
+            raise click.BadParameter("must be a finite number > 0", param_hint="'--interval'")
+
+        from alembic.util import CommandError
+
+        click.echo(f"Checking migrations on: {redact_database_url(gateway_config.database_url)}")
+        try:
+            problem = _wait_for_schema(
+                gateway_config,
+                revision=revision,
+                timeout_s=timeout,
+                interval_s=interval,
+                on_wait=lambda msg: click.echo(f"{msg} Waiting..."),
+            )
+        except CommandError as exc:
+            click.echo(f"Migration check failed: {exc}", err=True)
+            sys.exit(1)
+
+        if problem is None:
+            click.echo("Migration check passed.")
+            return
+
+        suffix = f" after {timeout:g}s" if timeout > 0 else ""
+        click.echo(f"Migration check failed{suffix}: {problem}", err=True)
+        sys.exit(1)
+
     alembic_path = shutil.which("alembic")
     if not alembic_path:
         click.echo("alembic command not found in PATH", err=True)
         sys.exit(1)
 
-    click.echo(f"Running migrations on: {redact_url_secrets(gateway_config.database_url)}")
+    click.echo(f"Running migrations on: {redact_database_url(gateway_config.database_url)}")
     click.echo(f"Target revision: {revision}")
 
     env = os.environ.copy()

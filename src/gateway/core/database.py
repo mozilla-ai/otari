@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from inspect import signature
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import asyncpg  # type: ignore[import-untyped]
@@ -17,9 +17,11 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from alembic.util import CommandError
 from sqlalchemy import column, event, inspect, literal, select, table
 from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import (
+    ArgumentError,
     DataError,
     DisconnectionError,
     IntegrityError,
@@ -32,6 +34,7 @@ from sqlalchemy.util import asbool
 
 from gateway.core.change_audit import install_change_audit
 from gateway.core.config import GatewayConfig
+from gateway.core.endpoint_urls import redact_url_secrets
 from gateway.core.lock_tracking import install_lock_tracking
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Collector, GaugeMetricFamily
@@ -62,6 +65,25 @@ _VERIFYING_SSLMODES = frozenset({"require", "verify-ca", "verify-full"})
 _MAPPED_QUERY_PARAMS = frozenset({"sslmode", "sslrootcert", "application_name"})
 _ASYNC_CONNECT_PARAMS = frozenset(signature(asyncpg.connect).parameters)
 _DRIVER_QUERY_PARAMS = _ASYNC_CONNECT_PARAMS | frozenset({"prepared_statement_cache_size"})
+
+# What an asyncpg URL's query may carry that libpq will not take: the asyncpg
+# dialect's own options, and two asyncpg spellings of libpq parameters. psycopg2
+# hands every query key to libpq, which fails the connection outright on one it
+# does not know ("invalid connection option").
+_ASYNC_ONLY_QUERY_PARAMS = frozenset(
+    {
+        "prepared_statement_cache_size",
+        "statement_cache_size",
+        "max_cached_statement_lifetime",
+        "max_cacheable_statement_size",
+        "command_timeout",
+        "direct_tls",
+        "server_settings",
+        "connection_class",
+        "record_class",
+    }
+)
+_ASYNC_TO_LIBPQ_QUERY_PARAMS = {"ssl": "sslmode", "timeout": "connect_timeout"}
 
 # PostgreSQL 17's direct TLS selects its protocol by ALPN, and asyncpg sets this
 # on the contexts it builds, so one built here does the same.
@@ -138,14 +160,38 @@ def _to_async_url(database_url: str) -> tuple[str, dict[str, Any]]:
 
 def to_sync_url(database_url: str) -> str:
     """Alembic builds a synchronous engine, so an async URL reaches it as a driver it cannot run and
-    fails with MissingGreenlet.
+    fails with MissingGreenlet. An asyncpg URL's query is rewritten for libpq, which psycopg2 hands
+    every key to.
     """
 
     url: URL = make_url(database_url)
     sync_drivername = _ASYNC_TO_SYNC_DRIVER.get(url.drivername)
     if sync_drivername is None:
         return database_url
-    return url.set(drivername=sync_drivername).render_as_string(hide_password=False)
+    query = dict(url.query)
+    if url.drivername in {"postgresql", "postgresql+asyncpg"}:
+        for name in _ASYNC_ONLY_QUERY_PARAMS:
+            query.pop(name, None)
+        for async_name, libpq_name in _ASYNC_TO_LIBPQ_QUERY_PARAMS.items():
+            if async_name in query:
+                query.setdefault(libpq_name, query.pop(async_name))
+    return url.set(drivername=sync_drivername, query=query).render_as_string(hide_password=False)
+
+
+def redact_database_url(database_url: str) -> str:
+    """Mask a database URL's password and query values for a diagnostic.
+
+    urlsplit reads a "#" or "?" in an unquoted password as the start of the fragment or query and
+    leaves the rest of the password in clear, so the URL is rendered from the parts SQLAlchemy
+    parses the way the engine does before the generic redaction masks the query.
+    """
+    try:
+        rendered = make_url(database_url).render_as_string(hide_password=True)
+    except (ArgumentError, ValueError):
+        if "#" in database_url or "?" in database_url:
+            return "***"
+        return redact_url_secrets(database_url)
+    return redact_url_secrets(rendered)
 
 
 def _sqlite_uri_file(database_url: str) -> Path | None:
@@ -196,10 +242,14 @@ def _holds_encrypted_secrets(connection: Connection) -> bool:
     return False
 
 
+def shipped_alembic_dir() -> Path:
+    """The `alembic/` directory beside the source tree, as the image lays it out."""
+    return Path(__file__).resolve().parents[3] / "alembic"
+
+
 def _alembic_config(database_url: str) -> Config:
     alembic_cfg = Config()
-    alembic_dir = Path(__file__).resolve().parents[3] / "alembic"
-    alembic_cfg.set_main_option("script_location", str(alembic_dir))
+    alembic_cfg.set_main_option("script_location", str(shipped_alembic_dir()))
     # set_main_option uses ConfigParser interpolation, so a lone "%" in a URL-decoded password must
     # be doubled or migrations fail.
     alembic_cfg.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
@@ -513,15 +563,32 @@ def init_db(config: GatewayConfig) -> None:
         _run_migrations(database_url)
 
 
+def _shipped_scripts() -> ScriptDirectory:
+    alembic_cfg = Config()
+    alembic_cfg.set_main_option("script_location", str(shipped_alembic_dir()))
+    return ScriptDirectory.from_config(alembic_cfg)
+
+
 _ENCODE_PASSWORD = "Special characters in the password must be percent-encoded."
 _MIGRATE_FIRST = (
     "A worker never migrates: start an API instance of the same version, or run `otari migrate`, then start the "
     "worker again."
 )
+_SERVE_MIGRATE_FIRST = "Run `otari migrate` or start without `--no-auto-migrate`."
 _URL_UNUSABLE = (
     f"database_url could not be read, or asks for something Otari does not support. Use a postgresql:// or sqlite:// "
     f"URL. {_ENCODE_PASSWORD}"
 )
+
+_SchemaCaller = Literal["worker", "serve", "check"]
+
+
+def _with_guidance(condition: str, caller: _SchemaCaller) -> str:
+    if caller == "worker":
+        return f"{condition} {_MIGRATE_FIRST}"
+    if caller == "serve":
+        return f"{condition} {_SERVE_MIGRATE_FIRST}"
+    return condition
 
 
 def _root_error(exc: BaseException) -> BaseException:
@@ -544,25 +611,39 @@ def _connection_problem(exc: Exception) -> str:
     )
 
 
-async def schema_problem(config: GatewayConfig) -> str | None:
+async def schema_problem(
+    config: GatewayConfig,
+    *,
+    revision: str = "head",
+    allow_ahead: bool = False,
+    caller: _SchemaCaller = "worker",
+    scripts: ScriptDirectory | None = None,
+) -> str | None:
     """What keeps a process that never migrates from starting, or None.
 
     Every answer is a fixed sentence, with an exception's class name at most: an exception's own text can quote the
     URL, password included.
     """
+    script = scripts or _shipped_scripts()
+    target = {rev.revision for rev in script.get_revisions(revision) if rev is not None}
+    if not target:
+        msg = f"No migrations found for target revision {revision!r}."
+        raise CommandError(msg)
+
     database_url = config.database_url
     try:
         file = sqlite_database_file(database_url) or _sqlite_uri_file(database_url)
         if file is not None and not file.exists():
             # Connecting would create it.
-            return f"The SQLite file named in database_url does not exist. {_MIGRATE_FIRST}"
-        script = ScriptDirectory.from_config(_alembic_config(database_url))
-        needed = set(script.get_heads())
-        known = {revision.revision for revision in script.walk_revisions()}
+            return _with_guidance("The SQLite file named in database_url does not exist.", caller)
         async_url, connect_args = _to_async_url(database_url)
         is_sqlite = async_url.startswith("sqlite+aiosqlite")
         # An engine of its own, which reads the URL and its timeouts as the app's does.
-        engine = create_async_engine(async_url, **engine_kwargs(config, connect_args=connect_args, is_sqlite=is_sqlite))
+        kwargs = engine_kwargs(config, connect_args=connect_args, is_sqlite=is_sqlite)
+        for key in ("pool_size", "max_overflow", "pool_timeout", "pool_recycle"):
+            kwargs.pop(key, None)
+        kwargs["poolclass"] = NullPool
+        engine = create_async_engine(async_url, **kwargs)
     except Exception as exc:
         return f"{_URL_UNUSABLE} ({type(exc).__name__})"
 
@@ -581,16 +662,23 @@ async def schema_problem(config: GatewayConfig) -> str | None:
         with suppress(Exception):
             await engine.dispose()
 
-    if found == needed:
-        return None
     if not found:
-        return f"The database has no Otari schema yet. {_MIGRATE_FIRST}"
-    if found - known:
+        return _with_guidance("The database has no Otari schema yet.", caller)
+    known = {rev.revision for rev in script.walk_revisions()}
+    unknown = found - known
+    known_heads = found - unknown
+    if known_heads:
+        applied = {rev.revision for head in known_heads for rev in script.iterate_revisions(head, "base")}
+        if not target.issubset(applied):
+            return _with_guidance("The database schema is older than this version needs.", caller)
+    if unknown:
+        if allow_ahead:
+            return None
         return (
-            "The database is at a schema version this version does not know. If a newer version migrated it, upgrade "
-            "the worker to that version."
+            "The database is at a schema version this version does not know. If a newer version migrated it, "
+            "upgrade the worker to that version."
         )
-    return f"The database schema is older than this version needs. {_MIGRATE_FIRST}"
+    return None
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
