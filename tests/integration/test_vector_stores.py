@@ -622,6 +622,7 @@ def test_a_store_holds_a_reindex_job_and_a_second_index_beside_the_first(
         from_collection=row.collection_name,
         from_embedding_model=row.embedding_model,
         to_index_version=2,
+        to_collection=f"otari_{store_id}_v2",
         to_embedding_model="openai:text-embedding-3-large",
     )
     test_db.add(run)

@@ -28,7 +28,6 @@ from gateway.models.vector_stores import (
     VectorStoreReindex,
     VectorStoreReindexReason,
     VectorStoreReindexStatus,
-    collection_name_for,
 )
 from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.services.files import FileScope
@@ -74,7 +73,12 @@ from gateway.services.vector_stores._ingestion import (
     safe_text_limit,
 )
 from gateway.services.vector_stores._reindexes import NO_NEXT_INDEX, ReindexPayer, abandon_reindex
-from gateway.services.vector_stores._removals import late_writes_window, stage_chunks_removal, stage_index_removal
+from gateway.services.vector_stores._removals import (
+    collections_by_version,
+    late_writes_window,
+    stage_chunks_removal,
+    stage_index_removal,
+)
 
 # Files of one run that wait at once: every one of them sits in the index the claim query scans.
 _MAX_WAITING = 200
@@ -95,8 +99,14 @@ _CATCH_UP_LATER_EVERY = timedelta(hours=1)
 _RATE_LIMIT_WAIT = timedelta(minutes=1)
 # Some providers answer a spent quota as a rate limit, which no wait ends.
 _LONGEST_RATE_LIMITED = timedelta(hours=1)
-# A run that ended has nobody to resume it, so a file it still has to bring over is tried again, every so often.
+# A run that ended has nobody to resume it, so a file it still has to bring over is tried again every so often, and
+# left out after a day of it.
 _LATE_FILE_WAIT = timedelta(hours=1)
+_LATE_FILE_FOR = timedelta(days=1)
+# Files the model fails on one after another before it is the model that is down.
+_MODEL_FAILURES = 3
+# Times a sample text is sent before a failure that does not name its length is believed.
+_UNCLEAR_TRIES = 3
 # How long a file of a run waits, while uploads keep coming, before one goes ahead of them.
 _LONGEST_STARVED = timedelta(minutes=10)
 _READ_BATCH = 256
@@ -226,9 +236,10 @@ class _FileCopies(VectorStoreIngestion):
                 return None
             assert run.to_embedding_target is not None
             max_tokens, overlap_tokens = _chunk_sizes(row.chunking_strategy)
+            names = await collections_by_version(repos, store.id)
             held_in = [
                 (
-                    store.collection_name if index == store.index_version else collection_name_for(store.id, index),
+                    names[index],
                     await repos.chunks.in_order(store.id, row.file_id, generation),
                 )
                 for index, generation in sorted(served.items(), reverse=True)
@@ -236,7 +247,7 @@ class _FileCopies(VectorStoreIngestion):
             return _CopyTarget(
                 workspace_id=store.workspace_id,
                 database=await self._database_of(repos, store),
-                collection=collection_name_for(store.id, version),
+                collection=run.to_collection,
                 collection_created=True,
                 model=run.to_embedding_target,
                 model_name=run.to_embedding_model,
@@ -331,8 +342,10 @@ class _FileCopies(VectorStoreIngestion):
             raise _IndexMoved
 
     async def _publish(self, claim: _Claim, target: _CopyTarget, source: _Source) -> None:
+        assert claim.reindex_id is not None
         async with self._tx() as repos:
             _store, row, _job = await self._held(repos, claim, target)
+            run = await repos.reindexes.by_id(claim.reindex_id)
             await repos.files.publish(
                 row,
                 index_version=target.index_version,
@@ -352,6 +365,8 @@ class _FileCopies(VectorStoreIngestion):
                 index_version=target.index_version,
             )
         self._OUTCOMES.labels(outcome="completed").inc()
+        if run is not None and run.model_failures:
+            await self._model_answered(claim.reindex_id)
         if superseded:
             await self._delete_chunks(claim, target, superseded)
 
@@ -363,14 +378,16 @@ class _FileCopies(VectorStoreIngestion):
             return
         status = await self._pause_for(claim, target, exc.reason)
         if status == VectorStoreReindexStatus.COMPLETED:
-            # Nobody is asked to resume a run that ended.
-            await self._retry_or_fail(claim, target, IngestionRetryableError(exc.message, reason=exc.reason))
+            await self._wait_or_leave_out(claim, target, exc.message)
             return
         await self._hand_back(claim)
 
     async def _retry_or_fail(self, claim: _Claim, target: _Target | None, exc: IngestionRetryableError) -> None:
         assert claim.reindex_id is not None
         if isinstance(exc, IngestionRateLimitedError):
+            if await self._late_too_long(claim):
+                await self._leave_out(claim, target, exc.message)
+                return
             await self._hold_back(claim, progressed=target is not None and bool(target.written))
             await self._hand_back(claim)
             return
@@ -380,11 +397,6 @@ class _FileCopies(VectorStoreIngestion):
         if claim.spent < self._limits.max_attempts:
             await self._try_later(claim, target, exc.message)
             return
-        async with self._tx() as repos:
-            run = await repos.reindexes.by_id(claim.reindex_id)
-        if run is not None and run.status == VectorStoreReindexStatus.COMPLETED and run.old_index_removed_at is None:
-            await self._start_over_later(claim, target, exc.message, wait=_LATE_FILE_WAIT)
-            return
         down = await self._outage(claim, target) if isinstance(target, _CopyTarget) else None
         if isinstance(down, IngestionRateLimitedError):
             await self._retry_or_fail(claim, target, down)
@@ -392,6 +404,41 @@ class _FileCopies(VectorStoreIngestion):
             await self._refused(claim, target, down)
         else:
             await self._leave_out(claim, target, exc.message)
+            if exc.reason == VectorStoreReindexReason.EMBEDDING_MODEL:
+                await self._model_failed(claim.reindex_id)
+
+    async def _late_too_long(self, claim: _Claim) -> bool:
+        """Whether this file of a run that ended was tried for long enough."""
+        assert claim.reindex_id is not None
+        async with self._tx() as repos:
+            run = await repos.reindexes.by_id(claim.reindex_id)
+            job = await repos.jobs.get(claim.job_id)
+        if run is None or job is None or run.status != VectorStoreReindexStatus.COMPLETED:
+            return False
+        return run.old_index_removed_at is not None or self._clock() - job.created_at >= _LATE_FILE_FOR
+
+    async def _wait_or_leave_out(self, claim: _Claim, target: _Target | None, message: str) -> None:
+        """For a file of a run that ended, which nobody can resume."""
+        if await self._late_too_long(claim):
+            await self._leave_out(claim, target, message)
+        else:
+            await self._start_over_later(claim, target, message, wait=_LATE_FILE_WAIT)
+
+    async def _model_failed(self, reindex_id: str) -> None:
+        """A model can answer a tiny text and fail on every real one."""
+        async with self._tx() as repos:
+            run = await repos.reindexes.locked(reindex_id)
+            if run is None or run.status != VectorStoreReindexStatus.IN_PROGRESS:
+                return
+            await repos.reindexes.change(run, {"model_failures": run.model_failures + 1})
+            if run.model_failures >= _MODEL_FAILURES:
+                await _pause(repos, run, VectorStoreReindexReason.EMBEDDING_MODEL)
+
+    async def _model_answered(self, reindex_id: str) -> None:
+        async with self._tx() as repos:
+            run = await repos.reindexes.locked(reindex_id)
+            if run is not None:
+                await repos.reindexes.change(run, {"model_failures": 0})
 
     async def _outage(
         self, claim: _Claim, target: _CopyTarget
@@ -730,7 +777,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
             )
         limit, dimension = await self._measure(step, run, acting, model, longest)
         self._check_fits(store, run, database, model, dimension)
-        collection = collection_name_for(store.id, run.to_index_version)
+        collection = run.to_collection
         await self._still_queued(step)
         try:
             async with opened(self._databases, database, deadline=OPERATION_SECONDS) as client:
@@ -806,21 +853,34 @@ class VectorStoreReindexing(VectorStoreIngestion):
 
         A provider can ignore the end of a long text and answer as if it had read it, so two texts that differ only
         at their end are compared. The model catalog alone does not settle it: a local server is often set to less
-        than its model takes.
+        than its model takes. Only a refusal that names the length, or an end that was ignored, lowers the limit.
         """
         known = safe_text_limit(self._embedder.text_limit(model))
         length = _LONGEST_PASSAGE if known is None else min(_LONGEST_PASSAGE, known)
         refused: int | None = None
         while length > 0:
             text, other = _sample(length)
-            vectors = await self._embed_samples(
-                step, run, acting, model, [text, text, other], longer_than_needed=length > longest
-            )
+            try:
+                vectors = await self._embed_samples(step, run, acting, model, [text, text, other])
+            except (IngestionRefusedError, IngestionRetryableError) as exc:
+                unclear = exc.reason == VectorStoreReindexReason.EMBEDDING_MODEL and not isinstance(
+                    exc, IngestionRateLimitedError
+                )
+                if not unclear or refused is not None or length <= longest:
+                    raise
+                if step.spent < min(_UNCLEAR_TRIES, self._limits.max_attempts):
+                    raise IngestionRetryableError(exc.message, reason=exc.reason) from None
+                # Some servers answer 500 to a long text. The store's own passages are all that has to fit.
+                length = longest
+                continue
             if vectors is not None and _told_apart(*vectors):
                 width = len(vectors[0])
-                if refused is None:
-                    return (None if length == _LONGEST_PASSAGE else length), width
-                limit = max(length * 4 // 5, longest if longest <= length else 0)
+                if refused is not None:
+                    limit = max(length * 4 // 5, longest if longest <= length else 0)
+                elif known is not None and known < _LONGEST_PASSAGE:
+                    limit = known
+                else:
+                    return None, width
                 # Halves are not even, so a passage can need more parts than its length says.
                 if limit * 2**_MAX_SPLIT_DEPTH * 4 < longest * 5:
                     break
@@ -841,12 +901,8 @@ class VectorStoreReindexing(VectorStoreIngestion):
         acting: ActingKey,
         model: str,
         texts: list[str],
-        *,
-        longer_than_needed: bool,
     ) -> list[list[float]] | None:
-        """None when the model says the texts are too long. While they are longer than any the store holds, so does
-        a refusal or failure in other words: some servers answer 500.
-        """
+        """None when the model says the texts are too long."""
         try:
             vectors = await _detachable(
                 self._embedder.embed(
@@ -870,17 +926,9 @@ class VectorStoreReindexing(VectorStoreIngestion):
                     exc.reason, f"{run.to_embedding_model} does not take the embedding_dimension asked for."
                 ) from None
             if exc.reason is None:
-                if longer_than_needed:
-                    return None
                 raise IngestionRefusedError(
                     exc.code, exc.message, reason=VectorStoreReindexReason.EMBEDDING_MODEL
                 ) from None
-            raise
-        except IngestionRateLimitedError:
-            raise
-        except IngestionRetryableError:
-            if longer_than_needed:
-                return None
             raise
         widths = {len(vector) for vector in vectors}
         if (
@@ -920,7 +968,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
                 await _close_or_open(repos, run, left, now)
                 return _STEP_EVERY
             database = await self._database_of(repos, store)
-            collection = collection_name_for(store.id, run.to_index_version)
+            collection = run.to_collection
         try:
             async with opened(self._databases, database, deadline=OPERATION_SECONDS) as client:
                 await client.describe_collection(collection)
@@ -972,6 +1020,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
                     "closing_since": None,
                     "completed_at": now,
                     "old_index_kept_until": now + self._kept_for,
+                    "from_collection": store.collection_name,
                     "from_embedding_target": store.embedding_target,
                     "from_embedding_dimension": store.embedding_dimension,
                     "from_dimension_requested": store.embedding_dimension_requested,
@@ -982,7 +1031,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
                 store,
                 {
                     "index_version": run.to_index_version,
-                    "collection_name": collection_name_for(store.id, run.to_index_version),
+                    "collection_name": run.to_collection,
                     "collection_created": True,
                     "embedding_model": run.to_embedding_model,
                     "embedding_target": run.to_embedding_target,
@@ -1018,21 +1067,22 @@ class VectorStoreReindexing(VectorStoreIngestion):
                 return timedelta(0)
             assert run.old_index_kept_until is not None and run.completed_at is not None
             late_until = now + late_writes_window(self._config)
-            waiting = 0
-            if store.index_version == run.to_index_version:
+            over = now >= run.old_index_kept_until
+            if over and store.index_version == run.to_index_version:
+                await _show_left_out(repos, store, run, now=now, late_until=late_until, late_too=True)
+            elif store.index_version == run.to_index_version:
                 left = _unfinished(await repos.jobs.reindex_tally(run.id))
                 if left < _MAX_WAITING:
                     await self._queue_missing(repos, store, run, limit=_MAX_WAITING - left, now=now)
                 if store.next_index_version is None:
                     # Not while another run may still bring them to the index after this one.
                     await _show_left_out(repos, store, run, now=now, late_until=late_until)
-                waiting = await repos.files.count_missing(store.id, run.to_index_version)
-            if now >= run.old_index_kept_until and not waiting:
+            if over:
                 await drop_old_index(repos, store, run, now=now, late_until=late_until)
                 return timedelta(0)
             closely = now - run.completed_at < _CATCH_UP_CLOSELY_FOR
             every = _CATCH_UP_EVERY if closely else _CATCH_UP_LATER_EVERY
-            return every if waiting else min(every, run.old_index_kept_until - now)
+            return min(every, run.old_index_kept_until - now)
 
 
 async def drop_old_index(
@@ -1056,17 +1106,26 @@ async def drop_old_index(
 
 
 async def _show_left_out(
-    repos: VectorStoreRepositories, store: VectorStore, run: VectorStoreReindex, *, now: datetime, late_until: datetime
+    repos: VectorStoreRepositories,
+    store: VectorStore,
+    run: VectorStoreReindex,
+    *,
+    now: datetime,
+    late_until: datetime,
+    late_too: bool = False,
 ) -> int:
-    """The files the run failed to bring over fail in the store that now uses its index, which cannot find them.
-    Attaching one again ingests it. The caller locks the store and the run.
+    """The files the run failed to bring over fail in the store that now uses its index, which cannot find them; with
+    ``late_too``, so does any it was still to bring over. Attaching one again ingests it. The caller locks the store
+    and the run.
     """
-    errors = await repos.jobs.reindex_failures(run.id)
-    left_out = await repos.files.missing_among(store.id, run.to_index_version, list(errors))
+    errors = await repos.jobs.reindex_failures(run.id, unfinished_too=late_too)
+    left_out = await repos.files.missing_among(store.id, run.to_index_version, None if late_too else list(errors))
     if not left_out:
         return 0
+    if late_too:
+        await repos.jobs.cancel_reindex(run.id, now)
     why = f"This file was left out when the store moved to {run.to_embedding_model}. Attach it again to ingest it."
-    await repos.files.fail(store.id, {file_id: f"{why} {errors[file_id] or ''}".strip() for file_id in left_out})
+    await repos.files.fail(store.id, {file_id: f"{why} {errors.get(file_id) or ''}".strip() for file_id in left_out})
     await repos.jobs.make_resumable(store.id, left_out, why)
     partly = await repos.chunks.in_index(store.id, run.to_index_version, left_out)
     for file_id, chunks in partly.items():

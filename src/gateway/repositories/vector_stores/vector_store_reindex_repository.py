@@ -87,6 +87,24 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         )
         return int(result.scalar_one())
 
+    async def collections(self, store_id: str) -> dict[int, str]:
+        """The collection of every index the store's runs left or built, by version."""
+        result = await self.db.execute(
+            select(
+                VectorStoreReindex.from_index_version,
+                VectorStoreReindex.from_collection,
+                VectorStoreReindex.to_index_version,
+                VectorStoreReindex.to_collection,
+            )
+            .where(VectorStoreReindex.vector_store_id == store_id)
+            .order_by(VectorStoreReindex.to_index_version)
+        )
+        names: dict[int, str] = {}
+        for left, left_name, built, built_name in result.all():
+            names[left] = left_name
+            names[built] = built_name
+        return names
+
     async def kept_indexes(self, store_id: str) -> list[tuple[int, str]]:
         """The version and collection of each index the store left and that is not removed yet."""
         result = await self.db.execute(

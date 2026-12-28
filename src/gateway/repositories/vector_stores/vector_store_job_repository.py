@@ -392,14 +392,19 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             .execution_options(synchronize_session=False)
         )
 
-    async def reindex_failures(self, reindex_id: str) -> dict[str, str | None]:
-        """The run's failed files, by file id, each with what went wrong."""
+    async def reindex_failures(self, reindex_id: str, *, unfinished_too: bool = False) -> dict[str, str | None]:
+        """The run's failed files, by file id, each with what went wrong; with ``unfinished_too``, those it still
+        tries as well.
+        """
+        statuses = [VectorStoreJobStatus.FAILED]
+        if unfinished_too:
+            statuses += [VectorStoreJobStatus.QUEUED, VectorStoreJobStatus.RUNNING]
         result = await self.db.execute(
             select(VectorStoreJob.file_id, VectorStoreJob.last_error)
             .where(
                 VectorStoreJob.reindex_id == reindex_id,
                 VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE,
-                VectorStoreJob.status == VectorStoreJobStatus.FAILED,
+                VectorStoreJob.status.in_(statuses),
             )
             .order_by(VectorStoreJob.file_id)
         )
@@ -475,6 +480,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                     kind=VectorStoreJobKind.REINDEX_FILE,
                     reindex_id=reindex_id,
                     run_after=now,
+                    created_at=now,
                 )
             )
         await self.db.flush()

@@ -27,7 +27,6 @@ from gateway.models.vector_stores import (
     VectorStoreFile,
     VectorStoreLeftover,
     VectorStoreVisibility,
-    collection_name_for,
 )
 from gateway.repositories.vector_stores import Finished, RemovalDatabase, VectorStoreRepositories, WrittenChunks
 from gateway.services.vector_stores._database import (
@@ -205,9 +204,18 @@ async def _of_store(repos: VectorStoreRepositories, store: VectorStore) -> dict[
 async def collections_of(repos: VectorStoreRepositories, store: VectorStore) -> list[str]:
     """The index searched, the one a re-index builds, and those it left that are not removed yet."""
     names = [store.collection_name]
-    if store.next_index_version is not None:
-        names.append(collection_name_for(store.id, store.next_index_version))
+    if (run := await repos.reindexes.active(store.id)) is not None:
+        names.append(run.to_collection)
     names.extend(collection for _version, collection in await repos.reindexes.kept_indexes(store.id))
+    return names
+
+
+async def collections_by_version(repos: VectorStoreRepositories, store_id: str) -> dict[int, str]:
+    """The collection of every index the store has had, as its runs and its own row record them."""
+    names = await repos.reindexes.collections(store_id)
+    store = await repos.stores.by_id(store_id)
+    if store is not None:
+        names[store.index_version] = store.collection_name
     return names
 
 

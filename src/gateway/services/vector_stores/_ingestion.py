@@ -52,7 +52,6 @@ from gateway.models.vector_stores import (
     VectorStoreJobKind,
     VectorStoreJobStatus,
     VectorStoreReindexReason,
-    collection_name_for,
 )
 from gateway.repositories.vector_stores import VectorStoreRepositories, WrittenChunks
 from gateway.schemas.vector_stores import DEFAULT_CHUNK_OVERLAP_TOKENS, DEFAULT_MAX_CHUNK_SIZE_TOKENS
@@ -73,7 +72,7 @@ from gateway.services.vector_stores._database import (
     tenant_database,
 )
 from gateway.services.vector_stores._idle import IdlePoll, work_queued
-from gateway.services.vector_stores._removals import DATABASE_WIDE, VectorStoreRemovals
+from gateway.services.vector_stores._removals import DATABASE_WIDE, VectorStoreRemovals, collections_by_version
 
 _RESERVED_KEYS = frozenset(
     {FILE_ID_KEY, GENERATION_KEY, "vector_store_id", "chunk_index", "chunk_part", "start_char", "end_char", "filename"}
@@ -1797,10 +1796,17 @@ class VectorStoreIngestion:
         attachment's or a later attempt's, so a delete that lands late removes nothing that stands. None once
         they are gone, else the tag of the failure that ended it: the database's, or the first of one index.
         """
+        names: dict[int, str] = {}
+        if any(version != target.index_version for version in written):
+            async with self._tx() as repos:
+                names = await collections_by_version(repos, claim.store_id)
         first: str | None = None
         for version, chunks in written.items():
             if version != target.index_version:
-                collection = collection_name_for(claim.store_id, version)
+                if version not in names:
+                    first = first or "collection_missing"
+                    continue
+                collection = names[version]
             elif target.collection_created:
                 collection = target.collection
             else:

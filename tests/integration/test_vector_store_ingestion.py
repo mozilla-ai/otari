@@ -72,6 +72,7 @@ from gateway.models.vector_stores import (
     VectorStoreJob,
     VectorStoreJobStatus,
     VectorStoreLeftover,
+    VectorStoreReindex,
 )
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
@@ -5378,10 +5379,37 @@ def test_a_managers_delete_of_a_private_store_stops_its_running_job(
 # A store with a second index: what is written to one is never cleaned up in the other.
 
 
+def _record_run(test_db: Session, store_id: str, version: int) -> None:
+    """Every index after the first has the run that built it, which names its collection."""
+    named = select(VectorStoreReindex.id).where(
+        VectorStoreReindex.vector_store_id == store_id, VectorStoreReindex.to_index_version == version
+    )
+    if version == 1 or test_db.execute(named).first() is not None:
+        return
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None
+    test_db.add(
+        VectorStoreReindex(
+            vector_store_id=store_id,
+            workspace_id=store.workspace_id,
+            status="completed",
+            from_index_version=1,
+            from_collection=f"otari_{store_id}_v1",
+            from_embedding_model=store.embedding_model,
+            to_index_version=version,
+            to_collection=f"otari_{store_id}_v{version}",
+            to_embedding_model=store.embedding_model,
+            old_index_removed_at=datetime.now(UTC),
+        )
+    )
+    test_db.commit()
+
+
 def _other_index(
     test_db: Session, databases: FakeDatabases, store_id: str, file_id: str, *, version: int, points: int = 2
 ) -> uuid.UUID:
     """Chunks of the file in another of the store's indexes, recorded as ingestion records them."""
+    _record_run(test_db, store_id, version)
     generation = uuid.uuid4()
     name = f"otari_{store_id}_v{version}"
     collection = databases.state.collections.setdefault(name, {})
@@ -5410,6 +5438,7 @@ def _other_index(
 
 def _move_store(test_db: Session, databases: FakeDatabases, store_id: str, version: int) -> None:
     """Make another index the store's current one, as a finished re-index would."""
+    _record_run(test_db, store_id, version)
     name = f"otari_{store_id}_v{version}"
     databases.state.collections.setdefault(name, {})
     databases.state.dimensions.setdefault(name, _DIMENSION)

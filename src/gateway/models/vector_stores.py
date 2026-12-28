@@ -440,6 +440,8 @@ class VectorStoreReindex(Base):
     from_dimension_requested: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     from_text_limit: Mapped[int | None] = mapped_column(Integer, default=None)
     to_index_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Named once, when the run starts: a name built later could differ if the store's own changed meanwhile.
+    to_collection: Mapped[str] = mapped_column(String(255), nullable=False)
     to_embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
     to_embedding_target: Mapped[str | None] = mapped_column(String(), default=None)
     to_embedding_dimension: Mapped[int | None] = mapped_column(Integer, default=None)
@@ -447,6 +449,8 @@ class VectorStoreReindex(Base):
     to_text_limit: Mapped[int | None] = mapped_column(Integer, default=None)
     skip_failed_files: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     failures_accepted: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Files the new model failed on one after another, none passing in between.
+    model_failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     closing_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     wait_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     rate_limited_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)

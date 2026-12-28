@@ -73,8 +73,9 @@ def _run(engine: Engine, status: str, *, removed: bool) -> None:
         connection.execute(
             text(
                 "INSERT INTO vector_store_reindexes (id, vector_store_id, workspace_id, status, from_index_version, "
-                "from_collection, from_embedding_model, to_index_version, to_embedding_model, old_index_removed_at) "
-                "VALUES ('vsri_1', 'vs_1', 'w', :status, 1, 'otari_vs_1_v1', 'm', 2, 'm2', :removed)"
+                "from_collection, from_embedding_model, to_index_version, to_collection, to_embedding_model, "
+                "old_index_removed_at) "
+                "VALUES ('vsri_1', 'vs_1', 'w', :status, 1, 'otari_vs_1_v1', 'm', 2, 'otari_vs_1_v2', 'm2', :removed)"
             ),
             {"status": status, "removed": "2026-12-28 00:00:00" if removed else None},
         )

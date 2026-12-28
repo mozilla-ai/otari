@@ -30,6 +30,7 @@ from gateway.models.vector_stores import (
     VectorStoreChunk,
     VectorStoreFile,
     VectorStoreJob,
+    VectorStoreReindex,
 )
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.secret_box import generate_secret_key
@@ -125,6 +126,18 @@ def test_a_store_whose_database_is_gone_is_forgotten_and_leaves_a_record(
     row = test_db.get(VectorStore, store["id"])
     assert row is not None
     row.next_index_version = 2
+    test_db.add(
+        VectorStoreReindex(
+            vector_store_id=row.id,
+            workspace_id=row.workspace_id,
+            from_index_version=1,
+            from_collection=row.collection_name,
+            from_embedding_model=row.embedding_model,
+            to_index_version=2,
+            to_collection=f"otari_{row.id}_v2",
+            to_embedding_model="openai:text-embedding-3-large",
+        )
+    )
     test_db.commit()
     for model in (VectorStore, VectorStoreFile, VectorStoreJob, VectorStoreChunk):
         assert _count(test_db, model) == 1, model
