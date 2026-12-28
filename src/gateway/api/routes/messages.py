@@ -10,6 +10,7 @@ from any_llm import AnyLLM
 from any_llm.types.completion import CompletionUsage
 from any_llm.types.messages import (
     MessageDeltaEvent,
+    MessageIterationUsage,
     MessageResponse,
     MessagesParams,
     MessageStartEvent,
@@ -575,7 +576,11 @@ def _billable_messages_usage(usage: Any, *, container: Any = None) -> GatewayUsa
     billable_parts = list(getattr(usage, "iterations", None) or []) or [usage]
     input_tokens = sum((getattr(part, "input_tokens", None) or 0) for part in billable_parts)
     output_tokens = sum((getattr(part, "output_tokens", None) or 0) for part in billable_parts)
-    cache_read_values = [getattr(part, "cache_read_input_tokens", None) for part in billable_parts]
+    cache_read_values = [
+        getattr(part, "cache_read_input_tokens", None)
+        for part in billable_parts
+        if not isinstance(part, MessageIterationUsage) or "cache_read_input_tokens" in part.model_fields_set
+    ]
     return GatewayUsage(
         prompt_tokens=input_tokens,
         completion_tokens=output_tokens,

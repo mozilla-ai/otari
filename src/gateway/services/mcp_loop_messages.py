@@ -13,6 +13,7 @@ from any_llm.types.messages import (
     BetaContextManagementResponse,
     ContentBlockStartEvent,
     ContentBlockStopEvent,
+    MessageIterationUsage,
 )
 
 from gateway.core.usage import fold_code_sessions
@@ -191,6 +192,13 @@ def provider_message_containers(container: Any) -> set[str]:
     return set()
 
 
+type _RoundUsage = tuple[list[Any] | None, tuple[int, int, int | None, int, int]]
+
+
+def _cache_read_reported(rounds: list[_RoundUsage]) -> bool:
+    return any(cache_read is not None for _, (_, _, cache_read, _, _) in rounds)
+
+
 class _MessagesUsageAccumulator(TypedDict):
     containers: set[str]
     input: int
@@ -201,7 +209,7 @@ class _MessagesUsageAccumulator(TypedDict):
     web_search_requests: int
     web_fetch_requests: int
     iterations: list[Any]
-    rounds: list[tuple[list[Any] | None, tuple[int, int, int, int, int]]]
+    rounds: list[_RoundUsage]
     native_blocks: list[Any]
 
 
@@ -211,7 +219,7 @@ def _fold_usage(result: MessageResponse, acc: _MessagesUsageAccumulator) -> None
         return
     result.usage.input_tokens = acc["input"]
     result.usage.output_tokens = acc["output"]
-    if acc["cache_read"]:
+    if _cache_read_reported(acc["rounds"]):
         result.usage.cache_read_input_tokens = acc["cache_read"]
     if acc["cache_creation"]:
         result.usage.cache_creation_input_tokens = acc["cache_creation"]
@@ -242,7 +250,7 @@ class _MessagesStreamAccumulator(TypedDict):
     started: int
     next_index: int
     iterations: list[Any]
-    rounds: list[tuple[list[Any] | None, tuple[int, int, int, int, int]]]
+    rounds: list[_RoundUsage]
     applied_edits: list[Any]
 
 
@@ -260,16 +268,19 @@ def _fold_message_start_usage(event: Any, state: _MessagesStreamState) -> None:
     state.start_usage = getattr(getattr(event, "message", None), "usage", None)
 
 
-def _round_figures(usage: Any, start: Any) -> tuple[int, int, int, int]:
+def _round_figures(usage: Any, start: Any) -> tuple[int, int | None, int, int]:
     """A delta's figures are cumulative within its round, so a delta that grew past its start (a
     server tool run mid-round) counts at the delta's figure.
     """
     fields = [
         (getattr(usage, field, 0) or 0) or (getattr(start, field, 0) or 0)
-        for field in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+        for field in ("input_tokens", "cache_creation_input_tokens")
     ]
+    cache_read = getattr(usage, "cache_read_input_tokens", None)
+    if not cache_read and (start_read := getattr(start, "cache_read_input_tokens", None)) is not None:
+        cache_read = start_read
     one_hour = _cache_creation_1h_input_tokens(usage) or _cache_creation_1h_input_tokens(start)
-    return fields[0], fields[1], fields[2], one_hour
+    return fields[0], cache_read, fields[1], one_hour
 
 
 def _fold_round_usage(event: Any, state: _MessagesStreamState, acc: _MessagesStreamAccumulator) -> None:
@@ -299,20 +310,21 @@ def _fold_round_usage(event: Any, state: _MessagesStreamState, acc: _MessagesStr
         field: max(value, earlier.get(field, 0))
         for field, value in (
             ("input_tokens", input_tokens),
-            ("cache_read_input_tokens", cache_read),
             ("cache_creation_input_tokens", cache_write),
             ("cache_creation_1h_input_tokens", one_hour),
             ("web_search_requests", searches or start_searches),
             ("web_fetch_requests", fetches or start_fetches),
         )
     }
+    if cache_read is not None or "cache_read_input_tokens" in earlier:
+        contribution["cache_read_input_tokens"] = max(cache_read or 0, earlier.get("cache_read_input_tokens", 0))
     for field, value in contribution.items():
         acc[field] += value  # type: ignore[literal-required]
     acc["iterations"].extend(sent)
     figures = (
         contribution["input_tokens"],
         round_output,
-        contribution["cache_read_input_tokens"],
+        contribution.get("cache_read_input_tokens"),
         contribution["cache_creation_input_tokens"],
         contribution["cache_creation_1h_input_tokens"],
     )
@@ -332,7 +344,7 @@ def _unfold_round(state: _MessagesStreamState, acc: _MessagesStreamAccumulator) 
     acc["rounds"].pop()
 
 
-def _settled_iterations(rounds: list[tuple[list[Any] | None, tuple[int, int, int, int, int]]]) -> list[Any]:
+def _settled_iterations(rounds: list[_RoundUsage]) -> list[Any]:
     """Settlement prices iterations in place of totals, so the list must add up to what the rounds
     spent; empty means price the totals.
     """
@@ -343,12 +355,12 @@ def _settled_iterations(rounds: list[tuple[list[Any] | None, tuple[int, int, int
         if sent is not None:
             entries.extend(sent)
             continue
-        entries.append(
+        entry = MessageIterationUsage.model_validate(
             {
                 "type": "message",
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
-                "cache_read_input_tokens": cache_read,
+                "cache_read_input_tokens": cache_read or 0,
                 "cache_creation_input_tokens": cache_write,
                 "cache_creation": {
                     "ephemeral_5m_input_tokens": cache_write - one_hour,
@@ -356,6 +368,10 @@ def _settled_iterations(rounds: list[tuple[list[Any] | None, tuple[int, int, int
                 },
             }
         )
+        # The SDK requires an integer on the wire, even when the provider omitted the count.
+        if cache_read is None:
+            entry.model_fields_set.discard("cache_read_input_tokens")
+        entries.append(entry)
     return entries
 
 
@@ -370,7 +386,9 @@ def _maybe_fold_message_delta(event: Any, state: _MessagesStreamState, acc: _Mes
     # every round's total.
     output_tokens = (usage.output_tokens or 0) + acc["output_tokens"]
     usage_update: dict[str, Any] = {"output_tokens": output_tokens}
-    for field in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+    if _cache_read_reported(acc["rounds"]):
+        usage_update["cache_read_input_tokens"] = acc["cache_read_input_tokens"]
+    for field in ("input_tokens", "cache_creation_input_tokens"):
         if acc[field]:
             usage_update[field] = acc[field]
     if acc["web_search_requests"] or acc["web_fetch_requests"]:
@@ -614,12 +632,12 @@ class _MessagesToolLoopStrategy:
         if result.usage:
             input_tokens = result.usage.input_tokens or 0
             output_tokens = result.usage.output_tokens or 0
-            cache_read = result.usage.cache_read_input_tokens or 0
+            cache_read = result.usage.cache_read_input_tokens
             cache_creation = result.usage.cache_creation_input_tokens or 0
             one_hour = _cache_creation_1h_input_tokens(result.usage)
             acc["input"] += input_tokens
             acc["output"] += output_tokens
-            acc["cache_read"] += cache_read
+            acc["cache_read"] += cache_read or 0
             acc["cache_creation"] += cache_creation
             searches, fetches = _server_tool_requests(result.usage)
             acc["web_search_requests"] += searches
