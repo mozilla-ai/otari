@@ -1,6 +1,8 @@
 """What a call may take from a server, and when it ends. Time is moved by hand, and none is measured."""
 
 import asyncio
+import contextlib
+import socket
 import ssl
 import threading
 from collections.abc import Callable
@@ -153,23 +155,28 @@ def test_goodbye_does_not_wait_for_the_servers(tmp_path: Path) -> None:
     [
         name
         for name, case in CASES.items()
-        if case.calls == 1 and case.stage in ("", "old_key_exchange", "long_chain", "tickets", "lost_at_commit")
+        if case.calls == 1 and case.stage in ("", "old_key_exchange", "long_chain", "tickets", "lost_after_rows")
     ],
 )
 @pytest.mark.asyncio
 async def test_a_call_ends_as_it_should_at_each_limit(name: str, tmp_path: Path) -> None:
     case = CASES[name]
     listener, serve = listening(case, tmp_path)
-    threading.Thread(target=serve, daemon=True).start()
+    accepting = threading.Thread(target=serve, daemon=True)
+    accepting.start()
     pools = new_pools()
     try:
         store = new_store(pools, listener.getsockname()[1], tmp_path, timeout=60)
-        if case.stage == "lost_at_commit":
+        if case.stage == "lost_after_rows":
             assert await outcome(case, store) == "ok 0"
         assert (await outcome(case, store)).split()[0] in case.outcomes
     finally:
         await pools.aclose()
+        # Wakes the thread in ``accept``: on Linux closing the socket does not, and on macOS shutting it down raises.
+        with contextlib.suppress(OSError):
+            listener.shutdown(socket.SHUT_RDWR)
         listener.close()
+        await asyncio.to_thread(accepting.join)
 
 
 class _Clock:

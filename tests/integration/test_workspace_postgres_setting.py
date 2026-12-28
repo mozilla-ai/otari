@@ -133,6 +133,7 @@ def test_connecting_or_changing_one_is_refused_and_names_the_setting(
         # Named even where the address would be refused too.
         client.put(stored, json={**_POSTGRES, "api_base": "postgresql://u@10.0.0.5/app"}, headers=master_key_header),
         client.patch(stored, json={"api_key": "another-long-password"}, headers=master_key_header),
+        client.patch(stored, json={"api_base": "postgresql://otari@10.0.0.5/app"}, headers=master_key_header),
         client.patch(stored, json={"default_embedding_dimension": 16}, headers=master_key_header),
         client.post(f"{stored}/test", headers=master_key_header),
     ]
@@ -275,14 +276,19 @@ def test_a_removal_the_setting_holds_for_a_day_is_given_up_and_listed(
     fake_db: FakeDatabases,
     test_db: Session,
 ) -> None:
-    store_id, _ = _attached(client, api_key_header)
-    assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    # Two: one is tried, and the other only ever held back with it.
+    stores = {_attached(client, api_key_header)[0] for _ in range(2)}
+    for store_id in stores:
+        assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
     switch(False)
     opened = len(fake_db.state.opened)
+    run_removals(client, fake_db)
     run_removals(client, fake_db, later=GIVE_UP_AFTER + timedelta(minutes=1))
     assert len(fake_db.state.opened) == opened
     assert test_db.execute(select(VectorStoreLeftover)).first() is None
-    assert {row.vector_store_id for row in test_db.execute(select(ForgottenVectorStore)).scalars()} == {store_id}
+    given_up = test_db.execute(select(ForgottenVectorStore)).scalars().all()
+    assert {row.vector_store_id for row in given_up} == stores
+    assert {row.reason for row in given_up} == {"database_not_allowed"}
 
 
 def test_the_deployments_own_postgres_is_not_affected(

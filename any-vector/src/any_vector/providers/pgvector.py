@@ -207,6 +207,12 @@ class PgvectorProvider(AnyVector):
 
         return await self._pools.run(NAME, self._server, ready, timeout=self._timeout, ends=ends)
 
+    @staticmethod
+    def _extensions(session: Session, name: str) -> str:
+        """``name`` in the extension's schema. A collection called ``vector`` makes a type of that name in ours."""
+        assert session.extension is not None
+        return f"{quoted(session.extension[0])}.{name}"
+
     async def _find_extension(self, session: Session) -> tuple[str, tuple[int, int, int]]:
         row = await session.row(
             "SELECT n.nspname, e.extversion FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace "
@@ -265,7 +271,7 @@ class PgvectorProvider(AnyVector):
         return _Table(
             sql=f"{quoted(self._address.schema)}.{quoted(name)}",
             name=name,
-            type=row["typname"],
+            type=self._extensions(session, row["typname"]),
             dimension=row["atttypmod"],
             distance=distance,
             language=language,
@@ -314,7 +320,7 @@ class PgvectorProvider(AnyVector):
         if await session.row("SELECT 1 FROM pg_namespace WHERE nspname = $1", self._address.schema) is None:
             await session.rows("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", f"any_vector:{schema}")
             await session.run(f"CREATE SCHEMA IF NOT EXISTS {schema}")
-        type = "vector" if dimension <= VECTOR_DIMENSIONS else "halfvec"
+        type = self._extensions(session, "vector" if dimension <= VECTOR_DIMENSIONS else "halfvec")
         made_with = json.dumps({"any_vector": {"distance": distance.value, "language": language}})
         await session.run(
             f"CREATE TABLE {schema}.{quoted(table)} ("
@@ -539,8 +545,10 @@ class PgvectorProvider(AnyVector):
                 for rank, row in enumerate(rows[:candidates]):
                     scores[row["id"]] = scores.get(row["id"], 0.0) + 1.0 / (rank + 2)
             best = sorted(scores, key=lambda id: scores[id], reverse=True)[:limit]
+            # Filtered again: a point can have been written since it was ranked.
+            where, values = _where(filter, "id = ANY($1::text[])", first=2)
             rows = await session.rows(
-                f"SELECT id, text, metadata::text AS metadata FROM {table.sql} WHERE id = ANY($1::text[])", best
+                f"SELECT id, text, metadata::text AS metadata FROM {table.sql}{where}", best, *values
             )
             order = {id: place for place, id in enumerate(best)}
             rows = sorted((row for row in rows if row["id"] in order), key=lambda row: order[row["id"]])
@@ -609,8 +617,8 @@ def _check_dimension(table: _Table, width: int) -> None:
 
 def _similarity(distance: Distance, found: float) -> float:
     if math.isnan(found):
-        # Cosine has no answer for a vector of zeros.
-        return 0.0
+        # Cosine has no answer for a vector of zeros, which PostgreSQL sorts after every other.
+        return -1.0
     if distance is Distance.EUCLIDEAN:
         return 1.0 / (1.0 + found)
     return -found if distance is Distance.DOT else 1.0 - found

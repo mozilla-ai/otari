@@ -549,6 +549,20 @@ def test_the_ca_certificate_columns_come_and_go_with_their_revision_on_postgresq
         for table in tables:
             (column,) = [c for c in inspect(engine).get_columns(table) if c["name"] == "ca_certificate"]
             assert column["nullable"] is True
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO forgotten_vector_stores (id, workspace_id, vector_store_id, collection_names, "
+                    "provider, forgotten_by, visibility, reason) VALUES "
+                    "(gen_random_uuid(), gen_random_uuid(), 'vs_x', '[]', 'pgvector', 'otari', 'workspace', "
+                    "'database_not_allowed')"
+                )
+            )
+        command.downgrade(config, _BEFORE_CERTIFICATE)
+        with engine.begin() as connection:
+            reasons = connection.execute(text("SELECT reason FROM forgotten_vector_stores")).scalars().all()
+            connection.execute(text("DELETE FROM forgotten_vector_stores WHERE vector_store_id = 'vs_x'"))
+        assert reasons == ["unreachable"], "the version before does not read the other"
     finally:
         test_db.close()
         command.upgrade(config, "head")

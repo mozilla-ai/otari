@@ -152,7 +152,7 @@ CASES: dict[str, Case] = {
     "no_answer": Case(stage="no_answer", outcomes=("timeout",)),
     "upsert_not_read": Case(stage="not_read", call="upsert", outcomes=("timeout",)),
     "upsert_in_slow_batches": Case(stage="slow_batches", call="upsert", outcomes=("timeout",)),
-    "connection_lost_at_commit": Case(_widest_rows, stage="lost_at_commit", outcomes=("reply_too_large",)),
+    "connection_lost_before_commit": Case(_widest_rows, stage="lost_after_rows", outcomes=("reply_too_large",)),
     "many_calls": Case(_widest_rows, calls=40, outcomes=("ok", "busy")),
 }
 
@@ -261,6 +261,7 @@ class _Server:
     def __init__(self, case: Case, context: ssl.SSLContext, answer: bytes) -> None:
         self.case, self.context, self.answer = case, context, answer
         self.commits = 0
+        self.lost = False
 
     def meet(self, connection: socket.socket) -> None:
         with connection, contextlib.suppress(OSError, EOFError, RuntimeError):
@@ -302,9 +303,6 @@ class _Server:
             if kind == b"Q":
                 if body.startswith(b"COMMIT"):
                     self.commits += 1
-                    # The first call is the one that leaves a connection to use again.
-                    if stage == "lost_at_commit" and self.commits == 2:
-                        return
                 send(message("C", b"SET\0") + message("Z", b"T"))
             elif kind == b"P":
                 query = body
@@ -313,7 +311,7 @@ class _Server:
                     for n in range(1, 1 + len(set(re.findall(rb"\$\d+", body))))
                 ]
                 described, rows, last = _answers(query, answer)
-                if stage == "lost_at_commit" and self.commits == 0:
+                if stage == "lost_after_rows" and self.commits == 0:
                     rows = b"" if last else rows
                 send(message("1") + message("t", struct.pack(f"!H{len(types)}I", len(types), *types)) + described)
             elif kind == b"S" and query:
@@ -323,6 +321,10 @@ class _Server:
                     time.sleep(TIMEOUT * 0.6)
                 send(message("2"))
                 send(rows, self.case.record if last else 16_000, one_by_one=last and self.case.one_by_one)
+                if stage == "lost_after_rows" and last and self.commits == 1 and not self.lost:
+                    # The first call is the one that leaves a connection to use again.
+                    self.lost = True
+                    return
                 if last and rows:
                     # A search that found too little asks once more, and the call has one allowance.
                     answer = b""
@@ -412,7 +414,7 @@ async def _call(case: Case, port: int, folder: Path) -> dict[str, Any]:
 
     pools = new_pools()
     stores = [new_store(pools, port, folder, user=n // 4, timeout=TIMEOUT) for n in range(case.calls)]
-    if case.stage == "lost_at_commit":
+    if case.stage == "lost_after_rows":
         await outcome(case, stores[0])
     sockets = _sockets()
     watching = asyncio.create_task(probe())

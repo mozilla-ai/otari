@@ -51,6 +51,8 @@ class RemovalGivenUp(StrEnum):
     CONNECTION_REMOVED = "connection_removed"
     # The deployment's database is not configured, or is another one now.
     DATABASE_CHANGED = "database_changed"
+    # The deployment does not allow workspaces a database of this kind, so it was not contacted.
+    DATABASE_NOT_ALLOWED = "database_not_allowed"
     UNREACHABLE = "unreachable"
 
 

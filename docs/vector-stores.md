@@ -89,10 +89,12 @@ connections](#poolers-and-connections)); that is a limit, not a guarantee.
 
 Set it the same on every instance and worker. While it is off, connecting,
 changing or testing such a database answers 403 and names the setting. If you
-turn it off later, the connections already stored are not used: searches and new
-stores answer 403, files being ingested fail and can be attached again once it is
+turn it off later, the connections already stored are not used: a search that
+needs the database and a new store answer 403 (a search with no file to look in
+still answers an empty page), files being ingested fail and can be attached again once it is
 on, and data of deleted stores waiting to be removed is given up after a day and
-listed with the [forgotten stores](#forgetting-a-store-whose-database-is-gone).
+listed with the [forgotten stores](#forgetting-a-store-whose-database-is-gone),
+reason `database_not_allowed`, for you to delete by hand.
 Such a connection can still be deleted, or replaced by a Qdrant one.
 
 [The deployment's own database](#the-deployments-database) does not need the
@@ -140,6 +142,19 @@ Otari makes one table per store, in a schema named `otari`, and touches nothing
 else. To use another schema, add `?schema=<name>` to the address. A connection
 that stores use cannot change its schema, any more than its server.
 
+A table belongs to the user that made it, and only its owner can drop it. Before
+you connect as another user, give it the tables, or deleting a store will leave
+its table behind even though the connection test and searches work. As a
+superuser, or as a member of both roles:
+
+```sql
+GRANT USAGE, CREATE ON SCHEMA otari TO otari_new;
+REASSIGN OWNED BY otari TO otari_new;
+```
+
+`REASSIGN OWNED` hands over everything the old user owns in that database, and
+the database itself if the old user owns it.
+
 `POST .../test` says what is missing. `last_probe.error` is one of these, beside
 the general ones such as `authentication`, `network` and `timeout`:
 
@@ -176,9 +191,14 @@ used, even with its CA certificate.
 
 #### Poolers and connections
 
-Each Otari process holds at most four connections to a workspace's database,
-opened when needed and closed after 30 seconds without use. A pooler in front,
-such as PgBouncer, works in session and in transaction mode.
+Each Otari process holds at most four connections per sign-in, opened when
+needed and closed after 30 seconds without use. A sign-in is one address, user,
+password and CA certificate, so the limit is not one for the whole database:
+after you change the password, connections with the old one can stay open beside
+the new ones until they have gone 30 seconds without use, and workspaces that
+connect one database as different users have four each. Count four for every
+sign-in and process, and twice that while a password changes. A pooler in
+front, such as PgBouncer, works in session and in transaction mode.
 
 Otari checks and bounds what the server answers, and ends a connection that
 breaks those rules, which `last_probe.error` shows as `network`. Limits a
@@ -628,6 +648,7 @@ stores](#forgetting-a-store-whose-database-is-gone), with `reason` saying why:
 | --- | --- |
 | `unreachable` | Your database could not be reached or refused the delete for a day, or its key could not be decrypted. |
 | `database_changed` | The store is on the deployment's database, which is no longer configured, or is configured as another one (see above). |
+| `database_not_allowed` | The store is on a workspace's PostgreSQL database and [the deployment does not allow those](#postgresql-with-pgvector). Otari did not contact it, so what the record names is still there to delete by hand. |
 | `connection_removed` | The connection was gone and nothing of it was kept, as when it was deleted outside Otari. |
 
 Every process with `vector_store_ingestion_enabled` runs these removals, up to
@@ -1120,7 +1141,7 @@ response does:
 | An option, filter or query Otari refuses (see above) | 400 | No |
 | The key lacks `files:read` or `inference:run` | 403 | No |
 | The key reaches no such store | 404 | No |
-| The store is on a workspace's PostgreSQL database and the deployment does not allow those | 403 | No |
+| The search needs a workspace's PostgreSQL database and the deployment does not allow those | 403 | No |
 | The store is being deleted | 409 | No |
 | The model the store is pinned to no longer resolves on the deployment | 409 | No |
 | The key is over its rate limit | 429 | No |

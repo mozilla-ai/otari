@@ -431,6 +431,12 @@ class VectorStoreService:
             if request.provider is None:
                 raise VectorDatabaseSettingRefusedError("provider", "cannot be cleared")
             self._check_provider(request.provider)
+        else:
+            async with self._uow:
+                stored = await self._repos.connections.for_workspace(manager.workspace_id)
+                if stored is None:
+                    raise VectorDatabaseConnectionNotFoundError
+                check_workspace_provider(self._config, stored.provider)
         new_base: str | None = None
         password: str | None = None
         if "api_base" in sent:

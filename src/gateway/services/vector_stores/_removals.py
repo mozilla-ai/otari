@@ -448,8 +448,8 @@ class VectorStoreRemovals:
                 # In id order, as a connection delete takes them, so the two never wait on each other in a cycle.
                 for claimed in sorted(claims, key=_by_id):
                     await self._record(repos, claimed, tag, started=now, freed=freed)
-                if tag in DATABASE_WIDE:
-                    await self._hold_back_the_rest(repos, lead, claims, freed=freed)
+                if tag is not None and tag in DATABASE_WIDE:
+                    await self._hold_back_the_rest(repos, lead, claims, tag, freed=freed)
                 await repos.leftovers.erase_unused(freed)
         except Exception:
             # The claims already wait as a failure would, so they come back later rather than at once.
@@ -578,7 +578,13 @@ class VectorStoreRemovals:
             )
 
     async def _hold_back_the_rest(
-        self, repos: VectorStoreRepositories, lead: _Claimed, claims: Sequence[_Claimed], *, freed: set[uuid.UUID]
+        self,
+        repos: VectorStoreRepositories,
+        lead: _Claimed,
+        claims: Sequence[_Claimed],
+        tag: str,
+        *,
+        freed: set[uuid.UUID],
     ) -> None:
         """Every other record on the failed database waits as long as this one, and those past the deadline go."""
         now = self._clock()
@@ -588,9 +594,9 @@ class VectorStoreRemovals:
         for row in await repos.leftovers.overdue_on(
             database, now=now, removed_before=now - GIVE_UP_AFTER, excluding=held
         ):
-            await self._give_up(
-                repos, _Claimed.of(row), _reason_of(row.last_error or ""), last_error=row.last_error, freed=freed
-            )
+            # One held back before its first try has no failure of its own.
+            last_error = row.last_error or tag
+            await self._give_up(repos, _Claimed.of(row), _reason_of(last_error), last_error=last_error, freed=freed)
         await repos.leftovers.hold_back(
             database, excluding=held, until=now + _wait(lead.failures), failures=lead.failures
         )
@@ -632,7 +638,9 @@ def _by_id(claimed: _Claimed) -> uuid.UUID:
 
 
 def _reason_of(tag: str) -> RemovalGivenUp:
-    return RemovalGivenUp.DATABASE_CHANGED if tag == _DATABASE_CHANGED else RemovalGivenUp.UNREACHABLE
+    if tag == _DATABASE_CHANGED:
+        return RemovalGivenUp.DATABASE_CHANGED
+    return RemovalGivenUp.DATABASE_NOT_ALLOWED if tag == _NOT_ALLOWED else RemovalGivenUp.UNREACHABLE
 
 
 def _as_utc(value: datetime) -> datetime:

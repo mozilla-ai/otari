@@ -597,8 +597,15 @@ a day and listed with the forgotten stores.
 The upgrade adds a nullable `ca_certificate` column to
 `vector_database_connections` and `vector_store_removal_databases`. Downgrading
 below its revision (`a9c1e3f5b7d2`) drops both, and the certificates in them.
-Before going back to an older version, delete the stores on PostgreSQL and wait
-for their removals, then delete those connections.
+Before going back to an older version:
+
+1. Delete the stores on PostgreSQL and wait for their removals.
+2. Delete the workspace connections to PostgreSQL.
+3. If PostgreSQL is the deployment's vector database, unset
+   `vector_store_database_provider`, `vector_store_database_url` and
+   `vector_store_database_api_key` for every instance and worker, or set them to
+   a Qdrant database. An older version refuses a `postgresql://` URL and does
+   not start.
 
 ### Downgrading below retried vector store removals
 

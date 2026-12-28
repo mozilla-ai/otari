@@ -314,6 +314,7 @@ jobs:
         done
 
     - name: Live vector database, pgvector 0.8.0
+      if: ${{ !cancelled() && steps.pgvector.outcome == 'success' }}
       env:
         ANY_VECTOR_PGVECTOR_URL: postgresql://postgres@127.0.0.1:5432/postgres?sslmode=disable
         ANY_VECTOR_PGVECTOR_PASSWORD: test

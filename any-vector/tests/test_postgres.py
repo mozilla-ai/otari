@@ -72,6 +72,7 @@ def test_an_address_keeps_its_schema_and_sslmode() -> None:
         f"postgresql://u@h/db?schema={'x' * 64}",
         f"postgresql://u:{SECRET}@h/db?schema",
         f"postgresql://u:{SECRET}@[::1/db",
+        f"postgresql://u:{SECRET}@./db",
         f"mysql://u:{SECRET}@h/db",
         f"u:{SECRET}@h/db",
         f"host=h password={SECRET}",
@@ -260,6 +261,61 @@ async def test_a_new_connection_that_dies_is_not_tried_again() -> None:
             await pools.run("p", _server(fake), _select, timeout=5)
         assert (failed.value.tag, fake.opened) == ("network", 1)
         await pools.aclose()
+
+
+@pytest.mark.asyncio
+async def test_work_that_may_have_been_committed_is_not_done_again() -> None:
+    async with serving(FakePostgres()) as fake:
+        pools = PostgresPools()
+        await pools.run("p", _server(fake), _select, timeout=5)
+
+        def answer(query: str) -> None:
+            if query == "COMMIT":
+                raise HangUp
+
+        fake.answer = answer
+        with pytest.raises(ProviderError) as failed:
+            await pools.run("p", _server(fake), _select, timeout=5)
+        assert (failed.value.tag, fake.opened, fake.queries.count("SELECT 1")) == ("network", 1, 2)
+        await pools.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_call_waiting_for_its_turn_when_the_pools_close_does_nothing() -> None:
+    entered = asyncio.Event()
+
+    async def hold(_session: Session) -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    async with serving(FakePostgres()) as fake:
+        pools = PostgresPools(max_connections=1)
+        first = asyncio.create_task(pools.run("p", _server(fake), hold, timeout=60))
+        await entered.wait()
+        waiting = asyncio.create_task(pools.run("p", _server(fake), _select, timeout=60))
+        await asyncio.sleep(0)
+        await pools.aclose()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        with pytest.raises(ProviderError):
+            await waiting
+        assert fake.opened == 1
+
+
+@pytest.mark.asyncio
+async def test_a_connection_made_while_the_pools_close_is_closed() -> None:
+    async with serving(FakePostgres()) as fake:
+
+        async def closes(_host: str, _port: int) -> list[str]:
+            await pools.aclose()
+            return ["127.0.0.1"]
+
+        pools = PostgresPools(resolve=closes)
+        with pytest.raises(ProviderError):
+            await pools.run("p", _server(fake), _select, timeout=5)
+        await fake.gone.wait()
+        assert (fake.opened, fake.connected, fake.queries) == (1, 0, [])
 
 
 @pytest.mark.asyncio

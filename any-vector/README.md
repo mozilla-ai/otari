@@ -226,6 +226,8 @@ AnyVector.create("pgvector", api_base="postgresql://user@host:5432/database", ap
   A host that lets others choose the address passes one with `verified_only=True`, which
   refuses any `sslmode` but `verify-full`, and with `resolve`, asked for every new connection which
   IP addresses may be dialed. TLS is still checked against the host name.
+- **Retries.** A call whose kept connection turns out to be closed is made again on a new one. A
+  connection lost during `COMMIT` is an error instead, since the work may have been kept.
 - **Poolers.** Each call is one transaction, sets nothing outside it and prepares no named
   statement, so a pooler in transaction mode, such as PgBouncer, works.
 - **What a server may send.** These are checks and limits, not a guarantee: connect only to

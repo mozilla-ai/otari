@@ -40,7 +40,7 @@ from any_vector import (
     or_,
 )
 from any_vector.postgres import PostgresAddress, PostgresPools
-from any_vector.providers.pgvector import Conditions, index_name, quoted, storable, table_name
+from any_vector.providers.pgvector import Conditions, PgvectorProvider, index_name, quoted, storable, table_name
 
 HOSTILE = [
     "'; DROP TABLE docs; --",
@@ -334,6 +334,48 @@ async def test_two_schemas_of_one_database_are_apart(database: Database) -> None
     assert (await one.describe_collection("docs")).count == 0
 
 
+@pytest.mark.parametrize("dimension", [3, 2_001])
+@pytest.mark.asyncio
+async def test_a_collection_may_have_the_name_of_a_type_of_the_extension(database: Database, dimension: int) -> None:
+    store = database.store()
+    for name in ("vector", "halfvec", "docs"):
+        await store.create_collection(name, dimension=dimension)
+    for name in ("vector", "halfvec", "docs"):
+        await store.upsert(name, _points(2, dimension))
+        assert len(await store.search(name, [1.0] * dimension, limit=5)) == 2
+        assert len(await store.hybrid_search(name, [1.0] * dimension, "word1", limit=5)) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_hybrid_search_drops_a_point_changed_since_it_was_ranked(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = database.store()
+    await store.create_collection("docs", dimension=3)
+    await store.upsert("docs", _points(2, team="a"))
+    ranked = PgvectorProvider._matching
+
+    async def then_changed(*args: Any) -> list[Any]:
+        rows = await ranked(*args)
+        await database.admin.execute("""UPDATE otari.docs SET metadata = '{"team": "b"}' WHERE id = '1'""")
+        return rows
+
+    monkeypatch.setattr(PgvectorProvider, "_matching", then_changed)
+    hits = await store.hybrid_search("docs", [1.0, 0.0, 0.0], "word1", limit=5, filter=eq("team", "a"))
+    assert [hit.id for hit in hits] == ["0"]
+
+
+@pytest.mark.asyncio
+async def test_a_vector_of_zeros_is_the_worst_match_by_cosine(database: Database) -> None:
+    store = database.store()
+    await store.create_collection("docs", dimension=2)
+    vectors = {"zeros": [0.0, 0.0], "away": [-1.0, 0.1], "same": [1.0, 0.0]}
+    await store.upsert("docs", [Point(id=id, vector=vector, text="") for id, vector in vectors.items()])
+    hits = await store.search("docs", [1.0, 0.0], limit=3)
+    assert [hit.id for hit in hits] == ["same", "away", "zeros"]
+    assert hits[1].score > hits[2].score == -1.0
+
+
 @pytest.mark.asyncio
 async def test_text_postgresql_cannot_hold_is_cleaned_and_such_an_id_refused(database: Database) -> None:
     store = database.store()
@@ -370,7 +412,8 @@ async def test_the_connection_test_says_what_is_missing(database: Database) -> N
     assert await tag(database="anyvector_no_such_database") == "database_not_found"
 
     role = database.address.database
-    await database.admin.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{database.password}'")
+    password = await database.admin.fetchval("SELECT quote_literal($1::text)", database.password)
+    await database.admin.execute(f"CREATE ROLE {role} LOGIN PASSWORD {password}")
     assert await tag(user=role) == "permission_denied"
     await database.admin.execute(f"CREATE SCHEMA otari; GRANT USAGE ON SCHEMA otari TO {role}")
     assert await tag(user=role) == "permission_denied"
@@ -410,6 +453,10 @@ async def test_an_extension_in_a_schema_of_its_own_is_found(database: Database) 
     await store.upsert("docs", _points(2))
     assert len(await store.search("docs", [1.0, 0.0, 0.0], limit=5)) == 2
     await database.admin.execute("ALTER EXTENSION vector SET SCHEMA public")
+    assert len(await store.search("docs", [1.0, 0.0, 0.0], limit=5)) == 2
+    await database.admin.execute("CREATE SCHEMA brief; ALTER EXTENSION vector SET SCHEMA brief")
+    assert len(await store.search("docs", [1.0, 0.0, 0.0], limit=5)) == 2
+    await database.admin.execute("ALTER EXTENSION vector SET SCHEMA public; DROP SCHEMA brief")
     assert len(await store.search("docs", [1.0, 0.0, 0.0], limit=5)) == 2
 
 

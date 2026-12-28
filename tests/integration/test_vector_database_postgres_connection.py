@@ -106,6 +106,7 @@ def test_a_pasted_string_is_taken_apart(
         ({"api_base": f"postgresql://otari:{_PASSWORD}@[::1]/app"}, "public address"),
         ({"api_base": f"postgresql://otari:{_PASSWORD}@[::ffff:127.0.0.1]/app"}, "public address"),
         ({"api_base": f"postgresql://otari:{_PASSWORD}@localhost/app"}, "public address"),
+        ({"api_base": f"postgresql://otari:{_PASSWORD}@./app"}, "one host"),
         ({"api_base": f"postgresql://otari:{_PASSWORD}@1.1.1.1,10.0.0.5/app"}, "one host"),
         ({"api_base": "https://1.1.1.1:6333", "api_key": _PASSWORD}, "must be a PostgreSQL address"),
         ({"provider": "qdrant", "api_base": f"postgresql://otari:{_PASSWORD}@1.1.1.1/app"}, "must be a web address"),

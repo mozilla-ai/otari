@@ -4,6 +4,9 @@ Nullable on ``vector_database_connections`` and on ``vector_store_removal_databa
 reaching a deleted or re-pointed connection's database takes. Null, as every existing row is, verifies
 the server against the public authorities.
 
+The version this one follows does not read ``database_not_allowed``, a reason a removal can be given up for from
+here on, so the downgrade records those as ``unreachable``.
+
 Revision ID: a9c1e3f5b7d2
 Revises: b4d6f8a0c2e3
 Create Date: 2026-12-28
@@ -29,5 +32,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("UPDATE forgotten_vector_stores SET reason = 'unreachable' WHERE reason = 'database_not_allowed'")
     for table in _TABLES:
         op.drop_column(table, "ca_certificate")

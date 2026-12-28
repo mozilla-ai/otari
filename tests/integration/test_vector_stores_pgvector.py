@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
+from urllib.parse import quote
 
 import asyncpg  # type: ignore[import-untyped]
 import pytest
@@ -169,9 +170,12 @@ class _Tenant:
 
     @property
     def string(self) -> str:
+        return self.string_for(self.address.database)
+
+    def string_for(self, database: str) -> str:
         """As a provider shows it: the password inside, and ``sslmode=require``."""
-        named = dataclasses.replace(self.address, host=_HOST, port=self.port, sslmode="require")
-        return str(named).replace("@", f":{_PASSWORD}@", 1)
+        named = dataclasses.replace(self.address, host=_HOST, port=self.port, sslmode="require", database=database)
+        return str(named).replace("@", f":{quote(_PASSWORD, safe='')}@", 1)
 
 
 def _sql(statement: str, *values: Any) -> Any:
@@ -369,7 +373,7 @@ def test_the_connection_test_names_what_is_wrong(
         client,
         master_key_header,
         workspace_id,
-        api_base=tenant.string.replace("/postgres?", "/no_such_database?"),
+        api_base=tenant.string_for("no_such_database"),
         ca_certificate=tenant.pem,
     )
     assert error() == "database_not_found"

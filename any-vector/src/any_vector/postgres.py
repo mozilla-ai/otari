@@ -72,7 +72,7 @@ class PostgresAddress:
         try:
             parts = urlsplit(value.strip())
             port = parts.port
-            host, raw_user, raw_password = parts.hostname, parts.username, parts.password
+            host, raw_user, raw_password = (parts.hostname or "").rstrip("."), parts.username, parts.password
             query = parse_qsl(parts.query, keep_blank_values=True, strict_parsing=bool(parts.query))
         except ValueError:
             raise ValueError(
@@ -101,7 +101,7 @@ class PostgresAddress:
         if sslmode not in _SSL_MODES:
             raise ValueError(f"sslmode must be one of {', '.join(_SSL_MODES)}")
         address = cls(
-            host=host.lower().rstrip("."),
+            host=host.lower(),
             port=port or DEFAULT_PORT,
             database=_identifier(unquote(raw_database), "database"),
             user=_identifier(unquote(raw_user), "user"),
@@ -351,8 +351,9 @@ class PostgresPools:
         """Run ``work`` in a transaction of its own, ended by ``timeout`` on both sides, or at ``ends`` on the event
         loop's clock when a call has several.
 
-        ``work`` may run, and be committed, twice: a connection kept from an earlier call can turn out to have been
-        closed since, and is then replaced once.
+        ``work`` may run twice, though it is never sent to be committed twice: a connection kept from an earlier call
+        can turn out to have been closed since, and is then replaced once. One lost during COMMIT is an error, since
+        the work may have been kept.
         """
         self.check(server.address)
         if self._closed:
@@ -394,17 +395,21 @@ class PostgresPools:
         self, entry: _Entry, work: Callable[[Session], Awaitable[T]], ends: float, allowance: Allowance
     ) -> T:
         async with entry.slots:
+            self._still_open()
             connection = entry.take()
             reused = connection is not None
             if connection is None:
                 connection, replies = await self._dial(entry.server, allowance)
+                if self._closed:
+                    connection.terminate()
+                self._still_open()
                 entry.open[connection] = replies
             elif (replies := entry.open[connection]) is not None:
                 replies.allowance = allowance
             allowance.cut = lambda: entry.end(connection)
             timeout = ends - asyncio.get_running_loop().time()
             looked_up = entry.extension is not None
-            keep = False
+            keep = committing = False
             # Cuts the socket at the deadline, so that nothing outlasts the call.
             cut = asyncio.get_running_loop().call_at(ends, entry.end, connection)
             try:
@@ -416,6 +421,7 @@ class PostgresPools:
                     f"SET LOCAL lock_timeout = {_LOCK_TIMEOUT_MS}"
                 )
                 result = await work(Session(connection, entry))
+                committing = True
                 await connection.execute("COMMIT")
                 keep = True
                 return result
@@ -432,7 +438,12 @@ class PostgresPools:
                     if looked_up and code in _UNKNOWN_NAME:
                         entry.extension = None
                         raise _OnceMore from None
-                elif reused and (closed or isinstance(exc, OSError)) and not isinstance(exc, TimeoutError):
+                elif (
+                    reused
+                    and not committing
+                    and (closed or isinstance(exc, OSError))
+                    and not isinstance(exc, TimeoutError)
+                ):
                     entry.end_free()
                     raise _OnceMore from None
                 raise
@@ -445,6 +456,10 @@ class PostgresPools:
                     entry.free.append((connection, timer))
                 else:
                     entry.end(connection)
+
+    def _still_open(self) -> None:
+        if self._closed:
+            raise ConnectionError("the pools were closed")
 
     def _expire(self, entry: _Entry, connection: Any) -> None:
         entry.free = [(kept, timer) for kept, timer in entry.free if kept is not connection]
@@ -504,12 +519,11 @@ class PostgresPools:
 
 
 class _OnceMore(Exception):
-    """What the call relied on from an earlier one is gone. A connection lost during COMMIT can have kept the work, so
-    ``work`` must be one that can be done twice."""
+    """What the call relied on from an earlier one is gone, before anything was committed."""
 
 
-# An undefined type or operator: the extension was moved to another schema.
-_UNKNOWN_NAME = ("42704", "42883")
+# An undefined type, operator or schema, or a schema closed to this role: the extension was moved to another one.
+_UNKNOWN_NAME = ("42704", "42883", "3F000", "42501")
 
 
 def _driver() -> Any:
