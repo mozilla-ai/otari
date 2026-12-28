@@ -311,6 +311,8 @@ def test_the_deployments_pinecone_address_must_use_https(scheme: str) -> None:
     [
         ("qdrant", "https://api.pinecone.io"),
         ("qdrant", "http://API.Pinecone.io.:6333/path"),
+        ("qdrant", "https://api\u3002pinecone\u3002io"),
+        ("qdrant", "https://api\uff0epinecone\uff0eio"),
         ("pgvector", "postgresql://otari@api.pinecone.io/app"),
     ],
 )
@@ -327,3 +329,11 @@ def test_every_provider_with_an_address_of_its_own_is_known_by_it() -> None:
         if fixed is not None:
             assert hosted_provider_at(fixed) == provider
     assert hosted_provider_at("https://api.pinecone.io.example.com") is None
+
+
+def test_a_deployment_address_whose_host_is_no_name_is_refused() -> None:
+    with pytest.raises(ValidationError, match="the host is not a valid name"):
+        VectorStoreSettings(
+            vector_store_database_provider="qdrant", vector_store_database_url="https://api\u3002\u3002example"
+        )
+    assert hosted_provider_at("https://b\u00fccher.example") is None

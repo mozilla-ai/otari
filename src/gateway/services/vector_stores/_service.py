@@ -30,6 +30,7 @@ from gateway.exceptions.vector_stores_exceptions import (
     ConnectionChangedError,
     ConnectionChangeRefusedError,
     ConnectionInUseError,
+    ConnectionMovedMeanwhileError,
     ConnectionNotSavedError,
     EmbeddingModelChangeRefusedError,
     EmbeddingModelRequiredError,
@@ -326,10 +327,16 @@ def _checked_certificate(ca_certificate: str | None) -> str | None:
         raise VectorDatabaseSettingRefusedError("ca_certificate", f"is not accepted: {exc}") from None
 
 
-def _check_fits(provider: str, api_base: str, *, has_key: bool, has_certificate: bool) -> None:
-    hosted = hosted_provider_at(api_base)
+def _refuse_another_providers_address(provider: str, api_base: str) -> None:
+    try:
+        hosted = hosted_provider_at(api_base)
+    except ValueError as exc:
+        raise VectorDatabaseSettingRefusedError("api_base", f"is not accepted: {exc}") from None
     if hosted not in (None, provider):
         raise VectorDatabaseSettingRefusedError("api_base", f"is {hosted}'s own address: set provider to {hosted}")
+
+
+def _check_fits(provider: str, api_base: str, *, has_key: bool, has_certificate: bool) -> None:
     if speaks_postgres(provider):
         if not is_postgres_address(api_base):
             raise VectorDatabaseSettingRefusedError(
@@ -469,8 +476,10 @@ class VectorStoreService:
         certificate = _checked_certificate(request.ca_certificate)
         if "ca_certificate" not in sent and speaks_postgres(provider):
             certificate = row.ca_certificate
-        _check_fits(provider, api_base, has_key=has_key, has_certificate=certificate is not None)
         moves = (provider, api_base) != (row.provider, row.api_base)
+        if moves or api_key is not None:
+            _refuse_another_providers_address(provider, api_base)
+        _check_fits(provider, api_base, has_key=has_key, has_certificate=certificate is not None)
         if moves and row.encrypted_api_key is not None and not key_sent:
             raise VectorDatabaseSettingRefusedError(
                 "api_key", "must be sent again with a new api_base, since the next call sends it there"
@@ -493,6 +502,7 @@ class VectorStoreService:
         manager = _Manager.of(user, await self._managed_workspace(user, workspace_id))
         self._check_provider(request.provider)
         api_base, password = _address_for(request.provider, request.api_base)
+        _refuse_another_providers_address(request.provider, api_base)
         _check_region(request.provider, request.region)
         api_key = _one_key(request.api_key, password)
         certificate = _checked_certificate(request.ca_certificate)
@@ -539,6 +549,7 @@ class VectorStoreService:
             row = await self._repos.connections.for_workspace(manager.workspace_id)
             if row is None:
                 raise VectorDatabaseConnectionNotFoundError
+            before = row.provider, row.api_base
             change = self._settled(row, request)
         # Nothing is dialed before here: the request is one the connection can become.
         if "api_base" in sent:
@@ -551,7 +562,9 @@ class VectorStoreService:
             row = await self._repos.connections.for_workspace_locked(manager.workspace_id)
             if row is None:
                 raise VectorDatabaseConnectionNotFoundError
-            # Again, since the connection may have changed meanwhile.
+            # A key is for the database the connection was on when it was sent, never for one it moved to since.
+            if change.key_sent and (row.provider, row.api_base) != before:
+                raise ConnectionMovedMeanwhileError
             change = self._settled(row, request)
             provider, api_base = change.provider, change.api_base
             kept = False

@@ -1,6 +1,7 @@
 from typing import Annotated, Self
 from urllib.parse import urlsplit
 
+import idna
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from any_vector import AnyVector
@@ -12,8 +13,19 @@ WORKER_CONCURRENCY = 8
 
 
 def hosted_provider_at(address: str) -> str | None:
-    """The hosted provider whose own host ``address`` names, whatever its scheme, port or path."""
-    host = (urlsplit(address.strip()).hostname or "").rstrip(".")
+    """The hosted provider whose own host ``address`` names, whatever its scheme, port or path.
+
+    Raises:
+        ValueError: the host is not a name an HTTP client could look up.
+    """
+    host = urlsplit(address.strip()).hostname or ""
+    if not host.isascii():
+        # An HTTP client reads other characters as these, such as an ideographic full stop as a dot.
+        try:
+            host = idna.encode(host, uts46=True).decode("ascii")
+        except (idna.IDNAError, UnicodeError):
+            raise ValueError("the host is not a valid name") from None
+    host = host.rstrip(".")
     for provider in AnyVector.get_supported_providers():
         fixed = AnyVector.get_provider_metadata(provider).default_api_base
         if fixed is not None and urlsplit(fixed).hostname == host:
@@ -250,7 +262,11 @@ class VectorStoreSettings(BaseModel):
         provider, url = self.vector_store_database_provider, self.vector_store_database_url
         if provider is None or not url:
             return self
-        hosted = hosted_provider_at(url)
+        try:
+            hosted = hosted_provider_at(url)
+        except ValueError as exc:
+            msg = f"vector_store_database_url is not accepted: {exc}"
+            raise ValueError(msg) from None
         if hosted not in (None, provider):
             msg = f"vector_store_database_url is {hosted}'s own address: set vector_store_database_provider to {hosted}"
             raise ValueError(msg)

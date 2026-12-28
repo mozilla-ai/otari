@@ -31,8 +31,8 @@ from gateway.models.vector_stores import (
     VectorStoreLeftover,
     VectorStoreRemovalDatabase,
 )
-from gateway.services.secret_box import generate_secret_key
-from gateway.services.vector_stores import VectorStoreIngestion, _database
+from gateway.services.secret_box import decrypt_secret, generate_secret_key
+from gateway.services.vector_stores import VectorStoreIngestion, VectorStoreService, _database
 from gateway.services.vector_stores import _ingestion as _ingestion_module
 from gateway.services.vector_stores._database import AnyVectorDatabases, OwnedDatabaseTransport, operator_database
 from gateway.services.web_retrieval_network import SystemAddressResolver
@@ -495,7 +495,14 @@ def test_a_pinecone_shaped_change_to_another_database_dials_nothing(
 
 @pytest.mark.parametrize("method", ["put", "patch", "patch naming the provider"])
 @pytest.mark.parametrize(
-    "address", ["https://api.pinecone.io", "https://API.pinecone.io.:6333/v1", "http://api.pinecone.io"]
+    "address",
+    [
+        "https://api.pinecone.io",
+        "https://API.pinecone.io.:6333/v1",
+        "http://api.pinecone.io",
+        "https://api\u3002pinecone\u3002io",
+        "https://api\uff0epinecone\uff0eio",
+    ],
 )
 def test_pinecones_address_is_refused_for_another_provider(
     client: TestClient,
@@ -518,6 +525,63 @@ def test_pinecones_address_is_refused_for_another_provider(
     assert refused.json()["detail"] == "api_base is pinecone's own address: set provider to pinecone"
     assert dialed == []
     assert client.get(_url(workspace_id), headers=master_key_header).json()["api_base"] == stored["api_base"]
+
+
+_QDRANT = {"provider": "qdrant", "api_base": "https://1.1.1.1:6333"}
+_OTHER_QDRANT = {"provider": "qdrant", "api_base": "https://8.8.8.8:6333"}
+_PINECONE = {"provider": "pinecone", "api_base": "https://api.pinecone.io"}
+
+
+@pytest.mark.parametrize(("first", "then"), [(_PINECONE, _QDRANT), (_QDRANT, _PINECONE), (_QDRANT, _OTHER_QDRANT)])
+def test_a_key_is_not_saved_on_a_connection_that_moved_while_it_was_checked(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    workspace_id: str,
+    service: Service,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    first: dict[str, str],
+    then: dict[str, str],
+) -> None:
+    assert _connect(client, master_key_header, workspace_id, **first).status_code == 200
+    check = VectorStoreService._check_new_key
+
+    async def moved_meanwhile(self: VectorStoreService, *args: Any) -> Any:
+        result = await check(self, *args)
+        test_db.execute(update(VectorDatabaseConnection).values(**then))
+        test_db.commit()
+        return result
+
+    monkeypatch.setattr(VectorStoreService, "_check_new_key", moved_meanwhile)
+
+    def patch(**fields: Any) -> httpx.Response:
+        return cast(httpx.Response, client.patch(_url(workspace_id), json=fields, headers=master_key_header))
+
+    refused = patch(api_key=_SECRET)
+    assert refused.status_code == 409, refused.text
+    test_db.expire_all()
+    row = test_db.execute(select(VectorDatabaseConnection)).scalar_one()
+    assert (row.provider, row.api_base) == (then["provider"], then["api_base"])
+    assert row.encrypted_api_key is not None and decrypt_secret(row.encrypted_api_key) == _KEY
+
+
+def test_a_connection_already_at_pinecones_address_can_change_all_but_its_key(
+    client: TestClient, master_key_header: dict[str, str], workspace_id: str, service: Service, test_db: Session
+) -> None:
+    assert _connect(client, master_key_header, workspace_id, **_QDRANT).status_code == 200
+    test_db.execute(update(VectorDatabaseConnection).values(api_base=_PINECONE["api_base"]))
+    test_db.commit()
+
+    def patch(**fields: Any) -> httpx.Response:
+        return cast(httpx.Response, client.patch(_url(workspace_id), json=fields, headers=master_key_header))
+
+    assert patch(default_embedding_model="openai:text-embedding-3-large").status_code == 200
+    refused = patch(api_key=_SECRET)
+    assert refused.status_code == 400, refused.text
+    assert "set provider to pinecone" in refused.text
+    cleared = patch(api_key=None)
+    assert (cleared.status_code, cleared.json()["has_api_key"]) == (200, False)
+    assert patch(**_PINECONE, api_key=_KEY).json()["provider"] == "pinecone"
 
 
 def test_a_removal_keeps_the_key_of_the_project_its_chunks_are_in(

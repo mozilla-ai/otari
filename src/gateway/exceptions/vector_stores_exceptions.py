@@ -120,6 +120,14 @@ class ConnectionChangedError(TenancyConflictError):
         )
 
 
+class ConnectionMovedMeanwhileError(TenancyConflictError):
+    def __init__(self) -> None:
+        super().__init__(
+            "The workspace's vector database connection changed while this request was being checked, so the key sent "
+            "was not saved. Read the connection, then send the request again."
+        )
+
+
 class ConnectionChangeRefusedError(TenancyConflictError):
     def __init__(self) -> None:
         super().__init__(
