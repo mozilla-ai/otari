@@ -413,7 +413,7 @@ def test_one_key_s_burst_of_provider_values_does_not_queue_every_other_key_behin
     cache = client.app.state.models_listing  # type: ignore[attr-defined]
 
     def admitted(key_id: str) -> int:
-        return sum(1 for waiting in list(cache._in_flight) if waiting[0] == key_id)
+        return sum(1 for waiting in list(cache._in_flight) if waiting.key_id == key_id)
 
     def wait_until(condition: Callable[[], bool]) -> None:
         deadline = time.monotonic() + 30
