@@ -216,6 +216,32 @@ class VectorStoreFile(Base):
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
 
 
+class VectorStoreFilePublication(Base):
+    """The generation of a file that one index of its store serves, so a file can be ready in the next index
+    while the current one still serves it.
+
+    The file's own ``index_version`` and ``published_generation`` count first for the index they name: an instance
+    of the version before this table writes only those.
+    """
+
+    __tablename__ = "vector_store_file_publications"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["vector_store_id", "file_id"],
+            ["vector_store_files.vector_store_id", "vector_store_files.file_id"],
+            ondelete="CASCADE",
+            name="fk_vector_store_file_publications_file",
+        ),
+    )
+
+    vector_store_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    file_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    index_version: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    generation: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    chunk_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    usage_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class VectorStoreChunk(Base):
     """Recorded before the chunks are written, so every id that can reach the tenant's database is on
     record first.

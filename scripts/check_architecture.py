@@ -1911,6 +1911,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/vector_stores/vector_store_file_repository.py",
         "baseline": (),
     },
+    "gateway.models.vector_stores.VectorStoreFilePublication": {
+        "repository": "gateway/repositories/vector_stores/vector_store_file_repository.py",
+        "baseline": (),
+    },
     "gateway.models.vector_stores.ForgottenVectorStore": {
         "repository": "gateway/repositories/vector_stores/forgotten_vector_store_repository.py",
         "baseline": (),

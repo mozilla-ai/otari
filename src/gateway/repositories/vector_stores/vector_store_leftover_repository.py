@@ -95,13 +95,14 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         self.db.add(VectorStoreLeftover(**values))
         await self.db.flush()
 
-    async def store_was_deleted(self, store_id: str) -> bool:
+    async def drops_collection(self, store_id: str, collection: str) -> bool:
+        """Whether a removal still waiting drops this collection of the store, whole."""
         result = await self.db.execute(
-            select(VectorStoreLeftover.id)
-            .where(VectorStoreLeftover.vector_store_id == store_id, VectorStoreLeftover.file_id.is_(None))
-            .limit(1)
+            select(VectorStoreLeftover.collection_names).where(
+                VectorStoreLeftover.vector_store_id == store_id, VectorStoreLeftover.file_id.is_(None)
+            )
         )
-        return result.scalar_one_or_none() is not None
+        return any(collection in names for names in result.scalars())
 
     async def any_due(self, now: datetime, *, busy: Collection[RemovalDatabase] = ()) -> bool:
         result = await self.db.execute(

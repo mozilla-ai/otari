@@ -1,5 +1,6 @@
 """What a tool call cost, estimated from the priced model requests either side of it."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -91,6 +92,34 @@ def test_a_call_costs_its_request_its_result_written_once_and_read_again_until_t
         calls_sharing_result=1,
     )
     assert cost.total == Decimal("0.0192")
+
+
+def test_gateway_loop_tools_do_not_take_the_next_requests_context_growth() -> None:
+    first = replace(_request("r1", 0, written=2_000, output=100), origin="gateway", request_id="req-1", end_time=_at(3))
+    search = replace(_tool("search", 1), origin="gateway", tool_type="web_search", request_id="req-1")
+    second = replace(_request("r2", 5, read=2_000, written=1_200), origin="gateway")
+    third = replace(_request("r3", 8, read=3_200), origin="gateway")
+    assert tool_costs([first, search, second, third]) == ()
+
+    client = replace(_tool("read", 4), origin="gateway", tool_type="client")
+    [cost] = tool_costs([first, search, client, second, third])
+    assert cost.span_id == "read"
+    assert cost.result_tokens == 1_100
+    assert cost.calls_sharing_request == 1
+
+
+def test_standalone_mcp_estimates_survive_gateway_requests_in_the_session() -> None:
+    first = _request("r1", 0, written=2_000, output=100)
+    call = replace(_tool("call", 1), origin="gateway", tool_type="mcp", request_id="mcp-1")
+    second = _request("r2", 3, read=2_000, written=1_200)
+    unrelated = replace(_request("r3", 5, model="other"), origin="gateway", request_id="req-3")
+
+    [cost] = tool_costs([first, call, second])
+    assert cost.span_id == "call"
+    assert tool_costs([first, call, second, unrelated]) == (cost,)
+    gateway_first = replace(first, origin="gateway", request_id="req-1")
+    gateway_second = replace(second, origin="gateway", request_id="req-2")
+    assert tool_costs([gateway_first, call, gateway_second]) == (cost,)
 
 
 def test_native_observations_do_not_change_surrounding_tool_estimates() -> None:
