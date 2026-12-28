@@ -25,7 +25,7 @@ import socket
 import ssl
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -53,8 +53,9 @@ from gateway.models.vector_stores import VectorStoreLeftover, VectorStoreRemoval
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.vector_stores import _database
 from gateway.services.vector_stores._database import AnyVectorDatabases
+from gateway.services.vector_stores._removals import GIVE_UP_AFTER
 
-from ._vector_database_fake import run_removals_to_the_end
+from ._vector_database_fake import run_removals, run_removals_to_the_end
 
 _URL = os.environ.get("ANY_VECTOR_PGVECTOR_URL")
 _PASSWORD = os.environ.get("ANY_VECTOR_PGVECTOR_PASSWORD", "")
@@ -167,6 +168,7 @@ class _Tenant:
     port: int
     pem: str
     address: PostgresAddress
+    allowed: Callable[[str, int], Awaitable[list[str]]]
 
     @property
     def string(self) -> str:
@@ -229,7 +231,7 @@ def tenant(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setattr(_database, "_new_pools", lambda: PostgresPools(resolve=allowed, verified_only=True))
     monkeypatch.setattr(_database, "_pools", type(_database._pools)())
     monkeypatch.setattr("gateway.services.vector_stores._service.public_addresses", allowed)
-    yield _Tenant(port=relay.port, pem=pem, address=address)
+    yield _Tenant(port=relay.port, pem=pem, address=address, allowed=allowed)
     relay.close()
 
 
@@ -298,6 +300,7 @@ def test_a_workspace_connects_ingests_searches_and_removes(
     api_key_obj: dict[str, Any],
     test_db: Session,
     tenant: _Tenant,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workspace_id = _workspace(test_db, api_key_obj)
     connection = _connect(client, master_key_header, workspace_id, api_base=tenant.string, ca_certificate=tenant.pem)
@@ -340,7 +343,22 @@ def test_a_workspace_connects_ingests_searches_and_removes(
     kept = test_db.execute(select(VectorStoreRemovalDatabase)).scalar_one()
     assert kept.ca_certificate == tenant.pem
     assert _sql("SELECT to_regclass($1) IS NOT NULL", table)
-    run_removals_to_the_end(client, AnyVectorDatabases())
+
+    # A day on, with this process already reading all it may: the removal waits, and is not given up.
+    later = GIVE_UP_AFTER + datetime.timedelta(hours=1)
+    with monkeypatch.context() as patched:
+        patched.setattr(_database, "_pools", type(_database._pools)())
+        patched.setattr(
+            _database,
+            "_new_pools",
+            lambda: PostgresPools(resolve=tenant.allowed, verified_only=True, max_row_bytes=1),
+        )
+        assert run_removals(client, AnyVectorDatabases(), later=later) == 1
+    test_db.expire_all()
+    waiting = test_db.execute(select(VectorStoreLeftover)).scalar_one()
+    assert (waiting.last_error, waiting.failures) == ("busy", 0)
+    assert _sql("SELECT to_regclass($1) IS NOT NULL", table)
+    assert run_removals(client, AnyVectorDatabases(), later=later + datetime.timedelta(minutes=2)) == 1
     assert not _sql("SELECT to_regclass($1) IS NOT NULL", table)
     test_db.expire_all()
     assert test_db.execute(select(VectorStoreRemovalDatabase)).first() is None

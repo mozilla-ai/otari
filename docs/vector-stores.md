@@ -47,7 +47,7 @@ curl -X PUT http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-databa
 
 | Route | What it does |
 | --- | --- |
-| `GET /api/v1/workspaces/{workspace_id}/vector-database` | Read the connection. Any member of the workspace may. The key is never returned, only `last4`. |
+| `GET /api/v1/workspaces/{workspace_id}/vector-database` | Read the connection. Any member of the workspace may. The key is never returned, only `last4`, and no part of a PostgreSQL password: `has_api_key` says one is set. |
 | `PUT /api/v1/workspaces/{workspace_id}/vector-database` | Create or replace the connection. |
 | `PATCH /api/v1/workspaces/{workspace_id}/vector-database` | Change the fields sent. |
 | `DELETE /api/v1/workspaces/{workspace_id}/vector-database` | Remove it. Refused (409) while a vector store uses it. See [after a connection is deleted](#after-a-connection-is-deleted-or-moved). |
@@ -145,9 +145,10 @@ that stores use cannot change its schema, any more than its server.
 #### Change the password or the user
 
 **The same user with a new password** is always accepted. Change it in
-PostgreSQL, then send it as `api_key` with `PATCH`, or set
-`vector_store_database_api_key` for the deployment's database and restart. Calls
-fail with `authentication` between the two.
+PostgreSQL, then send it as `api_key` with `PATCH`. For the deployment's
+database, change it where it already is, in `vector_store_database_url` or in
+`vector_store_database_api_key`, and restart: Otari does not start with a
+password in both. Calls fail with `authentication` between the two steps.
 
 **Another user** is part of the address, so on a workspace's connection it is a
 move: `PUT` and `PATCH` answer 409 while any store is recorded on the
@@ -158,8 +159,12 @@ connection, and keep the old user as it is for a day, since Otari still signs in
 as it to remove what those stores left. The new user needs the rights above.
 
 The deployment's database takes another user while stores are on it. A table
-belongs to the user that made it, and only its owner can drop it, so go in this
-order:
+belongs to the user that made it, and only its owner can drop it, so go in the
+order below. From step 2 on, starting Otari with the old user again is not
+enough to go back: it has no rights on the tables the new user makes or is
+given. To go back, stop Otari, swap the membership with
+`REVOKE otari FROM otari_new; GRANT otari_new TO otari;`, and only then start it
+with the old user.
 
 1. In that database, as a superuser, make the new user a member of the old one.
    It can then use and drop every table there is:
@@ -171,6 +176,12 @@ order:
    ```
 
    Give it directly any other right the old user was granted, such as `CONNECT`.
+   Then sign in to that database as `otari_new`, from where Otari runs, and
+   check that this answers `t` twice. Nothing has changed for Otari yet:
+
+   ```sql
+   SELECT pg_has_role('otari', 'USAGE'), has_schema_privilege('otari', 'CREATE');
+   ```
 2. Change the user in `vector_store_database_url`, and the password. Stop every
    instance and worker before the first one starts with the new user: one still
    on the old user cannot use a store made with the new one.
@@ -191,11 +202,19 @@ order:
    END $$;
    ```
 
-4. Then retire the old user:
+4. Take the membership away, so that the new user stands on its own:
 
    ```sql
    ALTER SCHEMA otari OWNER TO otari_new;
    REVOKE otari FROM otari_new;
+   ```
+
+   Check it: search a store made before the change, then create a store, ingest
+   a file into it, search it and delete it. If one fails, `GRANT otari TO
+   otari_new` gives the rights back while you find the one that is missing.
+5. Only then retire the old user:
+
+   ```sql
    ALTER ROLE otari NOLOGIN;
    ```
 
@@ -215,13 +234,15 @@ the general ones such as `authentication`, `network` and `timeout`:
 
 #### TLS and the CA certificate
 
-Otari always verifies the server's certificate and its host name, as
-`sslmode=verify-full` does. An address that asks for `require` or `verify-ca` is
-accepted and verified in full all the same; one that asks for less is refused.
+On a workspace's connection, Otari always verifies the server's certificate and
+its host name, as `sslmode=verify-full` does. An address that asks for `require`
+or `verify-ca` is accepted and verified in full all the same; one that asks for
+less is refused. [The deployment's database](#the-deployments-database) follows
+the `sslmode` its URL gives, and `require` there does not verify the certificate.
 
 Otari does not support channel binding, so an address with
 `channel_binding=require`, as Neon shows it, is refused. Remove that parameter;
-the certificate and the host name are still verified.
+a workspace's connection still verifies the certificate and the host name.
 
 Some providers sign their servers' certificates with an authority of their own,
 which no system knows, Amazon RDS and Supabase among them. Download the
@@ -242,7 +263,9 @@ used, even with its CA certificate.
 #### Poolers and connections
 
 Each Otari process holds at most four connections per sign-in, opened when
-needed and closed after 30 seconds without use. A sign-in is one address, user,
+needed and closed after 30 seconds without use. The four are those in use or
+ready for it: one that is closing can overlap with the next for a moment. A
+sign-in is one address, user,
 password and CA certificate, so the limit is not one for the whole database:
 after you change the password, connections with the old one can stay open beside
 the new ones until they have gone 30 seconds without use, and workspaces that
@@ -719,8 +742,9 @@ other databases' removals. One server reached under two host names counts as
 two databases, and each process has its own two.
 
 The `otari_vector_store_removals_total` counter counts removals finished
-(`outcome="deleted"`), failed tries (`retried`) and removals given up
-(`given_up`). Each failed try and each removal given up also logs a warning,
+(`outcome="deleted"`), failed tries (`retried`), tries put off for a minute
+because Otari was reading too much from every database at once (`deferred`, which
+never counts toward giving up) and removals given up (`given_up`). Each failed try and each removal given up also logs a warning,
 once per wait rather than once per pass. A record given up names the database's
 provider and address as they were when the removal was made, so it still says
 where the chunks are once the connection or the workspace is gone. A workspace's

@@ -159,7 +159,11 @@ def test_the_operator_url_may_not_carry_a_query_or_fragment() -> None:
     ("key", "shown"), [("abcd", None), ("x" * 19, None), ("x" * 16 + "wxyz", "wxyz"), (None, None)]
 )
 def test_a_short_key_shows_no_suffix(key: str | None, shown: str | None) -> None:
-    assert _last4(key) == shown
+    assert _last4("qdrant", key) == shown
+
+
+def test_a_password_shows_no_suffix_however_long() -> None:
+    assert _last4("pgvector", "x" * 40) is None
 
 
 def test_the_operator_defaults_have_the_create_requests_bounds() -> None:

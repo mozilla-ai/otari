@@ -90,6 +90,21 @@ def test_a_pasted_string_is_taken_apart(
     assert row.encrypted_api_key is not None and decrypt_secret(row.encrypted_api_key) == _PASSWORD
 
 
+def test_no_part_of_a_password_is_ever_shown(
+    client: TestClient, master_key_header: dict[str, str], url: str, test_db: Session
+) -> None:
+    pasted = {"api_base": _ADDRESS.replace("otari@", f"otari:{_PASSWORD}@")}
+    apart = {"api_base": _ADDRESS, "api_key": _PASSWORD}
+    for body in (pasted, apart):
+        put = client.put(url, json={"provider": "pgvector", **body}, headers=master_key_header)
+        patched = client.patch(url, json=body, headers=master_key_header)
+        for answer in (put, patched, client.get(url, headers=master_key_header)):
+            assert answer.status_code == 200, answer.text
+            assert (answer.json()["has_api_key"], answer.json()["last4"]) == (True, None)
+            assert _PASSWORD[-4:] not in answer.text
+        assert _stored(test_db).last4 is None
+
+
 @pytest.mark.parametrize(
     ("body", "message"),
     [

@@ -264,8 +264,9 @@ def _no_probe(row: VectorDatabaseConnection | None) -> dict[str, Any]:
 _SHORTEST_KEY_SHOWN = 20
 
 
-def _last4(api_key: str | None) -> str | None:
-    if not api_key or len(api_key) < _SHORTEST_KEY_SHOWN:
+def _last4(provider: str, api_key: str | None) -> str | None:
+    """None for a password: a person may have chosen it, so no part of it is shown."""
+    if speaks_postgres(provider) or not api_key or len(api_key) < _SHORTEST_KEY_SHOWN:
         return None
     return api_key[-4:]
 
@@ -400,7 +401,7 @@ class VectorStoreService:
             "provider": request.provider,
             "api_base": api_base,
             "encrypted_api_key": _encrypted(api_key),
-            "last4": _last4(api_key),
+            "last4": _last4(request.provider, api_key),
             "ca_certificate": certificate,
             "default_embedding_model": request.default_embedding_model,
             "default_embedding_dimension": request.default_embedding_dimension,
@@ -473,7 +474,7 @@ class VectorStoreService:
                     )
                 values.update(provider=provider, api_base=api_base, **_no_probe(row))
             if key_sent:
-                values.update(encrypted_api_key=_encrypted(api_key), last4=_last4(api_key), **_no_probe(row))
+                values.update(encrypted_api_key=_encrypted(api_key), last4=_last4(provider, api_key), **_no_probe(row))
             if certificate != row.ca_certificate:
                 values.update(ca_certificate=certificate, **_no_probe(row))
             for field in ("default_embedding_model", "default_embedding_dimension"):

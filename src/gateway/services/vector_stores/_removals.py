@@ -70,6 +70,8 @@ _UNCONFIGURED = "unconfigured"
 _NOT_ALLOWED = "vector_store_workspace_postgres_enabled is false"
 # A failure of a kind the worker does not expect, retried and given up like any other.
 _UNEXPECTED = "unexpected"
+# This process was reading too much from every database at once: nothing is known of the one asked.
+_BUSY = "busy"
 # Failures of the database as a whole, which hold back every other record on it; any other is the record's own.
 DATABASE_WIDE = frozenset(
     {
@@ -79,7 +81,7 @@ DATABASE_WIDE = frozenset(
         "invalid_header",
         "invalid_settings",
         "rate_limited",
-        "busy",
+        _BUSY,
         "server_error",
         "certificate_refused",
         "database_not_found",
@@ -445,6 +447,9 @@ class VectorStoreRemovals:
             tag = await self._delete(database, claims)
         try:
             async with self._tx() as repos:
+                if tag == _BUSY:
+                    await self._defer(repos, lead, claims)
+                    return
                 # In id order, as a connection delete takes them, so the two never wait on each other in a cycle.
                 for claimed in sorted(claims, key=_by_id):
                     await self._record(repos, claimed, tag, started=now, freed=freed)
@@ -576,6 +581,21 @@ class VectorStoreRemovals:
                 tag,
                 _wait(claimed.failures),
             )
+
+    async def _defer(self, repos: VectorStoreRepositories, lead: _Claimed, claims: Sequence[_Claimed]) -> None:
+        """Every record on the database waits the shortest wait. None counts a failure or is given up, however old."""
+        until = self._clock() + _FIRST_WAIT
+        for claimed in sorted(claims, key=_by_id):
+            await repos.leftovers.settle(
+                claimed.id,
+                claimed.attempt,
+                {"failures": max(claimed.failures - 1, 0), "last_error": _BUSY, "run_after": until},
+            )
+        await repos.leftovers.hold_back(
+            lead.database, excluding={claimed.id for claimed in claims}, until=until, failures=0
+        )
+        REMOVALS.labels(outcome="deferred").inc(len(claims))
+        logger.info("Put off deleting what %s left: too much is being read from vector databases at once", lead.what)
 
     async def _hold_back_the_rest(
         self,
