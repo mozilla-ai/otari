@@ -380,7 +380,8 @@ async def put_vector_database_connection(
     """Connect the workspace's vector database, or replace the connection. Workspace owners and admins only.
 
     ``api_base`` must reach public addresses only. A connection that vector stores use cannot move to another
-    database; only its key and defaults can change.
+    database; only its key, its CA certificate and defaults can change. The password in a PostgreSQL ``api_base`` is
+    taken out of it and kept as ``api_key`` is.
     """
     return await service.put_connection(user=current_identity, workspace_id=workspace_id, request=body)
 

@@ -17,7 +17,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
-from any_vector import Point
+from any_vector import Point, ProviderError
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.adapters.provider_file_adapter import AnyLlmProviderFiles
 from gateway.api.deps import build_file_service
@@ -855,6 +855,38 @@ def test_a_database_that_never_answers_holds_up_one_removal_and_no_other_databas
     assert portal is not None
     assert portal.call(work) == [True, False, True, True]
     assert reached == [(stuck_at, stuck[0]), (other_at, other), (stuck_at, stuck[1])]
+
+
+def test_a_busy_gateway_puts_removals_off_and_gives_none_up_however_old(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333")
+    stores = [_attached_file(client, api_key_header, test_db, fake_db)[0] for _ in range(2)]
+    for store_id in stores:
+        assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    # Both have failed before, so a failure of the database would give up the one not tried as well.
+    test_db.execute(update(VectorStoreLeftover).values(failures=2))
+    test_db.commit()
+
+    def busy() -> None:
+        raise ProviderError("pgvector", None, "busy")
+
+    fake_db.state.before_drop = busy
+    later = GIVE_UP_AFTER + timedelta(hours=1)
+    assert run_removals(client, fake_db, later=later) == 1
+    assert _given_up(test_db) == []
+    assert [row.failures for row in _leftovers(test_db)] == [2, 2]
+    assert run_removals(client, fake_db, later=later + timedelta(seconds=30)) == 0
+
+    fake_db.state.before_drop = None
+    run_removals(client, fake_db, later=later + timedelta(minutes=2))
+    assert (_given_up(test_db), _leftovers(test_db)) == ([], [])
+    assert not fake_db.state.collections
 
 
 def _due(test_db: Session, workspace_id: str, now: datetime, removals: dict[str, dict[str, Any]]) -> None:

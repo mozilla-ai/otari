@@ -42,7 +42,11 @@ from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.files_exceptions import FileNotServedError
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
-from gateway.exceptions.vector_stores_exceptions import NoVectorDatabaseError, VectorDatabaseUnavailableError
+from gateway.exceptions.vector_stores_exceptions import (
+    NoVectorDatabaseError,
+    VectorDatabaseUnavailableError,
+    WorkspacePostgresDisabledError,
+)
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Counter
 from gateway.models.vector_stores import (
@@ -1451,7 +1455,7 @@ class VectorStoreIngestion:
         if connection is None:
             return None
         try:
-            current = tenant_database(connection, use_recorded_capabilities=False)
+            current = tenant_database(self._config, connection, use_recorded_capabilities=False)
         except _CONFIGURATION_ERRORS:
             raise _unconfigured() from None
         return None if same_database(current, target.database) else current
@@ -1935,6 +1939,8 @@ class VectorStoreIngestion:
                     raise VectorDatabaseUnavailableError("the deployment's vector database has changed")
                 return database
             return await self._connection_of(repos, store)
+        except WorkspacePostgresDisabledError as exc:
+            raise IngestionRefusedError("server_error", exc.message, resumable=True) from None
         except _CONFIGURATION_ERRORS:
             raise _unconfigured() from None
 
@@ -1947,7 +1953,7 @@ class VectorStoreIngestion:
         connection = await repos.connections.in_workspace(store.connection_id, store.workspace_id)
         if connection is None:
             raise NoVectorDatabaseError
-        return tenant_database(connection, use_recorded_capabilities=True)
+        return tenant_database(self._config, connection, use_recorded_capabilities=True)
 
     async def _on_lost(self, claim: _Claim, target: _Target | None) -> None:
         """A forgotten store's collection is left untouched, as forgetting promises; a deleted

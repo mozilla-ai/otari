@@ -18,6 +18,10 @@ Otari publishes `mzdotai/otari` on Docker Hub. For local setup, use the
 - Configure explicit pricing, or turn on default pricing deliberately.
 - Terminate TLS in front of the gateway.
 - Restrict database and management access.
+- Where outbound traffic is filtered, allow the gateway and every worker to
+  reach the [vector databases](vector-stores.md#supported-databases) workspaces
+  connect. For PostgreSQL that is 5432, 6543 for a pooler, or whichever port the
+  customer's database uses, over TCP and not through an HTTP proxy.
 - Monitor `/api/v1/health/readiness` and, with `enable_metrics` (see
   [Common settings](configuration.md#common-settings)), `/metrics`.
 - Pin an image version, [verify it](#verify-the-image), and test migrations
@@ -584,6 +588,32 @@ record without `file_id` names whole collections, which you drop; a record with
 `ingestion_id` match the record's file and generations, and keep the
 collections, which hold other files.
 
+### Upgrading to PostgreSQL vector databases
+
+Rolling upgrades stay supported, and nothing changes for a Qdrant connection.
+Do not turn on `vector_store_workspace_postgres_enabled`, and do not configure
+PostgreSQL as the deployment's database, until every instance and worker runs the new version: an older one
+cannot reach it, so a file it picks up fails, and a connection it deletes keeps
+no CA certificate for the removals still waiting, which are then given up after
+a day and listed with the forgotten stores.
+
+The upgrade adds a nullable `ca_certificate` column to
+`vector_database_connections` and `vector_store_removal_databases`. Downgrading
+below its revision (`a9c1e3f5b7d2`) drops both, and the certificates in them.
+Before going back to an older version:
+
+1. Delete the stores on PostgreSQL and wait for their removals.
+2. Delete the workspace connections to PostgreSQL.
+3. If PostgreSQL is the deployment's vector database, unset
+   `vector_store_database_provider`, `vector_store_database_url` and
+   `vector_store_database_api_key` for every instance and worker, or set them to
+   a Qdrant database. An older version refuses a `postgresql://` URL and does
+   not start.
+4. Save what the [forgotten stores](vector-stores.md#forgetting-a-store-whose-database-is-gone)
+   list shows for the reason `database_not_allowed`, then run the schema
+   downgrade, which records those as `unreachable`. An older version on the newer
+   schema cannot list forgotten stores while one still has that reason.
+
 ### Downgrading below retried vector store removals
 
 Downgrading below `f2b6d8a4c0e1`, the revision that retries removals in the
@@ -705,7 +735,7 @@ for each file, in this order:
 5. Attach the file again if you still need it, with the attributes and chunking
    you saved. This embeds, and bills, the whole file once more.
 
-With Qdrant or Pinecone, step 4 finds something only for a failed file, or for a removal
+With Qdrant, PostgreSQL or Pinecone, step 4 finds something only for a failed file, or for a removal
 given up after a day of failures. A database that could delete only by recorded
 id would need it for completed files too; Otari supports none today.
 
@@ -759,7 +789,9 @@ which removals still need care. Before going back to an older version:
    instance and worker, or set them for a Qdrant database. An older version
    refuses the provider and does not start.
 4. Stop the new version, run the schema downgrade with it
-   (`uv run alembic downgrade a8c3e5f7b1d4`), then start the older one.
+   (`uv run alembic downgrade a8c3e5f7b1d4`), then start the older one. This
+   goes below the [PostgreSQL revision](#upgrading-to-postgresql-vector-databases)
+   too, so do its steps first if you use PostgreSQL.
 
 Otari never deletes a Pinecone index. Delete the empty ones, named `otari-...`,
 in Pinecone's console. If an older version already ran with Pinecone stores, go

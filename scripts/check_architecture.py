@@ -66,8 +66,8 @@ Enforces:
     A class in models/ is an ORM model when it passes table=True or assigns __tablename__ or __table__.
 24. Libraries: nothing under any-search/, any-fetch/ or any-vector/, tests
     and scripts included, imports the gateway, SQLAlchemy, SQLModel, FastAPI,
-    uvicorn or another of the libraries, so each runs on its own with httpx
-    and pydantic. A
+    uvicorn or another of the libraries, so each runs on its own with httpx,
+    pydantic and, for PostgreSQL, asyncpg. A
     library keeps its tests and scripts inside its directory rather than
     under tests/ or src/, so each directory is a root of its own, mapped to
     its rule. Entry-point discovery is banned there as under gateway/.

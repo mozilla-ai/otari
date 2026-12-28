@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from gateway.core.config import GatewayConfig
 from gateway.core.settings.tools import effective_web_search_max_calls
 from gateway.exceptions.tools_exceptions import FileSearchDeclarationError
-from gateway.exceptions.vector_stores_exceptions import VectorDatabaseUnavailableError
+from gateway.exceptions.vector_stores_exceptions import VectorDatabaseUnavailableError, WorkspacePostgresDisabledError
 from gateway.services.tool_usage import ToolUsageTally
 from gateway.services.tools import FileSearchFailedError, FileSearchHit, FileSearchOptions, FileSearchResult
 from gateway.services.tools._file_search_backend import QUERY_MAX_CHARS, FileSearchBackend
@@ -645,6 +645,11 @@ async def test_a_refused_embedding_is_refused_alike_without_asking_again() -> No
 
     assert again.value is first.value
     assert inner.sent == []
+
+
+def test_the_model_is_told_apart_a_database_that_is_not_allowed_and_one_that_is_down() -> None:
+    assert VectorStoreFileSearch.failure_tag(WorkspacePostgresDisabledError()) == "database_not_allowed"
+    assert VectorStoreFileSearch.failure_tag(VectorDatabaseUnavailableError("down")) == "database_unavailable"
 
 
 @pytest.mark.asyncio
