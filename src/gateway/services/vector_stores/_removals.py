@@ -17,7 +17,11 @@ from any_vector import AnyVectorError, Capability, NotFoundError, and_, in_
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
-from gateway.exceptions.vector_stores_exceptions import NoVectorDatabaseError, VectorDatabaseUnavailableError
+from gateway.exceptions.vector_stores_exceptions import (
+    NoVectorDatabaseError,
+    VectorDatabaseUnavailableError,
+    WorkspacePostgresDisabledError,
+)
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Counter
 from gateway.models.vector_stores import (
@@ -63,6 +67,7 @@ _BATCH = 50
 # The failure tags that say the database is not the one the chunks are on, rather than that it failed to answer.
 _DATABASE_CHANGED = "database_changed"
 _UNCONFIGURED = "unconfigured"
+_NOT_ALLOWED = "vector_store_workspace_postgres_enabled is false"
 # A failure of a kind the worker does not expect, retried and given up like any other.
 _UNEXPECTED = "unexpected"
 # Failures of the database as a whole, which hold back every other record on it; any other is the record's own.
@@ -74,8 +79,15 @@ DATABASE_WIDE = frozenset(
         "invalid_header",
         "invalid_settings",
         "rate_limited",
+        "busy",
         "server_error",
+        "certificate_refused",
+        "database_not_found",
+        "extension_missing",
+        "extension_too_old",
+        "read_only",
         _UNCONFIGURED,
+        _NOT_ALLOWED,
         _DATABASE_CHANGED,
     }
 )
@@ -461,7 +473,9 @@ class VectorStoreRemovals:
             if kept is None:
                 raise _GiveUp(RemovalGivenUp.CONNECTION_REMOVED)
             try:
-                return kept_database(kept), kept_id
+                return kept_database(self._config, kept), kept_id
+            except WorkspacePostgresDisabledError:
+                raise _Unusable(_NOT_ALLOWED) from None
             except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
                 raise _Unusable(_UNCONFIGURED) from None
         if claimed.connection_id is None:
@@ -483,7 +497,9 @@ class VectorStoreRemovals:
         if claimed.api_base is None and _may_have_moved_since(connection, claimed.removed_at):
             raise _GiveUp(RemovalGivenUp.DATABASE_CHANGED)
         try:
-            return tenant_database(connection, use_recorded_capabilities=True), None
+            return tenant_database(self._config, connection, use_recorded_capabilities=True), None
+        except WorkspacePostgresDisabledError:
+            raise _Unusable(_NOT_ALLOWED) from None
         except (VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
             raise _Unusable(_UNCONFIGURED) from None
 

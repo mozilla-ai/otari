@@ -30,6 +30,8 @@ _INGESTION_REVISION = "c5e7a9b1d3f2"
 _BEFORE_VISIBILITY = "d4f7a2c9e1b5"
 _RETRY_REVISION = "f2b6d8a4c0e1"
 _BEFORE_RETRY = "d3a7c9e1f5b2"
+_CERTIFICATE_REVISION = "a9c1e3f5b7d2"
+_BEFORE_CERTIFICATE = "b4d6f8a0c2e3"
 _KEY_FK = "fk_vector_store_jobs_api_key"
 _USER_FK = "fk_vector_store_jobs_user"
 _TABLES = {
@@ -529,4 +531,24 @@ def test_removal_records_get_their_stores_privacy_and_a_given_up_files_record_ho
                 {"w": workspace_id, "p": probed_id},
             )
             connection.execute(text("DELETE FROM users WHERE user_id = 'ada'"))
+        command.upgrade(config, "head")
+
+
+def test_the_ca_certificate_columns_come_and_go_with_their_revision_on_postgresql(
+    test_db: Session, postgres_url: str
+) -> None:
+    engine = cast(Engine, test_db.get_bind())
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    tables = ("vector_database_connections", "vector_store_removal_databases")
+    try:
+        command.downgrade(config, _BEFORE_CERTIFICATE)
+        for table in tables:
+            assert "ca_certificate" not in {c["name"] for c in inspect(engine).get_columns(table)}
+        command.upgrade(config, _CERTIFICATE_REVISION)
+        for table in tables:
+            (column,) = [c for c in inspect(engine).get_columns(table) if c["name"] == "ca_certificate"]
+            assert column["nullable"] is True
+    finally:
+        test_db.close()
         command.upgrade(config, "head")

@@ -144,6 +144,9 @@ class FakeVectorDatabase(AnyVector):
             raise NotFoundError("fake", 404)
         return self._state.collections[name]
 
+    def _checked_address(self, api_base: str) -> str:
+        return api_base
+
     async def _discover_capabilities(self) -> frozenset[Capability]:
         self._reach()
         if self._state.discovery_not_found:

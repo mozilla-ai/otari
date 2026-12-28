@@ -10546,7 +10546,8 @@ export interface paths {
          * @description Connect the workspace's vector database, or replace the connection. Workspace owners and admins only.
          *
          *     ``api_base`` must reach public addresses only. A connection that vector stores use cannot move to another
-         *     database; only its key and defaults can change.
+         *     database; only its key, its CA certificate and defaults can change. The password in a PostgreSQL ``api_base`` is
+         *     taken out of it and kept as ``api_key`` is.
          */
         put: operations["vector-stores-put_vector_database_connection"];
         post?: never;
@@ -27732,6 +27733,8 @@ export interface components {
             default_embedding_model: string | null;
             /** Has Api Key */
             has_api_key: boolean;
+            /** Has Ca Certificate */
+            has_ca_certificate: boolean;
             /**
              * Id
              * Format: uuid
@@ -27765,6 +27768,11 @@ export interface components {
             api_base?: string | null;
             /** Api Key */
             api_key?: string | null;
+            /**
+             * Ca Certificate
+             * @description PostgreSQL only: the PEM certificates of the authority that signed the database server's certificate, for one that public authorities do not vouch for, as Amazon RDS and Supabase use. Certificates only, never a private key. They replace the public authorities for this connection.
+             */
+            ca_certificate?: string | null;
             /** Default Embedding Dimension */
             default_embedding_dimension?: number | null;
             /** Default Embedding Model */
@@ -27779,21 +27787,26 @@ export interface components {
         VectorDatabaseConnectionWrite: {
             /**
              * Api Base
-             * @description The database's URL. It must reach public addresses only.
+             * @description The database's URL, such as `https://host:6333` for Qdrant or `postgresql://user@host:5432/database` for PostgreSQL. It must reach public addresses only. The password in a PostgreSQL address is stored as `api_key` is, encrypted, and never shown again.
              */
             api_base: string;
             /**
              * Api Key
-             * @description The database's key, if it takes one.
+             * @description The database's key, if it takes one. For PostgreSQL, the user's password, which it requires.
              */
             api_key?: string | null;
+            /**
+             * Ca Certificate
+             * @description PostgreSQL only: the PEM certificates of the authority that signed the database server's certificate, for one that public authorities do not vouch for, as Amazon RDS and Supabase use. Certificates only, never a private key. They replace the public authorities for this connection.
+             */
+            ca_certificate?: string | null;
             /** Default Embedding Dimension */
             default_embedding_dimension?: number | null;
             /** Default Embedding Model */
             default_embedding_model?: string | null;
             /**
              * Provider
-             * @description The any-vector provider, such as qdrant.
+             * @description The any-vector provider: qdrant, or pgvector where the deployment sets `vector_store_workspace_postgres_enabled`.
              */
             provider: string;
         };

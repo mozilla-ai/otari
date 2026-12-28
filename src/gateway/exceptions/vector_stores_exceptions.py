@@ -124,7 +124,8 @@ class ConnectionChangeRefusedError(TenancyConflictError):
     def __init__(self) -> None:
         super().__init__(
             "The connection's provider and api_base cannot change while vector stores are recorded on it, empty "
-            "ones included. Delete or forget the stores first, or change only the key and the defaults."
+            "ones included. Delete or forget the stores first, or change only the key, the CA certificate and the "
+            "defaults."
         )
 
 
@@ -146,6 +147,20 @@ class VectorDatabaseUnavailableError(TenancyError):
         super().__init__(
             f"The vector database could not complete the request ({reason}). Otari could not confirm what the "
             "database did, so it kept its records as they were; try again."
+        )
+
+
+class WorkspacePostgresDisabledError(VectorDatabaseUnavailableError):
+    """The operator has not allowed workspaces a PostgreSQL database of their own, so none is dialed."""
+
+    status_code = status.HTTP_403_FORBIDDEN
+
+    def __init__(self) -> None:
+        TenancyError.__init__(
+            self,
+            "This deployment does not allow a workspace's own PostgreSQL vector database. An operator who trusts the "
+            "workspaces' database servers can set vector_store_workspace_postgres_enabled: true in config.yml, or "
+            "OTARI_VECTOR_STORE_WORKSPACE_POSTGRES_ENABLED=true.",
         )
 
 

@@ -389,11 +389,18 @@ dependencies = [
     { name = "pydantic" },
 ]
 
+[package.optional-dependencies]
+pgvector = [
+    { name = "asyncpg" },
+]
+
 [package.metadata]
 requires-dist = [
+    { name = "asyncpg", marker = "extra == 'pgvector'", specifier = ">=0.32.0" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "pydantic", specifier = ">=2.14.1" },
 ]
+provides-extras = ["pgvector"]
 
 [[package]]
 name = "anyio"
@@ -1399,7 +1406,7 @@ dependencies = [
     { name = "any-guardrail", extra = ["azure-content-safety", "bedrock", "openai", "watsonx"] },
     { name = "any-llm-sdk", extra = ["all"] },
     { name = "any-search" },
-    { name = "any-vector" },
+    { name = "any-vector", extra = ["pgvector"] },
     { name = "apron-auth" },
     { name = "asyncpg" },
     { name = "bcrypt" },
@@ -1493,7 +1500,7 @@ requires-dist = [
     { name = "any-guardrail", extras = ["azure-content-safety", "bedrock", "openai", "watsonx"], specifier = ">=0.7.7,<0.8.0" },
     { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.59.2" },
     { name = "any-search", editable = "any-search" },
-    { name = "any-vector", editable = "any-vector" },
+    { name = "any-vector", extras = ["pgvector"], editable = "any-vector" },
     { name = "apron-auth", specifier = ">=0.24.0,<0.25.0" },
     { name = "asyncpg", specifier = ">=0.32.0" },
     { name = "bcrypt", specifier = ">=5.0.0" },

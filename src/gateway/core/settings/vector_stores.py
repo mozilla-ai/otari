@@ -1,9 +1,10 @@
-from typing import Annotated
+from typing import Annotated, Self
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from any_vector import AnyVector
+from any_vector.postgres import PostgresAddress
 from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 
 # How many files a dedicated worker takes at once unless told otherwise.
@@ -15,19 +16,21 @@ class VectorStoreSettings(BaseModel):
         default=None,
         description=(
             "The any-vector provider of the vector database this deployment's vector stores use when a workspace "
-            "has not connected its own, such as qdrant. Unset, a workspace must connect one."
+            "has not connected its own: qdrant or pgvector. Unset, a workspace must connect one."
         ),
     )
     vector_store_database_url: Annotated[str | None, OMITTED] = Field(
         default=None,
         description=(
             "The URL of that database. Set by the operator, so it may be a private address, unlike the URL a "
-            "workspace connects, which must be public."
+            "workspace connects, which must be public. For pgvector it is postgresql://user@host:5432/database, "
+            "where sslmode, sslrootcert and schema may follow as parameters. The server's certificate is verified "
+            "unless sslmode says otherwise, and the tables go in the schema otari unless schema names another."
         ),
     )
     vector_store_database_api_key: Annotated[str | None, SECRET] = Field(
         default=None,
-        description="The key of that database, if it takes one.",
+        description="The key of that database, if it takes one. For pgvector, the user's password.",
     )
     vector_store_database_name: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
         default=None,
@@ -39,6 +42,14 @@ class VectorStoreSettings(BaseModel):
             "Unset, a store records the URL itself, and changing it strands the stores made before. Stores recorded "
             "by the URL configured move to the name when an instance starts with it; change the URL only once every "
             "instance runs with the name."
+        ),
+    )
+    vector_store_workspace_postgres_enabled: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
+        default=False,
+        description=(
+            "Whether a workspace may connect a PostgreSQL database of its own (pgvector). Turn it on only where you "
+            "trust the database servers your workspaces connect, such as one team's own gateway. Off, such a "
+            "connection is refused and one already stored is not used. The deployment's own database is unaffected."
         ),
     )
     vector_store_default_embedding_model: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
@@ -182,6 +193,13 @@ class VectorStoreSettings(BaseModel):
     def _base_url_only(cls, value: str | None) -> str | None:
         if value is None:
             return None
+        if value.strip().partition(":")[0].lower() in ("postgresql", "postgres"):
+            try:
+                PostgresAddress.split(value)
+            except ValueError as exc:
+                msg = f"vector_store_database_url is not accepted: {exc}"
+                raise ValueError(msg) from None
+            return value
         try:
             parts = urlsplit(value)
             parts.port  # noqa: B018 - reading it is the check: a port that is not a number in range raises
@@ -206,6 +224,26 @@ class VectorStoreSettings(BaseModel):
             msg = f"vector_store_database_provider must be one of {', '.join(supported)}"
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="after")
+    def _url_fits_the_provider(self) -> Self:
+        provider, url = self.vector_store_database_provider, self.vector_store_database_url
+        if provider is None or not url:
+            return self
+        wants_postgres = AnyVector.get_provider_metadata(provider).transport == "postgres"
+        if wants_postgres != (not url.strip().lower().startswith("http")):
+            kind = "a postgresql" if wants_postgres else "an http or https"
+            msg = f"vector_store_database_url must be {kind} URL for vector_store_database_provider {provider}"
+            raise ValueError(msg)
+        if wants_postgres:
+            _, password = PostgresAddress.split(url)
+            if bool(password) == bool(self.vector_store_database_api_key):
+                msg = (
+                    f"vector_store_database_provider {provider} takes the database user's password once: in "
+                    "vector_store_database_api_key, or in vector_store_database_url"
+                )
+                raise ValueError(msg)
+        return self
 
     def prepare_worker(self) -> None:
         """Take the settings of a process that only ingests. An API instance is the one that changes the schema."""

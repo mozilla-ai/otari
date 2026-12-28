@@ -99,6 +99,7 @@ class VectorDatabaseConnectionRepository(BaseRepository[VectorDatabaseConnection
             .values(
                 encrypted_api_key=None,
                 last4=None,
+                ca_certificate=None,
                 last_probe_at=None,
                 last_probe_ok=None,
                 last_probe_error=None,

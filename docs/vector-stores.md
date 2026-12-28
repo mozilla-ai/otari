@@ -19,8 +19,12 @@ served: attach files one at a time.
 ## Supported databases
 
 Otari reaches a database through [any-vector](https://github.com/mozilla-ai/otari/tree/main/any-vector).
-Today that is Qdrant, Cloud or self-hosted. Keyword and hybrid search need
-Qdrant 1.20 or later.
+Today that is:
+
+| Database | `provider` | Needs |
+| --- | --- | --- |
+| Qdrant, Cloud or self-hosted | `qdrant` | 1.20 or later for keyword and hybrid search |
+| PostgreSQL, self-hosted or from a provider | `pgvector` | The pgvector extension, 0.8.0 or later. For a workspace's own database, a setting the operator turns on. See [PostgreSQL with pgvector](#postgresql-with-pgvector). |
 
 ## Connect your database
 
@@ -58,14 +62,154 @@ Rules the connection follows:
   yourself and configure it as the deployment's database (below).
 - **A key needs https.** A connection that holds an `api_key` must have an
   `https://` `api_base`, on `PUT` and on `PATCH`, so the key is never sent in
-  the clear. A database without a key may use `http://`.
+  the clear. A database without a key may use `http://`. PostgreSQL is always
+  reached over TLS, with the server's certificate verified.
 - **The key is encrypted** with `OTARI_SECRET_KEY`, as provider keys are.
 - **A connection that stores use cannot move.** Its `provider` and `api_base`
-  are fixed while any store is recorded on it, an empty one included; its key
-  and defaults can change. A new `api_base` on a connection that holds a key needs the key in the
+  are fixed while any store is recorded on it, an empty one included; its key,
+  `ca_certificate` and defaults can change. A new `api_base` on a connection that holds a key needs the key in the
   same request, since the next call would send it there.
 - **A failed test is an answer, not an error.** `POST .../test` answers 200
   with `last_probe.ok` false and `last_probe.error` naming the kind of failure.
+
+### PostgreSQL with pgvector
+
+A workspace can connect a PostgreSQL database of its own only where the operator
+has turned it on. It is off by default:
+
+```yaml
+vector_store_workspace_postgres_enabled: true
+```
+
+Turn it on where you trust the database servers your workspaces connect, such
+as one team's self-hosted gateway. A server you do not control should not be
+allowed yet, so leave it off on a deployment open to others. Otari checks and
+bounds what these servers answer (see [Poolers and
+connections](#poolers-and-connections)); that is a limit, not a guarantee.
+
+Set it the same on every instance and worker. While it is off, connecting,
+changing or testing such a database answers 403 and names the setting. If you
+turn it off later, the connections already stored are not used: searches and new
+stores answer 403, files being ingested fail and can be attached again once it is
+on, and data of deleted stores waiting to be removed is given up after a day and
+listed with the [forgotten stores](#forgetting-a-store-whose-database-is-gone).
+Such a connection can still be deleted, or replaced by a Qdrant one.
+
+[The deployment's own database](#the-deployments-database) does not need the
+setting.
+
+Connect a PostgreSQL database that has the
+[pgvector](https://github.com/pgvector/pgvector) extension by its connection
+string:
+
+```bash
+curl -X PUT http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-database \
+  -H "Otari-Key: <master-key>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "provider": "pgvector",
+    "api_base": "postgresql://otari@db.example.com:5432/app",
+    "api_key": "<password>",
+    "default_embedding_model": "openai:text-embedding-3-small",
+    "default_embedding_dimension": 1536
+  }'
+```
+
+You can also paste the string as your provider shows it, password included, and
+leave `api_key` out. Otari takes the password out and stores it as it stores a
+key: encrypted, and never returned.
+
+#### Prepare the database
+
+Otari never installs the extension, which takes rights its user should not have.
+Install it once, then give Otari a user of its own:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE ROLE otari LOGIN PASSWORD '<password>';
+CREATE SCHEMA otari AUTHORIZATION otari;
+```
+
+That is all the user needs where every user may connect to the database and use
+the schema the extension is in, as PostgreSQL's defaults allow. Otherwise add
+`GRANT CONNECT ON DATABASE app TO otari` and `GRANT USAGE ON SCHEMA <schema> TO
+otari`. pgvector 0.8.0 is the oldest Otari takes; install the newest your
+provider offers, since later releases fix bugs in it.
+
+Otari makes one table per store, in a schema named `otari`, and touches nothing
+else. To use another schema, add `?schema=<name>` to the address. A connection
+that stores use cannot change its schema, any more than its server.
+
+`POST .../test` says what is missing. `last_probe.error` is one of these, beside
+the general ones such as `authentication`, `network` and `timeout`:
+
+| `last_probe.error` | What to do |
+| --- | --- |
+| `extension_missing` | Run `CREATE EXTENSION vector` in this database. |
+| `extension_too_old` | Update pgvector to 0.8.0 or later. |
+| `certificate_refused` | The server's certificate could not be verified. Send `ca_certificate`, and check that the address uses the host name on the certificate. |
+| `database_not_found` | The server has no database of the name in the address. |
+| `permission_denied` | Let the user create tables in the schema. |
+| `read_only` | The address leads to a read replica. Use the primary's. |
+
+#### TLS and the CA certificate
+
+Otari always verifies the server's certificate and its host name, as
+`sslmode=verify-full` does. An address that asks for `require` or `verify-ca` is
+accepted and verified in full all the same; one that asks for less is refused.
+
+Some providers sign their servers' certificates with an authority of their own,
+which no system knows, Amazon RDS and Supabase among them. Download the
+provider's certificate and send its text as `ca_certificate`:
+
+```bash
+jq -n --rawfile ca provider-ca.pem '{ca_certificate: $ca}' |
+  curl -X PATCH http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-database \
+    -H "Otari-Key: <master-key>" -H "Content-Type: application/json" -d @-
+```
+
+It must hold PEM certificates and nothing else, a private key least of all, in
+at most 262,144 characters. It replaces the public authorities for this
+connection. Reads show only `has_ca_certificate`; send `null` to remove it. A
+server whose certificate does not carry the host name you connect to cannot be
+used, even with its CA certificate.
+
+#### Poolers and connections
+
+Each Otari process holds at most four connections to a workspace's database,
+opened when needed and closed after 30 seconds without use. A pooler in front,
+such as PgBouncer, works in session and in transaction mode.
+
+Otari checks and bounds what the server answers, and ends a connection that
+breaks those rules, which `last_probe.error` shows as `network`. Limits a
+healthy server can meet:
+
+- TLS 1.2 needs an ECDHE cipher, which every current server and pooler offers.
+- The server's certificates are together at most about 16 KB.
+- A password is stored with at most 100,000 `scram_iterations` (PostgreSQL's
+  default is 4,096).
+
+The answers being read from every workspace's PostgreSQL database together hold
+at most 32 MB in one Otari process. Past that the largest search fails with
+"too much is being read from vector databases at once" and can be made again.
+
+#### Limits and search
+
+- Vectors have at most 4,000 dimensions. Up to 2,000 they are stored in full,
+  and above that at half the precision, which is what pgvector can index.
+- A chunk's text and attributes are together at most 64 KB. A file with a longer
+  chunk fails. Only text full of long blank runs, cut at the largest chunk
+  sizes, comes near it.
+- Vector search uses an approximate index. When it finds fewer chunks than
+  asked, Otari searches again without the index, so a narrow filter still finds
+  every chunk it matches.
+- Hybrid search is always there. Its keyword half ranks with PostgreSQL's
+  `ts_rank`, which counts how often a word occurs but not how rare it is across
+  the store, as Qdrant's BM25 does.
+- Words are matched as written, in lower case, in every language: `refund` does
+  not find `refunds`. English words such as `the` and `what` are left out of the
+  query. Those of other languages are not, so a question in another language
+  leans more on them; `search_mode: "vector"` avoids that.
 
 #### After a connection is deleted or moved
 
@@ -95,6 +239,14 @@ and may use `http://` even with a key: it is the operator's own network, and a
 self-hosted Qdrant on it often runs without TLS. Use `https://` wherever the
 traffic leaves a network you trust.
 
+For PostgreSQL, `vector_store_database_url` is `postgresql://user@host:5432/database`
+and `vector_store_database_api_key` the user's password. The server's
+certificate is verified unless the URL says otherwise: add `?sslmode=disable`
+for a server without TLS, `?sslmode=require` for TLS with a certificate that is
+not checked, or `?sslrootcert=/path/to/ca.pem` to name the authority that signed
+it. Give it a database of its own rather than the gateway's: a large ingestion
+would compete with every request for it.
+
 ```yaml
 vector_store_database_provider: qdrant
 vector_store_database_url: http://qdrant.internal:6333
@@ -110,7 +262,7 @@ database later does not move the stores already on the deployment's.
 The store records the database by `vector_store_database_name` when it is set,
 and by the URL otherwise. Changing `vector_store_database_api_key` is always
 fine. With a name, the URL's host, port and scheme can change too, as long as
-the name stays. Without one, a new URL reads as another database: deleting a
+the name stays; on PostgreSQL the user can change even without one. Without one, a new URL reads as another database: deleting a
 store made before still answers at once, but the worker does not look for its
 chunks on the new server, where it would find nothing and lose track of the
 ones still on the old one. It keeps trying for a day, then lists the removal
@@ -365,7 +517,7 @@ default size differs, files fail with a dimension mismatch. Create the store
 again to fix it. The number is the index version, so a later re-index can build
 its collection beside the one in use. When the dimension is not known, the
 collection is created once the first file is ingested. A file whose vectors are
-wider than the database holds (65,536 dimensions on Qdrant) fails, and leaves
+wider than the database holds (65,536 dimensions on Qdrant, 4,000 on PostgreSQL) fails, and leaves
 the store unpinned and without a collection.
 
 If creating a store fails once its collection exists (the workspace's
@@ -838,7 +990,7 @@ the query.
 
 ### Hybrid or vector search
 
-Where your database can run hybrid search (Qdrant 1.20 or later), Otari runs it:
+Where your database can run hybrid search (Qdrant 1.20 or later, and PostgreSQL), Otari runs it:
 vector and keyword search fused by your database. Otherwise it runs vector
 search. The page says which in `search_mode` (`hybrid` or `vector`, or `null`
 when the store had nothing to search), an Otari addition. A request can choose
@@ -968,6 +1120,7 @@ response does:
 | An option, filter or query Otari refuses (see above) | 400 | No |
 | The key lacks `files:read` or `inference:run` | 403 | No |
 | The key reaches no such store | 404 | No |
+| The store is on a workspace's PostgreSQL database and the deployment does not allow those | 403 | No |
 | The store is being deleted | 409 | No |
 | The model the store is pinned to no longer resolves on the deployment | 409 | No |
 | The key is over its rate limit | 429 | No |

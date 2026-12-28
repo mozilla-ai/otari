@@ -1,4 +1,4 @@
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from any_vector._api import DEFAULT_TIMEOUT, AnyVector
 from any_vector._errors import (

@@ -130,7 +130,7 @@ def blocked_address_reason(address: IPAddress) -> str | None:
         return "link-local"
     if address.is_multicast:
         return "multicast"
-    if address.is_private:
+    if address.is_private or (isinstance(address, ipaddress.IPv6Address) and address.is_site_local):
         return "private"
     if address.is_reserved:
         return "reserved"

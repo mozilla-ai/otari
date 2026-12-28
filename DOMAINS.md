@@ -188,8 +188,9 @@ never stores document text or a vector.
 
 A connection's `api_base` is a tenant's, so it is held to public addresses and
 dialed through the providers domain's pinned transport (a subclass of it that
-also admits PUT, which vector databases write with); the database an operator
-configures may be private. Attaching a file asks the files domain, through
+also admits PUT, which vector databases write with), or, for PostgreSQL, through
+connection pools that resolve and check the host for every new connection and
+verify its certificate; the database an operator configures may be private. Attaching a file asks the files domain, through
 `FileService`, whether the caller may read it. Removing a file from a store, or
 deleting the store, drops the rows at once and leaves a record in
 `vector_store_leftovers`, with no foreign keys, of the generations, chunk ids or

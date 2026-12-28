@@ -1,7 +1,8 @@
 """What every provider must do, checked over ``AnyVector.get_supported_providers()``.
 
 A provider joins by adding to ``SCENARIOS`` a fake of its database that keeps
-state across requests, and ``test_every_provider_has_a_scenario`` fails until
+state across requests, or none where the database speaks SQL, which only the
+database itself can answer; and ``test_every_provider_has_a_scenario`` fails until
 it has. Each test runs against that fake, and also against a live server when
 the scenario's environment variable names one:
 
@@ -48,8 +49,8 @@ PROVIDERS = AnyVector.get_supported_providers()
 
 @dataclass(frozen=True)
 class Scenario:
-    # Builds a fresh fake of the database, as an httpx transport.
-    fake: Callable[[], httpx.AsyncBaseTransport]
+    # Builds a fresh fake of the database, as an httpx transport. None: the provider is tested live only.
+    fake: Callable[[], httpx.AsyncBaseTransport] | None
     # The environment variables that name a live server and its key; the test runs live when the first is set.
     live_url_env: str
     live_key_env: str
@@ -63,13 +64,24 @@ SCENARIOS: dict[str, Scenario] = {
         live_key_env="ANY_VECTOR_QDRANT_API_KEY",
         settings={"api_base": "http://qdrant.fake:6333"},
     ),
+    "pgvector": Scenario(
+        fake=None,
+        live_url_env="ANY_VECTOR_PGVECTOR_URL",
+        live_key_env="ANY_VECTOR_PGVECTOR_PASSWORD",
+    ),
 }
+
+
+def _fake(provider: str, target: str) -> httpx.AsyncBaseTransport | None:
+    build = SCENARIOS[provider].fake
+    return build() if build is not None and target == "fake" else None
+
 
 TARGETS = [
     pytest.param(provider, target, id=f"{provider}-{target}")
     for provider in PROVIDERS
     for target in ("fake", "live")
-    if provider in SCENARIOS
+    if provider in SCENARIOS and (target == "live" or SCENARIOS[provider].fake is not None)
 ]
 
 DIMENSION = 4
@@ -141,7 +153,7 @@ async def _store(
     async with AsyncExitStack() as stack:
         if target == "fake":
             settings = {**scenario.settings, **kwargs}
-            transport = fake or scenario.fake()
+            transport = fake or _fake(provider, target)
             settings["client"] = await stack.enter_async_context(httpx.AsyncClient(transport=transport))
         else:
             url = os.environ.get(scenario.live_url_env)
@@ -335,7 +347,7 @@ async def test_a_collection_made_again_with_another_distance_is_scored_by_the_ne
     # Under dot, the query scores these -0.5 and -1; under Euclidean they are 1.5 and 2 away.
     points = [Point(id="near", vector=[-0.5, 0.0, 0.0, 0.0]), Point(id="far", vector=[-1.0, 0.0, 0.0, 0.0])]
     query = [1.0, 0.0, 0.0, 0.0]
-    database = SCENARIOS[provider].fake()
+    database = _fake(provider, target)
     async with (
         _store(provider, target, fake=database) as store,
         _store(provider, target, fake=database) as other,
@@ -401,7 +413,7 @@ async def test_keyword_and_hybrid_search_where_declared(provider: str, target: s
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("provider", "target"), TARGETS)
 async def test_an_undeclared_capability_is_refused_before_any_request(provider: str, target: str) -> None:
-    database = SCENARIOS[provider].fake()
+    database = _fake(provider, target)
     async with _store(provider, target, fake=database) as setup, _collection(setup) as name:
         async with _store(provider, target, fake=database, capabilities=[]) as store:
             with pytest.raises(CapabilityNotSupportedError):

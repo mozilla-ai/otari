@@ -22,6 +22,7 @@ from any_vector._types import (
     check_collection,
     check_key,
 )
+from any_vector.postgres import PostgresPools
 
 DEFAULT_TIMEOUT = 30.0
 """Seconds per request when the caller names no timeout."""
@@ -61,20 +62,32 @@ class AnyVector(ABC):
         api_base: str | None = None,
         api_key: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
-        client: httpx.AsyncClient | None = None,
+        client: httpx.AsyncClient | PostgresPools | None = None,
         capabilities: Iterable[Capability | str] | None = None,
+        ca_certificate: str | None = None,
     ) -> None:
         name = self.METADATA.name
         if not api_base:
             raise MissingSettingError(name, "api_base")
-        if not is_web_url(api_base):
-            raise ValueError("api_base must be an http or https URL with a host")
+        self._api_base = self._checked_address(api_base)
         if self.METADATA.requires_api_key and not api_key:
             raise MissingSettingError(name, "api_key")
-        self._api_base = api_base.rstrip("/")
         self._api_key = api_key or None
+        self._timeout = timeout
         self._declared = None if capabilities is None else frozenset(Capability(c) for c in capabilities)
-        self._http = ProviderHttp(name, client, timeout)
+        self._connect(client, ca_certificate)
+
+    def _checked_address(self, api_base: str) -> str:
+        if not is_web_url(api_base):
+            raise ValueError("api_base must be an http or https URL with a host")
+        return api_base.rstrip("/")
+
+    def _connect(self, client: httpx.AsyncClient | PostgresPools | None, ca_certificate: str | None) -> None:
+        if isinstance(client, PostgresPools):
+            raise ValueError(f"{self.METADATA.name} is reached over HTTP, not through PostgresPools")
+        if ca_certificate is not None:
+            raise ValueError(f"{self.METADATA.name} takes no ca_certificate; give the client one")
+        self._http = ProviderHttp(self.METADATA.name, client, self._timeout)
 
     @classmethod
     def create(cls, provider: str, **kwargs: Any) -> "AnyVector":

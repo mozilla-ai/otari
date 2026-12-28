@@ -318,6 +318,7 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
                 provider=connection.provider,
                 api_base=connection.api_base,
                 encrypted_api_key=connection.encrypted_api_key,
+                ca_certificate=connection.ca_certificate,
                 capabilities=connection.capabilities if connection.last_probe_ok else None,
             )
         )
@@ -369,7 +370,7 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
                     VectorStoreRemovalDatabase.workspace_id.in_(list(workspace_ids)),
                 )
             )
-            .values(encrypted_api_key=None)
+            .values(encrypted_api_key=None, ca_certificate=None)
             .execution_options(synchronize_session=False)
         )
 

@@ -36098,6 +36098,10 @@
             "title": "Has Api Key",
             "type": "boolean"
           },
+          "has_ca_certificate": {
+            "title": "Has Ca Certificate",
+            "type": "boolean"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -36139,6 +36143,7 @@
           "api_base",
           "has_api_key",
           "last4",
+          "has_ca_certificate",
           "default_embedding_model",
           "default_embedding_dimension",
           "last_probe",
@@ -36176,6 +36181,19 @@
               }
             ],
             "title": "Api Key"
+          },
+          "ca_certificate": {
+            "anyOf": [
+              {
+                "maxLength": 262144,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "PostgreSQL only: the PEM certificates of the authority that signed the database server's certificate, for one that public authorities do not vouch for, as Amazon RDS and Supabase use. Certificates only, never a private key. They replace the public authorities for this connection.",
+            "title": "Ca Certificate"
           },
           "default_embedding_dimension": {
             "anyOf": [
@@ -36225,7 +36243,7 @@
         "description": "A workspace's vector database, as a person connects it.",
         "properties": {
           "api_base": {
-            "description": "The database's URL. It must reach public addresses only.",
+            "description": "The database's URL, such as `https://host:6333` for Qdrant or `postgresql://user@host:5432/database` for PostgreSQL. It must reach public addresses only. The password in a PostgreSQL address is stored as `api_key` is, encrypted, and never shown again.",
             "maxLength": 1024,
             "minLength": 1,
             "title": "Api Base",
@@ -36241,8 +36259,21 @@
                 "type": "null"
               }
             ],
-            "description": "The database's key, if it takes one.",
+            "description": "The database's key, if it takes one. For PostgreSQL, the user's password, which it requires.",
             "title": "Api Key"
+          },
+          "ca_certificate": {
+            "anyOf": [
+              {
+                "maxLength": 262144,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "PostgreSQL only: the PEM certificates of the authority that signed the database server's certificate, for one that public authorities do not vouch for, as Amazon RDS and Supabase use. Certificates only, never a private key. They replace the public authorities for this connection.",
+            "title": "Ca Certificate"
           },
           "default_embedding_dimension": {
             "anyOf": [
@@ -36271,7 +36302,7 @@
             "title": "Default Embedding Model"
           },
           "provider": {
-            "description": "The any-vector provider, such as qdrant.",
+            "description": "The any-vector provider: qdrant, or pgvector where the deployment sets `vector_store_workspace_postgres_enabled`.",
             "maxLength": 64,
             "minLength": 1,
             "title": "Provider",
@@ -78952,7 +78983,7 @@
         ]
       },
       "put": {
-        "description": "Connect the workspace's vector database, or replace the connection. Workspace owners and admins only.\n\n``api_base`` must reach public addresses only. A connection that vector stores use cannot move to another\ndatabase; only its key and defaults can change.",
+        "description": "Connect the workspace's vector database, or replace the connection. Workspace owners and admins only.\n\n``api_base`` must reach public addresses only. A connection that vector stores use cannot move to another\ndatabase; only its key, its CA certificate and defaults can change. The password in a PostgreSQL ``api_base`` is\ntaken out of it and kept as ``api_key`` is.",
         "operationId": "vector-stores-put_vector_database_connection",
         "parameters": [
           {

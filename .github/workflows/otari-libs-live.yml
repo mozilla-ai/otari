@@ -3,7 +3,8 @@ name: Otari Libs Live
 # The live tests of any-search and any-fetch against the real providers, keyed
 # from repository secrets, and against a SearXNG container this job starts; and
 # any-vector's suite against two Qdrant containers, the last release without
-# keyword scoring and the release the library was last checked on, in a job of
+# keyword scoring and the release the library was last checked on, and against
+# PostgreSQL with pgvector, in a job of
 # its own that needs no key, so a flaky search or fetch provider cannot hide
 # whether it passes. The
 # libraries call providers over plain HTTP with no vendor SDK, so nothing absorbs a change on a provider's side: an adapter
@@ -293,4 +294,34 @@ jobs:
       if: ${{ !cancelled() && steps.qdrant.outcome == 'success' }}
       env:
         ANY_VECTOR_QDRANT_URL: http://127.0.0.1:6334
+      run: uv run pytest -v -rs any-vector/tests
+
+    # The oldest pgvector the library takes and the one it was last checked on. Both images are pinned.
+    - name: Start PostgreSQL with pgvector
+      id: pgvector
+      if: ${{ !cancelled() }}
+      run: |
+        docker run --detach --name pgvector-0-8-0 --publish 127.0.0.1:5432:5432 --env POSTGRES_PASSWORD=test docker.io/pgvector/pgvector:0.8.0-pg14
+        docker run --detach --name pgvector-0-8-2 --publish 127.0.0.1:5433:5432 --env POSTGRES_PASSWORD=test docker.io/pgvector/pgvector:0.8.2-pg17
+        for name in pgvector-0-8-0 pgvector-0-8-2; do
+          for _ in $(seq 1 60); do
+            # Over TCP: while the image sets itself up, its server answers on the socket only.
+            docker exec "$name" psql --host 127.0.0.1 --username postgres --command 'CREATE EXTENSION IF NOT EXISTS vector' && continue 2
+            sleep 1
+          done
+          docker logs "$name"
+          exit 1
+        done
+
+    - name: Live vector database, pgvector 0.8.0
+      env:
+        ANY_VECTOR_PGVECTOR_URL: postgresql://postgres@127.0.0.1:5432/postgres?sslmode=disable
+        ANY_VECTOR_PGVECTOR_PASSWORD: test
+      run: uv run pytest -v -rs any-vector/tests
+
+    - name: Live vector database, pgvector 0.8.2
+      if: ${{ !cancelled() && steps.pgvector.outcome == 'success' }}
+      env:
+        ANY_VECTOR_PGVECTOR_URL: postgresql://postgres@127.0.0.1:5433/postgres?sslmode=disable
+        ANY_VECTOR_PGVECTOR_PASSWORD: test
       run: uv run pytest -v -rs any-vector/tests

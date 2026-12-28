@@ -148,3 +148,6 @@ class ProviderMetadata(_Frozen):
     """The widest vectors a collection can hold."""
     upsert_batch: int
     """The most records one request carries: ``upsert`` sends more than this in several, one after another."""
+    transport: Literal["http", "postgres"] = "http"
+    """How the database is reached: ``http`` takes an ``httpx.AsyncClient`` as ``client`` and an ``http(s)`` address,
+    ``postgres`` takes ``PostgresPools`` and a ``postgresql`` address."""
