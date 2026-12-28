@@ -389,6 +389,11 @@ def database_of_store(
         raise VectorDatabaseUnavailableError("the deployment cannot open the stored key") from None
 
 
+def region_of(database: ResolvedDatabase) -> str | None:
+    """Where a collection made now goes, None at a provider without regions."""
+    return database.region or AnyVector.get_provider_metadata(database.provider).default_region
+
+
 class VectorDatabaseOpener(Protocol):
     """The caller closes the client it gets."""
 

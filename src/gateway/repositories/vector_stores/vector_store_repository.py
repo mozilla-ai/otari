@@ -93,6 +93,12 @@ class StoreAudience:
         return and_(in_workspace, reached)
 
 
+def stores_without_collection(connection_id: uuid.UUID) -> Select[str]:
+    return select(VectorStore.id).where(
+        VectorStore.connection_id == connection_id, VectorStore.collection_created.is_(False)
+    )
+
+
 def _another_name(store: VectorStore) -> str:
     return f"{collection_name_for(store.id, store.index_version)}_{uuid.uuid4().hex[:8]}"
 
@@ -197,13 +203,13 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         """The hold lets one of two forgets find the store gone, and makes a change of visibility and a
         read that depends on it take turns; on SQLite a no-match write takes the one write lock.
         """
+        return await self._exclusive(and_(VectorStore.id == store_id, audience.predicate()))
+
+    async def _exclusive(self, condition: ColumnElement[bool]) -> VectorStore | None:
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(VectorStore).where(false()))
         result = await self.db.execute(
-            select(VectorStore)
-            .where(VectorStore.id == store_id, audience.predicate())
-            .with_for_update()
-            .execution_options(populate_existing=True)
+            select(VectorStore).where(condition).with_for_update().execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
@@ -220,6 +226,12 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
             select(VectorStore).where(VectorStore.id == store_id).execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
+
+    async def by_id_locked(self, store_id: str) -> VectorStore | None:
+        """Waits for every worker holding the store (``by_id_held``), so none of them ends a file against an index
+        the store is leaving.
+        """
+        return await self._exclusive(VectorStore.id == store_id)
 
     async def by_id_held(self, store_id: str) -> VectorStore | None:
         return await self._shared(VectorStore.id == store_id)
@@ -264,18 +276,6 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
             .values(embedding_target=target)
             .execution_options(synchronize_session=False)
         )
-
-    async def by_id_locked(self, store_id: str) -> VectorStore | None:
-        """Read fresh and held until the transaction ends; on SQLite a no-match write takes the one write lock."""
-        if dialect_name(self.db) != "postgresql":
-            await self.db.execute(delete(VectorStore).where(false()))
-        result = await self.db.execute(
-            select(VectorStore)
-            .where(VectorStore.id == store_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        return result.scalar_one_or_none()
 
     async def settle_collection(
         self, store_id: str, *, revision: int | None, region: str

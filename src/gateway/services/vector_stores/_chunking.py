@@ -80,6 +80,10 @@ def estimate_tokens(piece: str, *, before_word: bool = True) -> int:
     return _ceil_div(9 * wide, 8) + _ceil_div(len(piece) - wide, 2)
 
 
+def count_tokens(text: str) -> int:
+    return sum(tokens for _start, _end, tokens in _pieces(text, _MAX_PIECE_TOKENS))
+
+
 def _pieces(text: str, cap: int) -> Iterator[tuple[int, int, int]]:
     for match in _PIECE.finditer(text):
         start, end = match.span()

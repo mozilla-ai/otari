@@ -62,7 +62,6 @@ from gateway.models.vector_stores import (
     VectorStoreJobKind,
     VectorStoreJobStatus,
     VectorStoreVisibility,
-    collection_beside,
     collection_name_for,
     new_vector_store_id,
 )
@@ -121,6 +120,7 @@ from gateway.services.vector_stores._database import (
     operator_database,
     operator_identity,
     public_addresses,
+    region_of,
     same_database,
     speaks_postgres,
     tenant_database,
@@ -128,6 +128,7 @@ from gateway.services.vector_stores._database import (
 )
 from gateway.services.vector_stores._idle import work_queued
 from gateway.services.vector_stores._removals import (
+    collections_of,
     keep_for_removals,
     late_writes_window,
     stage_file_removal,
@@ -723,6 +724,7 @@ class VectorStoreService:
                 last_active_at=now,
                 collection_name=collection,
                 collection_created=dimension is not None,
+                collection_region=None if dimension is None else region_of(database),
                 embedding_model=model,
                 embedding_dimension=dimension,
                 embedding_dimension_requested=request.embedding_dimension is not None,
@@ -870,11 +872,9 @@ class VectorStoreService:
             if store is None:
                 raise VectorStoreNotFoundError
             may_exist = store.collection_created or store.embedding_target is not None
-            collections = [store.collection_name] if may_exist else []
-            if store.next_index_version is not None:
-                collections.append(
-                    collection_beside(store.collection_name, store.id, store.index_version, store.next_index_version)
-                )
+            collections = await collections_of(self._repos, store)
+            if not may_exist:
+                collections.remove(store.collection_name)
             where: dict[str, Any]
             if store.connection_id is None:
                 if self._on_configured_operator_database(store.operator_database):
@@ -1110,6 +1110,7 @@ class VectorStoreService:
             )
             names = [
                 *await self._repos.stores.collections_on_connection(row.id),
+                *await self._repos.reindexes.collections_on_connection(row.id),
                 *await self._repos.leftovers.collections_waiting_on(row.id),
             ]
         missed = "none of them was found with it"
@@ -1133,12 +1134,18 @@ class VectorStoreService:
         the old key with the removals that still need it. Whether any did."""
         if check.probed == _probed(row) and check.missed is None:
             return False
-        if await self._repos.stores.collections_on_connection(row.id):
+        stores = await self._repos.stores.collections_on_connection(row.id)
+        if stores or await self._repos.reindexes.collections_on_connection(row.id):
+            otherwise = (
+                "delete or forget the stores first"
+                if stores
+                else "first cancel the re-indexes of the stores that are still empty: they may have made an index there"
+            )
             raise VectorDatabaseSettingRefusedError(
                 "api_key",
                 f"must be for the {row.provider} account that holds this workspace's vector stores, which could not "
                 f"be confirmed ({check.missed or 'the connection changed meanwhile'}). Use a key for that account, "
-                "or delete or forget the stores first",
+                f"or {otherwise}",
             )
         now = _now()
         late_until = now + late_writes_window(self._config)

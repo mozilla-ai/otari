@@ -72,6 +72,7 @@ from gateway.models.vector_stores import (
     VectorStoreJob,
     VectorStoreJobStatus,
     VectorStoreLeftover,
+    VectorStoreReindex,
 )
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
@@ -154,7 +155,8 @@ class Embeddings:
         # The indexes the next call answers with in place of 0..n-1, as a faulty provider might.
         self.indexes: list[int] | None = None
         # Faults the next calls answer with, one per call, as a faulty provider might: "empty" (the first vector
-        # empty), "ragged" (the last vector one value short), "nan" (a value not a number), or None (none).
+        # empty), "ragged" (the last vector one value short), "nan" (a value not a number), "null" (a value missing),
+        # or None (none).
         self.faults: list[str | None] = []
 
     async def __call__(self, **kwargs: Any) -> CreateEmbeddingResponse:
@@ -191,6 +193,8 @@ class Embeddings:
             data[-1] = Embedding(embedding=data[-1].embedding[:-1], index=indexes[-1], object="embedding")
         elif fault == "nan":
             data[0] = Embedding(embedding=[math.nan, *data[0].embedding[1:]], index=indexes[0], object="embedding")
+        elif fault == "null":
+            data[0].embedding[0] = cast(float, None)
         return CreateEmbeddingResponse(
             data=data, model="text-embedding-3-small", object="list", usage=Usage(prompt_tokens=10, total_tokens=10)
         )
@@ -2188,6 +2192,7 @@ def test_each_point_holds_its_own_texts_vector(
         ("empty", "The embedding model answered with an empty vector."),
         ("ragged", "The embedding model answered with vectors of different widths."),
         ("nan", "The embedding model answered with a vector that is not finite."),
+        ("null", "The embedding model answered with a vector that is not finite."),
     ],
 )
 def test_a_malformed_batch_writes_and_pins_nothing(
@@ -4918,10 +4923,10 @@ def test_a_claim_lost_while_an_embedding_call_is_admitted_sends_nothing(
             await asyncio.to_thread(_take_over, test_db, file_id)
         return handle
 
-    async def in_trouble(self: VectorStoreIngestion, claim: Any) -> None:
+    async def in_trouble(self: VectorStoreIngestion, claim: Any, target: Any) -> None:
         if reserved:
             raise TimeoutError
-        await still_current(self, claim)
+        await still_current(self, claim, target)
 
     async def noted(db: Any, handle: Any, *args: Any, **kwargs: Any) -> Any:
         refunded.append(handle)
@@ -5032,12 +5037,12 @@ def test_a_claim_check_in_trouble_is_not_a_write_in_doubt(
         monkeypatch.setattr(_ingestion, "OPERATION_SECONDS", 0.5)
     still_current = VectorStoreIngestion._still_current
 
-    async def in_trouble(self: VectorStoreIngestion, claim: Any) -> None:
+    async def in_trouble(self: VectorStoreIngestion, claim: Any, target: Any) -> None:
         if fake_db.state.creates:
             if check == "fails":
                 raise TimeoutError
             await asyncio.sleep(0.8)
-        await still_current(self, claim)
+        await still_current(self, claim, target)
 
     monkeypatch.setattr(VectorStoreIngestion, "_still_current", in_trouble)
     gateway_logger.addHandler(caplog.handler)
@@ -5384,6 +5389,32 @@ def _name_in(test_db: Session, store_id: str, version: int) -> str:
     return re.sub(r"_v\d+", f"_v{version}", present)
 
 
+def _record_run(test_db: Session, store_id: str, version: int) -> None:
+    """Every index after the first has the run that built it, which names its collection."""
+    named = select(VectorStoreReindex.id).where(
+        VectorStoreReindex.vector_store_id == store_id, VectorStoreReindex.to_index_version == version
+    )
+    if version == 1 or test_db.execute(named).first() is not None:
+        return
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None
+    test_db.add(
+        VectorStoreReindex(
+            vector_store_id=store_id,
+            workspace_id=store.workspace_id,
+            status="completed",
+            from_index_version=1,
+            from_collection=_name_in(test_db, store_id, 1),
+            from_embedding_model=store.embedding_model,
+            to_index_version=version,
+            to_collection=_name_in(test_db, store_id, version),
+            to_embedding_model=store.embedding_model,
+            old_index_removed_at=datetime.now(UTC),
+        )
+    )
+    test_db.commit()
+
+
 def _rename_collection(test_db: Session, databases: FakeDatabases, store_id: str) -> None:
     """As a key change before the store's first collection leaves it."""
     old = f"otari_{store_id}_v1"
@@ -5397,6 +5428,7 @@ def _other_index(
     test_db: Session, databases: FakeDatabases, store_id: str, file_id: str, *, version: int, points: int = 2
 ) -> uuid.UUID:
     """Chunks of the file in another of the store's indexes, recorded as ingestion records them."""
+    _record_run(test_db, store_id, version)
     generation = uuid.uuid4()
     name = _name_in(test_db, store_id, version)
     collection = databases.state.collections.setdefault(name, {})
@@ -5425,6 +5457,7 @@ def _other_index(
 
 def _move_store(test_db: Session, databases: FakeDatabases, store_id: str, version: int) -> None:
     """Make another index the store's current one, as a finished re-index would."""
+    _record_run(test_db, store_id, version)
     name = _name_in(test_db, store_id, version)
     databases.state.collections.setdefault(name, {})
     databases.state.dimensions.setdefault(name, _DIMENSION)

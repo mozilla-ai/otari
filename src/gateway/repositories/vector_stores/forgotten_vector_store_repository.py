@@ -22,6 +22,15 @@ class ForgottenVectorStoreRepository(BaseRepository[ForgottenVectorStore, Never,
         await self.db.refresh(row)
         return row
 
+    async def collections_named(self, store_id: str) -> set[str]:
+        """The collections of the store that a removal given up may have left behind."""
+        result = await self.db.execute(
+            select(ForgottenVectorStore.collection_names).where(
+                ForgottenVectorStore.vector_store_id == store_id, ForgottenVectorStore.file_id.is_(None)
+            )
+        )
+        return {name for names in result.scalars() for name in names}
+
     async def clear_creators(self, user_ids: Collection[str]) -> None:
         """Stage clearing these users as the creators of the stores whose records these are."""
         await self.db.execute(

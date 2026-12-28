@@ -10,6 +10,7 @@ from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Collector, GaugeMetricFamily
+from gateway.models.vector_stores import VectorStoreJobKind
 from gateway.repositories.vector_stores import VectorStoreRepositories
 
 REFRESH_SECONDS = 15.0
@@ -24,6 +25,9 @@ class Backlog:
     files_waiting: int
     files_running: int
     files_oldest_seconds: float
+    reindex_waiting: int
+    reindex_running: int
+    reindex_oldest_seconds: float
     removals_waiting: int
     removals_oldest_seconds: float
 
@@ -59,6 +63,21 @@ class _BacklogCollector(Collector):
             "gateway_vector_store_ingestion_oldest_waiting_seconds",
             "How long the file waiting longest has been ready for a worker, 0 with none waiting",
             value=backlog.files_oldest_seconds,
+        )
+        yield GaugeMetricFamily(
+            "gateway_vector_store_reindex_waiting",
+            "Files of re-indexes a worker could start on now, across the whole deployment",
+            value=backlog.reindex_waiting,
+        )
+        yield GaugeMetricFamily(
+            "gateway_vector_store_reindex_running",
+            "Files being brought to another index of their store, across the whole deployment",
+            value=backlog.reindex_running,
+        )
+        yield GaugeMetricFamily(
+            "gateway_vector_store_reindex_oldest_waiting_seconds",
+            "How long the file of a re-index waiting longest has been ready for a worker, 0 with none waiting",
+            value=backlog.reindex_oldest_seconds,
         )
         yield GaugeMetricFamily(
             "gateway_vector_store_removals_waiting",
@@ -99,11 +118,15 @@ class VectorStoreBacklog:
         async with self._units() as uow, uow:
             repos = VectorStoreRepositories.on(uow)
             files = await repos.jobs.backlog(now=now, lease=self._lease)
+            reindexed = await repos.jobs.backlog(now=now, lease=self._lease, kind=VectorStoreJobKind.REINDEX_FILE)
             removals_waiting, removal_due = await repos.leftovers.backlog(now)
         return Backlog(
             files_waiting=files.waiting,
             files_running=files.running,
             files_oldest_seconds=_age(files.ready_since, now),
+            reindex_waiting=reindexed.waiting,
+            reindex_running=reindexed.running,
+            reindex_oldest_seconds=_age(reindexed.ready_since, now),
             removals_waiting=removals_waiting,
             removals_oldest_seconds=_age(removal_due, now),
         )

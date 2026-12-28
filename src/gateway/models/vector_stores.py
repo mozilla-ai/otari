@@ -3,7 +3,7 @@ vector.
 """
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
@@ -28,6 +28,10 @@ from gateway.models.base import Base, UtcDateTime
 
 def new_vector_store_id() -> str:
     return f"vs_{uuid.uuid4().hex}"
+
+
+def new_vector_store_reindex_id() -> str:
+    return f"vsri_{uuid.uuid4().hex}"
 
 
 def collection_name_for(vector_store_id: str, index_version: int) -> str:
@@ -84,7 +88,42 @@ class VectorStoreJobStatus(StrEnum):
 
 class VectorStoreJobKind(StrEnum):
     INGEST_FILE = "ingest_file"
+    # One per run: it prepares the next index, queues the files, moves the store and drops the old index.
     REINDEX_STORE = "reindex_store"
+    REINDEX_FILE = "reindex_file"
+
+
+class VectorStoreReindexStatus(StrEnum):
+    QUEUED = "queued"
+    IN_PROGRESS = "in_progress"
+    # Waits for somebody to resume or cancel it, with everything done so far kept.
+    PAUSED = "paused"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class VectorStoreReindexReason(StrEnum):
+    """Why a run is paused or failed."""
+
+    API_KEY = "api_key"
+    BUDGET = "budget"
+    ACCESS = "access"
+    EMBEDDING_MODEL = "embedding_model"
+    EMBEDDING_DIMENSION = "embedding_dimension"
+    VECTOR_DATABASE = "vector_database"
+    FILES_FAILED = "files_failed"
+    NOTHING_TO_CHANGE = "nothing_to_change"
+    UNEXPECTED = "unexpected"
+
+
+# How long uploads to a store wait, at most, for the last files of a run.
+LONGEST_CLOSING = timedelta(minutes=5)
+ACTIVE_REINDEX = (
+    VectorStoreReindexStatus.QUEUED,
+    VectorStoreReindexStatus.IN_PROGRESS,
+    VectorStoreReindexStatus.PAUSED,
+)
 
 
 def _now() -> datetime:
@@ -181,6 +220,8 @@ class VectorStore(Base):
     removing_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     embedding_dimension: Mapped[int | None] = mapped_column(Integer, default=None)
     embedding_dimension_requested: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # The most tokens the model takes in one text, where Otari knows it: some models ignore the rest silently.
+    embedding_text_limit: Mapped[int | None] = mapped_column(Integer, default=None)
     index_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     next_index_version: Mapped[int | None] = mapped_column(Integer, default=None)
     next_embedding_model: Mapped[str | None] = mapped_column(String(255), default=None)
@@ -302,10 +343,16 @@ class VectorStoreJob(Base):
             ["vector_store_id"], ["vector_stores.id"], ondelete="CASCADE", name="fk_vector_store_jobs_store"
         ),
         CheckConstraint(
-            "(kind = 'ingest_file' AND file_id IS NOT NULL) OR (kind = 'reindex_store' AND file_id IS NULL)",
+            "(kind = 'ingest_file' AND file_id IS NOT NULL AND reindex_id IS NULL) "
+            "OR (kind = 'reindex_file' AND file_id IS NOT NULL AND reindex_id IS NOT NULL) "
+            "OR (kind = 'reindex_store' AND file_id IS NULL AND reindex_id IS NOT NULL)",
             name="ck_vector_store_jobs_kind",
         ),
+        ForeignKeyConstraint(
+            ["reindex_id"], ["vector_store_reindexes.id"], ondelete="CASCADE", name="fk_vector_store_jobs_reindex"
+        ),
         Index("ix_vector_store_jobs_file", "vector_store_id", "file_id"),
+        Index("ix_vector_store_jobs_reindex", "reindex_id", "status"),
         Index("ix_vector_store_jobs_api_key", "api_key_id"),
         Index("ix_vector_store_jobs_user", "user_id"),
         Index(
@@ -336,6 +383,11 @@ class VectorStoreJob(Base):
     workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     file_id: Mapped[str | None] = mapped_column(String(255), default=None)
     kind: Mapped[str] = mapped_column(String(32), nullable=False, default=VectorStoreJobKind.INGEST_FILE)
+    reindex_id: Mapped[str | None] = mapped_column(String(64), default=None)
+    # The run's ``pauses`` as the file failed: before which pause that was, whatever the workers' clocks say.
+    failed_after_pauses: Mapped[int | None] = mapped_column(Integer, default=None)
+    # Whoever resumed the re-index agreed to leave this failed file out.
+    waived: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     api_key_id: Mapped[str | None] = mapped_column(
         ForeignKey("api_keys.id", ondelete="SET NULL", name="fk_vector_store_jobs_api_key"), default=None
     )
@@ -353,6 +405,80 @@ class VectorStoreJob(Base):
     checkpoint: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
     last_error: Mapped[str | None] = mapped_column(String(1024), default=None)
     kept_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
+
+
+class VectorStoreReindex(Base):
+    """One run moving a store to another embedding model: the next index is built beside the one searched, then the
+    store's row names it. ``api_key_id`` is the key that pays, and acts for every file.
+
+    ``wait_until`` holds the run's files back after a rate limit. While ``closing_since`` is set, uploads to the store
+    wait so the last files can catch up; ``close_after`` is the earliest it may be set again. The old index stays
+    until ``old_index_kept_until``.
+    """
+
+    __tablename__ = "vector_store_reindexes"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'in_progress', 'paused', 'completed', 'failed', 'cancelled')",
+            name="ck_vector_store_reindexes_status",
+        ),
+        UniqueConstraint("vector_store_id", "to_index_version", name="uq_vector_store_reindexes_version"),
+        Index(
+            "uq_vector_store_reindexes_active",
+            "vector_store_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'in_progress', 'paused')"),
+            sqlite_where=text("status IN ('queued', 'in_progress', 'paused')"),
+        ),
+        Index("ix_vector_store_reindexes_api_key", "api_key_id"),
+        Index("ix_vector_store_reindexes_user", "user_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_vector_store_reindex_id)
+    vector_store_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("vector_stores.id", ondelete="CASCADE", name="fk_vector_store_reindexes_store"),
+        nullable=False,
+    )
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    api_key_id: Mapped[str | None] = mapped_column(
+        ForeignKey("api_keys.id", ondelete="SET NULL", name="fk_vector_store_reindexes_api_key"), default=None
+    )
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.user_id", ondelete="SET NULL", name="fk_vector_store_reindexes_user"), default=None
+    )
+    client_country: Mapped[str | None] = mapped_column(String(2), default=None)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default=VectorStoreReindexStatus.QUEUED)
+    reason: Mapped[str | None] = mapped_column(String(32), default=None)
+    error: Mapped[str | None] = mapped_column(String(1024), default=None)
+    from_index_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    from_collection: Mapped[str] = mapped_column(String(255), nullable=False)
+    from_embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    from_embedding_target: Mapped[str | None] = mapped_column(String(), default=None)
+    from_embedding_dimension: Mapped[int | None] = mapped_column(Integer, default=None)
+    from_dimension_requested: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    from_text_limit: Mapped[int | None] = mapped_column(Integer, default=None)
+    to_index_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Named once, when the run starts: a name built later could differ if the store's own changed meanwhile.
+    to_collection: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Set before the call that makes it: from then on it may exist, in the account the key was for.
+    to_collection_attempted: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    to_embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    to_embedding_target: Mapped[str | None] = mapped_column(String(), default=None)
+    to_embedding_dimension: Mapped[int | None] = mapped_column(Integer, default=None)
+    to_dimension_requested: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    to_text_limit: Mapped[int | None] = mapped_column(Integer, default=None)
+    skip_failed_files: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    pauses: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    closing_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    wait_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    rate_limited_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    close_after: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    completed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    old_index_kept_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    old_index_removed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
 

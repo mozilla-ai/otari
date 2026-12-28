@@ -10,6 +10,7 @@ from gateway.repositories.vector_stores.vector_store_chunk_repository import Vec
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
 from gateway.repositories.vector_stores.vector_store_leftover_repository import VectorStoreLeftoverRepository
+from gateway.repositories.vector_stores.vector_store_reindex_repository import VectorStoreReindexRepository
 from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 
 
@@ -22,6 +23,7 @@ class VectorStoreRepositories:
     jobs: VectorStoreJobRepository
     forgotten: ForgottenVectorStoreRepository
     leftovers: VectorStoreLeftoverRepository
+    reindexes: VectorStoreReindexRepository
 
     @classmethod
     def on(cls, uow: UnitOfWork) -> Self:
@@ -33,4 +35,5 @@ class VectorStoreRepositories:
             jobs=VectorStoreJobRepository(uow),
             forgotten=ForgottenVectorStoreRepository(uow),
             leftovers=VectorStoreLeftoverRepository(uow),
+            reindexes=VectorStoreReindexRepository(uow),
         )

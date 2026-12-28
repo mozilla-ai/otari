@@ -95,6 +95,15 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         self.db.add(VectorStoreLeftover(**values))
         await self.db.flush()
 
+    async def collections_named(self, store_id: str) -> set[str]:
+        """The collections of the store that a removal still waiting drops whole."""
+        result = await self.db.execute(
+            select(VectorStoreLeftover.collection_names).where(
+                VectorStoreLeftover.vector_store_id == store_id, VectorStoreLeftover.file_id.is_(None)
+            )
+        )
+        return {name for names in result.scalars() for name in names}
+
     async def _exists(self, *where: ColumnElement[bool]) -> bool:
         statement = select(VectorStoreLeftover.id).limit(1)
         if where:
@@ -104,12 +113,7 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
 
     async def drops_collection(self, store_id: str, collection: str) -> bool:
         """Whether a removal still waiting drops this collection of the store, whole."""
-        result = await self.db.execute(
-            select(VectorStoreLeftover.collection_names).where(
-                VectorStoreLeftover.vector_store_id == store_id, VectorStoreLeftover.file_id.is_(None)
-            )
-        )
-        return any(collection in names for names in result.scalars())
+        return collection in await self.collections_named(store_id)
 
     async def any_due(self, now: datetime, *, busy: Collection[RemovalDatabase] = ()) -> bool:
         return await self._exists(VectorStoreLeftover.run_after <= now, *_elsewhere(busy))

@@ -33,9 +33,8 @@ from gateway.models.vector_stores import (
     VectorStoreFile,
     VectorStoreLeftover,
     VectorStoreVisibility,
-    collection_beside,
 )
-from gateway.repositories.vector_stores import Finished, RemovalDatabase, VectorStoreRepositories
+from gateway.repositories.vector_stores import Finished, RemovalDatabase, VectorStoreRepositories, WrittenChunks
 from gateway.services.vector_stores._database import (
     CLEANUP_SECONDS,
     CLOSE_SECONDS,
@@ -138,6 +137,7 @@ async def stage_file_removal(
         generations = sorted(
             {
                 *await repos.jobs.generations_for_file(store.id, file_id),
+                *await repos.files.served_generations(store.id, file_id),
                 *await repos.chunks.generations_for_file(store.id, file_id),
             },
             key=str,
@@ -154,6 +154,31 @@ async def stage_file_removal(
             late_writes_until=late_until,
         )
     await repos.files.remove(row)
+
+
+async def stage_chunks_removal(
+    repos: VectorStoreRepositories,
+    store: VectorStore,
+    file_id: str,
+    chunks: WrittenChunks,
+    *,
+    now: datetime,
+    late_until: datetime,
+) -> None:
+    """Forget what a file left in the store's current index without ever being served from it, recording it for a
+    worker to delete. The caller holds the store and locks the file.
+    """
+    repos.leftovers.after_commit(work_queued.raise_)
+    await repos.leftovers.add(
+        **{**await _of_store(repos, store), "collection_names": [store.collection_name]},
+        file_id=file_id,
+        generations=sorted(str(generation) for generation in chunks.generations),
+        chunk_ids=chunks.ids,
+        removed_at=now,
+        run_after=now,
+        late_writes_until=late_until,
+    )
+    await repos.chunks.forget_generations(store.id, file_id, chunks.generations)
 
 
 async def stage_store_removal(
@@ -237,7 +262,7 @@ async def _of_store(repos: VectorStoreRepositories, store: VectorStore) -> dict[
         "operator_database": store.operator_database,
         "provider": provider,
         "api_base": api_base,
-        "collection_names": _collections(store),
+        "collection_names": await collections_of(repos, store),
         "collection_created": store.collection_created,
         "visibility": store.visibility,
         "created_by": store.created_by,
@@ -246,11 +271,50 @@ async def _of_store(repos: VectorStoreRepositories, store: VectorStore) -> dict[
     }
 
 
-def _collections(store: VectorStore) -> list[str]:
+async def collections_of(repos: VectorStoreRepositories, store: VectorStore) -> list[str]:
+    """The index searched, the one a re-index builds, and those it left that are not removed yet."""
     names = [store.collection_name]
-    if store.next_index_version is not None:
-        names.append(collection_beside(store.collection_name, store.id, store.index_version, store.next_index_version))
+    if (run := await repos.reindexes.active(store.id)) is not None:
+        names.append(run.to_collection)
+    names.extend(collection for _version, collection in await repos.reindexes.kept_indexes(store.id))
     return names
+
+
+async def collections_by_version(repos: VectorStoreRepositories, store_id: str) -> dict[int, str]:
+    """The collection of every index the store has had, as its runs and its own row record them."""
+    names = await repos.reindexes.collections(store_id)
+    store = await repos.stores.by_id(store_id)
+    if store is not None:
+        names[store.index_version] = store.collection_name
+    return names
+
+
+async def stage_index_removal(
+    repos: VectorStoreRepositories,
+    store: VectorStore,
+    version: int,
+    collection: str,
+    *,
+    created: bool,
+    now: datetime,
+    late_until: datetime,
+) -> None:
+    """Forget what one index of the store held, recording its collection for a worker to drop. The caller locks the
+    store, which no longer uses that index. ``created`` when the collection is known to exist.
+    """
+    if version == store.index_version or collection == store.collection_name:
+        msg = f"index {version} of vector store {store.id} is the one it searches"
+        raise ValueError(msg)
+    repos.leftovers.after_commit(work_queued.raise_)
+    await repos.leftovers.add(
+        **{**await _of_store(repos, store), "collection_names": [collection], "collection_created": created},
+        file_id=None,
+        removed_at=now,
+        run_after=now,
+        late_writes_until=late_until,
+    )
+    await repos.files.withdraw_index(store.id, version)
+    await repos.chunks.forget_index(store.id, version)
 
 
 class VectorStoreFileRemovals:
@@ -855,10 +919,12 @@ __all__ = [
     "GIVE_UP_AFTER",
     "VectorStoreFileRemovals",
     "VectorStoreRemovals",
+    "collections_of",
     "keep_for_removals",
     "stage_abandoned_collection",
     "late_writes_window",
     "stage_file_removal",
+    "stage_index_removal",
     "stage_store_removal",
     "stage_unrecorded_collections",
 ]

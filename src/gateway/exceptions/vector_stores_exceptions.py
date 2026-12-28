@@ -84,6 +84,28 @@ class EmbeddingModelChangeRefusedError(TenancyValidationError):
         )
 
 
+class ReindexInProgressError(TenancyConflictError):
+    def __init__(self, reindex_id: str, model: str) -> None:
+        super().__init__(
+            f"The vector store is already being re-indexed to {model} ({reindex_id}). Cancel that first, or wait for it"
+        )
+
+
+class ReindexUnnecessaryError(TenancyValidationError):
+    def __init__(self, model: str) -> None:
+        super().__init__(f"The vector store already uses {model} with that dimension")
+
+
+class ReindexNotPausedError(TenancyConflictError):
+    def __init__(self, status: str) -> None:
+        super().__init__(f"Only a paused re-index can be resumed; this one is {status}")
+
+
+class ReindexOverError(TenancyConflictError):
+    def __init__(self, status: str) -> None:
+        super().__init__(f"The re-index is {status}, so it can no longer be cancelled")
+
+
 class ConnectionInUseError(TenancyConflictError):
     def __init__(self, stores: int) -> None:
         super().__init__(

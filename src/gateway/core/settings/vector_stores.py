@@ -193,6 +193,15 @@ class VectorStoreSettings(BaseModel):
             "in every process, they stay."
         ),
     )
+    vector_store_reindex_kept_index_days: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=7,
+        ge=1,
+        le=365,
+        description=(
+            "How many days a vector store's old index stays in its database after the store moved to another embedding "
+            "model. After that a worker deletes it."
+        ),
+    )
     vector_store_ingestion_max_file_bytes: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=64 * 1024 * 1024,
         ge=1,
