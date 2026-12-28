@@ -261,7 +261,7 @@ def _request_args(
 
 
 def _priced(monkeypatch: pytest.MonkeyPatch) -> None:
-    charged = SimpleNamespace(cost=_SETTLED, meters={}, lines=[])
+    charged = SimpleNamespace(cost=_SETTLED, meters={}, lines=[], token_rates={})
     monkeypatch.setattr(_passthrough_module, "price_usage", lambda *_args, **_kwargs: charged)
 
 

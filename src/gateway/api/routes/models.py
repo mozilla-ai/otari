@@ -1,4 +1,5 @@
 import uuid
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -94,7 +95,14 @@ LISTING_MAX_CONCURRENT_BUILDS = 1
 # Waiting and building together. Not `db_pool_timeout`: a deployment may set that below a build's own time.
 LISTING_TIMEOUT_SECONDS = 30.0
 
-type ListingKey = tuple[str, str | None, uuid.UUID, tuple[str, ...] | None, str | None]
+
+@dataclass(frozen=True, slots=True)
+class ListingKey:
+    key_id: str
+    user_id: str | None
+    workspace_id: uuid.UUID
+    allowlist: tuple[str, ...] | None
+    provider: str | None
 
 
 class ModelListResponse(BaseModel):
@@ -275,12 +283,12 @@ async def list_models(
     # What an API key's listing depends on. Only `provider` comes from the query: the workspace it
     # names is ignored for a key, which lists for its own.
     allowlist = await resolve_request_allowlist(db, api_key)
-    key: ListingKey = (
-        api_key.id,
-        api_key.user_id,
-        api_key.workspace_id,
-        None if allowlist is None else tuple(allowlist),
-        provider,
+    key = ListingKey(
+        key_id=api_key.id,
+        user_id=api_key.user_id,
+        workspace_id=api_key.workspace_id,
+        allowlist=None if allowlist is None else tuple(allowlist),
+        provider=provider,
     )
     # The build lists with the allow-list in its key, from values copied before the request's session is
     # released: a failed release rolls back and expires `api_key`.
@@ -328,7 +336,7 @@ def new_listing_cache(
         timeout_seconds=timeout_seconds,
         max_entries=LISTING_CACHE_MAX_ENTRIES,
         max_concurrent_builds=LISTING_MAX_CONCURRENT_BUILDS,
-        group_of=lambda key: key[0],
+        group_of=lambda key: key.key_id,
     )
 
 

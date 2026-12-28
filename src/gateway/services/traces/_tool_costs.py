@@ -129,7 +129,15 @@ def tool_costs(spans: Sequence[SpanRecord]) -> tuple[ToolCost, ...]:
     # the one that read its result (the first to start after it ended).
     starts = {context: [request.start for request in requests] for context, requests in contexts.items()}
     placed: list[tuple[SpanRecord, list[_Request], int, int]] = []
+    gateway_llm_requests = {
+        span.request_id
+        for span in spans
+        if span.kind == "llm" and span.origin == "gateway" and span.request_id is not None
+    }
     for span in sorted((s for s in spans if s.kind == "tool" and s.start_time is not None), key=_start):
+        # A gateway loop shares one request ID across rounds. Standalone MCP calls have their own.
+        if span.origin == "gateway" and span.tool_type != "client" and span.request_id in gateway_llm_requests:
+            continue
         context = _context_of(span, by_id)
         requests, started = contexts.get(context, []), starts.get(context, [])
         assert span.start_time is not None

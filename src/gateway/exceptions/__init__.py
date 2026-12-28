@@ -8,6 +8,7 @@ from gateway.exceptions._base import (
     TenancyForbiddenError,
     TenancyNotFoundError,
     TenancyValidationError,
+    scope_challenge,
 )
 
 __all__ = [
@@ -16,4 +17,5 @@ __all__ = [
     "TenancyForbiddenError",
     "TenancyNotFoundError",
     "TenancyValidationError",
+    "scope_challenge",
 ]

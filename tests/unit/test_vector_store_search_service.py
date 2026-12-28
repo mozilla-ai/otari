@@ -476,6 +476,40 @@ async def test_a_file_completed_on_another_index_version_is_neither_searchable_n
 
 
 @pytest.mark.asyncio
+async def test_a_store_moved_to_its_next_index_between_two_pages_is_searched_on_the_one_it_started_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(search_module, "_FILES_PAGE", 1)
+    first, second = uuid.uuid4(), uuid.uuid4()
+    world = _World(
+        published={(_STORE, "file-1"): (1, first), (_STORE, "file-2"): (1, second)}, live={"file-1", "file-2"}
+    )
+    client = _Client(hits=[_hit("file-1", first, 0.9), _hit("file-2", second, 0.8)])
+    embedder = _Embedder()
+    repositories = world.repositories()
+    read_page = repositories.files.published
+
+    async def then_switch(*args: Any, **kwargs: Any) -> Any:
+        page = await read_page(*args, **kwargs)
+        world.store = {
+            "index_version": 2,
+            "collection_name": "otari_next",
+            "embedding_model": "next-model",
+            "embedding_target": "openai:text-embedding-3-large",
+            "embedding_dimension": 3,
+        }
+        return page
+
+    repositories.files.published = then_switch
+    monkeypatch.setattr(world, "repositories", lambda: repositories)
+
+    result = await _search(client, world).search(_caller(), _STORE, "q", _VECTOR, embedder)
+
+    assert [hit.file_id for hit in result.hits] == ["file-1", "file-2"]
+    assert embedder.asked == [("openai:text-embedding-3-small", None)]
+
+
+@pytest.mark.asyncio
 async def test_a_generation_published_for_another_store_is_not_served(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(search_module, "MAX_GENERATIONS", 0)
     other = uuid.uuid4()

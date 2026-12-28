@@ -190,6 +190,7 @@ export function ProviderFilterDialog({
   const otherFolded = new Set(other.map(foldName))
   const picked = new Set(draft.map(foldName))
   const needle = query.trim()
+  const noMatch = copy.noMatch(needle, scope.kind)
   const shown = options.filter((option) =>
     matchesSearch(needle, option.label, option.name),
   )
@@ -356,12 +357,8 @@ export function ProviderFilterDialog({
               </p>
             ) : shown.length === 0 && needle ? (
               <div className="flex flex-col gap-1 border border-border px-4 py-4">
-                <p className="text-body">
-                  {copy.noMatch(query.trim(), scope.kind)[0]}
-                </p>
-                <p className="text-caption text-subtle">
-                  {copy.noMatch(query.trim(), scope.kind)[1]}
-                </p>
+                <p className="text-body">{noMatch[0]}</p>
+                <p className="text-caption text-subtle">{noMatch[1]}</p>
               </div>
             ) : (
               <fieldset

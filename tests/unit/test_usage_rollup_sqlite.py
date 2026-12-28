@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, inspect, select
+from sqlalchemy import delete, inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
@@ -19,6 +19,7 @@ import gateway.models  # noqa: F401  (registers every table on the metadata)
 from gateway.api.deps.usage_and_telemetry import get_usage_service
 from gateway.core.sql import insert_ignoring_duplicates
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.models.api_keys import APIKey
 from gateway.models.usage import UsageHourly, UsageLog
 from gateway.models.users import User
 from gateway.repositories import users_repository
@@ -28,9 +29,11 @@ from gateway.repositories.usage_and_telemetry import (
     UsageLogRepository,
     UsageRollupRepository,
     UsageScope,
+    usage_rollup_repository,
 )
 from gateway.repositories.usage_and_telemetry.usage_log_repository import HOUR_S, hour_of
 from gateway.schemas.usage_and_telemetry import Bucket
+from gateway.services.usage_and_telemetry import _service as usage_service
 
 pytestmark = pytest.mark.asyncio
 
@@ -192,6 +195,101 @@ async def test_a_summary_from_the_rollup_answers_as_one_from_the_rows(session: A
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(UsageLogRepository, "summary_aggregates", None)
         assert await summary() == expected
+
+
+async def test_a_summary_from_the_rollup_labels_users_and_keys_and_folds_deleted_ones(
+    session: AsyncSession,
+) -> None:
+    session.add_all(
+        [
+            usage_row("a", user_id="user-a", api_key_id="key-a", cost=Decimal("1.00")),
+            usage_row("b", user_id="user-b", api_key_id="key-b", cost=Decimal("2.00")),
+            usage_row("c", user_id=None, api_key_id=None, cost=Decimal("0.50")),
+            User(user_id="user-a", alias="Alice"),
+            APIKey(id="key-a", key_hash="hash-a", workspace_id=_WORKSPACE, key_name="Key A"),
+        ]
+    )
+    await session.commit()
+    await build(session)
+    # Deleting a user or key sets the usage row's reference to null while its cell keeps the id.
+    await session.execute(update(UsageLog).where(UsageLog.id == "b").values(user_id=None, api_key_id=None))
+    await session.commit()
+
+    window = UsageFilters(start_date=_HOUR, end_date=_HOUR + timedelta(hours=1))
+    scope = UsageScope(workspaces={_WORKSPACE})
+
+    async def summary() -> dict[str, Any]:
+        result = await get_usage_service(UnitOfWork(session)).summary(
+            window, scope, bucket="hour", dimensions=["user", "api_key"]
+        )
+        return result.model_dump()
+
+    expected = await summary()
+    await UsageRollupRepository(session).set_coverage(Coverage(_FIRST, _FIRST + 1))
+    await session.commit()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(UsageLogRepository, "summary_aggregates", None)
+        served = await summary()
+
+    assert served == expected
+    assert {(row["key"], row["label"], row["requests"]) for row in served["by_user"]} == {
+        ("user-a", "Alice", 1),
+        (None, None, 2),
+    }
+    assert {(row["key"], row["label"], row["requests"]) for row in served["by_api_key"]} == {
+        ("key-a", "Key A", 1),
+        (None, None, 2),
+    }
+
+
+async def test_over_cap_user_and_key_breakdowns_read_the_rows(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session.add_all(
+        [
+            usage_row("a", user_id="user-a", api_key_id="key-a", cost=Decimal("3.00")),
+            usage_row("b", user_id="user-b", api_key_id="key-b", cost=Decimal("2.00")),
+            usage_row("c", user_id="user-c", api_key_id="key-c", cost=Decimal("1.00")),
+            User(user_id="user-a", alias="Alice"),
+            User(user_id="user-b", alias="Bob"),
+            User(user_id="user-c", alias="Carol"),
+            APIKey(id="key-a", key_hash="hash-a", workspace_id=_WORKSPACE, key_name="Key A"),
+            APIKey(id="key-b", key_hash="hash-b", workspace_id=_WORKSPACE, key_name="Key B"),
+            APIKey(id="key-c", key_hash="hash-c", workspace_id=_WORKSPACE, key_name="Key C"),
+        ]
+    )
+    await session.commit()
+    await build(session)
+    monkeypatch.setattr(usage_rollup_repository, "FOLD_GROUP_CAP", 1)
+    monkeypatch.setattr(usage_service, "FOLD_GROUP_CAP", 1)
+    monkeypatch.setattr(
+        usage_service, "_SUMMARY_DIMENSIONS", {**usage_service._SUMMARY_DIMENSIONS, "user": 1, "api_key": 1}
+    )
+
+    window = UsageFilters(start_date=_HOUR, end_date=_HOUR + timedelta(hours=1))
+    scope = UsageScope(workspaces={_WORKSPACE})
+
+    async def summary() -> dict[str, Any]:
+        result = await get_usage_service(UnitOfWork(session)).summary(
+            window, scope, bucket="hour", dimensions=["user", "api_key"]
+        )
+        return result.model_dump()
+
+    expected = await summary()
+    await UsageRollupRepository(session).set_coverage(Coverage(_FIRST, _FIRST + 1))
+    await session.commit()
+    calls: list[tuple[str | None, int | None]] = []
+    original = UsageLogRepository.groups
+
+    async def spy(self: UsageLogRepository, *args: Any, **kwargs: Any) -> Any:
+        calls.append((kwargs.get("dimension"), kwargs.get("limit")))
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(UsageLogRepository, "groups", spy)
+    served = await summary()
+
+    assert served == expected
+    assert sorted(calls) == [("api_key", 1), ("user", 1)]
 
 
 async def test_coverage_starts_unset_and_moves(session: AsyncSession) -> None:
