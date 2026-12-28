@@ -11,7 +11,8 @@ from typing import Any, cast
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from gateway.api.routes import tinfoil
@@ -872,6 +873,27 @@ def test_a_search_is_billed_once_at_the_operators_rate_beside_the_tokens(
     assert (row.billing_meters or {})["tools"]["web_search"]["billed"] == 1
     [line] = [entry for entry in (row.pricing_breakdown or []) if entry.get("label") == "tinfoil:web_search"]
     assert (line["units"], line["cost"]) == (1, 0.02)
+
+
+def test_a_connection_lost_while_pricing_a_search_still_charges_tinfoils_cost(
+    client: TestClient,
+    relay: FakeRelay,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def lose_the_connection(db: AsyncSession, *args: Any, **kwargs: Any) -> None:
+        await db.execute(text("SELECT pg_terminate_backend(pg_backend_pid())"))
+
+    monkeypatch.setattr(tinfoil, "price_tool_calls", lose_the_connection)
+    relay.usage_trailer = "prompt=1000,completion=2000,web_search_calls=1,cost_usd=0.9"
+
+    _post(client, api_key_header)
+
+    [row] = _rows(db_session_factory)
+    assert (row.status, row.cost, row.tool_cost) == ("success", Decimal("0.9"), None)
+    assert (row.billing_meters or {})["tools"]["web_search"]["billed"] == 1
+    assert _reserved(db_session_factory) == 0
 
 
 def test_a_request_that_did_not_search_has_no_tool_charge(

@@ -260,16 +260,17 @@ class TinfoilSettlement:
         meters = tally.meters()
         row.billing_meters = {**(row.billing_meters or {}), TOOL_METER_NAMESPACE: meters}
         try:
-            async with self._savepoint():
-                charges = await self._price_tools(
-                    tally.label_calls(),
-                    row.timestamp,
-                    model_search_rate(pricing_found.pricing, pricing_found.source, facts=facts)
-                    if pricing_found is not None
-                    else None,
-                )
+            charges = await self._price_tools(
+                tally.label_calls(),
+                row.timestamp,
+                model_search_rate(pricing_found.pricing, pricing_found.source, facts=facts)
+                if pricing_found is not None
+                else None,
+            )
         except Exception as exc:
             logger.error("Could not price Tinfoil's web search for %s (%s)", self._label, type(exc).__name__)
+            # Nothing is staged yet, and a savepoint could not recover a lost connection.
+            await self._discard()
             return None
         for tool_name, unit_rate in charges.unit_rates.items():
             if tool_name in meters:
