@@ -913,3 +913,107 @@ def _remove_store_row(test_db: Session, store_id: str) -> None:
     """As forgetting does, from inside the worker's own call, where a request to the app would wait for itself."""
     test_db.execute(delete(VectorStore).where(VectorStore.id == store_id))
     test_db.commit()
+
+
+def test_a_new_key_is_taken_when_only_the_oldest_of_many_stores_is_still_there(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    connected: dict[str, Any],
+    service: Service,
+) -> None:
+    for _ in range(11):
+        made = client.post(_STORES, json={"embedding_dimension": 4}, headers=api_key_header)
+        assert made.status_code == 200, made.text
+    [index] = service.mine.indexes.values()
+    oldest, *newer = list(index.namespaces)
+    assert len(newer) == 10
+    for name in newer:
+        del index.namespaces[name]
+    service.projects["rotated-key-for-the-same"] = service.mine
+    assert _connect(client, master_key_header, workspace_id, api_key=_OTHER_KEY).status_code == 400
+    taken = _connect(client, master_key_header, workspace_id, api_key="rotated-key-for-the-same")
+    assert taken.status_code == 200, taken.text
+
+
+def test_a_stores_files_share_one_index_when_the_region_changes_while_it_is_made(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    connected: dict[str, Any],
+    service: Service,
+    embeddings: Embeddings,  # noqa: F811
+) -> None:
+    store_id = _store(client, api_key_header)
+    files = [_attach(client, api_key_header, store_id) for _ in range(2)]
+
+    def stop_before_the_namespace(request: httpx.Request) -> None:
+        if request.method == "POST" and request.url.path == "/namespaces":
+            raise httpx.ConnectError("down", request=request)
+
+    service.before = stop_before_the_namespace
+    clock = Clock()
+    worker = _worker(client, AnyVectorDatabases(), clock=clock)
+    _run(client, worker)
+    service.before = None
+    assert _connect(client, master_key_header, workspace_id, region="aws/eu-west-1").status_code == 200
+    clock.now += timedelta(minutes=5)
+    for _ in files:
+        _run(client, worker)
+    assert [_file(client, api_key_header, store_id, file)["status"] for file in files] == ["completed"] * 2
+    [holding] = [name for name, index in service.mine.indexes.items() if index.namespaces]
+    assert holding.endswith("aws-us-east-1")
+
+
+def test_a_store_whose_region_was_refused_takes_the_corrected_one(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    connected: dict[str, Any],
+    service: Service,
+    embeddings: Embeddings,  # noqa: F811
+) -> None:
+    assert _connect(client, master_key_header, workspace_id, region="aws/nowhere-1").status_code == 200
+    store_id = _store(client, api_key_header)
+    file_id = _attach(client, api_key_header, store_id)
+    _run(client, _worker(client, AnyVectorDatabases()))
+    assert _file(client, api_key_header, store_id, file_id)["status"] == "failed"
+    assert _connect(client, master_key_header, workspace_id, region="aws/us-east-1").status_code == 200
+    again = client.post(f"{_STORES}/{store_id}/files", json={"file_id": file_id}, headers=api_key_header)
+    assert again.status_code == 200, again.text
+    _run(client, _worker(client, AnyVectorDatabases()))
+    assert _file(client, api_key_header, store_id, file_id)["status"] == "completed"
+
+
+def test_a_wait_that_only_met_passing_errors_completes_the_file_and_says_so(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    connected: dict[str, Any],
+    service: Service,
+    embeddings: Embeddings,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    waits: list[float] = []
+
+    def down_for_searches(request: httpx.Request) -> None:
+        if request.url.path.endswith("/documents/search"):
+            raise httpx.ConnectError("down", request=request)
+
+    async def pause(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 5:
+            raise TimeoutError
+
+    service.before = down_for_searches
+    monkeypatch.setattr(_ingestion_module, "_pause", pause)
+    store_id = _store(client, api_key_header)
+    file_id = _attach(client, api_key_header, store_id)
+    with caplog.at_level(logging.WARNING):
+        _run(client, _worker(client, AnyVectorDatabases()))
+    assert len(waits) == 5
+    assert _file(client, api_key_header, store_id, file_id)["status"] == "completed"
+    assert "before searches were seen to find it: timeout" in caplog.text

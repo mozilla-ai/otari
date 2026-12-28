@@ -14,7 +14,7 @@ import threading
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from itertools import islice
@@ -1167,6 +1167,7 @@ class VectorStoreIngestion:
             return
 
         await self._still_current(claim)
+        await self._settle_region(claim, target)
         try:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                 await client.create_collection(
@@ -1175,6 +1176,9 @@ class VectorStoreIngestion:
         except _PERMANENT_DATABASE_ERRORS:
             raise _collection_mismatch() from None
         except (AnyVectorError, ValueError, TimeoutError) as exc:
+            if failure_tag(exc) == "region_refused" and target.database.region is not None:
+                async with self._tx() as repos:
+                    await repos.stores.release_region(claim.store_id, target.database.region)
             raise self._database_failure(exc) from None
         # Set before it is recorded, so a store deleted meanwhile has this collection dropped.
         target.collection_created = True
@@ -1205,6 +1209,18 @@ class VectorStoreIngestion:
         if recorded:
             logger.info("Created the collection of vector store %s with dimension %d", claim.store_id, dimension)
         target.dimension = dimension
+
+    async def _settle_region(self, claim: _Claim, target: _Target) -> None:
+        """One region for all of a store's files, whatever the setting becomes: two that each made the collection in
+        another region's index would leave searches seeing one of them."""
+        asked = target.database.region or AnyVector.get_provider_metadata(target.database.provider).default_region
+        if asked is None:
+            return
+        async with self._tx() as repos:
+            region = await repos.stores.pin_region(claim.store_id, asked)
+        if region is None:
+            raise _Lost
+        target.database = replace(target.database, region=region)
 
     async def _new_database(
         self, repos: VectorStoreRepositories, target: _Target, *, lock: bool = False

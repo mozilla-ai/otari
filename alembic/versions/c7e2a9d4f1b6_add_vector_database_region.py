@@ -2,7 +2,7 @@
 
 Null is the provider's default, and the only value for a provider without regions, so a stored
 connection keeps working as it did. A removal also records whether the store's collection was known to exist,
-null for one recorded before.
+null for one recorded before. A store keeps the region its first file chose, so all its files share one collection.
 
 Revision ID: c7e2a9d4f1b6
 Revises: b4d6f8a0c2e3
@@ -24,8 +24,10 @@ depends_on: str | Sequence[str] | None = None
 def upgrade() -> None:
     op.add_column("vector_database_connections", sa.Column("region", sa.String(length=64), nullable=True))
     op.add_column("vector_store_leftovers", sa.Column("collection_created", sa.Boolean(), nullable=True))
+    op.add_column("vector_stores", sa.Column("collection_region", sa.String(length=64), nullable=True))
 
 
 def downgrade() -> None:
+    op.drop_column("vector_stores", "collection_region")
     op.drop_column("vector_store_leftovers", "collection_created")
     op.drop_column("vector_database_connections", "region")

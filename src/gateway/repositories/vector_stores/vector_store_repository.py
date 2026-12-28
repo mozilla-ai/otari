@@ -257,6 +257,31 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
             .execution_options(synchronize_session=False)
         )
 
+    async def pin_region(self, store_id: str, region: str) -> str | None:
+        """The region the store's collection is made in: this one unless another file's worker chose first. None once
+        the store is gone."""
+        await self.db.execute(
+            update(VectorStore)
+            .where(VectorStore.id == store_id, VectorStore.collection_region.is_(None))
+            .values(collection_region=region)
+            .execution_options(synchronize_session=False)
+        )
+        result = await self.db.execute(select(VectorStore.collection_region).where(VectorStore.id == store_id))
+        return result.scalar_one_or_none()
+
+    async def release_region(self, store_id: str, region: str) -> None:
+        """The provider refused it, so nothing was made there and another may be chosen."""
+        await self.db.execute(
+            update(VectorStore)
+            .where(
+                VectorStore.id == store_id,
+                VectorStore.collection_region == region,
+                VectorStore.collection_created.is_(False),
+            )
+            .values(collection_region=None)
+            .execution_options(synchronize_session=False)
+        )
+
     async def cursor_of(self, store_id: str, audience: StoreAudience) -> tuple[datetime, str] | None:
         result = await self.db.execute(
             select(VectorStore.created_at, VectorStore.id).where(VectorStore.id == store_id, audience.predicate())

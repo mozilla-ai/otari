@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import Any, ClassVar, Literal, Protocol
 from urllib.parse import urlsplit
 
@@ -981,12 +982,13 @@ class VectorStoreService:
         missed = "none of them was found with it"
         try:
             async with self._opened(database, deadline=CLEANUP_SECONDS) as client:
-                for name in names[:_COLLECTIONS_CHECKED]:
-                    try:
-                        await client.describe_collection(name)
-                    except NotFoundError:
-                        continue
-                    return _KeyCheck(probed, None)
+                for some in batched(names, _COLLECTIONS_CHECKED):
+                    seen = await asyncio.gather(*map(client.describe_collection, some), return_exceptions=True)
+                    if any(not isinstance(each, BaseException) for each in seen):
+                        return _KeyCheck(probed, None)
+                    for each in seen:
+                        if isinstance(each, BaseException) and not isinstance(each, NotFoundError):
+                            raise each
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             missed = failure_reason(exc)
         return _KeyCheck(probed, missed)

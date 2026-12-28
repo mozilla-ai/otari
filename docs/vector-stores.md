@@ -101,7 +101,8 @@ delete them in Pinecone's console if you want them gone.
 
 **`region` says where new indexes go**, as `cloud/region`. Left out, it is
 `aws/us-east-1`, the only region Pinecone's free plan offers. Changing it moves
-nothing: stores already made stay where they are and keep working.
+nothing: a store stays in the region its first file started in, and keeps
+working.
 
 **Your plan's limits apply.** On the free plan that is 5 indexes, so stores of at
 most 5 different vector widths, and 100 stores in each. Past a limit, a file
@@ -112,9 +113,8 @@ record with a `chunk_part` field.
 
 **A new key must be for the same project.** Every Pinecone project has the same
 address, so Otari looks for one of the workspace's collections with the new key
-before it saves it. While stores have data, it looks for up to 10 of them, and
-refuses (400) a key that finds none, or any new key while Pinecone does not
-answer.
+before it saves it. While stores have data, it refuses (400) a key that finds
+none of them, or any new key while Pinecone does not answer.
 
 **Keep the old key valid for a day after deleting your last store.** With no
 store left to look for, a new key is saved even when Otari could not tell whose

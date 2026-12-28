@@ -157,6 +157,8 @@ class VectorStore(Base):
     last_active_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     collection_name: Mapped[str] = mapped_column(String(255), nullable=False)
     collection_created: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # Where ingestion makes the collection, at a provider with regions.
+    collection_region: Mapped[str | None] = mapped_column(String(64), default=None)
     embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
     embedding_target: Mapped[str | None] = mapped_column(String(), default=None)
     # Set when a delete of the store starts. From then on no worker sends it anything; the row goes once its
