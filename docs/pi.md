@@ -119,7 +119,8 @@ your gateway serves.
 - **Guardrails.** With the `otari` CLI on `PATH`, pi checks the rules in the
   repository's `.otari/guardrails.yml` before each `bash`, `read`, `edit` and
   `write` call, and when the agent is about to stop. An edit or read outside
-  the session's repository is checked against the target's repository. If
+  the session's repository is checked against the target's repository, and one
+  reached through a symlinked directory against the repository holding the link. If
   `otari` cannot run or times out, the call is allowed with a warning; see
   [Guardrails](https://github.com/mozilla-ai/pi-otari#guardrails) in the
   extension's README.

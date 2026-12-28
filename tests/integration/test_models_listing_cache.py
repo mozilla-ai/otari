@@ -492,6 +492,8 @@ def test_a_listing_build_gets_the_listing_timeout_not_the_pool_timeout(
                 return await real(*args, **kwargs)
 
             monkeypatch.setattr(models_route, "_listing", slow)
+            # The fixture installs its own cache; drop it so the route builds the production one.
+            del running.app.state.models_listing  # type: ignore[attr-defined]
             response = running.get(f"{API_ROOT}/models", headers=headers)
 
             assert response.status_code == 200, response.text

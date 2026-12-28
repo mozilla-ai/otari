@@ -103,7 +103,7 @@ Some `otari guardrails validate` warnings describe a design that is intended. A 
 
 `otari hook` reads `.otari/guardrails.yml` and every `.yml` and `.yaml` file under `.otari/guardrails/`, nested ones included, then `~/.otari/guardrails.yml` and every file under `~/.otari/guardrails/`, and composes them into one guardrail. A single `guardrails.yml` meets all of these rules on its own.
 
-The repository is the one holding the hook payload's `cwd`, except for a `PreToolUse` edit or read whose target lies outside it: that check uses the target's own repository instead. The session's task and budget stay with the `cwd` repository.
+The repository is the one holding the hook payload's `cwd`, except for a `PreToolUse` edit or read whose target lies outside it: that check uses the target's own repository instead. A target reached through a symlinked directory belongs to the repository holding the link, not the one it resolves into, and a Codex `apply_patch` never switches repositories: patch paths outside the session repository are skipped. The session's task and budget stay with the `cwd` repository.
 
 - **Every file parses on its own.** Each carries its own `schema_version`, `policy` block and `gates` list, so a file can be dropped in or lifted out unchanged.
 - **Every file declares the same `schema_version`.**
