@@ -216,7 +216,9 @@ class TinfoilSettlement:
             cache_read_tokens=usage.cached_prompt_tokens,
             status_code=status_code,
         )
+        row.cache_tokens_in_prompt = True
         cost: Decimal | None
+        token_rates = charge.token_rates if charge is not None else {}
         paid_tools: Mapping[str, ToolUse] = NO_TOOLS
         if charge is None:
             cost = usage.cost_usd
@@ -230,14 +232,15 @@ class TinfoilSettlement:
                 if searched is None:
                     # Tinfoil counts the search only in its own total, so an unpriced one is charged at
                     # least that.
-                    if usage.cost_usd is not None:
-                        cost = max(cost, usage.cost_usd)
+                    if usage.cost_usd is not None and usage.cost_usd > cost:
+                        cost, token_rates = usage.cost_usd, {}
                 else:
                     cost += searched[0]
                     paid_tools = searched[1]
         if cost is not None:
             row.cost = cost
             row.calculated_at = row.timestamp
+            row.token_rates = dict(token_rates)
             if row.tool_cost is None and not (charge is not None and usage.web_search_calls):
                 # A search whose price lookup failed leaves the tool part unknown.
                 row.tool_cost = Decimal(0)

@@ -205,9 +205,13 @@ async def stage_abandoned_collection(
     )
 
 
+def _operator_provider(operator_database: str | None) -> str | None:
+    return (operator_database or "").partition(":")[0] or None
+
+
 async def _of_store(repos: VectorStoreRepositories, store: VectorStore) -> dict[str, object]:
     shared = store.visibility == VectorStoreVisibility.WORKSPACE.value
-    provider, api_base = (store.operator_database or "").partition(":")[0] or None, None
+    provider, api_base = _operator_provider(store.operator_database), None
     if store.connection_id is not None:
         connection = await repos.connections.in_workspace(store.connection_id, store.workspace_id)
         if connection is not None:
@@ -778,7 +782,7 @@ async def _record_given_up(
     The provider and address are those recorded with the removal, so the record names the server even once the
     connection, or the workspace with it, is gone.
     """
-    provider = claimed.provider or (claimed.operator_database or "").partition(":")[0] or "unknown"
+    provider = claimed.provider or _operator_provider(claimed.operator_database) or "unknown"
     await repos.forgotten.add(
         workspace_id=claimed.workspace_id,
         vector_store_id=claimed.store_id,

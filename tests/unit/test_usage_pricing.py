@@ -154,8 +154,14 @@ def test_a_token_rate_with_no_counts_settles_as_the_cost_core_does() -> None:
     tokens = billable_usage(input_tokens=1000, output_tokens=200, cache_read_tokens=400, cache_tokens_included=True)
 
     cost, meters, lines = price_billable_usage(rate, tokens)
+    token_rates = {
+        "input": Decimal("2.5"),
+        "output": Decimal(10),
+        "cache_read": Decimal("1.25"),
+        "cache_write": Decimal("2.5"),
+    }
 
-    assert price_usage(rate, tokens=tokens, units={}) == UsageCharge(cost, meters, lines)
+    assert price_usage(rate, tokens=tokens, units={}) == UsageCharge(cost, meters, lines, token_rates)
 
 
 @pytest.mark.parametrize("bad", ["NaN", "-1", "Infinity"])

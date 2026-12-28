@@ -77,9 +77,7 @@ import { useUrlState } from "@/shared/helpers/urlState"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
 import { rememberPeriod } from "./rememberedPeriod"
-
-/** Rows shown before the rest folds behind "Show all". */
-export const TOP_ROWS = 5
+import { TOP_ROWS } from "./teamHomeModel"
 
 type Cut = "people" | "keys" | "models" | "providers" | "tasks" | "workspaces"
 

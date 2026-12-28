@@ -18,7 +18,6 @@ from gateway.core.metered_pricing import (
     effective_rates,
     meter_cost,
     price_at_rates,
-    price_billable_usage,
     price_request,
     priced_per_request,
     quantize_cost,
@@ -224,8 +223,9 @@ def _charge_tokens(rate: ModelPricing, _: dict[str, int], tokens: BillableUsage 
         return None
     if tokens is None or (tokens.total_input_tokens <= 0 and tokens.completion_tokens <= 0):
         return UsageCharge(Decimal(0), {}, []) if _free(rate, input_rate) else None
-    cost, meters, lines = price_billable_usage(rate, tokens)
-    return UsageCharge(cost, meters, lines)
+    rates = effective_rates(rate, tokens.total_input_tokens)
+    cost, meters, lines = price_at_rates(rates, tokens)
+    return UsageCharge(cost, meters, lines, rates.token_rates(tokens))
 
 
 def _free(rate: ModelPricing, input_rate: Decimal) -> bool:

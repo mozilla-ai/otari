@@ -13,7 +13,6 @@ import {
   keysTurnedOff,
   labelOf,
   matchesSearch,
-  modeFilters,
   modeHasItems,
   namedList,
   providerExclusion,
@@ -291,11 +290,6 @@ describe("restriction mode", () => {
       allowed_vendors: null,
       blocked_vendors: ["meta"],
     }
-    expect(modeFilters("only_allow", mixed)).toEqual({
-      ...mixed,
-      blocked_providers: [],
-      blocked_vendors: [],
-    })
     expect(filterPayload("only_allow", mixed)).toEqual({
       allowed_providers: ["mistral"],
       allowed_vendors: null,
