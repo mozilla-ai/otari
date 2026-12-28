@@ -105,8 +105,8 @@ async def resume_reindex(
     now: datetime,
     skip_failed_files: bool = False,
 ) -> VectorStoreReindex:
-    """``payer`` pays from here on. With ``skip_failed_files`` the files that failed so far are left out; without,
-    they are tried again. The caller locks the run.
+    """``payer`` pays from here on. With ``skip_failed_files`` the files that had failed when the run paused are
+    left out. Any other that failed is tried again. The caller locks the run.
     """
     if run.status != VectorStoreReindexStatus.PAUSED:
         raise ReindexNotPausedError(run.status)
@@ -126,9 +126,9 @@ async def resume_reindex(
         },
     )
     repos.jobs.after_commit(work_queued.raise_)
-    if skip_failed_files:
-        await repos.jobs.waive_failures(run.id)
-    await repos.jobs.requeue_reindex(run.id, now, failed_too=not skip_failed_files)
+    if skip_failed_files and run.paused_at is not None:
+        await repos.jobs.waive_failures(run.id, until=run.paused_at)
+    await repos.jobs.requeue_reindex(run.id, now, keep_waived=skip_failed_files)
     await repos.jobs.wake_reindex(run.id, now)
     return run
 

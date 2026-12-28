@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any, cast
 from unittest.mock import patch
@@ -2433,6 +2434,12 @@ def _failed_jobs(test_db: Session, run_id: str) -> int:
     return test_db.execute(failed).scalar_one()
 
 
+def _job_of(test_db: Session, run_id: str, file_id: str) -> VectorStoreJob:
+    test_db.expire_all()
+    job = select(VectorStoreJob).where(VectorStoreJob.reindex_id == run_id, VectorStoreJob.file_id == file_id)
+    return test_db.execute(job).scalar_one()
+
+
 def _prepared(
     client: TestClient, worker: VectorStoreReindexing, store_id: str, key: dict[str, Any], **options: Any
 ) -> str:
@@ -2529,7 +2536,7 @@ def test_the_only_file_of_a_store_is_not_blamed_for_a_model_nothing_else_was_tri
     clock: Clock,
     test_db: Session,
 ) -> None:
-    _attach(client, api_key_header, ready)
+    only = _attach(client, api_key_header, ready)
     _work(client, worker)
     run_id = _prepared(client, worker, ready, api_key_obj)
     embeddings.fails = _refuses_all_but_short
@@ -2537,6 +2544,10 @@ def test_the_only_file_of_a_store_is_not_blamed_for_a_model_nothing_else_was_tri
     run = _run(test_db, run_id)
     assert (run.status, run.reason) == ("paused", "embedding_model")
     assert _failed_jobs(test_db, run_id) == 0
+    refused = "The embedding call was refused (HTTP 400)."
+    assert run.error is not None
+    assert only in run.error and refused in run.error and "No other file" in run.error
+    assert _job_of(test_db, run_id, only).last_error == refused
 
 
 def test_a_run_paused_before_the_model_is_tried_on_another_file_sends_nothing_more(
@@ -2825,3 +2836,152 @@ def test_files_already_agreed_to_do_not_stop_a_run_early(
     clock.now += timedelta(seconds=6)
     _steer(client, worker)
     assert _run(test_db, run_id).status == "in_progress"
+
+
+def test_a_model_that_answers_with_missing_values_pauses_the_run_within_a_few_calls(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    embeddings.sent.clear()
+
+    def leave_one_out() -> None:
+        embeddings.faults = ["null"]
+
+    embeddings.before = leave_one_out
+    for _ in range(30):
+        _drive(client, worker, clock, rounds=1)
+        clock.now += timedelta(minutes=16)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "embedding_model")
+    assert _failed_jobs(test_db, run_id) == 0
+    assert len(embeddings.sent) <= 12
+
+
+def test_a_comparison_that_fails_unexpectedly_pauses_the_run(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    _only(test_db, filled[0], clock)
+    embeddings.fails = _refuses_all_but_short
+
+    def broken(*_args: Any) -> None:
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(_reindexing, "_check_vectors", broken)
+    assert _call(client, worker.run_once) is True
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "embedding_model")
+    assert _job_of(test_db, run_id, filled[0]).status == "queued"
+
+
+def test_a_file_whose_worker_keeps_dying_in_the_comparison_is_not_compared_without_end(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    _only(test_db, filled[0], clock)
+    embeddings.fails = _refuses_all_but_short
+    embeddings.sent.clear()
+
+    outage = _reindexing._FileCopies._outage
+
+    async def cut_short(self: Any, *args: Any) -> Any:
+        await outage(self, *args)
+        # Leaves the job running until its lease is up, as a worker that died does.
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(_reindexing._FileCopies, "_outage", cut_short)
+    for _ in range(20):
+        if _run(test_db, run_id).status == "paused":
+            break
+        _call(client, worker.run_once)
+        clock.now += timedelta(hours=1)
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "embedding_model")
+    assert run.error is not None and "never finished" in run.error
+    assert len(embeddings.sent) <= worker._limits.max_attempts + 2
+
+
+def test_a_comparison_is_held_to_the_job_time_limit(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    _only(test_db, filled[0], clock)
+    embeddings.fails = _refuses_all_but_short
+    compare = _reindexing._FileCopies._leave_out_if_others_pass
+
+    async def with_no_time_left(self: Any, *args: Any) -> None:
+        self._limits = replace(self._limits, job_timeout=0.0)
+        await compare(self, *args)
+
+    async def forever(*_args: Any) -> Any:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(_reindexing._FileCopies, "_leave_out_if_others_pass", with_no_time_left)
+    monkeypatch.setattr(_reindexing._FileCopies, "_text_of_others", forever)
+    assert _call(client, worker.run_once) is True
+    run = _run(test_db, run_id)
+    assert (run.status, run.reason) == ("paused", "embedding_model")
+    assert run.error is not None and "took too long" in run.error
+
+
+def test_a_file_that_failed_after_the_pause_is_not_left_out_by_the_resume(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    failed = update(VectorStoreJob).where(VectorStoreJob.reindex_id == run_id, VectorStoreJob.file_id == filled[0])
+    test_db.execute(failed.values(status="failed", updated_at=clock()))
+    test_db.commit()
+    embeddings.fails = _down
+    for _ in range(6):
+        _work(client, worker)
+        clock.now += timedelta(minutes=16)
+    assert _run(test_db, run_id).reason == "embedding_model"
+    later = update(VectorStoreJob).where(VectorStoreJob.reindex_id == run_id, VectorStoreJob.file_id == filled[1])
+    test_db.execute(later.values(status="failed", updated_at=clock()))
+    test_db.commit()
+
+    embeddings.fails = lambda _model, _texts: None
+    _resume(client, ready, run_id, api_key_obj, clock, skip_failed_files=True)
+    assert (_job_of(test_db, run_id, filled[0]).status, _job_of(test_db, run_id, filled[0]).waived) == ("failed", True)
+    assert (_job_of(test_db, run_id, filled[1]).status, _job_of(test_db, run_id, filled[1]).waived) == ("queued", False)
+    _drive(client, worker, clock)
+    assert _run(test_db, run_id).status == "completed"
+    assert _served(test_db, filled[1]) == {1, 2}

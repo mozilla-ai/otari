@@ -626,13 +626,21 @@ def _pin_lost(target: "_Target") -> IngestionRefusedError:
     )
 
 
+def _is_finite(value: Any) -> bool:
+    # A provider can answer null, and any-llm passes it on.
+    try:
+        return math.isfinite(value)
+    except (TypeError, OverflowError):
+        return False
+
+
 def _check_vectors(target: "_Target", pieces: Sequence[tuple["_Piece", list[float]]]) -> None:
     widths = {len(vector) for _piece, vector in pieces}
     if not pieces or 0 in widths:
         raise IngestionRetryableError("The embedding model answered with an empty vector.")
     if len(widths) > 1:
         raise IngestionRetryableError("The embedding model answered with vectors of different widths.")
-    if not all(math.isfinite(value) for _piece, vector in pieces for value in vector):
+    if not all(_is_finite(value) for _piece, vector in pieces for value in vector):
         raise IngestionRetryableError("The embedding model answered with a vector that is not finite.")
     _check_dimension(target, widths.pop())
 
@@ -946,10 +954,10 @@ class VectorStoreIngestion:
         if released:
             logger.info("Handed back ingestion job %s at shutdown", claim.job_id)
 
-    async def _hand_back(self, claim: _Claim) -> None:
+    async def _hand_back(self, claim: _Claim, error: str | None = None) -> None:
         """Queue the file again without counting the try."""
         async with self._tx() as repos:
-            await repos.jobs.release(claim.job_id, claim.attempt, self._clock())
+            await repos.jobs.release(claim.job_id, claim.attempt, self._clock(), error=error)
 
     @staticmethod
     async def _hold(

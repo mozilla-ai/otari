@@ -66,6 +66,7 @@ def upgrade() -> None:
         sa.Column("to_text_limit", sa.Integer(), nullable=True),
         sa.Column("skip_failed_files", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("closing_since", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("paused_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("wait_until", sa.DateTime(timezone=True), nullable=True),
         sa.Column("rate_limited_since", sa.DateTime(timezone=True), nullable=True),
         sa.Column("close_after", sa.DateTime(timezone=True), nullable=True),

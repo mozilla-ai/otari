@@ -449,6 +449,7 @@ class VectorStoreReindex(Base):
     to_dimension_requested: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     to_text_limit: Mapped[int | None] = mapped_column(Integer, default=None)
     skip_failed_files: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    paused_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     closing_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     wait_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     rate_limited_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)

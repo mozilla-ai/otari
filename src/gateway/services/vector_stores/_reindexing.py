@@ -66,6 +66,7 @@ from gateway.services.vector_stores._ingestion import (
     _detachable,
     _fitting,
     _IndexMoved,
+    _is_finite,
     _Lost,
     _now,
     _Piece,
@@ -107,6 +108,8 @@ _LONGEST_RATE_LIMITED = timedelta(hours=1)
 # left out after a day of it.
 _LATE_FILE_WAIT = timedelta(hours=1)
 _LATE_FILE_FOR = timedelta(days=1)
+# How often a file out of tries is compared again after its worker died.
+_COMPARISONS_CUT_SHORT = 2
 # Other files whose text the model is tried on before it is held to be down.
 _OTHERS_TRIED = 3
 # Times a sample text is sent before a failure that does not name its length is believed.
@@ -373,6 +376,15 @@ class _FileCopies(VectorStoreIngestion):
             await self._delete_chunks(claim, target, superseded)
 
     async def _refused(self, claim: _Claim, target: _Target | None, exc: IngestionRefusedError) -> None:
+        if isinstance(exc, _ModelDownError):
+            status = await self._pause_for(
+                claim, target, VectorStoreReindexReason.EMBEDDING_MODEL, error=exc.for_the_run
+            )
+            if status == VectorStoreReindexStatus.COMPLETED:
+                await self._wait_or_leave_out(claim, target, exc.message)
+            else:
+                await self._hand_back(claim, exc.message)
+            return
         if isinstance(exc, TextRefusedError) and isinstance(target, _CopyTarget):
             await self._leave_out_if_others_pass(claim, target, exc.message)
             return
@@ -385,7 +397,7 @@ class _FileCopies(VectorStoreIngestion):
         if status == VectorStoreReindexStatus.COMPLETED:
             await self._wait_or_leave_out(claim, target, exc.message)
             return
-        await self._hand_back(claim)
+        await self._hand_back(claim, exc.message)
 
     async def _retry_or_fail(self, claim: _Claim, target: _Target | None, exc: IngestionRetryableError) -> None:
         assert claim.reindex_id is not None
@@ -405,6 +417,7 @@ class _FileCopies(VectorStoreIngestion):
         if isinstance(target, _CopyTarget):
             await self._leave_out_if_others_pass(claim, target, exc.message)
         else:
+            # Without a target the model was never reached: this deployment's own database or settings failed.
             await self._leave_out(claim, target, exc.message)
 
     async def _late_too_long(self, claim: _Claim) -> bool:
@@ -427,27 +440,41 @@ class _FileCopies(VectorStoreIngestion):
     async def _leave_out_if_others_pass(self, claim: _Claim, target: _CopyTarget, message: str) -> None:
         """Only a real text of another file, embedded now, says that the file is what is wrong."""
         try:
-            down = await self._outage(claim, target)
+            if claim.spent > self._limits.max_attempts + _COMPARISONS_CUT_SHORT:
+                # Its worker died in the comparison each time, and each one is billed.
+                down: IngestionRefusedError | IngestionRateLimitedError | None = _model_down(
+                    claim, message, "Comparing it with other files never finished."
+                )
+            else:
+                async with asyncio.timeout(self._limits.job_timeout):
+                    down = await self._outage(claim, target, message)
+        except TimeoutError:
+            down = _model_down(claim, message, "Comparing it with other files took too long.")
         except _Lost:
             await self._on_lost(claim, target)
+            return
         except _IndexMoved:
             await self._hand_back(claim)
+            return
+        except Exception:
+            logger.exception("Comparing file %s of a re-index with other files failed", claim.file_id)
+            down = _model_down(claim, message, "Comparing it with other files failed unexpectedly.")
+        if isinstance(down, IngestionRateLimitedError):
+            await self._retry_or_fail(claim, target, down)
+        elif down is not None:
+            await self._refused(claim, target, down)
         else:
-            if isinstance(down, IngestionRateLimitedError):
-                await self._retry_or_fail(claim, target, down)
-            elif down is not None:
-                await self._refused(claim, target, down)
-            else:
-                await self._leave_out(claim, target, message)
+            await self._leave_out(claim, target, message)
 
     async def _outage(
-        self, claim: _Claim, target: _CopyTarget
+        self, claim: _Claim, target: _CopyTarget, message: str
     ) -> IngestionRefusedError | IngestionRateLimitedError | None:
         """What fails for every file and not this one alone. The new index is given a point of no generation a search
         reads, which goes at once. The model is given text of other files as this file's own would be, and is down
         unless it answers one of them.
         """
         assert target.dimension is not None
+        await self._may_spend(claim, target)
         probe = str(uuid.uuid4())
         point = Point(
             id=probe,
@@ -483,9 +510,23 @@ class _FileCopies(VectorStoreIngestion):
                     return exc
             except IngestionRetryableError:
                 pass
+            except (_Lost, _IndexMoved):
+                raise
+            except asyncio.CancelledError:
+                if _being_stopped():
+                    raise
+                logger.warning("Trying the model of a re-index on another file was interrupted by a cancelled step")
+            except Exception:
+                logger.exception("Trying the model of a re-index on another file failed")
             else:
                 return None
-        return _down(VectorStoreReindexReason.EMBEDDING_MODEL)
+        return _model_down(
+            claim,
+            message,
+            "The other files it was compared with failed too."
+            if samples
+            else "No other file was available to compare it with.",
+        )
 
     async def _text_of_others(self, claim: _Claim, target: _CopyTarget) -> list[list[_Piece]]:
         """One call's worth of each of a few files the new index has, which the model is known to take; of files the
@@ -545,7 +586,7 @@ class _FileCopies(VectorStoreIngestion):
             if since is None or progressed or await repos.jobs.any_done_since(run.id, since):
                 since = now
             if run.status == VectorStoreReindexStatus.IN_PROGRESS and now - since >= _LONGEST_RATE_LIMITED:
-                await _pause(repos, run, VectorStoreReindexReason.EMBEDDING_MODEL)
+                await _pause(repos, run, VectorStoreReindexReason.EMBEDDING_MODEL, now=now)
                 return
             await repos.reindexes.change(run, {"wait_until": now + _RATE_LIMIT_WAIT, "rate_limited_since": since})
 
@@ -564,7 +605,9 @@ class _FileCopies(VectorStoreIngestion):
             return
         self._OUTCOMES.labels(outcome="retried").inc()
 
-    async def _pause_for(self, claim: _Claim, target: _Target | None, reason: VectorStoreReindexReason) -> str | None:
+    async def _pause_for(
+        self, claim: _Claim, target: _Target | None, reason: VectorStoreReindexReason, *, error: str | None = None
+    ) -> str | None:
         """The run's status as it was. A file still held to the key a resume replaced says nothing of the new one."""
         assert claim.reindex_id is not None
         async with self._tx() as repos:
@@ -575,7 +618,7 @@ class _FileCopies(VectorStoreIngestion):
             status = run.status
             outdated = isinstance(target, _CopyTarget) and target.payer != _payer_of(run)
             if status == VectorStoreReindexStatus.IN_PROGRESS and not outdated:
-                await _pause(repos, run, reason)
+                await _pause(repos, run, reason, now=self._clock(), error=error)
             return status
 
     async def _leave_out(self, claim: _Claim, target: _Target | None, message: str) -> None:
@@ -763,7 +806,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
             if run is None:
                 return
             if run.status in (VectorStoreReindexStatus.QUEUED, VectorStoreReindexStatus.IN_PROGRESS):
-                await _pause(repos, run, reason)
+                await _pause(repos, run, reason, now=self._clock())
         await self._rest(step, timedelta(0), after=VectorStoreReindexStatus.PAUSED)
 
     async def _again(self, step: _Step, reason: VectorStoreReindexReason) -> None:
@@ -970,7 +1013,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
             len(vectors) != len(texts)
             or len(widths) != 1
             or 0 in widths
-            or not all(math.isfinite(value) for vector in vectors for value in vector)
+            or not all(_is_finite(value) for vector in vectors for value in vector)
         ):
             raise IngestionRetryableError(
                 "The new embedding model answered with unusable vectors.",
@@ -999,7 +1042,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
                 total = await repos.files.count_completed(store.id)
                 accepted = _accepted(run, failed, unwaived, total)
             if not accepted and (left == 0 or (unwaived > _MANY_FAILURES and unwaived > total // 10)):
-                await _pause(repos, run, VectorStoreReindexReason.FILES_FAILED)
+                await _pause(repos, run, VectorStoreReindexReason.FILES_FAILED, now=now)
                 return timedelta(0)
             if left > 0:
                 await _close_or_open(repos, run, left, now)
@@ -1207,17 +1250,41 @@ def _index_gone() -> _CannotMove:
     )
 
 
+class _ModelDownError(IngestionRefusedError):
+    """Nothing says whether the file or the model is at fault. ``message`` is the file's own failure."""
+
+    def __init__(self, message: str, for_the_run: str) -> None:
+        super().__init__("server_error", message, reason=VectorStoreReindexReason.EMBEDDING_MODEL)
+        self.for_the_run = for_the_run
+
+
+def _model_down(claim: _Claim, message: str, compared: str) -> _ModelDownError:
+    return _ModelDownError(
+        message,
+        f"{_WHY[VectorStoreReindexReason.EMBEDDING_MODEL]} File {claim.file_id} failed: {message} {compared} If only "
+        "that file is at fault, remove it from the store and resume, or cancel the re-index.",
+    )
+
+
 def _down(reason: VectorStoreReindexReason) -> IngestionRefusedError:
     return IngestionRefusedError("server_error", _WHY[reason], reason=reason)
 
 
-async def _pause(repos: VectorStoreRepositories, run: VectorStoreReindex, reason: VectorStoreReindexReason) -> None:
+async def _pause(
+    repos: VectorStoreRepositories,
+    run: VectorStoreReindex,
+    reason: VectorStoreReindexReason,
+    *,
+    now: datetime,
+    error: str | None = None,
+) -> None:
     await repos.reindexes.change(
         run,
         {
             "status": VectorStoreReindexStatus.PAUSED,
             "reason": reason,
-            "error": _WHY[reason],
+            "error": (error or _WHY[reason])[:1024],
+            "paused_at": now,
             "closing_since": None,
         },
     )

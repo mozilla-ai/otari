@@ -155,7 +155,8 @@ class Embeddings:
         # The indexes the next call answers with in place of 0..n-1, as a faulty provider might.
         self.indexes: list[int] | None = None
         # Faults the next calls answer with, one per call, as a faulty provider might: "empty" (the first vector
-        # empty), "ragged" (the last vector one value short), "nan" (a value not a number), or None (none).
+        # empty), "ragged" (the last vector one value short), "nan" (a value not a number), "null" (a value missing),
+        # or None (none).
         self.faults: list[str | None] = []
 
     async def __call__(self, **kwargs: Any) -> CreateEmbeddingResponse:
@@ -192,6 +193,8 @@ class Embeddings:
             data[-1] = Embedding(embedding=data[-1].embedding[:-1], index=indexes[-1], object="embedding")
         elif fault == "nan":
             data[0] = Embedding(embedding=[math.nan, *data[0].embedding[1:]], index=indexes[0], object="embedding")
+        elif fault == "null":
+            data[0].embedding[0] = cast(float, None)
         return CreateEmbeddingResponse(
             data=data, model="text-embedding-3-small", object="list", usage=Usage(prompt_tokens=10, total_tokens=10)
         )
@@ -2189,6 +2192,7 @@ def test_each_point_holds_its_own_texts_vector(
         ("empty", "The embedding model answered with an empty vector."),
         ("ragged", "The embedding model answered with vectors of different widths."),
         ("nan", "The embedding model answered with a vector that is not finite."),
+        ("null", "The embedding model answered with a vector that is not finite."),
     ],
 )
 def test_a_malformed_batch_writes_and_pins_nothing(

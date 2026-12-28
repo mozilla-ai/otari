@@ -364,18 +364,21 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             .execution_options(synchronize_session=False)
         )
 
-    async def requeue_reindex(self, reindex_id: str, now: datetime, *, failed_too: bool) -> None:
-        """The run's files that wait are due now, with all their tries; with ``failed_too``, those that failed too.
-        One tried before comes after the others, or the file that paused the run would do it again at once.
+    async def requeue_reindex(self, reindex_id: str, now: datetime, *, keep_waived: bool) -> None:
+        """The run's files that wait or failed are due now, with all their tries; with ``keep_waived``, not the ones
+        to be left out. One tried before comes after the others, or the file that paused the run would do it again at
+        once.
         """
         due = VectorStoreJob.run_after.type
-        statuses = [VectorStoreJobStatus.QUEUED, *([VectorStoreJobStatus.FAILED] if failed_too else [])]
+        again = VectorStoreJob.status == VectorStoreJobStatus.FAILED
+        if keep_waived:
+            again &= VectorStoreJob.waived.is_(False)
         await self.db.execute(
             update(VectorStoreJob)
             .where(
                 VectorStoreJob.reindex_id == reindex_id,
                 VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE,
-                VectorStoreJob.status.in_(statuses),
+                or_(VectorStoreJob.status == VectorStoreJobStatus.QUEUED, again),
             )
             .values(
                 status=VectorStoreJobStatus.QUEUED,
@@ -393,14 +396,15 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             .execution_options(synchronize_session=False)
         )
 
-    async def waive_failures(self, reindex_id: str) -> None:
-        """The run may end without the files that failed so far."""
+    async def waive_failures(self, reindex_id: str, *, until: datetime) -> None:
+        """The run may end without the files that had failed by then."""
         await self.db.execute(
             update(VectorStoreJob)
             .where(
                 VectorStoreJob.reindex_id == reindex_id,
                 VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE,
                 VectorStoreJob.status == VectorStoreJobStatus.FAILED,
+                VectorStoreJob.updated_at <= until,
             )
             .values(waived=True)
             .execution_options(synchronize_session=False)
@@ -532,7 +536,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         )
         return result.scalar_one_or_none() is not None
 
-    async def release(self, job_id: uuid.UUID, attempt: int, now: datetime) -> bool:
+    async def release(self, job_id: uuid.UUID, attempt: int, now: datetime, *, error: str | None = None) -> bool:
         """The attempt is counted as uncounted rather than taken back, so a late step of the
         released attempt cannot pass for the next claim's.
         """
@@ -550,6 +554,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 heartbeat_at=None,
                 run_after=now,
                 updated_at=now,
+                **({} if error is None else {"last_error": error[:1024]}),
             )
             .execution_options(synchronize_session=False)
         )
