@@ -678,13 +678,19 @@ already searchable. The columns an older instance reads and writes stay as they
 are, and a new one keeps writing them and reads them first, so files ingested by
 either version are searchable through both while the two run together.
 
+Older instances keep working while they stay up, but once the migration has run
+they cannot be restarted: an older `otari worker`, and an older gateway with
+automatic migrations, refuse a database revision they do not know. Start a worker
+of the new version before you stop the old ones.
+
 While the table is being filled, PostgreSQL holds back writes to
 `vector_store_files`: attaching or removing a file waits, and so does a worker
 finishing one. Searches do not wait. With a million files that took about ten
 seconds on a laptop, and under one second with a hundred thousand.
 
 Downgrading drops the table and loses nothing: every file's own row still says
-what is searchable.
+what is searchable. Stop every instance of the new version first, since it reads
+and writes that table.
 
 ## The country file
 
