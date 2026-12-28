@@ -36,6 +36,7 @@ from gateway.core.usage import (
     image_output_tokens_of,
     provider_web_searches_of,
     reasoning_tokens_of,
+    reported_cache_read_tokens_of,
 )
 from gateway.log_config import logger
 from gateway.services import mcp_loop as mcp_loop_module
@@ -122,7 +123,7 @@ def _completion(
     tool_calls: list[tuple[str, str, str]] | None = None,
     prompt: int = 1,
     completion_tokens: int = 1,
-    cached: int = 0,
+    cached: int | None = None,
 ) -> ChatCompletion:
     """Build a ChatCompletion. tool_calls items are (id, name, arguments_json)."""
     sdk_calls = (
@@ -146,7 +147,7 @@ def _completion(
             prompt_tokens=prompt,
             completion_tokens=completion_tokens,
             total_tokens=prompt + completion_tokens,
-            prompt_tokens_details=PromptTokensDetails(cached_tokens=cached) if cached else None,
+            prompt_tokens_details=PromptTokensDetails(cached_tokens=cached) if cached is not None else None,
         ),
     )
 
@@ -707,7 +708,10 @@ async def test_loop_accumulates_usage_across_iterations(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
-async def test_loop_accumulates_cached_tokens_across_iterations(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("first", "last", "expected"), [(4, 6, 10), (0, None, 0), (None, None, None)])
+async def test_loop_accumulates_cached_tokens_across_iterations(
+    monkeypatch: pytest.MonkeyPatch, first: int | None, last: int | None, expected: int | None
+) -> None:
     responses = iter(
         [
             _completion(
@@ -715,9 +719,9 @@ async def test_loop_accumulates_cached_tokens_across_iterations(monkeypatch: pyt
                 tool_calls=[("c1", "fetch_url", "{}")],
                 prompt=10,
                 completion_tokens=2,
-                cached=4,
+                cached=first,
             ),
-            _completion(finish="stop", content="done", prompt=12, completion_tokens=3, cached=6),
+            _completion(finish="stop", content="done", prompt=12, completion_tokens=3, cached=last),
         ]
     )
 
@@ -732,8 +736,7 @@ async def test_loop_accumulates_cached_tokens_across_iterations(monkeypatch: pyt
         max_iterations=5,
     )
     assert out.usage is not None
-    assert out.usage.prompt_tokens_details is not None
-    assert out.usage.prompt_tokens_details.cached_tokens == 10
+    assert reported_cache_read_tokens_of(out.usage) == expected
 
 
 @pytest.mark.asyncio
@@ -1437,7 +1440,10 @@ def _round_end(finish: _FinishReason, usage: CompletionUsage, *, trailing: bool)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("trailing", [True, False], ids=["usage-only-chunk", "usage-on-finish-chunk"])
-async def test_stream_loop_accumulates_usage_across_rounds(monkeypatch: pytest.MonkeyPatch, trailing: bool) -> None:
+@pytest.mark.parametrize("cached_tokens", [30, 0, None])
+async def test_stream_loop_accumulates_usage_across_rounds(
+    monkeypatch: pytest.MonkeyPatch, trailing: bool, cached_tokens: int | None
+) -> None:
     """Each round reports its own usage, but the client sees one report for the loop:
     the last chunk, carrying the sum across rounds, so a multi-round tool call is not
     billed for the last round alone (otari#1772), cache writes included. OpenAI and
@@ -1448,7 +1454,7 @@ async def test_stream_loop_accumulates_usage_across_rounds(monkeypatch: pytest.M
         completion_tokens=20,
         total_tokens=120,
         prompt_tokens_details=PromptTokensDetails(
-            cached_tokens=30,
+            cached_tokens=cached_tokens,
             cache_write_tokens=40,
             cache_creation_token_details=CacheCreationTokenDetails(ephemeral_1h_input_tokens=40),
         ),
@@ -1497,7 +1503,7 @@ async def test_stream_loop_accumulates_usage_across_rounds(monkeypatch: pytest.M
     assert usages[0].completion_tokens == 25
     assert usages[0].total_tokens == 265
     assert usages[0].prompt_tokens_details is not None
-    assert usages[0].prompt_tokens_details.cached_tokens == 30
+    assert reported_cache_read_tokens_of(usages[0]) == cached_tokens
     assert usages[0].prompt_tokens_details.cache_write_tokens == 40
     assert cache_write_1h_tokens_of(usages[0]) == 40
     assert reasoning_tokens_of(usages[0]) == 12

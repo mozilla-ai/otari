@@ -19,6 +19,7 @@ from any_llm.types.completion import (
 from gateway.core.env import otari_env
 from gateway.core.usage import (
     cache_read_tokens_of,
+    cache_read_tokens_reported_of,
     cache_write_1h_tokens_of,
     cache_write_tokens_of,
     image_output_tokens_of,
@@ -296,6 +297,7 @@ class _ChatTotals:
     prompt: int = 0
     completion: int = 0
     cache_read: int = 0
+    cache_read_reported: bool = False
     cache_write: int = 0
     cache_write_5m: int = 0
     cache_write_1h: int = 0
@@ -312,6 +314,7 @@ def _add_usage(acc: _ChatTotals, usage: CompletionUsage | None) -> None:
     acc.prompt += usage.prompt_tokens or 0
     acc.completion += usage.completion_tokens or 0
     acc.cache_read += cache_read_tokens_of(usage)
+    acc.cache_read_reported |= cache_read_tokens_reported_of(usage)
     acc.cache_write += cache_write_tokens_of(usage)
     ttl = getattr(usage.prompt_tokens_details, "cache_creation_token_details", None)
     acc.cache_write_5m += getattr(ttl, "ephemeral_5m_input_tokens", None) or 0
@@ -331,10 +334,10 @@ def _fold_usage(completion: ChatCompletion | ChatCompletionChunk, totals: _ChatT
     # Chat counts cache reads and writes inside ``prompt_tokens`` and breaks them out in the
     # details.
     details = usage.prompt_tokens_details
-    if details is None and (totals.cache_read or totals.cache_write):
+    if details is None and (totals.cache_read_reported or totals.cache_write):
         details = usage.prompt_tokens_details = PromptTokensDetails()
     if details is not None:
-        details.cached_tokens = totals.cache_read
+        details.cached_tokens = totals.cache_read if totals.cache_read_reported else None
         if totals.cache_write or details.cache_write_tokens is not None:
             details.cache_write_tokens = totals.cache_write
         if totals.cache_write_5m or totals.cache_write_1h or details.cache_creation_token_details is not None:
