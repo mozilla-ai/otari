@@ -8,8 +8,10 @@ through the embeddings route's scaffold as in ``test_vector_store_ingestion``, w
 from __future__ import annotations
 
 import asyncio
+import gc
 import uuid
-from collections.abc import Awaitable, Callable, Iterator
+import weakref
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from functools import partial
@@ -22,7 +24,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
-from any_vector import AuthenticationError
+from any_vector import AuthenticationError, Record
 from any_vector import ProviderError as VectorDatabaseError
 from gateway.api.deps.vector_stores import get_vector_store_search
 from gateway.core.config import API_ROOT
@@ -64,7 +66,7 @@ from gateway.services.vector_stores._backlog import VectorStoreBacklog
 from gateway.services.vector_stores._removals import stage_store_removal
 from gateway.services.vector_stores._search import UnsearchedFiles
 
-from ._vector_database_fake import run_removals
+from ._vector_database_fake import FakeVectorDatabase, run_removals
 from .test_vector_store_ingestion import (
     _DIMENSION,
     _STORES,
@@ -928,10 +930,13 @@ def test_chunks_kept_for_a_failed_file_do_not_outlive_their_index(
     clock.now += timedelta(days=60)
     assert _call(client, worker.sweep_kept) is False
     attached = client.post(f"{_STORES}/{ready}/files", json={"file_id": failed}, headers=api_key_header)
-    assert attached.status_code in (200, 409), attached.text
+    assert attached.status_code == 200, attached.text
     test_db.expire_all()
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == failed)).scalar_one()
     assert job.kept_until is None
+    _work(client, worker)
+    assert _file(client, api_key_header, ready, failed)["status"] == "completed"
+    assert _served(test_db, failed) == {2}
 
 
 @pytest.mark.parametrize("when", ["during", "after"])
@@ -1432,6 +1437,71 @@ def test_a_file_being_copied_when_its_run_pauses_stops_spending_and_carries_on(
     keys = list(test_db.execute(paid).scalars())
     # The three samples, then one passage; everything after is the new key's.
     assert keys[:4] == [api_key_obj["id"]] * 4 and set(keys[4:]) == {"another"}
+
+
+def test_a_rate_limit_met_with_a_replaced_key_does_not_hold_back_the_new_one(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    key = test_db.get(APIKey, api_key_obj["id"])
+    assert key is not None
+    copied = {column.key: getattr(key, column.key) for column in APIKey.__mapper__.column_attrs}
+    test_db.add(APIKey(**{**copied, "id": "another", "key_hash": "another"}))
+    test_db.commit()
+    run_id = _prepared(client, worker, ready, api_key_obj)
+
+    async def replace_the_key() -> None:
+        embeddings.before = None
+        await _pause(run_id)
+        async with create_unit_of_work() as uow, uow:
+            repos = VectorStoreRepositories.on(uow)
+            run = await repos.reindexes.locked(run_id)
+            assert run is not None
+            await resume_reindex(repos, run, payer=ReindexPayer("another", api_key_obj["user_id"]), now=clock())
+        raise RateLimitError("slow down")
+
+    embeddings.before = replace_the_key
+    assert _call(client, worker.run_once) is True
+    run = _run(test_db, run_id)
+    assert (run.status, run.wait_until, run.rate_limited_since) == ("in_progress", None, None)
+    assert _work(client, worker) == 2
+
+
+def test_a_file_read_back_keeps_no_vector_of_the_index_it_leaves(
+    client: TestClient,
+    api_key_obj: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = _prepared(client, worker, ready, api_key_obj)
+    _only(test_db, filled[0], clock)
+    monkeypatch.setattr(_reindexing, "_READ_BATCH", 1)
+    fetch = FakeVectorDatabase.fetch
+    read: list[weakref.ref[Record]] = []
+    kept: list[int] = []
+
+    async def watched(self: FakeVectorDatabase, collection: str, ids: Sequence[str]) -> list[Record]:
+        gc.collect()
+        kept.append(sum(record() is not None for record in read))
+        records = [record.model_copy(update={"vector": [1.0]}) for record in await fetch(self, collection, ids)]
+        read.extend(weakref.ref(record) for record in records)
+        return records
+
+    monkeypatch.setattr(FakeVectorDatabase, "fetch", watched)
+    assert _call(client, worker.run_once) is True
+    assert _job_of(test_db, run_id, filled[0]).status == "succeeded"
+    # The batch before may still be at hand, never more.
+    assert len(kept) > 2 and max(kept) <= 1
 
 
 def test_a_late_file_outlasts_a_model_that_is_down(
@@ -3102,7 +3172,7 @@ def test_a_file_another_worker_took_over_says_nothing_of_the_run(
     copies = worker._copies
     assert _call(client, lambda: copies._pause_for(stale, None, VectorStoreReindexReason.VECTOR_DATABASE)) is None
     assert _call(client, lambda: copies._end(stale)) is False
-    _call(client, lambda: copies._hold_back(stale, progressed=False))
+    _call(client, lambda: copies._hold_back(stale, None, progressed=False))
     run = _run(test_db, run_id)
     assert (run.status, run.wait_until) == ("in_progress", None)
 

@@ -322,8 +322,11 @@ class _FileCopies(VectorStoreIngestion):
     ) -> _Stored | None:
         """None when any of it is missing."""
         await self._still_current(claim, target)
-        records: dict[str, Record] = {}
-        ids = [chunk_id for _ordinal, chunk_id in chunks]
+        ordinals = {chunk_id: ordinal for ordinal, chunk_id in chunks}
+        ids = list(ordinals)
+        # Never the records themselves: with their vectors, those of a long file would fill the worker's memory.
+        passages: dict[int, list[_Piece]] = {}
+        filename: str | None = None
         for start in range(0, len(ids), _READ_BATCH):
             try:
                 async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
@@ -332,16 +335,13 @@ class _FileCopies(VectorStoreIngestion):
                 return None
             except (AnyVectorError, ValueError, TimeoutError) as exc:
                 raise self._database_failure(exc) from None
-            records.update((record.id, record) for record in read)
-        passages: dict[int, list[_Piece]] = {}
-        filename: str | None = None
-        for ordinal, chunk_id in chunks:
-            record = records.get(chunk_id)
-            if record is None or not record.text:
-                return None
-            passages.setdefault(ordinal, []).append(_piece_of(ordinal, record))
-            named = record.metadata.get("filename")
-            filename = named if isinstance(named, str) else filename
+            found = {record.id: record for record in read if record.text}
+            for chunk_id in ids[start : start + _READ_BATCH]:
+                if (record := found.get(chunk_id)) is None:
+                    return None
+                passages.setdefault(ordinals[chunk_id], []).append(_piece_of(ordinals[chunk_id], record))
+                named = record.metadata.get("filename")
+                filename = named if isinstance(named, str) else filename
         if not passages or sorted(passages) != list(range(len(passages))):
             return None
         in_order = [sorted(passages[ordinal], key=lambda piece: piece.part) for ordinal in range(len(passages))]
@@ -424,7 +424,7 @@ class _FileCopies(VectorStoreIngestion):
             if await self._late_too_long(claim):
                 await self._leave_out(claim, target, exc.message)
                 return
-            await self._hold_back(claim, progressed=target is not None and bool(target.written))
+            await self._hold_back(claim, target, progressed=target is not None and bool(target.written))
             await self._hand_back(claim)
             return
         if target is not None and target.advanced:
@@ -603,12 +603,14 @@ class _FileCopies(VectorStoreIngestion):
         except _Lost:
             return False
 
-    async def _hold_back(self, claim: _Claim, *, progressed: bool) -> None:
+    async def _hold_back(self, claim: _Claim, target: _Target | None, *, progressed: bool) -> None:
         """The whole run waits, and pauses once it has done nothing but wait for an hour."""
         async with self._tx() as repos:
             try:
                 _store, run = await _led(repos, claim)
             except _Lost:
+                return
+            if _outdated(target, run):
                 return
             now = self._clock()
             since = run.rate_limited_since
@@ -646,8 +648,7 @@ class _FileCopies(VectorStoreIngestion):
             except _Lost:
                 return None
             status = run.status
-            outdated = isinstance(target, _CopyTarget) and target.payer != _payer_of(run)
-            if status == VectorStoreReindexStatus.IN_PROGRESS and not outdated:
+            if status == VectorStoreReindexStatus.IN_PROGRESS and not _outdated(target, run):
                 await _pause(repos, run, reason, now=self._clock(), error=error)
             return status
 
@@ -1387,6 +1388,11 @@ def _queued_again(run_after: datetime, now: datetime) -> dict[str, object]:
 
 def _payer_of(run: VectorStoreReindex) -> ReindexPayer:
     return ReindexPayer(run.api_key_id, run.user_id, run.client_country)
+
+
+def _outdated(target: _Target | None, run: VectorStoreReindex) -> bool:
+    """Whether the copy was sent for a key that a resume has replaced since."""
+    return isinstance(target, _CopyTarget) and target.payer != _payer_of(run)
 
 
 def _content_of(pieces: Sequence[_Piece]) -> str:
