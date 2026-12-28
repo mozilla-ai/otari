@@ -187,14 +187,21 @@ def _key_of(field: str) -> str:
 def to_pinecone_filter(filter: Filter) -> dict[str, Any]:
     match filter:
         case Eq(key=key, value=value):
+            _check_exact(key, [value])
             return {field_name(key): {"$eq": value}}
         case In(key=key, values=values):
+            _check_exact(key, values)
             return {field_name(key): {"$in": list(values)}}
         case And(clauses=clauses):
             return {"$and": [to_pinecone_filter(clause) for clause in clauses]}
         case Or(clauses=clauses):
             return {"$or": [to_pinecone_filter(clause) for clause in clauses]}
     raise TypeError("not a filter")  # pragma: no cover
+
+
+def _check_exact(key: str, values: Sequence[Any]) -> None:
+    if not all(map(_survives, values)):
+        raise ValueError(f"{NAME} cannot match {key} on an integer that a double does not hold exactly")
 
 
 def break_long_words(text: str) -> tuple[str, list[int]]:
@@ -241,14 +248,16 @@ def _document(point: Point) -> bytes:
         raise ValueError(f"{NAME} holds texts of at most {MAX_TEXT_BYTES} bytes and {MAX_TEXT_WORDS} words")
     if not any(point.vector):
         raise ValueError(f"{NAME} does not hold a vector of zeros")
-    metadata: dict[str, Any] = {field_name(key): value for key, value in point.metadata.items()}
+    changed = {key: value for key, value in point.metadata.items() if not _survives(value)}
+    # Rounded, a filter on one number would match its neighbors: kept to be read, but in no field a filter reads.
+    metadata: dict[str, Any] = {field_name(key): value for key, value in point.metadata.items() if key not in changed}
     metadata[ID_FIELD] = point.id
     if breaks:
         metadata[BREAKS_FIELD] = ",".join(map(str, breaks))
     whole = {**metadata, RECORD_FIELD: _encoded(point.metadata).decode()}
     if len(_encoded(whole)) <= MAX_METADATA_BYTES:
         metadata = whole
-    elif changed := {key: value for key, value in point.metadata.items() if not _survives(value)}:
+    elif changed:
         metadata[EXACT_FIELD] = _encoded(changed).decode()
     if len(_encoded(metadata)) > MAX_METADATA_BYTES:
         raise ValueError(f"{NAME} holds at most {MAX_METADATA_BYTES} bytes of metadata per record")
@@ -292,6 +301,8 @@ class PineconeProvider(AnyVector):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
+        if not self._api_base.lower().startswith("https://"):
+            raise ValueError(f"{NAME} takes its key over https only")
         account = f"{self._api_base}\n{self._label}\n{self._api_key}"
         made = rf"{re.escape(self._label)}-\d+-(?:{'|'.join(Distance)})-(?:aws|gcp|azure)-[a-z0-9-]+"
         # A name cut to Pinecone's length ends in a digest, maybe with the cloud cut off.

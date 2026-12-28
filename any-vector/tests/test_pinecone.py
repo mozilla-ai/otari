@@ -876,3 +876,27 @@ async def test_a_search_finds_an_index_made_again_after_one_failure() -> None:
                 await call()
             assert caught.value.tag == "network"
             assert await call()
+
+
+@pytest.mark.asyncio
+async def test_a_filter_never_matches_the_neighbor_of_a_large_integer() -> None:
+    exact, between = 2**53, 2**53 + 1
+    async with _store(FakePinecone(lag=0)) as store:
+        await store.create_collection("docs", dimension=2)
+        points = [
+            Point(id=str(number), vector=[1.0, 0.0], text="words", metadata={"external_id": number})
+            for number in (exact, between)
+        ]
+        await store.upsert("docs", points)
+        for refused in (eq("external_id", between), in_("external_id", [1, between]), and_(eq("external_id", between))):
+            with pytest.raises(ValueError, match="external_id"):
+                await store.delete_where("docs", refused)
+        await store.delete_where("docs", eq("external_id", exact))
+        [left] = await store.fetch("docs", [str(exact), str(between)])
+    assert (left.id, left.metadata) == (str(between), {"external_id": between})
+
+
+@pytest.mark.parametrize("address", ["http://api.pinecone.io", "HTTP://api.pinecone.io"])
+def test_the_key_is_never_sent_without_tls(address: str) -> None:
+    with pytest.raises(ValueError, match="https only"):
+        AnyVector.create("pinecone", api_key="k", api_base=address)

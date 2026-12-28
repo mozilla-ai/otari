@@ -299,7 +299,10 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
 
     async def abandon_unrecorded(self, connection_id: uuid.UUID) -> list[tuple[VectorStore, str]]:
         """Move every store off a collection a worker may have made but none recorded, before the connection's key
-        becomes one that may not reach it. Each store with the name it gave up."""
+        becomes one that may not reach it. Each store with the name it gave up. On SQLite a no-match write takes the
+        one write lock first."""
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStore).where(false()))
         result = await self.db.execute(
             select(VectorStore)
             .where(

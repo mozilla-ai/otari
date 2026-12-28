@@ -730,6 +730,38 @@ Downgrading drops the table and loses nothing: every file's own row still says
 what is searchable. Stop every instance of the new version first, since it reads
 and writes that table.
 
+## Upgrading to Pinecone as a vector database
+
+Rolling upgrades stay supported, and nothing changes for a Qdrant connection.
+Do not connect Pinecone, for a workspace or as the deployment's database, until
+every instance and worker runs the new version. An older one cannot reach it: a
+file it picks up fails, and it cannot delete what a removed store left.
+
+The upgrade adds nullable columns to `vector_database_connections`,
+`vector_stores` and `vector_store_leftovers`. Downgrading below its revision
+(`c7e2a9d4f1b6`) drops them, and with them where each store's data is made and
+which removals still need care. Before going back to an older version:
+
+1. Delete the stores on Pinecone, of workspaces and of the deployment, and wait
+   for their removals. They are over, finished or given up, once this returns 0:
+
+   ```sql
+   SELECT count(*) FROM vector_store_leftovers WHERE provider = 'pinecone';
+   ```
+
+2. Delete the workspace connections to Pinecone.
+3. If Pinecone is the deployment's vector database, unset
+   `vector_store_database_provider`, `vector_store_database_api_key`,
+   `vector_store_database_name` and `vector_store_database_region` for every
+   instance and worker, or set them for a Qdrant database. An older version
+   refuses the provider and does not start.
+4. Stop the new version, run the schema downgrade with it
+   (`uv run alembic downgrade a8c3e5f7b1d4`), then start the older one.
+
+Otari never deletes a Pinecone index. Delete the empty ones, named `otari-...`,
+in Pinecone's console. If an older version already ran with Pinecone stores, go
+back to the new one: it carries on with the removals not yet given up.
+
 ## The country file
 
 A provider that serves only some countries needs each request's country

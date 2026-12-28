@@ -229,6 +229,16 @@ class VectorStoreSettings(BaseModel):
             raise ValueError(msg) from None
 
     @model_validator(mode="after")
+    def _hosted_database_over_tls(self) -> Self:
+        provider, url = self.vector_store_database_provider, self.vector_store_database_url
+        if provider is None or url is None or AnyVector.get_provider_metadata(provider).default_api_base is None:
+            return self
+        if urlsplit(url).scheme.lower() != "https":
+            msg = f"vector_store_database_url must use https for {provider}, which takes its key on every call"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
     def _hosted_database_is_named(self) -> Self:
         provider = self.vector_store_database_provider
         if (

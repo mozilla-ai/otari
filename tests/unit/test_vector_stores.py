@@ -286,3 +286,17 @@ def test_an_empty_database_key_is_still_no_key() -> None:
 )
 def test_an_address_is_compared_in_one_spelling(written: str, compared: str) -> None:
     assert comparable_address(written) == compared
+
+
+@pytest.mark.parametrize("scheme", ["http", "HTTP"])
+def test_the_deployments_pinecone_address_must_use_https(scheme: str) -> None:
+    with pytest.raises(ValidationError, match="must use https for pinecone"):
+        VectorStoreSettings(
+            vector_store_database_provider="pinecone",
+            vector_store_database_url=f"{scheme}://api.pinecone.io",
+            vector_store_database_name="ours",
+        )
+    kept = VectorStoreSettings(
+        vector_store_database_provider="qdrant", vector_store_database_url=f"{scheme}://qdrant.internal:6333"
+    )
+    assert kept.vector_store_database_url == f"{scheme}://qdrant.internal:6333"

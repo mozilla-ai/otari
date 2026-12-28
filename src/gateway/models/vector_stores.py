@@ -436,6 +436,9 @@ class VectorStoreLeftover(Base):
     run_after: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     late_writes_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     deleted_once: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # A salted digest of the deployment's key that delete used, at a hosted provider, where another key may be another
+    # account's.
+    deleted_account: Mapped[str | None] = mapped_column(String(64), default=None)
     # Whether the store's collection was known to exist, so that not finding it is no proof it was deleted.
     collection_created: Mapped[bool | None] = mapped_column(default=None)
     last_error: Mapped[str | None] = mapped_column(String(64), default=None)

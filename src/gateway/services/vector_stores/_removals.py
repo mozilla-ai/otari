@@ -7,6 +7,7 @@ and listed.
 """
 
 import asyncio
+import hashlib
 import uuid
 from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -273,6 +274,7 @@ class _Claimed:
     removed_at: datetime
     late_until: datetime | None
     deleted_once: bool
+    deleted_account: str | None
     collection_created: bool
     connection_id: uuid.UUID | None
     operator_database: str | None
@@ -298,6 +300,7 @@ class _Claimed:
             removed_at=_as_utc(row.removed_at),
             late_until=None if row.late_writes_until is None else _as_utc(row.late_writes_until),
             deleted_once=row.deleted_once,
+            deleted_account=row.deleted_account,
             collection_created=row.collection_created is True,
             connection_id=row.connection_id,
             operator_database=row.operator_database,
@@ -490,7 +493,7 @@ class VectorStoreRemovals:
             async with self._tx() as repos:
                 # In id order, as a connection delete takes them, so the two never wait on each other in a cycle.
                 for claimed in sorted(claims, key=_by_id):
-                    await self._record(repos, claimed, tag, started=now, freed=freed)
+                    await self._record(repos, claimed, tag, database=database, started=now, freed=freed)
                 if tag in DATABASE_WIDE:
                     await self._hold_back_the_rest(repos, lead, claims, freed=freed)
                 await repos.leftovers.erase_unused(freed)
@@ -593,10 +596,18 @@ class VectorStoreRemovals:
         File records of one store share a call per collection: a generation is one attachment's alone, so the
         union of their files and generations names their chunks and nothing else.
         """
-        doubted = database.connection_id is None and fixed_address(database.provider) is not None
-        # The store's own; a second one, for an index being built, may not exist yet.
+        doubted = _unchecked_account(database)
+        # The store's own; a second one, for an index being built, may not exist yet. After a first delete it is
+        # expected gone, but only from the account that delete was made on.
         expected = {
-            claimed.collections[0] for claimed in claims if claimed.collection_created and not claimed.deleted_once
+            claimed.collections[0]
+            for claimed in claims
+            if doubted
+            and (
+                claimed.deleted_account != _account(database, claimed)
+                if claimed.deleted_once
+                else claimed.collection_created
+            )
         }
         missing: set[str] = set()
         try:
@@ -605,7 +616,7 @@ class VectorStoreRemovals:
                     for collection in claims[0].collections:
                         if not await client.drop_collection(collection):
                             missing.add(collection)
-                    return _MISSING if doubted and missing & expected else None
+                    return _MISSING if missing & expected else None
                 by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
                 for collection in sorted({name for claimed in claims for name in claimed.collections}):
                     named = [claimed for claimed in claims if collection in claimed.collections]
@@ -628,7 +639,7 @@ class VectorStoreRemovals:
             logger.exception("Unexpected failure deleting what %s left in its vector database", claims[0].what)
             return _UNEXPECTED
         # Once the store is deleted too, its own record has the doubt.
-        return _MISSING if doubted and missing & expected and await self._goes_on(claims[0]) else None
+        return _MISSING if missing & expected and await self._goes_on(claims[0]) else None
 
     async def _record(
         self,
@@ -636,6 +647,7 @@ class VectorStoreRemovals:
         claimed: _Claimed,
         tag: str | None,
         *,
+        database: ResolvedDatabase | None,
         started: datetime,
         freed: set[uuid.UUID],
     ) -> None:
@@ -652,7 +664,13 @@ class VectorStoreRemovals:
             await repos.leftovers.settle(
                 claimed.id,
                 claimed.attempt,
-                {"deleted_once": True, "failures": 0, "last_error": None, "run_after": late_until},
+                {
+                    "deleted_once": True,
+                    "deleted_account": None if database is None else _account(database, claimed),
+                    "failures": 0,
+                    "last_error": None,
+                    "run_after": late_until,
+                },
             )
             return
         if now - claimed.removed_at >= GIVE_UP_AFTER:
@@ -707,6 +725,17 @@ async def _finish(repos: VectorStoreRepositories, claimed: _Claimed, freed: set[
     if finished is not None and finished.kept_database_id is not None:
         freed.add(finished.kept_database_id)
     return finished
+
+
+def _unchecked_account(database: ResolvedDatabase) -> bool:
+    """The deployment's key at a hosted provider: nothing checks that a new one is for the same account."""
+    return database.connection_id is None and fixed_address(database.provider) is not None
+
+
+def _account(database: ResolvedDatabase, claimed: _Claimed) -> str | None:
+    if not _unchecked_account(database):
+        return None
+    return hashlib.scrypt((database.api_key or "").encode(), salt=claimed.id.bytes, n=2**12, r=8, p=1, dklen=32).hex()
 
 
 def _may_have_moved_since(connection: VectorDatabaseConnection, removed_at: datetime) -> bool:

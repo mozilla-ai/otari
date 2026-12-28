@@ -170,7 +170,8 @@ On a deployment you run, the operator can configure one database for every
 workspace that has not connected its own. This one may be on a private network,
 and may use `http://` even with a key: it is the operator's own network, and a
 self-hosted Qdrant on it often runs without TLS. Use `https://` wherever the
-traffic leaves a network you trust.
+traffic leaves a network you trust. Pinecone is always reached over `https://`:
+Otari does not start with an `http://` address for it.
 
 ```yaml
 vector_store_database_provider: qdrant
@@ -196,7 +197,10 @@ database later does not move the stores already on the deployment's.
 
 The store records the database by `vector_store_database_name` when it is set,
 and by the URL otherwise. Changing `vector_store_database_api_key` is always
-fine, except to another Pinecone project's (above). With a name, the URL's host,
+fine, except to another Pinecone project's (above). For Pinecone, change it when
+no removal is waiting: Otari cannot tell a new key of the same project from
+another project's, so a store already deleted once, but not yet a second time,
+can end up listed with the forgotten stores although nothing is left. With a name, the URL's host,
 port and scheme can change too, as long as the name stays. Without one, a new URL reads as another database: deleting a
 store made before still answers at once, but the worker does not look for its
 chunks on the new server, where it would find nothing and lose track of the

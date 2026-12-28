@@ -1340,3 +1340,54 @@ def test_a_collection_that_appears_after_the_first_drop_goes_with_the_second(
     run_removals(client, AnyVectorDatabases(), later=timedelta(hours=2))
     assert _namespaces(service.mine) == []
     assert _listed(client, master_key_header, workspace_id) == []
+
+
+@pytest.mark.parametrize("what", ["store", "file"])
+@pytest.mark.parametrize("put_back", [True, False])
+def test_the_second_delete_is_not_done_on_another_project_than_the_first(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    workspace_id: str,
+    deployed: GatewayConfig,
+    service: Service,
+    test_db: Session,
+    embeddings: Embeddings,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    what: str,
+    put_back: bool,
+) -> None:
+    sent: list[httpx.Request] = []
+
+    def keep(request: httpx.Request) -> None:
+        if _makes_namespace(request) or request.url.path.endswith("/documents/upsert"):
+            sent.append(request)
+
+    service.before = keep
+    store_id, file_id = _ingested(client, api_key_header)
+    service.before = None
+    path = f"{_STORES}/{store_id}" + (f"/files/{file_id}" if what == "file" else "")
+    assert client.delete(path, headers=api_key_header).status_code == 200
+    run_removals(client, AnyVectorDatabases())
+    assert _documents(service.mine) == 0
+    for late in sent:
+        service.mine.handle(late)
+    written = _documents(service.mine)
+    assert written > 0
+
+    monkeypatch.setattr(deployed, "vector_store_database_api_key", _OTHER_KEY)
+    run_removals(client, AnyVectorDatabases(), later=timedelta(hours=2))
+    test_db.expire_all()
+    left = test_db.execute(select(VectorStoreLeftover)).scalar_one()
+    assert (left.deleted_once, left.last_error) == (True, "collection_missing")
+    assert _OTHER_KEY not in str(left.deleted_account) and _KEY not in str(left.deleted_account)
+
+    if put_back:
+        monkeypatch.setattr(deployed, "vector_store_database_api_key", _KEY)
+    run_removals(client, AnyVectorDatabases(), later=timedelta(hours=26))
+    test_db.expire_all()
+    assert test_db.execute(select(VectorStoreLeftover)).first() is None
+    assert _documents(service.mine) == (0 if put_back else written)
+    assert [each["reason"] for each in _listed(client, master_key_header, workspace_id)] == (
+        [] if put_back else ["database_changed"]
+    )

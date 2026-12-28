@@ -227,6 +227,9 @@ live tests below against it.
 - **A write would make a dropped namespace again.** `upsert` checks that it exists first, which
   leaves a short gap, so a caller that drops a collection while writes may be in flight should drop
   it again later.
+- **Large integers.** Pinecone keeps every number as a double. An integer a double does not hold
+  exactly, which starts past 2^53, comes back exact but cannot be filtered on: a filter naming one
+  raises `ValueError`. Store such an id as a string to filter on it.
 - **Text** goes in a full-text field: at most 100,000 bytes and 10,000 words. Pinecone refuses a
   word over 1,024 bytes, so a longer one (base64, for example) is stored with spaces put in and
   comes back without them. Metadata is at most 40,960 bytes a record. What cannot be held is a
