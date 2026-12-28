@@ -154,7 +154,7 @@ def test_a_first_connection_is_refused_and_a_qdrant_one_is_not(
     assert client.post(f"{url}/test", headers=master_key_header).json()["last_probe"]["ok"] is True
 
 
-@pytest.mark.parametrize("way_out", ["delete", "to_qdrant"])
+@pytest.mark.parametrize("way_out", ["delete", "put_qdrant", "patch_qdrant"])
 def test_a_stored_one_can_still_be_left(
     client: TestClient, master_key_header: dict[str, str], stored: str, switch: Callable[[bool], None], way_out: str
 ) -> None:
@@ -163,7 +163,8 @@ def test_a_stored_one_can_still_be_left(
         assert client.delete(stored, headers=master_key_header).status_code in (200, 204)
         assert client.get(stored, headers=master_key_header).status_code == 404
     else:
-        assert client.put(stored, json=_QDRANT, headers=master_key_header).status_code == 200
+        changed = client.request(way_out.partition("_")[0], stored, json=_QDRANT, headers=master_key_header)
+        assert (changed.status_code, changed.json().get("provider")) == (200, "qdrant"), changed.text
 
 
 def test_no_store_is_made_or_searched_on_a_stored_one(
@@ -268,6 +269,7 @@ def test_the_removal_worker_dials_none_and_says_why(
     assert collection not in fake_db.state.collections
 
 
+@pytest.mark.parametrize("failed_before", [False, True])
 def test_a_removal_the_setting_holds_for_a_day_is_given_up_and_listed(
     client: TestClient,
     api_key_header: dict[str, str],
@@ -275,11 +277,16 @@ def test_a_removal_the_setting_holds_for_a_day_is_given_up_and_listed(
     switch: Callable[[bool], None],
     fake_db: FakeDatabases,
     test_db: Session,
+    failed_before: bool,
 ) -> None:
     # Two: one is tried, and the other only ever held back with it.
     stores = {_attached(client, api_key_header)[0] for _ in range(2)}
     for store_id in stores:
         assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    if failed_before:
+        for row in test_db.execute(select(VectorStoreLeftover)).scalars():
+            row.last_error, row.failures = "network", 1
+        test_db.commit()
     switch(False)
     opened = len(fake_db.state.opened)
     run_removals(client, fake_db)

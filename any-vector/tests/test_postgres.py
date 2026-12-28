@@ -17,6 +17,7 @@ from any_vector.postgres import (
     Session,
     check_ca_certificate,
 )
+from any_vector.providers.pgvector import PgvectorProvider
 
 SECRET = "hunter2-SECRET"
 
@@ -277,6 +278,106 @@ async def test_work_that_may_have_been_committed_is_not_done_again() -> None:
         with pytest.raises(ProviderError) as failed:
             await pools.run("p", _server(fake), _select, timeout=5)
         assert (failed.value.tag, fake.opened, fake.queries.count("SELECT 1")) == ("network", 1, 2)
+        await pools.aclose()
+
+
+def _drops_a_table_of_another_user(query: str) -> None:
+    if query == "DROP TABLE t":
+        raise Refuse("42501", SECRET)
+
+
+@pytest.fixture
+def found(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    """One for each time the extension was looked for, which the fake server cannot answer itself."""
+    looks: list[None] = []
+
+    async def find(_self: PgvectorProvider, session: Session) -> tuple[str, tuple[int, int, int]]:
+        await session.run("SELECT extension")
+        looks.append(None)
+        extension = ("public", (0, 8, 0))
+        session.extension = extension
+        return extension
+
+    monkeypatch.setattr(PgvectorProvider, "_find_extension", find)
+    return looks
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_is_told_as_one_and_leaves_the_other_calls_alone(found: list[None]) -> None:
+    under_way: list[None] = []
+    all_under_way, refused = asyncio.Event(), asyncio.Event()
+
+    async def read(session: Session) -> str:
+        await session.run("SELECT 1")
+        return PgvectorProvider._extensions(session, "vector")
+
+    async def read_across_the_refusal(session: Session) -> str:
+        under_way.append(None)
+        if len(under_way) == 3:
+            all_under_way.set()
+        await refused.wait()
+        return await read(session)
+
+    async def drop(session: Session) -> None:
+        await all_under_way.wait()
+        await session.run("DROP TABLE t")
+
+    async with serving(FakePostgres(answer=_drops_a_table_of_another_user)) as fake:
+        pools = PostgresPools(max_connections=4)
+        store = PgvectorProvider(api_base=str(_server(fake).address), api_key="x", client=pools, timeout=3_600)
+        assert await store._run(read) == '"public".vector'
+        reads = [asyncio.create_task(store._run(read_across_the_refusal)) for _ in range(3)]
+        dropping = asyncio.create_task(store._run(drop))
+        # These wait for the one connection the refusal gives back, so they come between it and anything after it.
+        reads += [asyncio.create_task(store._run(read)) for _ in range(20)]
+        try:
+            with pytest.raises(ProviderError) as failed:
+                await dropping
+        finally:
+            refused.set()
+        assert await asyncio.gather(*reads) == ['"public".vector'] * 23
+        assert (failed.value.tag, fake.queries.count("DROP TABLE t")) == ("permission_denied", 1)
+        await pools.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_after_a_lost_connection_is_still_told_as_one(found: list[None]) -> None:
+    async def drop(session: Session) -> None:
+        await session.run("DROP TABLE t")
+
+    async with serving(FakePostgres()) as fake:
+        pools = PostgresPools()
+        store = PgvectorProvider(api_base=str(_server(fake).address), api_key="x", client=pools, timeout=3_600)
+        await store._run(drop)
+
+        def answer(_query: str) -> None:
+            fake.answer = _drops_a_table_of_another_user
+            raise HangUp
+
+        fake.answer = answer
+        with pytest.raises(ProviderError) as failed:
+            await store._run(drop)
+        assert (failed.value.tag, fake.opened) == ("permission_denied", 2)
+        await pools.aclose()
+
+
+@pytest.mark.asyncio
+async def test_an_extension_moved_is_looked_for_again_once(found: list[None]) -> None:
+    async def read(session: Session) -> None:
+        await session.run("SELECT 1")
+
+    def moved(query: str) -> None:
+        if query == "SELECT 1":
+            raise Refuse("42704", SECRET)
+
+    async with serving(FakePostgres()) as fake:
+        pools = PostgresPools()
+        store = PgvectorProvider(api_base=str(_server(fake).address), api_key="x", client=pools, timeout=3_600)
+        await store._run(read)
+        fake.answer = moved
+        with pytest.raises(ProviderError) as failed:
+            await store._run(read)
+        assert (failed.value.tag, len(found)) == ("bad_request", 2)
         await pools.aclose()
 
 

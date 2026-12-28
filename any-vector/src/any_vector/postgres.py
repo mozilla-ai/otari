@@ -273,19 +273,20 @@ class _Entry:
 
 
 class Session:
-    """One transaction. ``extension`` is remembered with the pool, so it is looked up once per database."""
+    """One transaction. ``extension`` stays what it is for all of it, and is remembered with the pool for the next."""
 
-    def __init__(self, connection: Any, entry: _Entry) -> None:
+    def __init__(self, connection: Any, entry: _Entry, extension: tuple[str, tuple[int, int, int]] | None) -> None:
         self._connection = connection
         self._entry = entry
+        self._extension = extension
 
     @property
     def extension(self) -> tuple[str, tuple[int, int, int]] | None:
-        return self._entry.extension
+        return self._extension
 
     @extension.setter
-    def extension(self, value: tuple[str, tuple[int, int, int]] | None) -> None:
-        self._entry.extension = value
+    def extension(self, value: tuple[str, tuple[int, int, int]]) -> None:
+        self._extension = self._entry.extension = value
 
     async def run(self, statements: str) -> None:
         await self._connection.execute(statements)
@@ -366,12 +367,12 @@ class PostgresPools:
         allowance = Allowance(self._rows)
         failure: AnyVectorError | None = None
         try:
-            for _attempt in range(2):
+            for again in (False, True):
                 # Each attempt ends, and lets go of what it read, before the next.
                 failure, deadline = None, asyncio.timeout_at(ends)
                 try:
                     async with deadline:
-                        return await self._once(entry, work, ends, allowance)
+                        return await self._once(entry, work, ends, allowance, again)
                 except (AnyVectorError, _SetupError):
                     raise
                 except Exception as exc:
@@ -392,7 +393,7 @@ class PostgresPools:
         raise failure or ProviderError(provider, None, "network")
 
     async def _once[T](
-        self, entry: _Entry, work: Callable[[Session], Awaitable[T]], ends: float, allowance: Allowance
+        self, entry: _Entry, work: Callable[[Session], Awaitable[T]], ends: float, allowance: Allowance, again: bool
     ) -> T:
         async with entry.slots:
             self._still_open()
@@ -408,7 +409,8 @@ class PostgresPools:
                 replies.allowance = allowance
             allowance.cut = lambda: entry.end(connection)
             timeout = ends - asyncio.get_running_loop().time()
-            looked_up = entry.extension is not None
+            # A second attempt relies on nothing from an earlier call, so what the server refuses then is its answer.
+            remembered = None if again else entry.extension
             keep = committing = False
             # Cuts the socket at the deadline, so that nothing outlasts the call.
             cut = asyncio.get_running_loop().call_at(ends, entry.end, connection)
@@ -420,7 +422,7 @@ class PostgresPools:
                     f"SET LOCAL statement_timeout = {max(1, int(timeout * 1000))}; "
                     f"SET LOCAL lock_timeout = {_LOCK_TIMEOUT_MS}"
                 )
-                result = await work(Session(connection, entry))
+                result = await work(Session(connection, entry, remembered))
                 committing = True
                 await connection.execute("COMMIT")
                 keep = True
@@ -435,9 +437,11 @@ class PostgresPools:
                         keep = True
                     except Exception:
                         keep = False
-                    if looked_up and code in _UNKNOWN_NAME:
-                        entry.extension = None
-                        raise _OnceMore from None
+                    if remembered is not None and code in (*_UNKNOWN_NAME, _NOT_PERMITTED):
+                        if entry.extension is remembered:
+                            entry.extension = None
+                        if code != _NOT_PERMITTED:
+                            raise _OnceMore from None
                 elif (
                     reused
                     and not committing
@@ -522,8 +526,10 @@ class _OnceMore(Exception):
     """What the call relied on from an earlier one is gone, before anything was committed."""
 
 
-# An undefined type, operator or schema, or a schema closed to this role: the extension was moved to another one.
-_UNKNOWN_NAME = ("42704", "42883", "3F000", "42501")
+# An undefined type, operator or schema: the extension was moved to another one.
+_UNKNOWN_NAME = ("42704", "42883", "3F000")
+# Nearly always about a table. It can also be the schema the extension was in, so the next call looks for it again.
+_NOT_PERMITTED = "42501"
 
 
 def _driver() -> Any:

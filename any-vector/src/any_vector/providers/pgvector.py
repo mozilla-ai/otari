@@ -224,8 +224,9 @@ class PgvectorProvider(AnyVector):
         version = (0, 0, 0) if found is None else (int(found[1]), int(found[2]), int(found[3] or 0))
         if version < MINIMUM_VERSION:
             raise ProviderError(NAME, None, "extension_too_old")
-        session.extension = (row["nspname"], version)
-        return session.extension
+        extension = (row["nspname"], version)
+        session.extension = extension
+        return extension
 
     async def _discover_capabilities(self) -> frozenset[Capability]:
         async def look(session: Session) -> None:

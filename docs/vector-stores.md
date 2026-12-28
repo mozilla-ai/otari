@@ -144,16 +144,26 @@ that stores use cannot change its schema, any more than its server.
 
 A table belongs to the user that made it, and only its owner can drop it. Before
 you connect as another user, give it the tables, or deleting a store will leave
-its table behind even though the connection test and searches work. As a
-superuser, or as a member of both roles:
+its table behind even though the connection test and searches work. In that
+database, as a superuser or as a member of both roles:
 
 ```sql
 GRANT USAGE, CREATE ON SCHEMA otari TO otari_new;
-REASSIGN OWNED BY otari TO otari_new;
+DO $$
+DECLARE
+  store regclass;
+BEGIN
+  FOR store IN
+    SELECT oid FROM pg_class
+    WHERE relnamespace = 'otari'::regnamespace AND relowner = 'otari'::regrole AND relkind = 'r'
+  LOOP
+    EXECUTE format('ALTER TABLE %s OWNER TO otari_new', store);
+  END LOOP;
+END $$;
 ```
 
-`REASSIGN OWNED` hands over everything the old user owns in that database, and
-the database itself if the old user owns it.
+This hands over the tables the old user `otari` owns in the schema `otari`, with
+their indexes, and nothing else.
 
 `POST .../test` says what is missing. `last_probe.error` is one of these, beside
 the general ones such as `authentication`, `network` and `timeout`:

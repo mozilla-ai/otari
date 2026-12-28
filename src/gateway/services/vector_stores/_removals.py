@@ -594,9 +594,8 @@ class VectorStoreRemovals:
         for row in await repos.leftovers.overdue_on(
             database, now=now, removed_before=now - GIVE_UP_AFTER, excluding=held
         ):
-            # One held back before its first try has no failure of its own.
-            last_error = row.last_error or tag
-            await self._give_up(repos, _Claimed.of(row), _reason_of(last_error), last_error=last_error, freed=freed)
+            # For what fails now, whatever failed when it was last tried.
+            await self._give_up(repos, _Claimed.of(row), _reason_of(tag), last_error=tag, freed=freed)
         await repos.leftovers.hold_back(
             database, excluding=held, until=now + _wait(lead.failures), failures=lead.failures
         )
