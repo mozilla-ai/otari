@@ -1,7 +1,7 @@
 """Add hosted_provider_name to agent_recommenders.
 
 Revision ID: c7e2a4b9d103
-Revises: b4d6f8a0c2e3
+Revises: a8c3e5f7b1d4
 Create Date: 2026-12-28 00:00:00.000000
 
 """
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c7e2a4b9d103"
-down_revision: str | Sequence[str] | None = "b4d6f8a0c2e3"
+down_revision: str | Sequence[str] | None = "a8c3e5f7b1d4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

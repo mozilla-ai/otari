@@ -179,9 +179,12 @@ class AgentRecommenderService:
         model = _require_trimmed(body.model, "model")
         if body.hosted_provider_name is not None:
             hosted_name = _require_trimmed(body.hosted_provider_name, "hosted_provider_name")
-            hosted = await self._require_hosted(hosted_name)
+            hosted = await self._require_hosted(hosted_name, model=model)
             live_rates = await latest_model_rates(self._uow, [f"{hosted.name}:{model}"])
             rates = live_rates.get(f"{hosted.name}:{model}")
+            if rates is None and self._config is not None and self._config.require_pricing:
+                msg = f"No pricing is configured for '{hosted.name}:{model}'. Set a price on the hosted model first."
+                raise InvalidAgentRecommenderError(msg)
             input_rate, output_rate = (
                 rates
                 if rates is not None
@@ -252,11 +255,27 @@ class AgentRecommenderService:
             stored_hosted_name = hosted_name
             stored_hosted_id = row.hosted_provider_id
             if not disabling_only:
-                hosted = await self._require_hosted(hosted_name)
+                enforce_identity = not switching_hosted and row.hosted_provider_name is not None
+                hosted = await self._require_hosted(
+                    hosted_name,
+                    model=model,
+                    expected_provider_id=row.hosted_provider_id,
+                    expected_implementation=row.provider,
+                    enforce_identity=enforce_identity,
+                )
                 provider = hosted.implementation
                 stored_hosted_name = hosted.name
                 stored_hosted_id = hosted.provider_id
                 live_rates = await latest_model_rates(self._uow, [f"{hosted.name}:{model}"])
+                if (
+                    f"{hosted.name}:{model}" not in live_rates
+                    and self._config is not None
+                    and self._config.require_pricing
+                ):
+                    msg = (
+                        f"No pricing is configured for '{hosted.name}:{model}'. Set a price on the hosted model first."
+                    )
+                    raise InvalidAgentRecommenderError(msg)
             rates = live_rates.get(f"{stored_hosted_name}:{model}")
             input_rate = (
                 rates[0] if rates is not None else _or(patch.input_price_per_million, row.input_price_per_million)
@@ -332,7 +351,15 @@ class AgentRecommenderService:
         keys = [f"{row.hosted_provider_name}:{row.model}" for row in rows if row.hosted_provider_name is not None]
         return await latest_model_rates(self._uow, keys) if keys else {}
 
-    async def _require_hosted(self, name: str) -> HostedDecisionProvider:
+    async def _require_hosted(
+        self,
+        name: str,
+        *,
+        model: str | None = None,
+        expected_provider_id: uuid.UUID | None = None,
+        expected_implementation: str | None = None,
+        enforce_identity: bool = False,
+    ) -> HostedDecisionProvider:
         if self._config is None:
             msg = "Hosted providers are not available in this context."
             raise InvalidAgentRecommenderError(msg)
@@ -348,6 +375,20 @@ class AgentRecommenderService:
                 f"Hosted provider '{name}' uses '{hosted.implementation}', which is not a supported decision provider "
                 f"(one of: {', '.join(DECISION_PROVIDERS)})."
             )
+            raise InvalidAgentRecommenderError(msg)
+        if enforce_identity and (
+            hosted.provider_id != expected_provider_id or hosted.implementation != expected_implementation
+        ):
+            msg = (
+                f"Hosted provider '{name}' was replaced since this router was saved. "
+                "Edit the router and re-select the provider to confirm."
+            )
+            raise InvalidAgentRecommenderError(msg)
+        if not hosted.has_usable_credential:
+            msg = f"Hosted provider '{name}' has no usable credential."
+            raise InvalidAgentRecommenderError(msg)
+        if model is not None and not hosted.allows_model(model):
+            msg = f"Model '{model}' is not served on hosted provider '{name}'."
             raise InvalidAgentRecommenderError(msg)
         return hosted
 

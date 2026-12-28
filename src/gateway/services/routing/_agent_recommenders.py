@@ -28,6 +28,8 @@ from gateway.services.secret_box import SecretBoxUnavailableError, SecretDecrypt
 REFRESH_SECONDS = 30.0
 
 _configured: GatewayConfig | None = None
+_write_seq = 0
+_installed_write_seq = 0
 _request_hosted_credential: ContextVar[HostedCredential | None] = ContextVar(
     "recommender_hosted_credential", default=None
 )
@@ -77,6 +79,7 @@ def _from_row(
     *,
     hosted_by_name: Mapping[str, HostedDecisionProvider] | None = None,
     live_rates: Mapping[str, tuple[Decimal, Decimal]] | None = None,
+    require_pricing: bool = False,
 ) -> StoredRecommender | None:
     if row.hosted_provider_name is not None:
         if hosted_by_name is None:
@@ -88,6 +91,7 @@ def _from_row(
             or hosted.implementation not in DECISION_PROVIDERS
             or hosted.implementation != row.provider
             or hosted.provider_id != row.hosted_provider_id
+            or not hosted.has_usable_credential
             or not hosted.allows_model(row.model)
         ):
             logger.warning(
@@ -99,6 +103,13 @@ def _from_row(
             return None
         price_key = f"{hosted.name}:{row.model}"
         rates = live_rates.get(price_key) if live_rates is not None else None
+        if require_pricing and rates is None:
+            logger.warning(
+                "The subagent router references hosted model %r with no pricing configured; "
+                "no recommendation is served while require_pricing is enabled",
+                price_key,
+            )
+            return None
         input_rate, output_rate = (
             rates if rates is not None else (row.input_price_per_million, row.output_price_per_million)
         )
@@ -142,11 +153,12 @@ def _snapshot_from_rows(
     *,
     hosted_by_name: Mapping[str, HostedDecisionProvider] | None = None,
     live_rates: Mapping[str, tuple[Decimal, Decimal]] | None = None,
+    require_pricing: bool = False,
 ) -> _RecommenderSnapshot:
     by_selector: dict[str, StoredRecommender] = {}
     active: StoredRecommender | None = None
     for row in rows:
-        stored = _from_row(row, hosted_by_name=hosted_by_name, live_rates=live_rates)
+        stored = _from_row(row, hosted_by_name=hosted_by_name, live_rates=live_rates, require_pricing=require_pricing)
         if stored is None:
             continue
         _index_stored(by_selector, stored)
@@ -162,11 +174,25 @@ async def _build_snapshot(
     hosted_by_name: dict[str, HostedDecisionProvider] | None = None
     live_rates: dict[str, tuple[Decimal, Decimal]] | None = None
     if hosted_names and config is not None:
-        hosted = await list_hosted_decision_providers(uow, config)
-        hosted_by_name = {provider.name: provider for provider in hosted}
-        price_keys = [f"{row.hosted_provider_name}:{row.model}" for row in rows if row.hosted_provider_name is not None]
-        live_rates = await latest_model_rates(uow, price_keys)
-    return _snapshot_from_rows(rows, hosted_by_name=hosted_by_name, live_rates=live_rates)
+        try:
+            hosted = await list_hosted_decision_providers(uow, config)
+            hosted_by_name = {provider.name: provider for provider in hosted}
+            price_keys = [
+                f"{row.hosted_provider_name}:{row.model}" for row in rows if row.hosted_provider_name is not None
+            ]
+            live_rates = await latest_model_rates(uow, price_keys)
+        except Exception as exc:
+            detail = describe_database_error(exc) if isinstance(exc, DATABASE_ERRORS) else type(exc).__name__
+            logger.warning(
+                "Could not read hosted provider metadata for subagent routers (%s); hosted routers stay inactive",
+                detail,
+            )
+    return _snapshot_from_rows(
+        rows,
+        hosted_by_name=hosted_by_name,
+        live_rates=live_rates,
+        require_pricing=bool(config.require_pricing) if config is not None else False,
+    )
 
 
 async def _load_recommender_snapshot() -> _RecommenderSnapshot:
@@ -199,6 +225,9 @@ def stored_decision_model(selector: str) -> StoredRecommender | None:
 
 
 def apply_agent_recommenders(rows: Sequence[AgentRecommender]) -> None:
+    global _write_seq, _installed_write_seq  # noqa: PLW0603
+    _write_seq += 1
+    _installed_write_seq = _write_seq
     _store.replace(_snapshot_from_rows(rows))
 
 
@@ -217,20 +246,26 @@ async def refresh_agent_recommenders(uow: UnitOfWork, config: GatewayConfig | No
 
 
 async def replace_agent_recommenders(uow: UnitOfWork, config: GatewayConfig | None = None) -> None:
-    """Install a post-write snapshot unconditionally so an older periodic refresh cannot overwrite it."""
-    global _configured  # noqa: PLW0603
+    """Install a post-write snapshot in generation order so older reloads cannot overwrite newer ones."""
+    global _configured, _write_seq, _installed_write_seq  # noqa: PLW0603
     if config is not None:
         _configured = config
     effective_config = config if config is not None else _configured
+    _write_seq += 1
+    seq = _write_seq
     async with uow:
         rows = await AgentRecommenderRepository(uow).list_all()
     snapshot = await _build_snapshot(uow, rows, effective_config)
-    _store.replace(snapshot)
+    if seq > _installed_write_seq:
+        _installed_write_seq = seq
+        _store.replace(snapshot)
 
 
 def reset_agent_recommenders() -> None:
-    global _configured  # noqa: PLW0603
+    global _configured, _write_seq, _installed_write_seq  # noqa: PLW0603
     _configured = None
+    _write_seq = 0
+    _installed_write_seq = 0
     _store.reset()
 
 

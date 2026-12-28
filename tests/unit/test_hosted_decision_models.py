@@ -433,11 +433,25 @@ async def test_disabled_roster_overrides_declared_models_and_dedup_keeps_active(
     )
     async with uow:
         session.add(HostedProviderModel(provider="typesafe", model="jev-a", enabled=False))
+        session.add(HostedProviderModel(provider="typesafe", model="jev-b", enabled=True))
     providers = await list_hosted_decision_providers(uow, config)
     ts = next(provider for provider in providers if provider.name == "typesafe")
     assert ts.models == ("jev-b",)
     assert ts.allows_model("jev-a") is False
     assert ts.allows_model("jev-b") is True
+
+    # Declared model with no roster row is excluded too (runtime requires an enabled row).
+    async with uow:
+        session.add(HostedProviderModel(provider="typesafe", model="jev-c", enabled=True))
+    config_missing = GatewayConfig(
+        providers={},
+        decision_providers={},
+        hosted_providers={"typesafe": {"api_key": "cfg-key", "models": ["jev-unlisted", "jev-c"]}},
+    )
+    ts_missing = next(p for p in await list_hosted_decision_providers(uow, config_missing) if p.name == "typesafe")
+    assert "jev-unlisted" not in ts_missing.models
+    assert ts_missing.allows_model("jev-unlisted") is False
+    assert ts_missing.allows_model("jev-c") is True
 
     # Two standalone rows sharing selector: older disabled, newer enabled.
     service = AgentRecommenderService(uow, AgentRecommenderRepository(uow), config=config)
@@ -475,6 +489,19 @@ async def test_recommender_call_enforces_hosted_org_country_and_lifetime(
         await session.flush()
         ts_id = ts_row.id
         session.add(HostedProviderModel(provider="ts-prod", model="jev-latest", enabled=True))
+        session.add(
+            ModelPricing(
+                kind=MODEL_KIND,
+                model_key="ts-prod:jev-latest",
+                effective_at=datetime.now(UTC) - timedelta(hours=1),
+                input_price_per_million=Decimal("0.20"),
+                output_price_per_million=Decimal("0.40"),
+                pricing_tiers=[],
+                unit="token",
+                rates={},
+                origin=API_ORIGIN,
+            )
+        )
 
     service = AgentRecommenderService(uow, AgentRecommenderRepository(uow), config=config)
     await service.create(AgentRecommenderCreate(hosted_provider_name="ts-prod", model="jev-latest"))
@@ -595,3 +622,162 @@ async def test_replace_agent_recommenders_wins_over_stale_periodic_refresh(
     assert active is not None
     assert active.model == "second-model"
     assert active.id != first.id
+
+
+@pytest.mark.asyncio
+async def test_hosted_validation_pricing_and_enable_only_identity(
+    db_env: tuple[UnitOfWork, GatewayConfig],
+) -> None:
+    uow, _ = db_env
+    session = uow._session  # noqa: SLF001
+    config = GatewayConfig(providers={}, decision_providers={}, require_pricing=True)
+    ts_row = HostedProvider(
+        name="ts-prod",
+        provider="typesafe",
+        encrypted_api_key=encrypt_key("ts-key"),
+        enabled=True,
+    )
+    async with uow:
+        session.add(ts_row)
+        await session.flush()
+        session.add_all(
+            [
+                HostedProviderModel(provider="ts-prod", model="jev-priced", enabled=True),
+                HostedProviderModel(provider="ts-prod", model="jev-unpriced", enabled=True),
+                HostedProviderModel(provider="ts-prod", model="jev-free", enabled=True),
+                ModelPricing(
+                    kind=MODEL_KIND,
+                    model_key="ts-prod:jev-priced",
+                    effective_at=datetime.now(UTC) - timedelta(hours=1),
+                    input_price_per_million=Decimal("0.30"),
+                    output_price_per_million=Decimal("0.60"),
+                    pricing_tiers=[],
+                    unit="token",
+                    rates={},
+                    origin=API_ORIGIN,
+                ),
+                ModelPricing(
+                    kind=MODEL_KIND,
+                    model_key="ts-prod:jev-free",
+                    effective_at=datetime.now(UTC) - timedelta(hours=1),
+                    input_price_per_million=Decimal("0.00"),
+                    output_price_per_million=Decimal("0.00"),
+                    pricing_tiers=[],
+                    unit="token",
+                    rates={},
+                    origin=API_ORIGIN,
+                ),
+            ]
+        )
+
+    service = AgentRecommenderService(uow, AgentRecommenderRepository(uow), config=config)
+    incumbent = await service.create(AgentRecommenderCreate(hosted_provider_name="ts-prod", model="jev-priced"))
+    assert incumbent.enabled is True
+
+    # Unserved model is refused on create and update without disturbing the incumbent.
+    with pytest.raises(InvalidAgentRecommenderError, match="not served"):
+        await service.create(AgentRecommenderCreate(hosted_provider_name="ts-prod", model="typo"))
+    candidate = await service.create(AgentRecommenderCreate(hosted_provider_name="ts-prod", model="jev-free"))
+    with pytest.raises(InvalidAgentRecommenderError, match="not served"):
+        await service.update(candidate.id, AgentRecommenderUpdate(model="typo", enabled=True))
+    async with uow:
+        incumbent_row = await AgentRecommenderRepository(uow).get(incumbent.id)
+    assert incumbent_row is not None and incumbent_row.enabled is True
+
+    # Unpriced hosted model is refused when require_pricing=True; explicit $0 row works.
+    with pytest.raises(InvalidAgentRecommenderError, match="No pricing"):
+        await service.create(AgentRecommenderCreate(hosted_provider_name="ts-prod", model="jev-unpriced"))
+    assert candidate.input_price_per_million == 0.0
+
+    # Recreating provider under same name blocks enable-only PATCH until provider is re-selected.
+    await service.update(incumbent.id, AgentRecommenderUpdate(enabled=False))
+    async with uow:
+        await session.execute(update(HostedProvider).where(HostedProvider.name == "ts-prod").values(name="ts-old"))
+        new_row = HostedProvider(
+            name="ts-prod",
+            provider="typesafe",
+            encrypted_api_key=encrypt_key("ts-key-2"),
+            enabled=True,
+        )
+        session.add(new_row)
+        await session.flush()
+        new_id = new_row.id
+
+    with pytest.raises(InvalidAgentRecommenderError, match="replaced"):
+        await service.update(incumbent.id, AgentRecommenderUpdate(enabled=True))
+
+    rebound = await service.update(incumbent.id, AgentRecommenderUpdate(hosted_provider_name="ts-prod", enabled=True))
+    assert rebound.enabled is True
+    async with uow:
+        rebound_row = await AgentRecommenderRepository(uow).get(incumbent.id)
+    assert rebound_row is not None and rebound_row.hosted_provider_id == new_id
+
+
+@pytest.mark.asyncio
+async def test_concurrent_replace_keeps_newest_and_standalone_survives_hosted_error(
+    db_env: tuple[UnitOfWork, GatewayConfig],
+) -> None:
+    uow, config = db_env
+    service = AgentRecommenderService(uow, AgentRecommenderRepository(uow), config=config)
+    await service.create(
+        AgentRecommenderCreate(provider="typesafe", model="model-a", api_key="k1", input_price_per_million=1.0)
+    )
+
+    from gateway.services.routing import _agent_recommenders as ar
+
+    started_a = asyncio.Event()
+    release_a = asyncio.Event()
+    original_build = ar._build_snapshot
+    first_call = True
+
+    async def _gated_build(u: UnitOfWork, rows: list[object], cfg: GatewayConfig | None) -> object:
+        nonlocal first_call
+        if first_call:
+            first_call = False
+            started_a.set()
+            await release_a.wait()
+        return await original_build(u, rows, cfg)  # type: ignore[arg-type]
+
+    with patch.object(ar, "_build_snapshot", side_effect=_gated_build):
+        task_a = asyncio.create_task(replace_agent_recommenders(uow, config))
+        await started_a.wait()
+        # Write B and finish its reload before A resumes.
+        await service.create(
+            AgentRecommenderCreate(provider="typesafe", model="model-b", api_key="k2", input_price_per_million=2.0)
+        )
+        # Switch B on via raw repo + replace (seq 2 > seq 1).
+        async with uow:
+            rows = await AgentRecommenderRepository(uow).list_all()
+            b_row = next(r for r in rows if r.model == "model-b")
+            await AgentRecommenderRepository(uow).switch_off_all_but(b_row.id)
+            b_row.enabled = True
+            await AgentRecommenderRepository(uow).save(b_row)
+        await replace_agent_recommenders(uow, config)
+        release_a.set()
+        await task_a
+
+    active = active_agent_recommender()
+    assert active is not None
+    assert active.model == "model-b"
+
+    # Even when a hosted row exists and hosted lookup throws, standalone switch succeeds.
+    async with uow:
+        await AgentRecommenderRepository(uow).insert(
+            hosted_provider_name="broken-hosted",
+            hosted_provider_id=uuid.uuid4(),
+            provider="typesafe",
+            model="jev-x",
+            api_base=None,
+            encrypted_api_key=None,
+            api_key_last4=None,
+            input_price_per_million=Decimal("1.0"),
+            output_price_per_million=Decimal("0.0"),
+            enabled=False,
+        )
+    with patch.object(ar, "list_hosted_decision_providers", new=AsyncMock(side_effect=RuntimeError("db blip"))):
+        standalone = await service.create(
+            AgentRecommenderCreate(provider="typesafe", model="model-c", api_key="k3", input_price_per_million=1.0)
+        )
+        await service.update(standalone.id, AgentRecommenderUpdate(enabled=True))
+    assert active_agent_recommender() is not None
+    assert active_agent_recommender().model == "model-c"  # type: ignore[union-attr]

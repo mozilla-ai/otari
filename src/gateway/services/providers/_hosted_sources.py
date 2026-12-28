@@ -3,7 +3,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Literal
 
-from gateway.core.config import REGION_SEPARATOR, GatewayConfig
+from gateway.core.config import DECISION_PROVIDERS_SELF_HOSTED, REGION_SEPARATOR, GatewayConfig
 from gateway.core.settings.inference import data_location_admitted
 from gateway.core.settings.providers import HostedProviderEntry
 from gateway.core.unit_of_work import UnitOfWork
@@ -296,6 +296,7 @@ class HostedDecisionProvider:
     serves_unlisted_models: bool = False
     disabled_models: frozenset[str] = frozenset()
     disabled_vendors: frozenset[str] = frozenset()
+    has_usable_credential: bool = True
 
     def allows_model(self, model: str) -> bool:
         if model in self.disabled_models:
@@ -303,6 +304,15 @@ class HostedDecisionProvider:
         if self.disabled_vendors and vendor_of(self.implementation, model) in self.disabled_vendors:
             return False
         return model in self.models or self.serves_unlisted_models
+
+
+def _has_usable_credential(source: HostedSource) -> bool:
+    credentials = source.region_credentials(quiet=True)
+    if not credentials:
+        return False
+    if source.implementation in DECISION_PROVIDERS_SELF_HOSTED:
+        return any(bool(cred.api_base) for cred in credentials)
+    return any(cred.api_key is not None for cred in credentials)
 
 
 def _to_hosted_decision_provider(
@@ -315,11 +325,10 @@ def _to_hosted_decision_provider(
         model for provider, model, enabled, _ in states if provider == source.name and not enabled
     )
     disabled_vendor_set = frozenset(disabled_vendors)
-    candidates = enabled_models | (set(source.declared_models) - disabled_models)
     models = tuple(
         sorted(
             model
-            for model in candidates
+            for model in enabled_models
             if not (disabled_vendor_set and vendor_of(source.implementation, model) in disabled_vendor_set)
         )
     )
@@ -335,6 +344,7 @@ def _to_hosted_decision_provider(
         serves_unlisted_models=source.serves_unlisted_models,
         disabled_models=disabled_models,
         disabled_vendors=disabled_vendor_set,
+        has_usable_credential=_has_usable_credential(source),
     )
 
 
