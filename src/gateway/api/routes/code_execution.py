@@ -37,6 +37,7 @@ from gateway.core.config import COST_USD_HEADER, END_USER_BUDGET_HEADER, PRICING
 from gateway.core.database import release_session
 from gateway.core.error_codes import PRICING_REQUIRED, error_code_of, error_headers, error_reason_of
 from gateway.core.metered_pricing import quantize_cost
+from gateway.core.run_to_completion import run_to_completion
 from gateway.exceptions import TenancyError
 from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
 from gateway.exceptions.budget_exceptions import EndUserBudgetWithoutEndUserError
@@ -407,26 +408,31 @@ async def execute_code(
 
     assert execution.result is not None
     cost = quantize_cost(unit_rate)
-    await log_writer.put(
-        usage_row(
-            status="success",
-            prompt_tokens=0,
-            completion_tokens=0,
-            total_tokens=0,
-            cost=cost,
-            billing_meters=_tool_meters(billed=1, errors=0, unit_rate=unit_rate if rate is not None else None),
+
+    async def record_and_charge() -> None:
+        await log_writer.put(
+            usage_row(
+                status="success",
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                cost=cost,
+                billing_meters=_tool_meters(billed=1, errors=0, unit_rate=unit_rate if rate is not None else None),
+            )
         )
-    )
-    if funding is not None:
-        await funding.settle(
-            cost,
-            tools={_PRICING_KEY: ToolUse(calls=1, amount=cost)},
-            model=CODE_EXECUTION_TOOL_NAME,
-            description=_PRICING_KEY,
-            expects_cost=False,
-            savepoint=db.begin_nested,
-        )
-    await reconcile_reservation(db, reservation, cost)
+        if funding is not None:
+            await funding.settle(
+                cost,
+                tools={_PRICING_KEY: ToolUse(calls=1, amount=cost)},
+                model=CODE_EXECUTION_TOOL_NAME,
+                description=_PRICING_KEY,
+                expects_cost=False,
+                savepoint=db.begin_nested,
+            )
+        await reconcile_reservation(db, reservation, cost)
+
+    # The command has run, so a cancellation waits for its row and charge.
+    await run_to_completion(record_and_charge())
 
     if rate is not None:
         response.headers[COST_USD_HEADER] = f"{cost:.6f}"
