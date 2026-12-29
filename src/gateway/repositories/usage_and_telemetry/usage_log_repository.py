@@ -765,7 +765,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         stmt = (
             select(UsageLog)
             .where(*usage_conditions(filters, scope, dialect_name(self.db)))
-            .order_by(UsageLog.timestamp.desc())
+            .order_by(UsageLog.timestamp.desc(), UsageLog.id.desc())
             .offset(skip)
             .limit(limit)
         )
