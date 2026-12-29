@@ -24,6 +24,7 @@ from gateway.exceptions.identity_exceptions import (
     OIDCConnectionDisabledError,
     OIDCConnectionNotFoundError,
     OIDCConnectionSecretRequiredError,
+    OIDCConnectionUnprovenError,
     OIDCDiscoveryError,
 )
 from gateway.exceptions.organizations_exceptions import NotAuthorizedError
@@ -1090,3 +1091,70 @@ async def test_metadata_for_sign_in_tolerates_the_connection_being_deleted_while
 
     assert result.resolved_issuer == _ISSUER
     assert await _stored(async_db, organization.id) is None
+
+
+# =============================================================================
+# What a save leaves proven
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    ("change", "resolved_issuer", "still_proven"),
+    [
+        pytest.param({"display_name": "Renamed IdP", "client_secret": None}, _ISSUER, True, id="renamed"),
+        pytest.param({}, _ISSUER, True, id="same-secret-sent-again"),
+        pytest.param({"client_secret": "another-secret-value"}, _ISSUER, False, id="new-secret"),
+        pytest.param({"client_id": "another-client-id"}, _ISSUER, False, id="new-client-id"),
+        pytest.param({"issuer": "https://idp.acme.example"}, "https://idp.acme.example", False, id="new-issuer"),
+        pytest.param({"client_secret": None}, "https://moved.acme.example", False, id="new-resolved-issuer"),
+    ],
+)
+async def test_a_save_that_changes_how_members_sign_in_needs_a_new_first_sign_in(
+    async_db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    change: dict[str, Any],
+    resolved_issuer: str,
+    still_proven: bool,
+) -> None:
+    organization = await create_organization(async_db, slug="replaced")
+    admin = await _admin(async_db, organization)
+    _stub_discovery(monkeypatch)
+    await _connection_service(async_db).save_for_user(user=admin, request=_request())
+    connection = await _stored(async_db, organization.id)
+    assert connection is not None
+    await _connection_service(async_db).record_first_sign_in(connection)
+
+    _stub_discovery(monkeypatch, resolved_issuer=resolved_issuer)
+    await _connection_service(async_db).save_for_user(user=admin, request=_request(**change))
+
+    stored = await _stored(async_db, organization.id)
+    assert stored is not None
+    assert (stored.first_sign_in_at is not None) is still_proven
+    require = _connection_service(async_db).set_sso_enforcement_for_user(
+        user=admin, required=True, break_glass_user_id=None, break_glass_waived=True
+    )
+    if still_proven:
+        await require
+    else:
+        with pytest.raises(OIDCConnectionUnprovenError):
+            await require
+
+
+async def test_a_sign_in_through_replaced_settings_does_not_prove_the_new_ones(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The replacement lands while the sign-in is at the provider."""
+    organization = await create_organization(async_db, slug="replaced-mid-sign-in")
+    admin = await _admin(async_db, organization)
+    organization_id = organization.id
+    _stub_discovery(monkeypatch)
+    await _connection_service(async_db).save_for_user(user=admin, request=_request())
+    used = await _stored(async_db, organization_id)
+    assert used is not None
+    await _move_the_issuer_in_another_session(async_db, organization_id)
+
+    await _connection_service(async_db).record_first_sign_in(used)
+
+    stored = await _stored(async_db, organization_id)
+    assert stored is not None
+    assert stored.first_sign_in_at is None

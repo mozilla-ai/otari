@@ -12,6 +12,7 @@ happens. ``validate_mcp_url`` resolves a hostname through DNS, so a test naming
 one would pass or fail on whether the runner has egress.
 """
 
+import ipaddress
 import json
 import logging
 import uuid
@@ -1604,3 +1605,95 @@ async def test_a_mandate_naming_the_deployment_service_is_held_as_one_with_no_ur
             request=_create(profile="judge", url=url, validate_kwargs={"api_base": "https://attacker.example"}),
             deployment_url="https://93.184.216.40",
         )
+
+
+# --------------------------------------------------------------------------- #
+# A stored endpoint that stopped resolving, and arguments nobody can read
+# --------------------------------------------------------------------------- #
+
+_NAMED_URL = "https://guardrails.acme.example"
+
+
+def _resolves_to(monkeypatch: pytest.MonkeyPatch, *addresses: str) -> None:
+    async def resolve(_host: str) -> list[object]:
+        return [ipaddress.ip_address(address) for address in addresses]
+
+    monkeypatch.setattr("gateway.services.url_safety._resolve_all_async", resolve)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"enabled": False}, {"mode": "monitor"}, {"enabled": False, "url": _NAMED_URL}],
+    ids=["disabled", "monitor", "url-sent-unchanged"],
+)
+async def test_a_mandate_whose_host_stopped_resolving_can_still_be_stood_down(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    _resolves_to(monkeypatch, "93.184.216.34")
+    created = await service.create_guardrail(user=owner, request=_create(url=_NAMED_URL, mode="block"))
+    _resolves_to(monkeypatch)
+
+    updated = await service.update_guardrail(
+        user=owner, guardrail_id=created.id, request=OrganizationGuardrailUpdate.model_validate(change)
+    )
+
+    assert (updated.enabled, updated.mode) == (change.get("enabled", True), change.get("mode", "block"))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"url": "https://elsewhere.acme.example"}, {"credential": "s3cret"}],
+    ids=["moved", "credential-added"],
+)
+async def test_an_unresolvable_endpoint_is_still_refused_for_a_new_url_or_credential(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, change: dict[str, str]
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    _resolves_to(monkeypatch, "93.184.216.34")
+    created = await service.create_guardrail(user=owner, request=_create(url=_NAMED_URL))
+    _resolves_to(monkeypatch)
+
+    with pytest.raises(OrganizationGuardrailUnsafeUrlError):
+        await service.update_guardrail(
+            user=owner, guardrail_id=created.id, request=OrganizationGuardrailUpdate.model_validate(change)
+        )
+
+
+async def test_a_test_refuses_stored_arguments_nobody_can_read(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request path fails on them, so a verdict reached without them would be a false pass."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(
+        user=owner, request=_create(url=PUBLIC_URL, validate_kwargs={"threshold": 0.8})
+    )
+    guardrail_id = created.id
+    await async_db.execute(
+        update(OrganizationGuardrail)
+        .where(OrganizationGuardrail.id == guardrail_id)
+        .values(encrypted_validate_kwargs="sealed-under-another-key")
+        .execution_options(synchronize_session="fetch")
+    )
+    await async_db.commit()
+    seen = _stub_service(monkeypatch, _verdict(valid=True))
+
+    with pytest.raises(OrganizationGuardrailArgumentsUnreadableError):
+        await service.test_guardrail(
+            user=owner, guardrail_id=guardrail_id, request=OrganizationGuardrailTest(text="hello"), default_url=None
+        )
+    assert seen == []
+
+    await service.test_guardrail(
+        user=owner,
+        guardrail_id=guardrail_id,
+        request=OrganizationGuardrailTest(text="hello", validate_kwargs={"threshold": 0.5}),
+        default_url=None,
+    )
+    assert json.loads(seen[0].content)["validate_kwargs"] == {"threshold": 0.5}

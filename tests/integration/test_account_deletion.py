@@ -1504,3 +1504,29 @@ def test_a_connection_write_that_holds_the_locks_first_is_cleared_by_the_deletio
     assert deleted == [204]
     assert not _identity_exists(db_session_factory, account.identity_id)
     assert _stored_key(db_session_factory, account.workspace_id) is None
+
+
+class _FailsToPurge:
+    async def purge_user(self, *, user_id: str) -> None:
+        raise RuntimeError("telemetry store is down")
+
+
+def test_an_erasure_that_fails_says_the_account_was_kept(
+    client: TestClient, tmp_file_store: None, db_session_factory: Callable[[], Session]
+) -> None:
+    account = _add_account(db_session_factory)
+    client.cookies.set(SESSION_COOKIE_NAME, account.session_token)
+    overrides = cast(Any, client.app).dependency_overrides
+    overrides[get_telemetry_storage_port] = _FailsToPurge
+    try:
+        response = _delete(client, account, current_password=PASSWORD)
+    finally:
+        overrides.pop(get_telemetry_storage_port, None)
+
+    assert response.status_code == 500, response.text
+    assert "the account was not deleted. Try again." in response.json()["detail"]
+    session = db_session_factory()
+    try:
+        assert session.get(User, account.identity_id) is not None
+    finally:
+        session.close()
