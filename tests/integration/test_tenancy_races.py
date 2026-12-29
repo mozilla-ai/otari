@@ -13,7 +13,7 @@ import functools
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 from unittest.mock import AsyncMock
 
 import pytest
@@ -37,7 +37,10 @@ from gateway.core.config import GatewayConfig
 from gateway.core.tokens import generate_token, hash_token
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.budget_exceptions import OrganizationScopeNotFoundError
-from gateway.exceptions.guardrails_exceptions import OrganizationGuardrailLimitReachedError
+from gateway.exceptions.guardrails_exceptions import (
+    OrganizationGuardrailDefinitionLimitReachedError,
+    OrganizationGuardrailLimitReachedError,
+)
 from gateway.exceptions.identity_exceptions import (
     CurrentPasswordIncorrectError,
     EmailAlreadyInUseError,
@@ -59,7 +62,7 @@ from gateway.exceptions.organizations_exceptions import (
 )
 from gateway.models.api_keys import APIKey, DisabledReason
 from gateway.models.budgets import SCOPE_WORKSPACE, SCOPE_WORKSPACE_MEMBER, ScopedBudget, ScopeType
-from gateway.models.guardrails import OrganizationGuardrail
+from gateway.models.guardrails import OrganizationGuardrail, OrganizationGuardrailDefinition
 from gateway.models.identity import AddressAuthority, EmailAssertion, ProviderIdentity
 from gateway.models.tenancy import (
     ActiveOrganizationMemberUpdateRequest,  # noqa: E402
@@ -90,6 +93,7 @@ from gateway.repositories.organizations.organization_invitation_repository impor
     OrganizationInvitationRepository,
 )
 from gateway.repositories.tenancy import (
+    OrganizationGuardrailDefinitionRepository,
     OrganizationMemberRepository,
     OrganizationRepository,
     UserRepository,
@@ -114,8 +118,16 @@ from gateway.services.password_service import (
     verify_absent_password_async,
     verify_password_async,
 )
+from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy import OrganizationService, WorkspaceService, provisioning_service, user_service
+from gateway.services.tenancy import organization_guardrail_definition_service as definition_service
+from gateway.services.tenancy import organization_guardrail_runner as guardrail_runner
 from gateway.services.tenancy.authorization import WorkspaceAccess
+from gateway.services.tenancy.organization_guardrail_definition_service import (
+    MAX_DEFINITIONS_PER_ORGANIZATION,
+    OrganizationGuardrailDefinitionCreate,
+    OrganizationGuardrailDefinitionService,
+)
 from gateway.services.tenancy.organization_guardrail_service import (
     MAX_GUARDRAILS_PER_ORGANIZATION,
     OrganizationGuardrailCreate,
@@ -3278,6 +3290,78 @@ async def test_concurrent_guardrail_mandates_stop_at_the_organizations_limit(
     assert len(refused) == _RACERS - 1, outcomes
     held = (await async_db.execute(select(func.count()).select_from(OrganizationGuardrail))).scalar_one()
     assert held == MAX_GUARDRAILS_PER_ORGANIZATION
+
+
+def _definition_service(db: AsyncSession) -> OrganizationGuardrailDefinitionService:
+    """With no build after the write, so no vendor client is constructed."""
+
+    async def rebuild(*_args: object) -> Literal["pending"]:
+        return "pending"
+
+    uow = UnitOfWork(db)
+    return OrganizationGuardrailDefinitionService(
+        definitions=OrganizationGuardrailDefinitionRepository(uow),
+        organizations=OrganizationService(db, membership_listener=None),
+        uow=uow,
+        build_state=guardrail_runner.build_state,
+        build_refusal=guardrail_runner.build_refusal,
+        rebuild=rebuild,
+        handle=guardrail_runner.handle,
+    )
+
+
+def _create_definitions_together(monkeypatch: pytest.MonkeyPatch, racers: int) -> None:
+    """Hold each create until every racer has passed the checks that precede the count."""
+    all_validated = asyncio.Barrier(racers)
+    real = definition_service._validate_argument_urls
+
+    async def count_after_all_validated(arguments: dict[str, Any]) -> None:
+        await real(arguments)
+        await all_validated.wait()
+
+    monkeypatch.setattr(definition_service, "_validate_argument_urls", count_after_all_validated)
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+
+
+def _held_definitions(organization_id: uuid.UUID) -> list[OrganizationGuardrailDefinition]:
+    return [
+        OrganizationGuardrailDefinition(
+            organization_id=organization_id, name=f"held-{index}", guardrail_name="lakera_guard", create_kwargs={}
+        )
+        for index in range(MAX_DEFINITIONS_PER_ORGANIZATION - 1)
+    ]
+
+
+def _definition_request(index: int) -> OrganizationGuardrailDefinitionCreate:
+    return OrganizationGuardrailDefinitionCreate(
+        name=f"racer-{index}", guardrail_name="lakera_guard", create_kwargs={"api_key": "lakera-key"}
+    )
+
+
+async def test_concurrent_guardrail_definitions_stop_at_the_organizations_limit(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    organization, owner = await _seed_owner(async_db)
+    async_db.add_all(_held_definitions(organization.id))
+    await async_db.commit()
+    _create_definitions_together(monkeypatch, _RACERS)
+    indexes = iter(range(_RACERS))
+
+    async def attempt(session: AsyncSession) -> object:
+        user = await UserRepository(session).get(owner.id)
+        assert user is not None
+        return await _definition_service(session).create_definition(
+            user=user, request=_definition_request(next(indexes))
+        )
+
+    outcomes = await _race(sessions, attempt)
+
+    refused = [o for o in outcomes if isinstance(o, OrganizationGuardrailDefinitionLimitReachedError)]
+    assert len(refused) == _RACERS - 1, outcomes
+    count = select(func.count()).select_from(OrganizationGuardrailDefinition)
+    assert (await async_db.execute(count)).scalar_one() == MAX_DEFINITIONS_PER_ORGANIZATION
 
 
 async def test_concurrent_renames_to_one_name_conflict_rather_than_fail(
