@@ -105,6 +105,9 @@ async def test_a_row_goes_to_the_newest_context_at_or_before_it_else_the_first(
     assert await contexts.receipt_totals(UsageFilters(), _SCOPE, repo="otari", branch="gone") is None
     assert [row.branch for row in await contexts.receipts(UsageFilters(), _SCOPE, skip=1, limit=10)] == ["main"]
 
+    costs = await contexts.receipt_costs(UsageFilters(), _SCOPE, branches=[("otari", "main"), ("otari", "never-used")])
+    assert costs == {("otari", "main"): Decimal("0.75")}
+
 
 async def test_a_repeated_report_is_one_context(
     repos: tuple[UsageLogRepository, TaskContextRepository],
