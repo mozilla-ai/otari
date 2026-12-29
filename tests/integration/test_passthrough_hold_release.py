@@ -1,9 +1,10 @@
 """A pass-through request that ends, wherever it ends, holds nothing and was charged once if it was served.
 
 A reservation is taken before the provider is called, and a deployment-paid call holds its estimate on the
-organization's funds too. Between those and the call the request still reads the database several times, and a client
-can hang up during any of them. The user row, the scoped ceiling and the organization's hold are all read back, because
-each is released by a write of its own.
+organization's funds too. Between those and the call the request still reads the database several times, and during any
+of them its task can be cancelled, as an ingestion job's time limit or a forced stop does, or the database can fail.
+The user row, the scoped ceilings and the organization's hold are all read back, because each is released by a write
+of its own.
 """
 
 import asyncio
@@ -29,9 +30,10 @@ from sqlalchemy.orm import Session
 from gateway.api.routes import _passthrough
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.budgets import RESERVATION_ACTIVE, BudgetReservation, ScopedBudget
+from gateway.models.tenancy import Organization
 from gateway.models.users import User
 from gateway.services.budgets import _ledger as ledger
-from gateway.services.budgets import reserve_budget
+from gateway.services.budgets import increase_reservation, reserve_budget
 
 from .conftest import ALL_KEY_SCOPES, app_for, build_test_client
 from .test_passthrough_disconnect import PROBE_BOOTSTRAP
@@ -102,7 +104,11 @@ class Gateway:
         self._post("users", user_id=USER_ID, budget_id=budget_id)
         key = self._post("keys", scopes=ALL_KEY_SCOPES, key_name=USER_ID, user_id=USER_ID)
         self._key = key["key"]
+        # Two ceilings, since the first is committed before the second is asked.
         self._post("scoped-budgets", scope_type="api_token", scope_id=key["id"], budget_id=budget_id)
+        with Session(self.engine) as db:
+            organization = str(db.scalars(select(Organization)).one().id)
+        self._post("scoped-budgets", scope_type="organization", scope_id=organization, budget_id=budget_id)
 
     def _post(self, path: str, **body: Any) -> dict[str, Any]:
         response = self.client.post(f"{API_ROOT}/{path}", json=body, headers=MASTER)
@@ -146,14 +152,16 @@ class Gateway:
         """Everything still claimed, by where it is claimed; empty when nothing is."""
         with Session(self.engine) as db:
             user = db.scalars(select(User).where(User.user_id == USER_ID)).one()
-            ceiling = db.scalars(select(ScopedBudget)).one()
-            claims = {
+            claims: dict[str, tuple[Any, ...]] = {
+                ceiling.scope_type: (ceiling.reserved_spend, ceiling.reserved_tokens, ceiling.reserved_requests)
+                for ceiling in db.scalars(select(ScopedBudget))
+            }
+            claims |= {
                 "user": (user.reserved, user.reserved_tokens, user.reserved_requests),
-                "ceiling": (ceiling.reserved_spend, ceiling.reserved_tokens, ceiling.reserved_requests),
                 "ledger": tuple(
                     db.scalars(select(BudgetReservation.id).where(BudgetReservation.status == RESERVATION_ACTIVE))
                 ),
-                "organization": tuple(db.execute(text("SELECT hold_id FROM probe_holds")).scalars()),
+                "funds": tuple(db.execute(text("SELECT hold_id FROM probe_holds")).scalars()),
             }
         return {where: claim for where, claim in claims.items() if any(claim)}
 
@@ -161,7 +169,7 @@ class Gateway:
         with Session(self.engine) as db:
             return (
                 db.scalars(select(User.spend).where(User.user_id == USER_ID)).one(),
-                db.scalars(select(ScopedBudget.current_spend)).one(),
+                db.scalars(select(ScopedBudget.current_spend).distinct()).one(),
                 [Decimal(amount) for amount in db.execute(text("SELECT amount FROM probe_charges")).scalars()],
             )
 
@@ -212,8 +220,8 @@ def _booted(config: GatewayConfig) -> Generator[TestClient]:
         yield client
 
 
-class HangUp:
-    """The client's hang-up, as the server sees it: the request's own task is cancelled."""
+class Interruption:
+    """What ends the request early: its own task is cancelled, or one of its database calls fails."""
 
     def __init__(self) -> None:
         self.session: AsyncSession | None = None
@@ -225,93 +233,115 @@ class HangUp:
         if self._task is None:
             self._task, self.session = asyncio.current_task(), session
 
-    async def __call__(self) -> None:
+    def cancel(self) -> None:
         assert self._task is not None
-        self.landed = True
         self._task.cancel()
-        # Where the cancellation is raised, when the work in hand is not shielded from it.
-        await asyncio.sleep(0)
 
 
 @contextmanager
-def _watched() -> Iterator[HangUp]:
+def _watched() -> Iterator[Interruption]:
     """Find the request's task and session at the last read before it reserves."""
-    hang_up = HangUp()
+    interruption = Interruption()
     # Whatever stands there now, which a test may have replaced.
     original = vars(_passthrough)["resolve_request_allowlist"]
 
     async def reading(db: AsyncSession, api_key: Any) -> Any:
-        hang_up.watch(db)
+        interruption.watch(db)
         return await original(db, api_key)
 
     with patch.object(_passthrough, "resolve_request_allowlist", reading):
-        yield hang_up
+        yield interruption
 
 
 @contextmanager
-def _hang_up_at_step(step: int | None, when: str) -> Iterator[HangUp]:
-    """Hang up around the request's ``step``-th database call, counted from just before it reserves.
+def _interrupted_at_step(step: int | None, how: str) -> Iterator[Interruption]:
+    """Interrupt the request at its ``step``-th database call, counted from just before it reserves.
 
-    ``None`` lets it finish. ``before`` leaves the statement unsent. ``after`` lets it land and hides the answer from
-    an unshielded caller.
+    ``None`` lets it finish. A cancellation comes ``before`` the statement is sent, ``during`` it, or ``after`` it
+    landed, which hides the answer from an unshielded caller. ``failure`` makes the call fail with nothing landed.
     """
 
     def counted(name: str) -> Any:
         original = getattr(AsyncSession, name)
 
         async def call(self: AsyncSession, *args: Any, **kwargs: Any) -> Any:
-            if self is not hang_up.session or hang_up.landed:
+            if self is not interruption.session or interruption.landed:
                 return await original(self, *args, **kwargs)
-            hang_up.steps.append(" ".join([name, *(str(arg) for arg in args[:1])]))
-            mine = len(hang_up.steps) == step
-            if mine and when == "before":
-                await hang_up()
+            interruption.steps.append(" ".join([name, *(str(arg) for arg in args[:1])]))
+            if len(interruption.steps) != step:
+                return await original(self, *args, **kwargs)
+            interruption.landed = True
+            if how == "failure":
+                if name == "commit":
+                    await self.rollback()
+                    raise OperationalError("COMMIT", {}, Exception("down"))
+                await self.execute(text("SELECT 1 FROM no_such_table"))
+            if how == "during":
+                asyncio.get_running_loop().call_soon(interruption.cancel)
+                return await original(self, *args, **kwargs)
+            if how == "before":
+                interruption.cancel()
+                # Where the cancellation is raised, when the work in hand is not shielded from it.
+                await asyncio.sleep(0)
             result = await original(self, *args, **kwargs)
-            if mine and when == "after":
-                await hang_up()
+            if how == "after":
+                interruption.cancel()
+                await asyncio.sleep(0)
             return result
 
         return patch.object(AsyncSession, name, call)
 
-    with _watched() as hang_up, counted("execute"), counted("commit"):
-        yield hang_up
+    with _watched() as interruption, counted("execute"), counted("commit"):
+        yield interruption
 
 
-def _held_after_each_hang_up(gateway: Gateway, send: Callable[[], Any], when: str) -> list[tuple[str, dict[str, Any]]]:
-    """What a hang-up left held, for each of the request's database steps where it left something."""
+def _held_after_each(
+    gateway: Gateway, send: Callable[[], Any], how: str, *, until_answered: bool = False
+) -> list[tuple[str, Any]]:
+    """Each of the request's database calls where the interruption left something held, or a cancelled request was
+    answered. ``until_answered`` stops at the first call that comes after the provider answered.
+    """
     # The first request fills caches, which later ones then do not query for.
     send()
     held = gateway.held()
-    with _hang_up_at_step(None, when) as finished:
+    with _interrupted_at_step(None, how) as finished:
         send()
     assert gateway.held() == held
     assert finished.steps
 
-    left: list[tuple[str, dict[str, Any]]] = []
+    left: list[tuple[str, Any]] = []
+    answered = gateway.answered
     for step in range(1, len(finished.steps) + 1):
-        with (
-            _hang_up_at_step(step, when) as hang_up,
-            contextlib.suppress(asyncio.CancelledError, concurrent.futures.CancelledError),
-        ):
-            send()
-        assert hang_up.steps == finished.steps[:step]
+        cancelled = False
+        with _interrupted_at_step(step, how) as interruption:
+            try:
+                answer = send()
+            except (asyncio.CancelledError, concurrent.futures.CancelledError):
+                cancelled = True
+            except DBAPIError:
+                assert how == "failure"
+        assert interruption.steps[:step] == finished.steps[:step]
+        if until_answered and gateway.answered > answered:
+            break
+        if how != "failure" and not cancelled:
+            left.append((interruption.steps[-1], answer.status_code))
         if (now := gateway.held()) != held:
-            left.append((hang_up.steps[-1], now))
+            left.append((interruption.steps[-1], now))
             held = now
     return left
 
 
-@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("how", ["before", "during", "after"])
 @pytest.mark.parametrize("route", ["embed", "transcribe"])
-def test_a_hang_up_at_any_database_step_leaves_nothing_held_and_charges_what_was_served(
-    gateway: Gateway, route: str, when: str
+def test_a_request_cancelled_at_any_database_call_holds_nothing_and_pays_for_what_was_served(
+    gateway: Gateway, route: str, how: str
 ) -> None:
     grown = AsyncMock(side_effect=ledger.grow)
     with patch.object(ledger, "grow", grown):
-        assert _held_after_each_hang_up(gateway, getattr(gateway, route), when) == []
+        assert _held_after_each(gateway, getattr(gateway, route), how) == []
 
     assert gateway.held() == {}
-    # Both the hang-ups before the provider answered and those while its answer was settled.
+    # Both the cancellations before the provider answered and those while its answer was settled.
     assert gateway.answered > 2
     charges = [COST] * gateway.answered if route == "embed" else []
     assert gateway.spent() == (sum(charges), sum(charges), charges)
@@ -319,11 +349,31 @@ def test_a_hang_up_at_any_database_step_leaves_nothing_held_and_charges_what_was
     assert grown.await_count > 0 or route == "transcribe"
 
 
+@pytest.mark.parametrize("route", ["embed", "transcribe"])
+def test_a_database_failure_at_any_call_before_the_provider_is_asked_leaves_nothing_held(
+    gateway: Gateway, route: str
+) -> None:
+    assert _held_after_each(gateway, getattr(gateway, route), "failure", until_answered=True) == []
+
+
+def _calls_left_holding(how: str, *, ledgered: bool = False) -> list[str]:
+    """The commit of a release may have landed though it reported failure. Without a ledger row to tell, it is not
+    repeated, since a second release would take what another request holds.
+    """
+    return ["commit"] if how == "failure" and not ledgered else []
+
+
+@pytest.mark.parametrize("ledgered", [True, False], ids=["ledgered", "unledgered"])
+@pytest.mark.parametrize("route", ["embed", "transcribe"])
 @pytest.mark.parametrize("read", ["resolve_request_allowlist", "serve_on_hosted_provider", "resolve_model_pricing"])
-def test_a_read_that_fails_after_the_reservation_gives_the_holds_back(gateway: Gateway, read: str) -> None:
+def test_a_read_that_fails_after_the_reservation_gives_the_holds_back(
+    gateway: Gateway, read: str, route: str, ledgered: bool
+) -> None:
     original = vars(_passthrough)[read]
     reserved_on: AsyncSession | None = None
     failed = False
+    if not ledgered:
+        _hold_on_ceilings_alone(gateway)
 
     async def reserving(db: AsyncSession, *args: Any, **kwargs: Any) -> Any:
         nonlocal reserved_on
@@ -338,26 +388,35 @@ def test_a_read_that_fails_after_the_reservation_gives_the_holds_back(gateway: G
             await reserved_on.execute(text("SELECT 1 FROM no_such_table"))
         return await original(*args, **kwargs)
 
+    # A hosted lookup is a port's, so its failure is answered rather than raised.
+    answered = read == "serve_on_hosted_provider"
     with (
         patch.object(_passthrough, "reserve_budget", reserving),
         patch.object(_passthrough, read, failing),
-        contextlib.suppress(DBAPIError),
+        contextlib.nullcontext() if ledgered else _no_ledger_row(),
+        contextlib.nullcontext() if answered else pytest.raises(DBAPIError, match="no_such_table"),
     ):
-        gateway.embed()
+        response = getattr(gateway, route)()
+        assert response.status_code == 502
 
     assert failed
     assert gateway.held() == {}
     assert gateway.answered == 0
 
 
-@pytest.mark.parametrize("when", ["before", "after"])
-def test_a_hold_with_no_ledger_row_is_given_back_once(gateway: Gateway, when: str) -> None:
-    """Nothing but the request can tell that such a hold was released, and a second release takes another request's."""
-    others = Decimal(5)
+def _hold_on_ceilings_alone(gateway: Gateway) -> None:
+    """A user with no budget holds on the ceilings alone, which is served without its ledger row."""
     with gateway.engine.begin() as conn:
-        # A user with no budget holds on the ceiling alone, which is served without its row.
         conn.execute(text("UPDATE users SET budget_id = NULL"))
-        conn.execute(text("UPDATE scoped_budgets SET reserved_spend = 5, reserved_requests = 5"))
+
+
+def _no_ledger_row() -> Any:
+    return patch.object(ledger, "record", AsyncMock(side_effect=OperationalError("INSERT", {}, Exception("down"))))
+
+
+@contextmanager
+def _refused_after_reserving() -> Iterator[Callable[[Gateway], Any]]:
+    """The key loses the model between the two reads of what it may call, the second of which follows the hold."""
     reads = 0
 
     async def narrowed(*_args: Any) -> list[str] | None:
@@ -365,16 +424,151 @@ def test_a_hold_with_no_ledger_row_is_given_back_once(gateway: Gateway, when: st
         reads += 1
         return [] if reads % 2 == 0 else None
 
-    def refused() -> None:
+    def send(gateway: Gateway) -> Any:
         nonlocal reads
         reads = 0
-        assert gateway.embed().status_code == 403
+        return gateway.embed()
+
+    with patch.object(_passthrough, "resolve_request_allowlist", narrowed):
+        yield send
+
+
+@pytest.mark.parametrize("how", ["before", "during", "after", "failure"])
+@pytest.mark.parametrize("ledgered", [True, False], ids=["ledgered", "unledgered"])
+def test_a_refused_request_releases_its_hold_exactly_once(gateway: Gateway, ledgered: bool, how: str) -> None:
+    """Without a ledger row a second release would take what another request holds."""
+    if not ledgered:
+        _hold_on_ceilings_alone(gateway)
+    with gateway.engine.begin() as conn:
+        conn.execute(text("UPDATE scoped_budgets SET reserved_spend = 5, reserved_requests = 5"))
+    others = (Decimal(5), 0, 5)
 
     with (
-        patch.object(ledger, "record", AsyncMock(side_effect=OperationalError("INSERT", {}, Exception("down")))),
-        patch.object(_passthrough, "resolve_request_allowlist", narrowed),
+        contextlib.nullcontext() if ledgered else _no_ledger_row(),
+        _refused_after_reserving() as send,
     ):
-        assert _held_after_each_hang_up(gateway, refused, when) == []
+        assert send(gateway).status_code == 403
+        left = _held_after_each(gateway, lambda: send(gateway), how)
 
-    assert gateway.held() == {"ceiling": (others, 0, 5)}
+    assert [call for call, _ in left] == _calls_left_holding(how, ledgered=ledgered)
+    if not left:
+        assert gateway.held() == {"api_token": others, "organization": others}
     assert gateway.answered == 0
+
+
+@pytest.mark.parametrize("how", ["before", "during", "after", "failure"])
+@pytest.mark.parametrize("refused_by", ["user", "organization"])
+def test_a_reservation_that_is_refused_keeps_nothing_and_does_not_hide_a_cancellation(
+    gateway: Gateway, refused_by: str, how: str
+) -> None:
+    """The ceilings are asked before the user's own budget, so each refusal finds some of them held."""
+    with gateway.engine.begin() as conn:
+        full = (
+            "UPDATE users SET spend = 100"
+            if refused_by == "user"
+            else "UPDATE scoped_budgets SET current_spend = 100 WHERE scope_type = 'organization'"
+        )
+        conn.execute(text(full))
+    assert gateway.embed().status_code == 403
+
+    left = _held_after_each(gateway, gateway.embed, how)
+
+    assert [call for call, _ in left] == _calls_left_holding(how)
+    assert gateway.answered == 0
+
+
+@pytest.mark.parametrize("how", ["before", "during", "after", "failure"])
+def test_a_top_up_that_is_refused_keeps_nothing_and_does_not_hide_a_cancellation(gateway: Gateway, how: str) -> None:
+    """The deployment's own rate asks for more than the first hold, and only the last ceiling lacks the room."""
+    grown = 0
+
+    async def growing(db: AsyncSession, reservation: Any, **kwargs: Any) -> None:
+        nonlocal grown
+        grown += 1
+        with gateway.engine.begin() as conn:
+            # As much as is left once this request's own hold is counted.
+            conn.execute(
+                text("UPDATE scoped_budgets SET current_spend = 100 - reserved_spend WHERE scope_type = 'organization'")
+            )
+        await increase_reservation(db, reservation, **kwargs)
+
+    def send() -> Any:
+        with gateway.engine.begin() as conn:
+            conn.execute(text("UPDATE scoped_budgets SET current_spend = 0"))
+        return gateway.embed()
+
+    with patch.object(_passthrough, "increase_reservation", growing):
+        assert send().status_code == 403
+        left = _held_after_each(gateway, send, how)
+
+    assert [call for call, _ in left] == _calls_left_holding(how)
+    assert grown > 2
+    assert gateway.answered == 0
+
+
+@pytest.mark.parametrize("ledgered", [True, False], ids=["ledgered", "unledgered"])
+def test_the_organizations_hold_is_released_though_the_first_commit_of_its_release_fails(
+    gateway: Gateway, ledgered: bool
+) -> None:
+    """The call's hold landed and its commit reported failure, so the release is what ends it."""
+    if not ledgered:
+        _hold_on_ceilings_alone(gateway)
+    failed = 0
+    request: AsyncSession | None = None
+    commit = AsyncSession.commit
+
+    async def unsure(db: AsyncSession) -> bool:
+        nonlocal request
+        request = db
+        await commit(db)
+        assert set(gateway.held()) >= {"funds"}
+        committing.start()
+        return False
+
+    async def failing(db: AsyncSession) -> None:
+        nonlocal failed
+        if failed or db is not request:
+            await commit(db)
+            return
+        failed += 1
+        await db.rollback()
+        raise OperationalError("COMMIT", {}, Exception("down"))
+
+    committing = patch.object(AsyncSession, "commit", failing)
+    with (
+        contextlib.nullcontext() if ledgered else _no_ledger_row(),
+        patch.object(_passthrough, "release_session", unsure),
+    ):
+        try:
+            with pytest.raises(OperationalError):
+                gateway.embed()
+        finally:
+            committing.stop()
+
+    assert failed == 1
+    assert "funds" not in gateway.held()
+    # Whether that commit landed is unknown to the request, and only a ledger row makes a second release safe.
+    assert ("api_token" in gateway.held()) is not ledgered
+    assert gateway.answered == 0
+
+
+@pytest.mark.parametrize("how", ["before", "during", "after"])
+def test_a_cancelled_request_leaves_its_budget_to_the_next_one(gateway: Gateway, how: str) -> None:
+    gateway.embed()
+    with _interrupted_at_step(None, how) as finished:
+        gateway.embed()
+    with gateway.engine.begin() as conn:
+        # Room for one request more.
+        conn.execute(text("UPDATE budgets SET request_limit = 3"))
+        conn.execute(text("UPDATE users SET current_requests = 2"))
+        conn.execute(text("UPDATE scoped_budgets SET current_requests = 2"))
+    held_for_the_call = next(i for i, step in enumerate(finished.steps, 1) if "probe_holds" in step)
+
+    with (
+        _interrupted_at_step(held_for_the_call, how),
+        pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)),
+    ):
+        gateway.embed()
+
+    assert gateway.embed().status_code == 200
+    assert gateway.embed().status_code == 403

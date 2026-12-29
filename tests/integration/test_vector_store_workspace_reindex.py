@@ -6,6 +6,7 @@ then does is covered by ``test_vector_store_reindexing``.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import itertools
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
@@ -45,7 +47,7 @@ from gateway.repositories.vector_stores import (
     VectorStoreRepository,
     WorkspaceMove,
 )
-from gateway.services.budgets import refund_reservation
+from gateway.services.budgets import refund_reservation, reserve_budget
 from gateway.services.vector_stores import VectorStoreReindexing, _workspace_reindexes, start_reindex
 from gateway.services.vector_stores._reindexes import already_moving
 from gateway.types.key_scope import KeyScope
@@ -450,6 +452,47 @@ def test_a_store_whose_new_text_does_not_fit_the_budget_is_refused_by_name_and_t
     assert (started["started"], _moving(test_db)) == (1, {other})
     # The next call is refused as a whole, so a client that repeats it stops.
     _post(client, api_key_header, expected=403)
+
+
+def _cancelled_while_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request is cancelled while the budget refuses its second check."""
+    request: asyncio.Task[Any] | None = None
+    ask = PassthroughReindexPayments.admit_again
+
+    async def asking(self: Any, *args: Any) -> Any:
+        nonlocal request
+        request = asyncio.current_task()
+        return await ask(self, *args)
+
+    async def refused(*args: Any, **options: Any) -> Any:
+        try:
+            return await reserve_budget(*args, **options)
+        except HTTPException:
+            if request is not None:
+                request.cancel()
+                await asyncio.sleep(0)
+            raise
+
+    monkeypatch.setattr(PassthroughReindexPayments, "admit_again", asking)
+    monkeypatch.setattr(_passthrough, "reserve_budget", refused)
+
+
+def test_a_call_cancelled_while_a_second_check_is_refused_starts_no_more_stores(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _price(client, master_key_header, 1_000_000)
+    _budget(client, master_key_header, test_db, 50)
+    grown, _other = sorted((ready, _add(test_db, ready)))
+    _filled_while_asked(monkeypatch, test_db, grown, 1)
+    _cancelled_while_refused(monkeypatch)
+    with pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)):
+        _post(client, api_key_header)
+    assert _moving(test_db) == set()
 
 
 def _refund_that_fails(monkeypatch: pytest.MonkeyPatch, *, nth: int) -> list[int]:

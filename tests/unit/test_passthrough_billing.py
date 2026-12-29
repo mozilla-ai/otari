@@ -1184,6 +1184,24 @@ async def test_a_refused_request_refunds_through_a_cancelled_scope(
 
 
 @pytest.mark.asyncio
+async def test_a_scope_cancelled_while_the_reservation_is_refused_ends_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def reserve(*_args: object, **_kwargs: object) -> ReservationHandle:
+        scope.cancel()
+        await asyncio.sleep(0)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="refused")
+
+    _patch_scaffold(monkeypatch, _nothing)
+    monkeypatch.setattr(f"{_SCAFFOLD}.reserve_budget", reserve)
+
+    with anyio.CancelScope() as scope:
+        await run_passthrough(**_request_args(_nothing))
+
+    assert scope.cancelled_caught
+
+
+@pytest.mark.asyncio
 async def test_a_cancellation_during_a_job_start_still_runs_the_hook_that_records_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

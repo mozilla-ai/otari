@@ -47,6 +47,7 @@ from .test_vector_store_workspace_reindex import (
     _ALL,
     _add,
     _add_file,
+    _cancelled_while_refused,
     _counts,
     _embedded,
     _estimate,
@@ -585,6 +586,24 @@ def test_a_second_check_asks_for_what_the_runs_resumed_still_have_to_embed(
     # One refused at a second check is left: the next call asks anew.
     assert _counted(answer) == ((2, 0, 0) if fits else (1, 0, 1))
     assert _outcomes(answer)[second] == (None if fits else "budget_exceeded")
+
+
+def test_a_call_cancelled_while_a_second_check_is_refused_resumes_no_more_runs(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _priced(client, master_key_header, _LARGE)
+    first, second, third = sorted(_paused(test_db, ready, text_bytes=400) for _ in range(3))
+    _budget(client, master_key_header, test_db, 305)
+    _grows_before_its_turn(monkeypatch, test_db, second, text_bytes=40)
+    _cancelled_while_refused(monkeypatch)
+    with pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)):
+        _resume(client, api_key_header)
+    assert _still_paused(test_db) == {second, third}
 
 
 def test_a_second_check_whose_hold_stays_leaves_its_run_for_the_next_call(

@@ -380,6 +380,22 @@ class StoppedBeforeSendingError(HTTPException):
         super().__init__(status.HTTP_409_CONFLICT, "Nothing is sent.")
 
 
+async def _finish_or_cancel(work: Awaitable[ResultT]) -> ResultT:
+    """``run_to_completion`` raises the work's own error in place of a cancellation that arrived meanwhile. Here
+    the cancellation wins, since a caller that goes on after a refusal must not go on after a cancellation.
+    """
+    task = asyncio.current_task()
+    before = task.cancelling() if task is not None else 0
+    try:
+        return await run_to_completion(work)
+    except Exception as exc:
+        if task is not None and task.cancelling() > before:
+            raise asyncio.CancelledError from exc
+        # An anyio scope's cancellation is not delivered under the shield, only here.
+        await anyio.lowlevel.checkpoint()
+        raise
+
+
 async def run_passthrough(
     *,
     endpoint: str,
@@ -530,8 +546,9 @@ async def run_passthrough(
         try:
             await run_to_completion(refund_reservation(db, reservation))
         except BaseException:
-            # Only its ledger row stops a hold from being released twice, so one without a row is released once.
-            refunded = reservation.reservation_id is None
+            # Only its ledger row stops a hold from being released twice, so one without a row is not released
+            # again once a commit may have landed it.
+            refunded = reservation.reservation_id is None and reservation.release_sent
             raise
         refunded = True
 
@@ -556,9 +573,18 @@ async def run_passthrough(
     given_back = False
 
     async def release_and_refund(reservation: ReservationHandle) -> None:
-        nonlocal given_back
+        nonlocal given_back, held
+        claimed = held
         released = await _end_hold()
-        await _refund(reservation)
+        try:
+            if refunded:
+                await db.commit()
+            else:
+                await _refund(reservation)
+        except BaseException:
+            # The release lands with that commit, and its name makes a second one land nothing.
+            held = claimed
+            raise
         # Set here, since a cancelled caller gets the cancellation in place of a result.
         given_back = released
 
@@ -590,9 +616,8 @@ async def run_passthrough(
             return open_reservation
 
         try:
-            # Shielded, since it commits each ceiling's hold on its own ahead of the row the sweep reads:
-            # one cut short would hold what nothing gives back.
-            return await run_to_completion(take())
+            # Shielded, so every hold it takes is on the handle.
+            return await _finish_or_cancel(take())
         except HTTPException as exc:
             if exc.status_code != status.HTTP_404_NOT_FOUND:
                 await _log_rejection(
@@ -618,6 +643,12 @@ async def run_passthrough(
             error_reason=error_reason_of(headers),
         )
         return RefusalException(status_code, detail, headers=headers or None)
+
+    async def _roll_back(failed: str) -> None:
+        try:
+            await db.rollback()
+        except DATABASE_ERRORS as exc:
+            logger.warning("Could not roll back a failed %s: %s", failed, describe_database_error(exc))
 
     async def _serve_hosted(
         resolved: ResolvedProvider, reservation: ReservationHandle, country_gate: CountryGate
@@ -652,6 +683,7 @@ async def run_passthrough(
                 resolved.model,
                 describe_port_error(exc),
             )
+            await _roll_back("credential lookup")
             raise await _refuse(
                 reservation, resolved, status.HTTP_502_BAD_GATEWAY, HOSTED_CREDENTIAL_UNUSABLE_DETAIL
             ) from exc
@@ -694,12 +726,7 @@ async def run_passthrough(
                 organization_id,
                 describe_port_error(exc),
             )
-            try:
-                await db.rollback()
-            except DATABASE_ERRORS as rollback_error:
-                logger.warning(
-                    "Could not roll back a failed funding check: %s", describe_database_error(rollback_error)
-                )
+            await _roll_back("funding check")
             raise await _refuse(
                 reservation, served, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL
             ) from exc
@@ -1006,7 +1033,7 @@ async def run_passthrough(
                 if estimate is not None:
                     try:
                         # Shielded, so the handle names every growth that landed.
-                        await run_to_completion(
+                        await _finish_or_cancel(
                             increase_reservation(
                                 db,
                                 reservation,
@@ -1106,7 +1133,7 @@ async def run_passthrough(
                 api_key_id=api_key_id,
             )
     except BaseException:
-        if open_reservation is not None and not refunded:
+        if open_reservation is not None and (held > 0 or not refunded):
             unused = open_reservation
 
             async def give_back() -> None:
@@ -1121,10 +1148,12 @@ async def run_passthrough(
                 pass
             except Exception as refund_error:
                 logger.error(
-                    "Could not refund reservation %s for a request that ended before its provider call (%s); "
-                    "its hold waits for the sweep",
+                    "Could not refund reservation %s for a request that ended before its provider call (%s); %s",
                     unused.reservation_id,
                     describe_port_error(refund_error),
+                    "its hold waits for the sweep"
+                    if unused.reservation_id is not None
+                    else "it has no ledger row, so no sweep gives its hold back",
                 )
         raise
 
