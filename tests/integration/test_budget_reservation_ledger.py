@@ -14,8 +14,9 @@ import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
@@ -23,6 +24,8 @@ from sqlalchemy import event, select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from gateway.api.routes import _pipeline as pipeline
+from gateway.core.config import GatewayConfig
 from gateway.models.budgets import (
     RESERVATION_ACTIVE,
     RESERVATION_EXPIRED,
@@ -33,8 +36,10 @@ from gateway.models.budgets import (
     BudgetReservationScope,
     ScopedBudget,
 )
+from gateway.models.pricing import ModelPricing
 from gateway.models.users import User
 from gateway.services.budgets import (
+    EstimateInputs,
     ReservationHandle,
     _reservations,
     hold_tool_call,
@@ -45,6 +50,9 @@ from gateway.services.budgets import (
 )
 from gateway.services.budgets import _ledger as ledger
 from gateway.services.budgets._scoped_enforcement import release as scoped_release
+from gateway.services.pricing import ToolCharges
+from gateway.services.pricing_service import ResolvedPricing
+from gateway.types.tool_charges import LabelCalls
 
 from .conftest import _to_async_url
 from .test_scoped_budgets import Fixture, _build_tenancy, _counters, _request_counters, _scoped, move
@@ -1071,3 +1079,52 @@ async def test_a_refused_tool_hold_whose_release_commit_lands_but_fails_is_not_r
     await refund_reservation(async_db, handle)
     _, reserved = await _counters(async_db, cap_id)
     assert reserved == pytest.approx(4.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gate", ["tool", "round"])
+async def test_a_gate_still_answers_when_undoing_a_failed_hold_finds_the_database_refusing_connections(
+    async_db: AsyncSession, tenancy: Fixture, monkeypatch: pytest.MonkeyPatch, gate: str
+) -> None:
+    """The second ceiling fails after the first grew, and what gives the first back cannot connect."""
+    await _with_budget(async_db, tenancy)
+    for scope_type, scope_id in (("workspace", tenancy.workspace_id), ("organization", tenancy.organization_id)):
+        async_db.add(await _scoped(async_db, scope_type=scope_type, scope_id=str(scope_id), max_budget=10.0))
+    await async_db.commit()
+    handle = await reserve_budget(async_db, tenancy.user_id, 1.0, scope=tenancy.scope())
+    assert len(handle.scoped_budgets) == 2
+    execute = async_db.execute
+    holds = 0
+
+    async def failing(statement: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal holds
+        if "UPDATE scoped_budgets" in str(statement):
+            holds += 1
+            if holds == 2:
+                raise OperationalError("UPDATE", None, Exception("connection lost"))
+            if holds > 2:
+                raise ConnectionRefusedError
+        return await execute(statement, *args, **kwargs)
+
+    call = LabelCalls("web_fetch", "fetch", ("fetch",), 1, 1, Decimal(0), True)
+    charges = ToolCharges(Decimal(0), [], {call.tool: Decimal("0.5")}, [], Decimal(0), {})
+    monkeypatch.setattr(pipeline, "price_tool_calls", AsyncMock(return_value=charges))
+    pricing = ModelPricing(model_key="openai:gpt-4", input_price_per_million=10, output_price_per_million=10)
+    ctx: Any = SimpleNamespace(
+        db=async_db,
+        reservation=handle,
+        organization_id=tenancy.organization_id,
+        config=GatewayConfig(),
+        tool_hold=Decimal(0),
+        estimate_inputs=EstimateInputs(prompt_chars=40, max_output_tokens=10, default_output_tokens=10),
+        serving=("openai", "gpt-4", False, "openai"),
+        prices=SimpleNamespace(resolve=AsyncMock(return_value=ResolvedPricing(pricing, "deployment"))),
+    )
+    with patch.object(async_db, "execute", side_effect=failing):
+        if gate == "tool":
+            admitted = await pipeline.ReservationToolGate(ctx).admit(call)
+        else:
+            admitted = await pipeline.ReservationRoundGate(ctx).admit(400_000, 0)
+
+    assert admitted is False
+    assert holds >= 2

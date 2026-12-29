@@ -21,6 +21,7 @@ from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
 from gateway.api.routes import _passthrough, _vector_store_reindex
 from gateway.api.routes._vector_store_reindex import PassthroughReindexPayments
 from gateway.core.config import API_ROOT
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import Workspace
 from gateway.models.usage import UsageLog
@@ -47,6 +48,8 @@ from .test_vector_store_workspace_reindex import (
     _ALL,
     _add,
     _add_file,
+    _cancelled_while_giving_back,
+    _cancelled_while_refused,
     _counts,
     _embedded,
     _estimate,
@@ -585,6 +588,79 @@ def test_a_second_check_asks_for_what_the_runs_resumed_still_have_to_embed(
     # One refused at a second check is left: the next call asks anew.
     assert _counted(answer) == ((2, 0, 0) if fits else (1, 0, 1))
     assert _outcomes(answer)[second] == (None if fits else "budget_exceeded")
+
+
+def test_a_call_cancelled_while_a_passing_check_gives_its_hold_back_resumes_no_more_runs(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _first, second, third = sorted(_paused(test_db, ready, text_bytes=400) for _ in range(3))
+    _budget(client, master_key_header, test_db, token_limit=100_000)
+    _grows_before_its_turn(monkeypatch, test_db, second, text_bytes=40)
+    given_back = _cancelled_while_giving_back(monkeypatch)
+    with pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)):
+        _resume(client, api_key_header)
+    assert len(given_back) == 1
+    assert _still_paused(test_db) == {second, third}
+
+
+def test_a_call_cancelled_while_a_refused_check_is_rolled_back_ends_cancelled(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second model is refused while the first one holds."""
+    runs = {_paused(test_db, ready, model=model, text_bytes=400) for model in (_LARGE, _ADA)}
+    _budget(client, master_key_header, test_db, token_limit=150)
+    hold_all, abandon = PassthroughReindexPayments._hold_all, UnitOfWork.abandon
+    request: asyncio.Task[Any] | None = None
+    abandoned = 0
+
+    async def holding(self: Any, *args: Any, **options: Any) -> None:
+        nonlocal request
+        request = asyncio.current_task()
+        await hold_all(self, *args, **options)
+
+    async def cancelled(self: UnitOfWork) -> None:
+        nonlocal abandoned
+        if request is not None and not abandoned:
+            abandoned += 1
+            request.cancel()
+            await asyncio.sleep(0)
+        await abandon(self)
+
+    monkeypatch.setattr(PassthroughReindexPayments, "_hold_all", holding)
+    monkeypatch.setattr(UnitOfWork, "abandon", cancelled)
+    with pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)):
+        client.post(f"{_ALL}/resume", headers=api_key_header)
+    assert abandoned == 1
+    assert _still_paused(test_db) == runs
+    assert sum(user.reserved_tokens for user in test_db.query(User)) == 0
+
+
+def test_a_call_cancelled_while_a_second_check_is_refused_resumes_no_more_runs(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _priced(client, master_key_header, _LARGE)
+    first, second, third = sorted(_paused(test_db, ready, text_bytes=400) for _ in range(3))
+    _budget(client, master_key_header, test_db, 305)
+    _grows_before_its_turn(monkeypatch, test_db, second, text_bytes=40)
+    _cancelled_while_refused(monkeypatch)
+    with pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)):
+        _resume(client, api_key_header)
+    assert _still_paused(test_db) == {second, third}
 
 
 def test_a_second_check_whose_hold_stays_leaves_its_run_for_the_next_call(
