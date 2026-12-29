@@ -5,7 +5,7 @@ prices and providers. The store is read again, locked, before anything is writte
 """
 
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -34,7 +34,7 @@ from gateway.models.vector_stores import (
     VectorStoreReindexStatus,
     VectorStoreVisibility,
 )
-from gateway.repositories.vector_stores import LeftOut, PageCut, ReindexedFile, VectorStoreRepositories
+from gateway.repositories.vector_stores import IndexProgress, LeftOut, PageCut, ReindexedFile, VectorStoreRepositories
 from gateway.schemas.vector_stores import (
     FileCounts,
     ReindexTarget,
@@ -107,6 +107,14 @@ def _undoes_nothing(store: VectorStore, run: VectorStoreReindex, reached: Reache
 
 
 @dataclass(frozen=True)
+class ModelRefusal:
+    code: str
+    message: str
+    passes: bool = False
+    """Whether the same call can work later with nothing put right."""
+
+
+@dataclass(frozen=True)
 class _Work:
     """What the workers have left to embed for a run, and with which model."""
 
@@ -122,8 +130,35 @@ class _Work:
         )
 
 
+async def _left_of(
+    repos: VectorStoreRepositories,
+    store: VectorStore,
+    run: VectorStoreReindex,
+    request: VectorStoreReindexResumeRequest,
+) -> _Work:
+    """What resuming this run this way would have the workers do."""
+    if run.status != VectorStoreReindexStatus.PAUSED:
+        raise ReindexNotPausedError(run.status)
+    left_out = LeftOut(
+        run.id,
+        skipped=not request.retry_skipped_files,
+        failed_before_pause=run.pauses if request.skip_failed_files else None,
+    )
+    left = await repos.files.missing_size(store.id, run.to_index_version, besides=left_out)
+    return _Work(
+        model=await model_of(repos, run),
+        text_bytes=left.text_bytes,
+        # Preparing the new index embeds a few samples, whatever the files.
+        spends=left.text_bytes > 0 or run.to_embedding_target is None,
+    )
+
+
 class ReindexPayments(Protocol):
     """The calling key, as whoever pays for the embedding calls. ``text_bytes`` is all the text still to embed."""
+
+    async def count_request(self) -> None:
+        """Against the key's rate limit, which refuses. What is asked afterwards counts no more."""
+        ...
 
     async def reached(self, model: str) -> ReachedModel | None:
         """What this name resolves to for the key, None when it does not."""
@@ -131,6 +166,19 @@ class ReindexPayments(Protocol):
 
     async def admit(self, model: str, *, text_bytes: int) -> EmbeddingPrice:
         """Refuses as an embeddings call of that much text would be, budgets included. Nothing is sent or spent."""
+        ...
+
+    async def admit_all(self, texts: Mapping[str, int | None]) -> dict[str, ModelRefusal]:
+        """As ``admit``, for several models that must all fit the budgets together, each with its text: None where
+        nothing is to be embedded, which needs no budget. Raises when the set does not fit. A model refused for
+        itself is answered, and counts for nothing in the set.
+        """
+        ...
+
+    async def admit_again(self, model: str, texts: Mapping[str, int | None]) -> EmbeddingPrice | ModelRefusal:
+        """As ``admit_all``, once the texts of an admitted call have changed for ``model``: what that one costs now, or
+        what refuses it or the set. It counts as part of the same request.
+        """
         ...
 
     async def price(self, model: str, *, text_bytes: int) -> EmbeddingPrice:
@@ -236,6 +284,21 @@ class VectorStoreReindexes:
         access = await self._search_access(store, await payments.reached(model), payments)
         return VectorStoreReindexObject.of(run, counts=counts[run.id], search_access=access)
 
+    async def list_all_runs(
+        self, caller: StoreCaller, page: PageRequest, *, status: str | None
+    ) -> VectorStoreReindexList:
+        """Of every store the caller reaches."""
+        async with self._uow:
+            cut = PageCut(
+                limit=page.limit,
+                ascending=page.order == "asc",
+                after=await self._cursor_reached(caller, page.after),
+                before=await self._cursor_reached(caller, page.before),
+            )
+            return await self._listed(
+                cut, await self._repos.reindexes.page_reached(caller.audience, cut, status=status)
+            )
+
     async def list_runs(self, caller: StoreCaller, store_id: str, page: PageRequest) -> VectorStoreReindexList:
         async with self._uow:
             store = await reached_store(self._repos, caller, store_id)
@@ -245,18 +308,19 @@ class VectorStoreReindexes:
                 after=await self._cursor(store.id, page.after),
                 before=await self._cursor(store.id, page.before),
             )
-            rows = list(await self._repos.reindexes.page(store.id, cut))
-            has_more = len(rows) > page.limit
-            rows = rows[: page.limit]
-            if not cut.reads_forward:
-                rows.reverse()
-            counts = await self._counts(rows)
-            data = [VectorStoreReindexObject.of(row, counts=counts[row.id]) for row in rows]
+            return await self._listed(cut, await self._repos.reindexes.page(store.id, cut))
+
+    async def _listed(self, cut: PageCut, found: Sequence[VectorStoreReindex]) -> VectorStoreReindexList:
+        rows = list(found[: cut.limit])
+        if not cut.reads_forward:
+            rows.reverse()
+        counts = await self._counts(rows)
+        data = [VectorStoreReindexObject.of(row, counts=counts[row.id]) for row in rows]
         return VectorStoreReindexList(
             data=data,
             first_id=data[0].id if data else None,
             last_id=data[-1].id if data else None,
-            has_more=has_more,
+            has_more=len(found) > cut.limit,
         )
 
     async def get(self, caller: StoreCaller, store_id: str, reindex_id: str) -> VectorStoreReindexObject:
@@ -303,7 +367,7 @@ class VectorStoreReindexes:
             store = await reached_store(self._repos, caller, store_id)
             _refuse_removed(store)
             run = await self._run(store, reindex_id)
-            work = await self._left_of(store, run, request)
+            work = await _left_of(self._repos, store, run, request)
         asked = 0
         while True:
             admitted = work
@@ -312,7 +376,7 @@ class VectorStoreReindexes:
             with refusing_a_deleted_caller():
                 async with self._uow:
                     store, run = await self._locked(caller, store_id, reindex_id)
-                    work = await self._left_of(store, run, request)
+                    work = await _left_of(self._repos, store, run, request)
                     if work.exceeds(admitted) and asked < _ADMISSIONS:
                         continue
                     run = await resume_reindex(
@@ -324,25 +388,6 @@ class VectorStoreReindexes:
                         retry_skipped_files=request.retry_skipped_files,
                     )
                     return await self._shown(run)
-
-    async def _left_of(
-        self, store: VectorStore, run: VectorStoreReindex, request: VectorStoreReindexResumeRequest
-    ) -> _Work:
-        """What resuming this run this way would have the workers do."""
-        if run.status != VectorStoreReindexStatus.PAUSED:
-            raise ReindexNotPausedError(run.status)
-        left_out = LeftOut(
-            run.id,
-            skipped=not request.retry_skipped_files,
-            failed_before_pause=run.pauses if request.skip_failed_files else None,
-        )
-        left = await self._repos.files.missing_size(store.id, run.to_index_version, besides=left_out)
-        return _Work(
-            model=await model_of(self._repos, run),
-            text_bytes=left.text_bytes,
-            # Preparing the new index embeds a few samples, whatever the files.
-            spends=left.text_bytes > 0 or run.to_embedding_target is None,
-        )
 
     async def cancel(self, caller: StoreCaller, store_id: str, reindex_id: str) -> VectorStoreReindexObject:
         async with self._uow:
@@ -444,6 +489,15 @@ class VectorStoreReindexes:
             raise ReindexNotFoundError
         return cursor
 
+    async def _cursor_reached(self, caller: StoreCaller, reindex_id: str | None) -> tuple[datetime, str] | None:
+        if reindex_id is None:
+            return None
+        runs = self._repos.reindexes
+        cursor = await runs.cursor_reached(reindex_id, caller.audience) if could_be_an_id(reindex_id) else None
+        if cursor is None:
+            raise ReindexNotFoundError
+        return cursor
+
     async def _file_cursor(self, store_id: str, file_id: str | None) -> tuple[datetime, str] | None:
         if file_id is None:
             return None
@@ -459,13 +513,13 @@ class VectorStoreReindexes:
         """An active run counts every file the store has to bring over, queued yet or not; one that ended, the files
         it took up.
         """
-        files = self._repos.files
+        progress = await self._repos.files.progress([run.id for run in runs if run.status in ACTIVE_REINDEX])
         tallies = await self._repos.jobs.reindex_tallies([run.id for run in runs if run.status not in ACTIVE_REINDEX])
         counts: dict[str, FileCounts] = {}
         for run in runs:
             tally = tallies.get(run.id)
             if tally is None:
-                now = await files.progress(run.vector_store_id, run.to_index_version, run.id)
+                now = progress.get(run.id, IndexProgress(0, 0, 0))
                 counts[run.id] = FileCounts(
                     in_progress=now.missing - now.failed,
                     completed=now.total - now.missing,

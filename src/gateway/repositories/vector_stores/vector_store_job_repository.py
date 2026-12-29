@@ -77,12 +77,12 @@ def in_a_run(
 
 
 def failed_in_run(
-    reindex_id: str,
+    reindex_id: str | SQLColumnExpression[str],
     store_id: SQLColumnExpression[str],
     file_id: SQLColumnExpression[str],
     *,
     waived: bool | None = None,
-    before_pause: int | None = None,
+    before_pause: int | SQLColumnExpression[int] | None = None,
 ) -> ColumnElement[bool]:
     """Whether the run failed on this file, and with ``waived`` whether that was agreed to or not."""
     failed = exists().where(
@@ -103,9 +103,9 @@ class LeftOut:
     ``every``, all that failed: a run that completed left them out.
     """
 
-    reindex_id: str
+    reindex_id: str | SQLColumnExpression[str]
     skipped: bool = False
-    failed_before_pause: int | None = None
+    failed_before_pause: int | SQLColumnExpression[int] | None = None
     every: bool = False
 
 

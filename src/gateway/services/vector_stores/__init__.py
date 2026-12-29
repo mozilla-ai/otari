@@ -21,6 +21,7 @@ from gateway.services.vector_stores._ingestion import (
 from gateway.services.vector_stores._membership import VectorStoreMembershipListener
 from gateway.services.vector_stores._reindex_service import (
     EmbeddingPrice,
+    ModelRefusal,
     ReachedModel,
     ReindexPayments,
     VectorStoreReindexes,
@@ -53,6 +54,7 @@ from gateway.services.vector_stores._service import (
     adopt_operator_database_name,
     warn_of_another_account,
 )
+from gateway.services.vector_stores._workspace_reindexes import WorkspaceReindexes
 
 __all__ = [
     "TextRefusedError",
@@ -63,6 +65,7 @@ __all__ = [
     "Embedder",
     "EmbeddingInputTooLongError",
     "EmbeddingPrice",
+    "ModelRefusal",
     "ReachedModel",
     "EmbeddingTargetMovedError",
     "IngestedFiles",
@@ -92,6 +95,7 @@ __all__ = [
     "VectorStoreSearch",
     "VectorStoreService",
     "WorkspaceChecks",
+    "WorkspaceReindexes",
     "adopt_operator_database_name",
     "cancel_reindex",
     "close_database_clients",

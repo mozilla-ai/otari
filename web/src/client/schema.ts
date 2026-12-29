@@ -9040,6 +9040,101 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/vector_stores/reindexes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Workspace Reindexes
+         * @description List the re-indexes of every vector store the key reaches, those that ended included.
+         *
+         *     ``filter=paused`` lists those that wait for somebody, each with why in ``error``.
+         */
+        get: operations["vector-stores-list_workspace_reindexes"];
+        put?: never;
+        /**
+         * Create Workspace Reindex
+         * @description Move every vector store the key reaches to another embedding model: the workspace's shared ones, and its user's
+         *     private ones.
+         *
+         *     Starts one re-index per store, as ``POST /vector_stores/{id}/reindexes`` does, all paid by this key. The start is
+         *     refused, and nothing begins, when the stores left to move do not fit the dollar and token limits that apply to the
+         *     key together. A store already on the model is left as it is, and so is one already being re-indexed, to this model
+         *     or another.
+         *
+         *     Calling again starts only what is left, so it is safe to repeat. With very many stores one call can end before all
+         *     are started: ``store_counts.to_move`` is then above zero, and the same call carries on. ``refusals`` says
+         *     why for each store that could not be started. When a call starts none and gives nothing but ``server_error``, retry
+         *     a few times, then stop. The answer has the first ``limit`` stores, newest first;
+         *     ``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.
+         */
+        post: operations["vector-stores-create_workspace_reindex"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vector_stores/reindexes/estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Estimate Workspace Reindex
+         * @description What moving every vector store the key reaches to this model would cost and take. Starts nothing and spends
+         *     nothing.
+         *
+         *     The totals are of the stores still to move, and ``data`` lists every store a page at a time, each with how it
+         *     stands. Asked again after a start, it says how many stores are on the model, moving, or still to move. The model is
+         *     checked for this key as at a start, budgets and balance aside, unless nothing is left to move and stores are on it
+         *     or moving to it.
+         */
+        post: operations["vector-stores-estimate_workspace_reindex"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vector_stores/reindexes/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Workspace Reindexes
+         * @description Carry on with every paused re-index of the stores the key reaches, whatever model each moves to.
+         *
+         *     Each is resumed as ``POST /vector_stores/{id}/reindexes/{reindex_id}/resume`` does, with the same options for all,
+         *     and this key pays from here on. The call is refused, and nothing resumes, when what they still have to embed does
+         *     not fit the dollar and token limits that apply to the key together. A re-index to a model the key may not use, or
+         *     that has no price where one is required, stays paused with the reason in ``data``, and the others go on.
+         *
+         *     Calling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end
+         *     before all are resumed: ``left`` is then above zero, and the same call carries on. Stop when ``left`` is zero or has
+         *     not fallen from one call to the next: some then pause again each time, and may cost each time. List them with
+         *     ``GET /vector_stores/reindexes?filter=paused`` and act on the ``error`` of each, for example by resuming that one
+         *     with ``skip_failed_files``.
+         */
+        post: operations["vector-stores-resume_workspace_reindexes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/vector_stores/{vector_store_id}": {
         parameters: {
             query?: never;
@@ -18637,6 +18732,8 @@ export interface components {
             created_at: number;
             /** Created By */
             created_by: string | null;
+            /** Embedding Model */
+            embedding_model: string;
             /** File Count */
             file_count: number;
             /** Id */
@@ -23961,6 +24058,18 @@ export interface components {
             /** Message */
             message: string;
         };
+        /**
+         * ReindexRefusal
+         * @description Why a store is left as it was. ``store_busy`` (something else was changing it) and ``check_unavailable`` (what
+         *     the key may spend could not be checked) pass. ``server_error`` may pass, so it is worth a few more tries. Any
+         *     other code is what an embeddings call would be refused with.
+         */
+        ReindexRefusal: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
         /** ReindexTarget */
         ReindexTarget: {
             /**
@@ -25739,6 +25848,46 @@ export interface components {
              * @enum {string}
              */
             type: "static";
+        };
+        /** StoreMoveSize */
+        StoreMoveSize: {
+            /**
+             * Estimated Cost Usd
+             * @description Null where the model has no known price. A deployment that requires prices then refuses the start (402).
+             */
+            estimated_cost_usd: string | null;
+            /** Estimated Tokens */
+            estimated_tokens: number;
+            /** File Count */
+            file_count: number;
+        };
+        /**
+         * StoreStandings
+         * @description How the stores the key reaches stand towards a model. Stores being deleted are not counted.
+         */
+        StoreStandings: {
+            /**
+             * Moving
+             * @description Being re-indexed to this model, paused included.
+             */
+            moving: number;
+            /**
+             * Moving Elsewhere
+             * @description Being re-indexed to another model or dimension. A start leaves these alone.
+             */
+            moving_elsewhere: number;
+            /**
+             * On Model
+             * @description Already on this model and dimension.
+             */
+            on_model: number;
+            /**
+             * To Move
+             * @description On another model or dimension, with no re-index under way.
+             */
+            to_move: number;
+            /** Total */
+            total: number;
         };
         /**
          * StoredCountryDatabasePublic
@@ -29899,6 +30048,163 @@ export interface components {
             trace_content_tool_output: boolean;
             /** Updated At */
             updated_at?: string | null;
+        };
+        /**
+         * WorkspaceReindexEstimate
+         * @description What moving every store the key reaches would take. The totals are of the stores still to move, whichever page
+         *     is asked for. Nothing is started, sent or spent.
+         */
+        WorkspaceReindexEstimate: {
+            /** Data */
+            data: components["schemas"]["WorkspaceReindexStore"][];
+            /**
+             * Estimated Cost Usd
+             * @description Null where the model has no known price. A deployment that requires prices then refuses the start (402).
+             */
+            estimated_cost_usd: string | null;
+            /**
+             * Estimated Index Bytes
+             * @description The text and vectors the new indexes will hold, before what the database adds. Null when embedding_dimension is left out.
+             */
+            estimated_index_bytes: number | null;
+            /**
+             * Estimated Tokens
+             * @description Their text at about four bytes a token, overlap included.
+             */
+            estimated_tokens: number;
+            /** File Count */
+            file_count: number;
+            /** First Id */
+            first_id: string | null;
+            /** Has More */
+            has_more: boolean;
+            /** Last Id */
+            last_id: string | null;
+            /**
+             * Object
+             * @default vector_store.workspace_reindex.estimate
+             * @constant
+             */
+            object: "vector_store.workspace_reindex.estimate";
+            /**
+             * Passages Split Above Tokens
+             * @description Passages longer than this are cut for the new model. Null where its limit is not known.
+             */
+            passages_split_above_tokens: number | null;
+            search_access: components["schemas"]["SearchAccess"] | null;
+            store_counts: components["schemas"]["StoreStandings"];
+            to: components["schemas"]["EmbeddingSettings"];
+        };
+        /** WorkspaceReindexRefusal */
+        WorkspaceReindexRefusal: {
+            refusal: components["schemas"]["ReindexRefusal"];
+            /** Vector Store Id */
+            vector_store_id: string;
+        };
+        /**
+         * WorkspaceReindexResume
+         * @description What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. Stop at zero,
+         *     or when ``left`` has not fallen from one call to the next: then list the paused ones with ``filter=paused`` and act
+         *     on the ``error`` of each. Those ``refused`` wait until what ``data`` says of them is put right.
+         */
+        WorkspaceReindexResume: {
+            /**
+             * Data
+             * @description Those refused, then those only held up, then those resumed, 500 at most. The counts are of them all.
+             */
+            data: components["schemas"]["WorkspaceReindexResumeStore"][];
+            /**
+             * Left
+             * @description Those still paused that another call may resume: not reached in time, held up for a reason that passes, refused when their store grew during the call, or paused since this one began, those it resumed included.
+             */
+            left: number;
+            /**
+             * Object
+             * @default vector_store.workspace_reindex.resume
+             * @constant
+             */
+            object: "vector_store.workspace_reindex.resume";
+            /**
+             * Refused
+             * @description Those that stay paused until the reason `data` gives is put right.
+             */
+            refused: number;
+            /**
+             * Resumed
+             * @description The re-indexes this call resumed.
+             */
+            resumed: number;
+        };
+        /** WorkspaceReindexResumeStore */
+        WorkspaceReindexResumeStore: {
+            /** @description Null when it was resumed, even if it has paused again since. */
+            refusal: components["schemas"]["ReindexRefusal"] | null;
+            /** Reindex Id */
+            reindex_id: string;
+            /** Resumed */
+            resumed: boolean;
+            /** Vector Store Id */
+            vector_store_id: string;
+        };
+        /**
+         * WorkspaceReindexStart
+         * @description What a start of the whole workspace did. ``store_counts`` and ``data`` are as the stores stand after it. With
+         *     ``to_move`` above zero, some are left: the same call starts those, unless it started none and ``refusals`` has
+         *     nothing but ``server_error`` after a few tries.
+         */
+        WorkspaceReindexStart: {
+            /** Data */
+            data: components["schemas"]["WorkspaceReindexStore"][];
+            /**
+             * Estimated Cost Usd
+             * @description What the re-indexes this call started are expected to cost. Null where the model has no known price, and when none was started.
+             */
+            estimated_cost_usd: string | null;
+            /** First Id */
+            first_id: string | null;
+            /** Has More */
+            has_more: boolean;
+            /** Last Id */
+            last_id: string | null;
+            /**
+             * Object
+             * @default vector_store.workspace_reindex
+             * @constant
+             */
+            object: "vector_store.workspace_reindex";
+            /**
+             * Refusals
+             * @description The stores this call tried and could not start, those that only have to wait first, 500 at most. They are still `to_move`.
+             */
+            refusals: components["schemas"]["WorkspaceReindexRefusal"][];
+            search_access: components["schemas"]["SearchAccess"] | null;
+            /**
+             * Started
+             * @description The re-indexes this call started.
+             */
+            started: number;
+            store_counts: components["schemas"]["StoreStandings"];
+            to: components["schemas"]["EmbeddingSettings"];
+        };
+        /**
+         * WorkspaceReindexStore
+         * @description One store in a re-index of the whole workspace. ``reindex`` is the one under way, whatever its target.
+         */
+        WorkspaceReindexStore: {
+            /** @description What moving it would take. Only in an estimate, and only for a store still to move. */
+            estimate: components["schemas"]["StoreMoveSize"] | null;
+            /** @description What the store uses now. */
+            from: components["schemas"]["EmbeddingSettings"];
+            /** Name */
+            name: string | null;
+            reindex: components["schemas"]["LastReindex"] | null;
+            /**
+             * Standing
+             * @enum {string}
+             */
+            standing: "to_move" | "moving" | "moving_elsewhere" | "on_model";
+            /** Vector Store Id */
+            vector_store_id: string;
         };
         /** WorkspaceUpdate */
         WorkspaceUpdate: {
@@ -45303,6 +45609,236 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    "vector-stores-list_workspace_reindexes": {
+        parameters: {
+            query?: {
+                /** @description How many to return, 1 to 100. */
+                limit?: number;
+                /** @description Sort by created_at. */
+                order?: "asc" | "desc";
+                /** @description An id from a previous page. */
+                after?: string | null;
+                /** @description An id from a previous page. */
+                before?: string | null;
+                /** @description Only re-indexes at this status. */
+                filter?: ("queued" | "in_progress" | "paused" | "completed" | "failed" | "cancelled") | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreReindexList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-create_workspace_reindex": {
+        parameters: {
+            query?: {
+                /** @description How many to return, 1 to 100. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VectorStoreReindexCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceReindexStart"];
+                };
+            };
+            /** @description The model does not resolve or makes no embeddings. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The model has no price where one is required, or the balance is too low. */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The key lacks files:read or inference:run, may not use the model, or a budget does not cover all the stores left to move. Nothing was started. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The key is over its rate limit. Retry-After gives the wait in seconds. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "vector-stores-estimate_workspace_reindex": {
+        parameters: {
+            query?: {
+                /** @description How many to return, 1 to 100. */
+                limit?: number;
+                /** @description Sort by created_at. */
+                order?: "asc" | "desc";
+                /** @description An id from a previous page. */
+                after?: string | null;
+                /** @description An id from a previous page. */
+                before?: string | null;
+                /** @description Only stores that stand this way. */
+                filter?: ("to_move" | "moving" | "moving_elsewhere" | "on_model") | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReindexTarget"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceReindexEstimate"];
+                };
+            };
+            /** @description The model does not resolve or makes no embeddings. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The key may not use the model. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The key reaches no such vector store as after or before names. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The key is over its rate limit. Retry-After gives the wait in seconds. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "vector-stores-resume_workspace_reindexes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["VectorStoreReindexResumeRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceReindexResume"];
+                };
+            };
+            /** @description The balance is too low. Nothing was resumed. */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The key lacks files:read or inference:run, or a budget does not cover all that is left to embed. Nothing was resumed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The key is over its rate limit. Retry-After gives the wait in seconds. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
