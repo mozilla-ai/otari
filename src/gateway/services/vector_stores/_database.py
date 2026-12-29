@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 import httpx
 
@@ -206,6 +206,11 @@ def speaks_postgres(provider: str) -> bool:
     return AnyVector.get_provider_metadata(provider).transport == "postgres"
 
 
+def _normalized_host(parts: SplitResult) -> str:
+    host = (parts.hostname or "").lower()
+    return f"[{host}]" if ":" in host else host
+
+
 def operator_identity(provider: str, api_base: str, name: str | None = None) -> str:
     """With ``name`` the identity is the name alone; without it, a digest of the address without user
     info, so rotating a key keeps it. Neither tells when an address points at another server.
@@ -215,10 +220,8 @@ def operator_identity(provider: str, api_base: str, name: str | None = None) -> 
     if is_postgres_address(api_base):
         return f"{provider}:{hashlib.sha256(without_secrets(api_base).encode()).hexdigest()[:32]}"
     parts = urlsplit(api_base.strip())
-    host = (parts.hostname or "").lower()
-    if ":" in host:
-        # An IPv6 address keeps its brackets, or [::1]:6333 and [::1:6333] would read alike.
-        host = f"[{host}]"
+    # An IPv6 address keeps its brackets, or [::1]:6333 and [::1:6333] would read alike.
+    host = _normalized_host(parts)
     netloc = host if parts.port is None else f"{host}:{parts.port}"
     address = urlunsplit((parts.scheme.lower(), netloc, parts.path.rstrip("/"), "", ""))
     return f"{provider}:{hashlib.sha256(address.encode()).hexdigest()[:32]}"
@@ -242,9 +245,7 @@ def comparable_address(api_base: str) -> str:
         port = parts.port
     except ValueError:
         return api_base
-    host = (parts.hostname or "").lower()
-    if ":" in host:
-        host = f"[{host}]"
+    host = _normalized_host(parts)
     scheme = parts.scheme.lower()
     if scheme in _POSTGRES_SCHEMES:
         return f"postgresql://{host}:{port or DEFAULT_PORT}"

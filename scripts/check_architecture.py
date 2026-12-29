@@ -680,8 +680,6 @@ COMPOSITION_ROOT_BEHAVIOR_BASELINE: tuple[tuple[str, str], ...] = (
     ("gateway/api/deps/tools.py", "_DirectToolGates"),
     ("gateway/api/deps/tools.py", "_KeySearchCatalogCaller"),
     ("gateway/api/deps/tools.py", "_ledger_on.Ledger"),
-    ("gateway/api/deps/traces.py", "DatabaseSessionOwners"),
-    ("gateway/api/deps/traces.py", "NoSessionOwners"),
 )
 
 

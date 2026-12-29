@@ -28,6 +28,7 @@ from gateway.api.deps import (
 )
 from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope, may_read_files
+from gateway.api.routes._adapter_errors import openai_error, openai_provider_error, openai_stream_error_payload
 from gateway.api.routes._guardrail_targets import chat_targets
 from gateway.api.routes._helpers import (
     USER_MISMATCH_METADATA_DETAIL,
@@ -35,7 +36,6 @@ from gateway.api.routes._helpers import (
     billed_input_chars,
     opening_digest,
     routing_signal,
-    with_retry_hint,
 )
 from gateway.api.routes._idempotency import IdempotencyGuard, IdempotencyGuardDep, IdempotentReplay
 from gateway.api.routes._normalize import normalize_request_messages, sandbox_requested
@@ -75,11 +75,9 @@ from gateway.schemas.inference import SettledCost
 from gateway.services.files import FileService, StagedFile
 from gateway.services.inference import (
     InvocationClassifier,
-    UpstreamFailure,
     bind_upstream_user,
     chat_user_fields,
     is_chat_stream_cost_carrier,
-    provider_failure,
     require_choices,
     with_upstream_user,
 )
@@ -109,7 +107,7 @@ from gateway.services.tools import (
     without_otari_tool_calls,
 )
 from gateway.services.traces import NativeToolCapture, read_context, read_turn
-from gateway.streaming import OPENAI_STREAM_FORMAT, StreamFormat, openai_error_event
+from gateway.streaming import OPENAI_STREAM_FORMAT, StreamFormat
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
 from gateway.types.normalization_target import NormalizationTarget
@@ -277,35 +275,16 @@ class _ChatAdapter:
         kind: ErrorKind = ErrorKind.API,
         headers: dict[str, str] | None = None,
     ) -> HTTPException:
-        return HTTPException(status_code=status_code, detail=message, headers=headers)
+        return openai_error(status_code, message, kind, headers)
 
     def provider_error(self, exc: BaseException, model: str | None = None) -> HTTPException:
-        failure = UpstreamFailure(exc, model=model)
-        mapping = failure.mapping
-        if mapping is not None:
-            return HTTPException(
-                status_code=mapping.status_code,
-                detail=mapping.detail,
-                headers=with_retry_hint(exc, mapping.status_code, failure.headers),
-            )
-        return HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=failure.unclassified_detail(),
-            headers=with_retry_hint(exc, status.HTTP_502_BAD_GATEWAY, None),
-        )
+        return openai_provider_error(exc, model)
 
     def stream_completion(self) -> Callable[[Any], bool] | None:
         return _every_choice_finishes()
 
     def stream_error_payload(self, exc: BaseException, provider: str | None = None) -> str:
-        failure = provider_failure(exc, provider)
-        upstream = UpstreamFailure(exc)
-        return openai_error_event(
-            self.stream_format,
-            upstream.stream_code,
-            upstream.stream_message,
-            failure.as_dict() if failure is not None else None,
-        )
+        return openai_stream_error_payload(self.stream_format, exc, provider)
 
     def format_chunk(self, chunk: ChatCompletionChunk) -> str:
         if not self.forwards_usage_chunk and chunk.usage is not None and not chunk.choices:
