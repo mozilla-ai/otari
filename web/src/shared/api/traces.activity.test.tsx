@@ -68,8 +68,10 @@ it("takes a branch that was reported after the call", async () => {
   await waitFor(() => expect(result.current.data?.tasks[0].branch).toBe("main"))
   await again()
   await again()
-  const { tasks, work } = result.current.data as TraceActivity
-  expect(tasks[work.task[0]].branch).toBe("fix-login")
+  await waitFor(() => {
+    const { tasks, work } = result.current.data as TraceActivity
+    expect(tasks[work.task[0]].branch).toBe("fix-login")
+  })
 })
 
 it("keeps the sessions of an organization another tab moved to apart", async () => {
