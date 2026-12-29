@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from functools import partial
 
 from any_vector import AnyVector, AnyVectorError, NotFoundError, Point, Record
 from gateway.core.config import GatewayConfig
@@ -1052,6 +1053,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
                         run.client_country,
                         run.to_embedding_dimension if run.to_dimension_requested else None,
                         before_sending=lambda: self._still_queued(step),
+                        billed=partial(self._billed, step.reindex_id),
                     )
                 )
         except EmbeddingInputTooLongError:

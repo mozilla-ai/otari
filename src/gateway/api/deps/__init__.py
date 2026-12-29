@@ -260,6 +260,7 @@ from gateway.api.deps.vector_stores import (
     get_vector_store_search,
     get_vector_store_service,
     kept_database_secrets,
+    key_outside_budgets,
     vector_database_secrets,
 )
 from gateway.api.deps.videos import VideoJobServiceDep, build_video_job_service, get_video_job_service
@@ -1268,6 +1269,7 @@ __all__ = [
     "build_file_search",
     "get_vector_store_reindexes",
     "get_vector_store_search",
+    "key_outside_budgets",
     "get_vector_store_service",
     "get_video_job_service",
     "get_user_access",

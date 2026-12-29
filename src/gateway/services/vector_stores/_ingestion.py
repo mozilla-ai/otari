@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from functools import partial
 from itertools import islice
 from typing import Any, Protocol
@@ -39,6 +40,7 @@ from any_vector import (
     in_,
 )
 from gateway.core.config import GatewayConfig
+from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.files_exceptions import FileNotServedError
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
@@ -278,9 +280,11 @@ class Embedder(Protocol):
         dimensions: int | None = None,
         *,
         before_sending: Callable[[], Awaitable[None]],
+        billed: Callable[[Decimal | None], Awaitable[None]],
     ) -> list[list[float]]:
         """``before_sending`` runs once the call is admitted and its cost reserved; what it raises
-        propagates with nothing sent, billed or recorded.
+        propagates with nothing sent, billed or recorded. ``billed`` gets what an answered call cost, None where it
+        had no price, whether or not its vectors are any use.
         """
         ...
 
@@ -1349,6 +1353,7 @@ class VectorStoreIngestion:
                     target.country,
                     target.requested_dimension,
                     before_sending=partial(self._may_spend, claim, target),
+                    billed=partial(self._billed, claim.reindex_id),
                 )
             )
         except EmbeddingTargetMovedError:
@@ -1380,6 +1385,18 @@ class VectorStoreIngestion:
     async def _may_spend(self, claim: _Claim, target: _Target) -> None:
         """Whether to send, and pay for, another embedding call."""
         await self._still_current(claim, target)
+
+    async def _billed(self, reindex_id: str | None, cost: Decimal | None) -> None:
+        """Adds a call to its re-index's total. The usage row is what was charged, so failing to is no reason to lose
+        vectors already paid for.
+        """
+        if reindex_id is None or cost is None:
+            return
+        try:
+            async with self._tx() as repos:
+                await repos.reindexes.add_cost(reindex_id, cost)
+        except DATABASE_ERRORS as exc:
+            logger.warning("Re-index %s is missing a cost of %s: %s", reindex_id, cost, describe_database_error(exc))
 
     async def _ensure_collection(self, claim: _Claim, target: _Target, dimension: int) -> None:
         """Creating a collection is idempotent in any-vector, so two files finding none create the

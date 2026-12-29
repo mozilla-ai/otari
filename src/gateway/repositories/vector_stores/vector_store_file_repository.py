@@ -27,12 +27,15 @@ from gateway.core.database import database_refusal
 from gateway.core.sql import dialect_name, json_member_in, readable_json
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import (
+    ACTIVE_REINDEX,
     VectorStoreFile,
     VectorStoreFilePublication,
     VectorStoreFileStatus,
+    VectorStoreJobStatus,
+    VectorStoreReindex,
 )
 from gateway.repositories.base_repository import BaseRepository
-from gateway.repositories.vector_stores.vector_store_job_repository import failed_in_run, in_a_run
+from gateway.repositories.vector_stores.vector_store_job_repository import failed_in_run, files_of_run, in_a_run
 from gateway.repositories.vector_stores.vector_store_repository import (
     FOREIGN_KEY_VIOLATION,
     UNIQUE_VIOLATION,
@@ -70,6 +73,23 @@ class PublishedFile:
 class ServedFile:
     published_generation: uuid.UUID
     attributes: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class MissingFiles:
+    count: int
+    chunks: int
+    text_bytes: int
+    """Of their passages, overlap included."""
+
+
+@dataclass(frozen=True)
+class ReindexedFile:
+    file_id: str
+    created_at: datetime
+    status: str
+    waived: bool
+    last_error: str | None
 
 
 def attributes_match(dialect: str, attributes: Any, search_filter: SearchFilter) -> ColumnElement[bool]:
@@ -409,21 +429,68 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         )
         return int(result.scalar_one())
 
-    async def missing_bytes(
-        self, vector_store_id: str, index_version: int, *, besides_failures_of: str | None = None
-    ) -> tuple[int, int]:
-        """How many searchable files this index does not serve, and the size of their passages, overlap included;
-        with ``besides_failures_of``, without those that run failed on.
+    async def missing_size(
+        self,
+        vector_store_id: str,
+        index_version: int,
+        *,
+        besides_failures_of: str | None = None,
+        waived: bool | None = None,
+    ) -> MissingFiles:
+        """The searchable files this index does not serve. With ``besides_failures_of``, without those that run
+        failed on; with ``waived`` too, only without those it was agreed to leave out, or those it was not.
         """
-        query = select(func.count(), func.coalesce(func.sum(VectorStoreFile.usage_bytes), 0)).where(
-            *_missing(vector_store_id, index_version)
-        )
+        query = select(
+            func.count(),
+            func.coalesce(func.sum(VectorStoreFile.chunk_count), 0),
+            func.coalesce(func.sum(VectorStoreFile.usage_bytes), 0),
+        ).where(*_missing(vector_store_id, index_version))
         if besides_failures_of is not None:
-            query = query.where(
-                ~failed_in_run(besides_failures_of, VectorStoreFile.vector_store_id, VectorStoreFile.file_id)
+            owner, file_id = VectorStoreFile.vector_store_id, VectorStoreFile.file_id
+            query = query.where(~failed_in_run(besides_failures_of, owner, file_id, waived=waived))
+        files, chunks, size = (await self.db.execute(query)).one()
+        return MissingFiles(int(files), int(chunks), int(size))
+
+    async def page_of_run(self, run: VectorStoreReindex, cut: PageCut, *, status: str | None) -> list[ReindexedFile]:
+        """The files an active run has to bring over, brought over or not, or those one that ended took up."""
+        job = files_of_run(run.id)
+        created, file_id = VectorStoreFile.created_at, VectorStoreFile.file_id
+        active = run.status in ACTIVE_REINDEX
+        ended = [
+            (job.c.status == VectorStoreJobStatus.SUCCEEDED, VectorStoreFileStatus.COMPLETED),
+            (job.c.status == VectorStoreJobStatus.CANCELLED, VectorStoreFileStatus.CANCELLED),
+        ]
+        served = [(_generation_in(run.to_index_version).is_not(None), VectorStoreFileStatus.COMPLETED)]
+        shown = case(
+            *(served if active else ended),
+            (job.c.status == VectorStoreJobStatus.FAILED, VectorStoreFileStatus.FAILED),
+            else_=VectorStoreFileStatus.IN_PROGRESS,
+        )
+        query = (
+            select(file_id, created, shown, job.c.waived, job.c.last_error)
+            .select_from(VectorStoreFile)
+            .join(
+                job,
+                and_(job.c.vector_store_id == VectorStoreFile.vector_store_id, job.c.file_id == file_id),
+                isouter=active,
             )
-        files, size = (await self.db.execute(query)).one()
-        return int(files), int(size)
+            .where(VectorStoreFile.vector_store_id == run.vector_store_id)
+        )
+        if active:
+            query = query.where(
+                VectorStoreFile.status == VectorStoreFileStatus.COMPLETED, VectorStoreFile.removing_at.is_(None)
+            )
+        if status is not None:
+            query = query.where(shown == status)
+        if cut.after is not None:
+            query = query.where(past(created, file_id, cut.after, ascending=cut.ascending))
+        if cut.before is not None:
+            query = query.where(past(created, file_id, cut.before, ascending=not cut.ascending))
+        query = query.order_by(*ordering(created, file_id, ascending=cut.fetch_ascending)).limit(cut.limit + 1)
+        return [
+            ReindexedFile(name, at, state, bool(waived), error)
+            for name, at, state, waived, error in (await self.db.execute(query)).all()
+        ]
 
     async def count_failed(self, vector_store_id: str, index_version: int, reindex_id: str) -> tuple[int, int]:
         """How many of the files this index misses the run failed on, and how many of those nobody agreed to leave

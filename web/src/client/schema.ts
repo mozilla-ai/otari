@@ -9193,6 +9193,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/vector_stores/{vector_store_id}/reindexes/estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Estimate Vector Store Reindex
+         * @description What re-indexing a vector store to this model would cost and take. Starts nothing and spends nothing.
+         *
+         *     The model is checked for this key as at a start, budgets and balance aside, so the price of a re-index it
+         *     cannot afford is still answered. For a re-index already under way with this model, answers what is left of it.
+         */
+        post: operations["vector-stores-estimate_vector_store_reindex"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}": {
         parameters: {
             query?: never;
@@ -9258,6 +9281,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Vector Store Reindex Files
+         * @description List the files of a re-index with how each fared, and for a failed one why.
+         *
+         *     ``filter=failed`` lists what a resume decides on: ``skipped`` tells the files already left out from the others.
+         */
+        get: operations["vector-stores-list_vector_store_reindex_files"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/resume": {
         parameters: {
             query?: never;
@@ -9273,7 +9318,8 @@ export interface paths {
          *
          *     This key pays from here on, whoever started the re-index, and is checked as at the start, for the files still
          *     left. Files that failed are tried again, or left out with ``skip_failed_files``: the store then changes without
-         *     them, and each shows as failed in it until it is attached again.
+         *     them, and each shows as failed in it until it is attached again. Files skipped by an earlier resume stay
+         *     skipped, unless ``retry_skipped_files`` brings them back.
          */
         post: operations["vector-stores-resume_vector_store_reindex"];
         delete?: never;
@@ -23885,6 +23931,19 @@ export interface components {
             /** Message */
             message: string;
         };
+        /** ReindexTarget */
+        ReindexTarget: {
+            /**
+             * Embedding Dimension
+             * @description The dimension to ask the model for. Omit it for the model's own.
+             */
+            embedding_dimension?: number | null;
+            /**
+             * Embedding Model
+             * @description The embedding model to move the store to, as provider:model.
+             */
+            embedding_model: string;
+        };
         /**
          * RemovalGivenUp
          * @description Why a removal from a vector database was given up and listed with the forgotten stores.
@@ -28213,6 +28272,94 @@ export interface components {
              */
             skip_failed_files: boolean;
         };
+        /**
+         * VectorStoreReindexEstimate
+         * @description What re-indexing a store would take. Nothing is started, sent or spent.
+         */
+        VectorStoreReindexEstimate: {
+            /**
+             * Estimated Cost Usd
+             * @description Null where the model has no known price.
+             */
+            estimated_cost_usd: string | null;
+            /**
+             * Estimated Index Bytes
+             * @description The text and vectors the new index will hold, before what the database adds. Null when embedding_dimension is left out.
+             */
+            estimated_index_bytes: number | null;
+            /**
+             * Estimated Tokens
+             * @description Their text at about four bytes a token, overlap included.
+             */
+            estimated_tokens: number;
+            /**
+             * File Count
+             * @description The files left to embed.
+             */
+            file_count: number;
+            from: components["schemas"]["EmbeddingSettings"];
+            /**
+             * Object
+             * @default vector_store.reindex.estimate
+             * @constant
+             */
+            object: "vector_store.reindex.estimate";
+            /**
+             * Passages Split Above Tokens
+             * @description Passages longer than this are cut for the new model. Null where its limit is not known; the re-index then finds it out first.
+             */
+            passages_split_above_tokens: number | null;
+            search_access: components["schemas"]["SearchAccess"] | null;
+            to: components["schemas"]["EmbeddingSettings"];
+            /** Vector Store Id */
+            vector_store_id: string;
+        };
+        /**
+         * VectorStoreReindexFile
+         * @description One file of a re-index. ``id`` is the file's own id. ``skipped`` says a failed one is left out for good, unless a
+         *     resume asks for it again.
+         */
+        VectorStoreReindexFile: {
+            /** Created At */
+            created_at: number;
+            /** Id */
+            id: string;
+            last_error: components["schemas"]["LastError"] | null;
+            /**
+             * Object
+             * @default vector_store.reindex.file
+             * @constant
+             */
+            object: "vector_store.reindex.file";
+            /** Reindex Id */
+            reindex_id: string;
+            /** Skipped */
+            skipped: boolean;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "in_progress" | "completed" | "failed" | "cancelled";
+            /** Vector Store Id */
+            vector_store_id: string;
+        };
+        /** VectorStoreReindexFileList */
+        VectorStoreReindexFileList: {
+            /** Data */
+            data: components["schemas"]["VectorStoreReindexFile"][];
+            /** First Id */
+            first_id: string | null;
+            /** Has More */
+            has_more: boolean;
+            /** Last Id */
+            last_id: string | null;
+            /**
+             * Object
+             * @default list
+             * @constant
+             */
+            object: "list";
+        };
         /** VectorStoreReindexList */
         VectorStoreReindexList: {
             /** Data */
@@ -28238,9 +28385,19 @@ export interface components {
         VectorStoreReindexObject: {
             /** Completed At */
             completed_at: number | null;
+            /**
+             * Cost Usd
+             * @description What its embedding calls have cost so far. Null while none of them had a price.
+             */
+            cost_usd: string | null;
             /** Created At */
             created_at: number;
             error: components["schemas"]["ReindexError"] | null;
+            /**
+             * Estimated Cost Usd
+             * @description What the start expected the whole re-index to cost. Null where the model had no known price.
+             */
+            estimated_cost_usd: string | null;
             file_counts: components["schemas"]["FileCounts"];
             from: components["schemas"]["EmbeddingSettings"];
             /** Id */
@@ -28266,8 +28423,14 @@ export interface components {
         /** VectorStoreReindexResumeRequest */
         VectorStoreReindexResumeRequest: {
             /**
+             * Retry Skipped Files
+             * @description Try the files an earlier resume skipped again. By default they stay skipped.
+             * @default false
+             */
+            retry_skipped_files: boolean;
+            /**
              * Skip Failed Files
-             * @description Go on without the files that failed before this pause. One that fails later pauses it again.
+             * @description Go on without the files that failed before this pause. By default they are tried again. One that fails later pauses the re-index again.
              * @default false
              */
             skip_failed_files: boolean;
@@ -45495,6 +45658,76 @@ export interface operations {
             };
         };
     };
+    "vector-stores-estimate_vector_store_reindex": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vector_store_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReindexTarget"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreReindexEstimate"];
+                };
+            };
+            /** @description The store already uses that model, or the model does not resolve or makes no embeddings. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The key may not use the model. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The key reaches no such vector store. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The store is being deleted. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The key is over its rate limit. Retry-After gives the wait in seconds. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     "vector-stores-get_vector_store_reindex": {
         parameters: {
             query?: never;
@@ -45593,6 +45826,49 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-list_vector_store_reindex_files": {
+        parameters: {
+            query?: {
+                /** @description How many to return, 1 to 100. */
+                limit?: number;
+                /** @description Sort by created_at. */
+                order?: "asc" | "desc";
+                /** @description An id from a previous page. */
+                after?: string | null;
+                /** @description An id from a previous page. */
+                before?: string | null;
+                /** @description Only files at this status in the re-index. */
+                filter?: ("in_progress" | "completed" | "failed" | "cancelled") | null;
+            };
+            header?: never;
+            path: {
+                vector_store_id: string;
+                reindex_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreReindexFileList"];
+                };
             };
             /** @description Validation Error */
             422: {

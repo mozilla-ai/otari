@@ -10,6 +10,7 @@ from sqlalchemy import (
     Select,
     SQLColumnExpression,
     Subquery,
+    and_,
     case,
     delete,
     exists,
@@ -90,6 +91,21 @@ def failed_in_run(
         VectorStoreJob.status == VectorStoreJobStatus.FAILED,
     )
     return failed if waived is None else failed.where(VectorStoreJob.waived.is_(waived))
+
+
+def files_of_run(reindex_id: str) -> Subquery:
+    """The job of each file the run took up."""
+    return (
+        select(
+            VectorStoreJob.vector_store_id,
+            VectorStoreJob.file_id,
+            VectorStoreJob.status,
+            VectorStoreJob.waived,
+            VectorStoreJob.last_error,
+        )
+        .where(VectorStoreJob.reindex_id == reindex_id, VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE)
+        .subquery()
+    )
 
 
 class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
@@ -369,15 +385,13 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             .execution_options(synchronize_session=False)
         )
 
-    async def requeue_reindex(self, reindex_id: str, now: datetime, *, keep_waived: bool) -> None:
-        """The run's files that wait or failed are due now, with all their tries; with ``keep_waived``, not the ones
-        to be left out. One tried before comes after the others, or the file that paused the run would do it again at
-        once.
+    async def requeue_reindex(self, reindex_id: str, now: datetime, *, waived: bool) -> None:
+        """The run's files that wait are due now, with all their tries. So are those that failed and were agreed to
+        be left out, or were not, as ``waived`` says. One tried before comes after the others, or the file that paused
+        the run would do it again at once.
         """
         due = VectorStoreJob.run_after.type
-        again = VectorStoreJob.status == VectorStoreJobStatus.FAILED
-        if keep_waived:
-            again &= VectorStoreJob.waived.is_(False)
+        again = and_(VectorStoreJob.status == VectorStoreJobStatus.FAILED, VectorStoreJob.waived.is_(waived))
         await self.db.execute(
             update(VectorStoreJob)
             .where(

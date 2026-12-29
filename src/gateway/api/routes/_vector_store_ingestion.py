@@ -8,6 +8,7 @@ import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -304,6 +305,7 @@ class GatewayEmbedder:
         dimensions: int | None = None,
         *,
         before_sending: Callable[[], Awaitable[None]],
+        billed: Callable[[Decimal | None], Awaitable[None]],
     ) -> list[list[float]]:
         request = _request_for(self._app, country)
         try:
@@ -351,6 +353,7 @@ class GatewayEmbedder:
                     ) from None
         finally:
             release_scope(get_registry(request), request.scope)
+        await billed(outcome.cost)
         data = sorted(outcome.result.data, key=lambda item: item.index)
         if [item.index for item in data] != list(range(len(inputs))):
             # A duplicate or missing index would store a chunk under another input's vector.

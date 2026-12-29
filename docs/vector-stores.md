@@ -759,15 +759,28 @@ These routes are Otari's own: OpenAI's API has none for this.
 
 | Route | What it does |
 | --- | --- |
+| `POST /api/v1/vector_stores/{id}/reindexes/estimate` | What one would cost. Takes `embedding_model` and `embedding_dimension`, and starts nothing. |
 | `POST /api/v1/vector_stores/{id}/reindexes` | Start one. Takes `embedding_model`, `embedding_dimension` (the model's own when left out) and `skip_failed_files`. |
 | `GET /api/v1/vector_stores/{id}/reindexes` | List the store's re-indexes, newest first, a page at a time. |
 | `GET /api/v1/vector_stores/{id}/reindexes/{reindex_id}` | Read one: its `status`, its `file_counts`, and in `error` why it is paused or failed. |
-| `POST .../{reindex_id}/resume` | Carry on with a paused one. Takes `skip_failed_files`. |
+| `GET .../{reindex_id}/files` | List its files, a page at a time. `filter=failed` lists those that failed, each with its `last_error`. |
+| `POST .../{reindex_id}/resume` | Carry on with a paused one. Takes `skip_failed_files` and `retry_skipped_files`. |
 | `POST .../{reindex_id}/cancel` | Stop one that has not completed. The store keeps its model and index. |
 | `POST .../{reindex_id}/delete_old_index` | Delete the index a completed one left, before its time. |
 
 The store itself answers `reindex`, the id and status of its latest one, null if
 it never had any.
+
+**What it costs.** The estimate answers `estimated_cost_usd` and
+`estimated_tokens`, from the size of the files' text at about four bytes a token.
+That runs high for text outside the Latin alphabet. A model with no known price
+answers null, not zero. It also gives `estimated_index_bytes`, the text and
+vectors the new index will hold before what the database adds, when you name an
+`embedding_dimension`, and `passages_split_above_tokens`, above which passages are
+cut for the new model. It needs `vector-stores:read` only, and answers whatever
+is left of the key's budgets. The re-index keeps the figure it started with in
+`estimated_cost_usd`, and adds up what its calls cost in `cost_usd`, which stays
+null until one had a price.
 
 **Who may.** Any key that may change the store: `vector-stores:write`, and for a
 store shared with the workspace, any key of the workspace. Starting and resuming
@@ -799,15 +812,17 @@ again after a resume.
 
 **Files that fail.** The store does not change while a file has failed. Resume to
 try those files again, or resume with `skip_failed_files: true` to go on without
-them: each then shows as `failed` in the store and can be attached again. With
-`skip_failed_files: true` at the start, the re-index does not pause for them as
-long as they are at most one file in ten.
+them: each then shows as `failed` in the store and can be attached again. A file
+skipped this way stays skipped at later resumes, and a file that fails later
+pauses the re-index again. `retry_skipped_files: true` brings the skipped ones
+back. With `skip_failed_files: true` at the start, the re-index does not pause for
+failed files as long as they are at most one file in ten, after a resume too.
 
 **What a search key needs.** Searches embed their query with the store's model,
-so a key with a model allowlist must allow the new one. The answer to a start
-has `search_access`: how many of the workspace's keys can search the store now
-(`active_keys`), and how many of those may not use the new model
-(`keys_without_model`). It is a count for you to act on and blocks nothing.
+so a key with a model allowlist must allow the new one. The estimate and the
+answer to a start have `search_access`: how many of the workspace's keys can
+search the store now (`active_keys`), and how many of those may not use the new
+model (`keys_without_model`). It is a count for you to act on and blocks nothing.
 
 **The old index** stays in your database for 7 days after the change
 (`vector_store_reindex_kept_index_days`), until `old_index_kept_until`, and takes

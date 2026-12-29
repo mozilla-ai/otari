@@ -6,16 +6,22 @@ workers do, and lends its helpers.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
+from any_llm.exceptions import InvalidRequestError
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from gateway.api.routes import _vector_store_reindex
 from gateway.api.routes._vector_store_reindex import PassthroughReindexPayments
 from gateway.core.config import API_KEY_HEADER, API_ROOT
+from gateway.core.error_codes import INSUFFICIENT_FUNDS, error_headers
 from gateway.models.api_keys import APIKey
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
@@ -503,3 +509,260 @@ def test_a_store_being_deleted_is_not_re_indexed(
     _start(client, api_key_header, ready, expected=409)
     for action in ("resume", "cancel", "delete_old_index"):
         _act(client, api_key_header, ready, run_id, action, expected=409)
+
+
+def _estimate(
+    client: TestClient, headers: dict[str, str], store_id: str, *, expected: int = 200, **body: Any
+) -> dict[str, Any]:
+    response = client.post(f"{_runs(store_id)}/estimate", json={"embedding_model": _LARGE, **body}, headers=headers)
+    assert response.status_code == expected, response.text
+    answer: dict[str, Any] = response.json()
+    return answer
+
+
+def test_an_estimate_prices_a_re_index_and_starts_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    test_db: Session,
+) -> None:
+    _price(client, master_key_header, 1_000_000)
+    # Priced though the budget has nothing left: that is what the caller asks before raising it.
+    _budget(client, master_key_header, test_db, 0)
+    rows = test_db.query(VectorStoreFile).all()
+    size, chunks = sum(row.usage_bytes for row in rows), sum(row.chunk_count for row in rows)
+    usage = test_db.query(UsageLog).count()
+
+    estimate = _estimate(client, api_key_header, ready, embedding_dimension=12)
+    tokens = (size + 3) // 4
+    assert estimate.pop("passages_split_above_tokens") > 0
+    assert estimate == {
+        "object": "vector_store.reindex.estimate",
+        "vector_store_id": ready,
+        "from": {"embedding_model": _SMALL, "embedding_dimension": 8},
+        "to": {"embedding_model": _LARGE, "embedding_dimension": 12},
+        "file_count": 2,
+        "estimated_tokens": tokens,
+        "estimated_cost_usd": f"{tokens}.000000",
+        "estimated_index_bytes": size + chunks * 12 * 4,
+        "search_access": {"active_keys": 1, "keys_without_model": 0},
+    }
+    assert _estimate(client, api_key_header, ready)["estimated_index_bytes"] is None
+    test_db.expire_all()
+    assert (test_db.query(VectorStoreReindex).count(), test_db.query(UsageLog).count()) == (0, usage)
+    assert (embeddings.sent, test_db.query(User).filter(User.reserved != 0).count()) == ([], 0)
+
+
+def test_an_estimate_is_refused_where_the_start_would_be_for_another_reason_than_money(
+    client: TestClient, master_key_header: dict[str, str], api_key_header: dict[str, str], ready: str
+) -> None:
+    _key_id, headers = _new_key(client, master_key_header, allowed_models=[_SMALL])
+    _estimate(client, headers, ready, expected=403)
+    _estimate(client, api_key_header, ready, expected=400, embedding_model=_SMALL)
+    _estimate(client, api_key_header, ready, expected=400, embedding_model="nowhere:model")
+    _estimate(client, api_key_header, "vs_none", expected=404)
+
+
+def test_an_estimate_needs_only_to_read_the_store(
+    client: TestClient, master_key_header: dict[str, str], ready: str, filled: tuple[str, str]
+) -> None:
+    _key_id, headers = _new_key(client, master_key_header, scopes=["vector-stores:read"])
+    assert _estimate(client, headers, ready)["file_count"] == 2
+    _start(client, headers, ready, expected=403)
+
+
+@pytest.mark.parametrize("code", [INSUFFICIENT_FUNDS, None])
+def test_an_estimate_answers_whatever_the_balance(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    ready: str,
+    filled: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    code: Any,
+) -> None:
+    async def refused(*, estimate: Callable[[Any], Decimal], **_options: Any) -> Any:
+        estimate(None)
+        raise HTTPException(402, "Refused.", headers=error_headers(code) if code else None)
+
+    monkeypatch.setattr(_vector_store_reindex, "run_passthrough", refused)
+    answer = _estimate(client, api_key_header, ready, expected=200 if code else 402)
+    # Nothing priced it here, and an unknown price is not shown as free.
+    assert answer.get("estimated_cost_usd") is None
+
+
+def test_an_estimate_for_a_re_index_under_way_is_of_what_is_left(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    _lose(test_db, fake_db, ready, filled[1])
+    _start(client, api_key_header, ready)
+    _drive(client, worker, clock)
+    assert _estimate(client, api_key_header, ready)["file_count"] == 1
+    # Another model is answered too, though it could not start now.
+    assert _estimate(client, api_key_header, ready, embedding_dimension=4)["file_count"] == 2
+
+
+def test_a_re_index_adds_up_what_its_calls_cost(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    _price(client, master_key_header, 1000)
+    expected = _estimate(client, api_key_header, ready)["estimated_cost_usd"]
+    started = _start(client, api_key_header, ready)
+    assert (started["estimated_cost_usd"], started["cost_usd"]) == (expected, None)
+    _drive(client, worker, clock)
+    billed = select(UsageLog.cost).where(UsageLog.model == "text-embedding-3-large", UsageLog.status == "success")
+    costs = [cost for cost in test_db.execute(billed).scalars() if cost is not None]
+    # The samples that measure the model are part of it.
+    assert len(costs) > len(filled)
+    done = _get(client, api_key_header, ready, started["id"])
+    assert done["cost_usd"] == f"{sum(costs):.6f}"
+    assert done["estimated_cost_usd"] == expected
+
+
+def test_the_files_of_a_re_index_say_how_each_fared(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    _lose(test_db, fake_db, ready, filled[1])
+    run_id = _start(client, api_key_header, ready)["id"]
+
+    def files(**params: Any) -> list[dict[str, Any]]:
+        answer = client.get(f"{_runs(ready)}/{run_id}/files", params=params, headers=api_key_header)
+        assert answer.status_code == 200, answer.text
+        data: list[dict[str, Any]] = answer.json()["data"]
+        return data
+
+    # Not queued yet, and part of it all the same, as in its file_counts.
+    assert {entry["id"]: entry["status"] for entry in files()} == dict.fromkeys(filled, "in_progress")
+    _drive(client, worker, clock)
+    [failed] = files(filter="failed")
+    assert (failed["id"], failed["object"], failed["reindex_id"]) == (filled[1], "vector_store.reindex.file", run_id)
+    assert (failed["skipped"], failed["last_error"]["code"]) == (False, "server_error")
+    assert failed["last_error"]["message"]
+    [brought] = files(filter="completed")
+    assert (brought["id"], brought["skipped"], brought["last_error"]) == (filled[0], False, None)
+    assert files(filter="cancelled") == []
+
+    newest = files(limit=1)
+    assert files(limit=1, after=newest[0]["id"]) == [entry for entry in files() if entry != newest[0]]
+    assert files(order="asc") == files()[::-1]
+    path = f"{_runs(ready)}/{run_id}/files"
+    assert client.get(path, params={"after": "file-none"}, headers=api_key_header).status_code == 404
+    assert client.get(path, params={"filter": "skipped"}, headers=api_key_header).status_code == 422
+
+    _act(client, api_key_header, ready, run_id, "resume", skip_failed_files=True)
+    assert [entry["skipped"] for entry in files(filter="failed")] == [True]
+    _drive(client, worker, clock)
+    assert {entry["id"]: (entry["status"], entry["skipped"]) for entry in files()} == {
+        filled[0]: ("completed", False),
+        filled[1]: ("failed", True),
+    }
+
+
+def test_the_files_of_a_cancelled_re_index_are_cancelled(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+) -> None:
+    run_id = _start(client, api_key_header, ready)["id"]
+    for _ in range(2):
+        assert _steer(client, worker)
+    _act(client, api_key_header, ready, run_id, "cancel")
+    answer = client.get(f"{_runs(ready)}/{run_id}/files", params={"filter": "cancelled"}, headers=api_key_header)
+    assert {entry["id"] for entry in answer.json()["data"]} == set(filled)
+
+
+@pytest.mark.parametrize(
+    ("options", "left_out"),
+    [
+        ({}, {"first"}),
+        ({"skip_failed_files": True}, {"first", "second"}),
+        ({"retry_skipped_files": True}, set()),
+        ({"skip_failed_files": True, "retry_skipped_files": True}, {"second"}),
+    ],
+    ids=["plain", "skip-new", "retry-old", "both"],
+)
+def test_a_resume_keeps_skipped_files_out_unless_asked(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    options: dict[str, bool],
+    left_out: set[str],
+) -> None:
+    """One file fails and is skipped, another fails after that, and then the model takes both."""
+    texts = {"first": "A first harbor note.", "second": "A second harbor note."}
+    named = {_attach(client, api_key_header, ready, content=text.encode()): name for name, text in texts.items()}
+    _work(client, worker)
+    refused = {"first"}
+
+    def fails(model: str, sent: list[str]) -> Exception | None:
+        if model == _LARGE and any(texts[name] in text for name in refused for text in sent):
+            return InvalidRequestError("content policy", provider_name="openai")
+        return None
+
+    embeddings.fails = fails
+    run_id = _start(client, api_key_header, ready)["id"]
+    second = next(file_id for file_id, name in named.items() if name == "second")
+    for _ in range(2):
+        assert _steer(client, worker)
+    # Kept back until the first one is skipped.
+    held = update(VectorStoreJob).where(VectorStoreJob.file_id == second, VectorStoreJob.kind == "reindex_file")
+    test_db.execute(held.values(run_after=clock() + timedelta(days=1)))
+    test_db.commit()
+    _work(client, worker)
+    _pause(test_db, run_id)
+    refused.add("second")
+    _act(client, api_key_header, ready, run_id, "resume", skip_failed_files=True)
+    _drive(client, worker, clock)
+    paused = _get(client, api_key_header, ready, run_id)
+    assert (paused["status"], paused["file_counts"]["failed"]) == ("paused", 2)
+
+    refused.clear()
+    asked: list[int] = []
+    admit = PassthroughReindexPayments.admit
+
+    async def noted(self: PassthroughReindexPayments, model: str, *, text_bytes: int) -> EmbeddingPrice:
+        asked.append(text_bytes)
+        return await admit(self, model, text_bytes=text_bytes)
+
+    monkeypatch.setattr(PassthroughReindexPayments, "admit", noted)
+    sizes = {name: _file(client, api_key_header, ready, file_id)["usage_bytes"] for file_id, name in named.items()}
+    _act(client, api_key_header, ready, run_id, "resume", **options)
+    assert asked == [sum(size for name, size in sizes.items() if name not in left_out)]
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, ready, run_id)["status"] == "completed"
+    failed = {
+        name for file_id, name in named.items() if _file(client, api_key_header, ready, file_id)["status"] == "failed"
+    }
+    assert failed == left_out

@@ -14,10 +14,11 @@ from typing import NoReturn
 from any_llm.exceptions import AnyLLMError
 from fastapi import HTTPException, Request, Response, status
 
-from gateway.api.deps import PortSessionDep
+from gateway.api.deps import PortSessionDep, key_outside_budgets
 from gateway.api.routes._passthrough import run_passthrough
 from gateway.api.routes.embeddings import USAGE_ENDPOINT, refuse_non_embedding
 from gateway.core.config import GatewayConfig
+from gateway.core.error_codes import INSUFFICIENT_FUNDS, error_code_of
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.services.budgets import ZERO, BudgetService, estimate_cost
@@ -25,6 +26,7 @@ from gateway.services.catalog import EMBEDDING
 from gateway.services.inference import EMBEDDINGS_BILLING
 from gateway.services.log_writer import LogWriter
 from gateway.services.pricing import can_price
+from gateway.services.pricing_service import model_context_window
 from gateway.services.provider_kwargs import ResolvedProvider, resolve_provider_selector
 from gateway.services.vector_stores import EmbeddingPrice
 
@@ -60,23 +62,45 @@ class PassthroughReindexPayments:
         self._log_writer = log_writer
         self._budgets = budgets
 
-    def reaches(self, model: str) -> str | None:
+    def _resolved(self, model: str) -> ResolvedProvider | None:
         try:
             resolved = resolve_provider_selector(
                 self._config, model, self._api_key.user_id, workspace_id=self._api_key.workspace_id
             )
         except (ValueError, AnyLLMError):
             return None
-        return f"{resolved.instance}:{resolved.model}"
+        return resolved
+
+    def reaches(self, model: str) -> str | None:
+        resolved = self._resolved(model)
+        return None if resolved is None else f"{resolved.instance}:{resolved.model}"
+
+    def text_limit(self, model: str) -> int | None:
+        resolved = self._resolved(model)
+        return None if resolved is None else model_context_window(resolved.provider.value, resolved.model)
 
     async def admit(self, model: str, *, text_bytes: int) -> EmbeddingPrice:
         costs: list[Decimal | None] = []
+        await self._ask(self._api_key, model, text_bytes, costs)
+        return _last(costs)
+
+    async def price(self, model: str, *, text_bytes: int) -> EmbeddingPrice:
+        costs: list[Decimal | None] = []
+        try:
+            await self._ask(key_outside_budgets(self._api_key), model, text_bytes, costs)
+        except HTTPException as exc:
+            # The organization's balance is not one of the key's budgets.
+            if error_code_of(exc.headers) != INSUFFICIENT_FUNDS or not costs:
+                raise
+        return _last(costs)
+
+    async def _ask(self, api_key: APIKey, model: str, text_bytes: int, costs: list[Decimal | None]) -> None:
         try:
             await run_passthrough(
                 endpoint=USAGE_ENDPOINT,
                 raw_request=self._raw_request,
                 response=self._response,
-                auth_result=(self._api_key, False),
+                auth_result=(api_key, False),
                 db=self._db,
                 config=self._config,
                 log_writer=self._log_writer,
@@ -92,8 +116,11 @@ class PassthroughReindexPayments:
             )
         except _Admitted:
             pass
-        # Priced again once a hosted provider's own rate is known, so the last one is what a call will cost.
-        return EmbeddingPrice(cost_usd=costs[-1] if costs else None)
+
+
+def _last(costs: list[Decimal | None]) -> EmbeddingPrice:
+    """Priced again once a hosted provider's own rate is known, so the last one is what a call will cost."""
+    return EmbeddingPrice(cost_usd=costs[-1] if costs else None)
 
 
 def _noting(costs: list[Decimal | None], text_bytes: int) -> Callable[[ModelPricing | None], Decimal]:

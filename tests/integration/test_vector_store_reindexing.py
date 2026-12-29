@@ -3180,7 +3180,7 @@ def test_a_file_that_failed_after_the_pause_is_not_left_out_by_the_resume(
     assert _served(test_db, filled[1]) == {1, 2}
 
 
-def test_a_resume_that_does_not_skip_ends_what_the_start_allowed(
+def test_what_the_start_allowed_still_holds_after_a_resume(
     client: TestClient,
     api_key_header: dict[str, str],
     api_key_obj: dict[str, Any],
@@ -3200,10 +3200,6 @@ def test_a_resume_that_does_not_skip_ends_what_the_start_allowed(
     )
     _call(client, lambda: _pause(run_id))
     _resume(client, ready, run_id, api_key_obj, clock)
-    _drive(client, worker, clock)
-    run = _run(test_db, run_id)
-    assert (run.status, run.reason) == ("paused", "files_failed")
-    _resume(client, ready, run_id, api_key_obj, clock, skip_failed_files=True)
     _drive(client, worker, clock)
     assert _run(test_db, run_id).status == "completed"
 

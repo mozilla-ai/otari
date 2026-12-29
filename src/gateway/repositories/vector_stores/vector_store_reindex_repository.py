@@ -1,13 +1,15 @@
 import uuid
 from collections.abc import Collection, Sequence
 from datetime import datetime
+from decimal import Decimal
 from functools import partial
 from typing import Any, Never
 
-from sqlalchemy import Select, delete, false, func, or_, select, tuple_
+from sqlalchemy import Select, delete, false, func, literal, or_, select, tuple_, update
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.models.money import UsdCost
 from gateway.models.vector_stores import (
     ACTIVE_REINDEX,
     LONGEST_CLOSING,
@@ -184,6 +186,15 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
     async def change(self, row: VectorStoreReindex, values: dict[str, Any]) -> VectorStoreReindex:
         async with _naming_the_caller():
             return await self.update(row, values)
+
+    async def add_cost(self, reindex_id: str, cost: Decimal) -> None:
+        """Added in the database, since several workers bill one run at a time."""
+        await self.db.execute(
+            update(VectorStoreReindex)
+            .where(VectorStoreReindex.id == reindex_id)
+            .values(cost=func.coalesce(VectorStoreReindex.cost, 0) + literal(cost, UsdCost()))
+            .execution_options(synchronize_session=False)
+        )
 
     async def any_moving(self) -> bool:
         """Whether a run is queued or in progress: one paused waits for a person, and a completed one for a date."""

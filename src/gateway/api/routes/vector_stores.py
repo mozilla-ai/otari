@@ -30,6 +30,7 @@ from gateway.schemas.vector_stores import (
     ForgottenVectorStoreList,
     ForgottenVectorStorePublic,
     ManagedVectorStoreList,
+    ReindexTarget,
     VectorDatabaseConnectionPublic,
     VectorDatabaseConnectionUpdate,
     VectorDatabaseConnectionWrite,
@@ -43,6 +44,8 @@ from gateway.schemas.vector_stores import (
     VectorStoreList,
     VectorStoreObject,
     VectorStoreReindexCreateRequest,
+    VectorStoreReindexEstimate,
+    VectorStoreReindexFileList,
     VectorStoreReindexList,
     VectorStoreReindexObject,
     VectorStoreReindexResumeRequest,
@@ -389,6 +392,13 @@ def _reindex_payments(
 
 
 ReindexPaymentsDep = Annotated[PassthroughReindexPayments, Depends(_reindex_payments)]
+_ESTIMATE_REFUSALS: dict[int | str, dict[str, Any]] = {
+    400: {"description": "The store already uses that model, or the model does not resolve or makes no embeddings."},
+    403: {"description": "The key may not use the model."},
+    404: {"description": "The key reaches no such vector store."},
+    409: {"description": "The store is being deleted."},
+    429: {"description": "The key is over its rate limit. Retry-After gives the wait in seconds."},
+}
 _REINDEX_REFUSALS: dict[int | str, dict[str, Any]] = {
     400: {"description": "The store already uses that model, or the model does not resolve or makes no embeddings."},
     402: {"description": "The model has no price where one is required, or the balance is too low."},
@@ -434,6 +444,22 @@ async def create_vector_store_reindex(
     return await reindexes.start(_paying_caller(api_key, request, config), vector_store_id, body, payments)
 
 
+@router.post("/{vector_store_id}/reindexes/estimate", openapi_extra=_READ, responses=_ESTIMATE_REFUSALS)
+async def estimate_vector_store_reindex(
+    api_key: CallingKey,
+    reindexes: VectorStoreReindexesDep,
+    payments: ReindexPaymentsDep,
+    vector_store_id: str,
+    body: ReindexTarget,
+) -> VectorStoreReindexEstimate:
+    """What re-indexing a vector store to this model would cost and take. Starts nothing and spends nothing.
+
+    The model is checked for this key as at a start, budgets and balance aside, so the price of a re-index it
+    cannot afford is still answered. For a re-index already under way with this model, answers what is left of it.
+    """
+    return await reindexes.estimate(_caller(api_key), vector_store_id, body, payments)
+
+
 @router.get("/{vector_store_id}/reindexes", openapi_extra=_READ)
 async def list_vector_store_reindexes(
     api_key: CallingKey,
@@ -458,6 +484,34 @@ async def get_vector_store_reindex(
     return await reindexes.get(_caller(api_key), vector_store_id, reindex_id)
 
 
+@router.get("/{vector_store_id}/reindexes/{reindex_id}/files", openapi_extra=_READ)
+async def list_vector_store_reindex_files(
+    api_key: CallingKey,
+    reindexes: VectorStoreReindexesDep,
+    vector_store_id: str,
+    reindex_id: str,
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+    order: Order = "desc",
+    after: Cursor = None,
+    before: Cursor = None,
+    filter: Annotated[
+        Literal["in_progress", "completed", "failed", "cancelled"] | None,
+        Query(description="Only files at this status in the re-index."),
+    ] = None,
+) -> VectorStoreReindexFileList:
+    """List the files of a re-index with how each fared, and for a failed one why.
+
+    ``filter=failed`` lists what a resume decides on: ``skipped`` tells the files already left out from the others.
+    """
+    return await reindexes.list_files(
+        _caller(api_key),
+        vector_store_id,
+        reindex_id,
+        PageRequest(limit=limit, order=order, after=after, before=before),
+        status=filter,
+    )
+
+
 @router.post("/{vector_store_id}/reindexes/{reindex_id}/resume", openapi_extra=_WRITE, responses=_REINDEX_REFUSALS)
 async def resume_vector_store_reindex(
     api_key: CallingKey,
@@ -473,7 +527,8 @@ async def resume_vector_store_reindex(
 
     This key pays from here on, whoever started the re-index, and is checked as at the start, for the files still
     left. Files that failed are tried again, or left out with ``skip_failed_files``: the store then changes without
-    them, and each shows as failed in it until it is attached again.
+    them, and each shows as failed in it until it is attached again. Files skipped by an earlier resume stay
+    skipped, unless ``retry_skipped_files`` brings them back.
     """
     return await reindexes.resume(
         _paying_caller(api_key, request, config),

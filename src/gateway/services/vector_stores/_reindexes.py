@@ -6,6 +6,7 @@ then its files and jobs.
 
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 
 from gateway.exceptions.vector_stores_exceptions import (
     ReindexInProgressError,
@@ -60,6 +61,7 @@ async def start_reindex(
     dimension: int | None,
     payer: ReindexPayer,
     skip_failed_files: bool = False,
+    estimated_cost: Decimal | None = None,
 ) -> VectorStoreReindex:
     """The run already active when it has the same target, so asking twice starts one."""
     active = await already_moving(repos, store, model=model, dimension=dimension)
@@ -92,6 +94,7 @@ async def start_reindex(
         to_embedding_dimension=dimension,
         to_dimension_requested=dimension is not None,
         skip_failed_files=skip_failed_files,
+        estimated_cost=estimated_cost,
     )
     # An instance of the version before re-indexes drops this index too when it deletes the store.
     await repos.stores.change(
@@ -118,9 +121,11 @@ async def resume_reindex(
     payer: ReindexPayer,
     now: datetime,
     skip_failed_files: bool = False,
+    retry_skipped_files: bool = False,
 ) -> VectorStoreReindex:
     """``payer`` pays from here on. With ``skip_failed_files`` the files that had failed when the run paused are
-    left out. Any other that failed is tried again. The caller locks the run.
+    left out too, and any other that failed is tried again. Those an earlier resume left out stay so, unless
+    ``retry_skipped_files``. What the start allowed holds throughout. The caller locks the run.
     """
     if run.status != VectorStoreReindexStatus.PAUSED:
         raise ReindexNotPausedError(run.status)
@@ -134,17 +139,18 @@ async def resume_reindex(
             "api_key_id": payer.api_key_id,
             "user_id": payer.user_id,
             "client_country": payer.client_country,
-            # What the start allowed can end here but not begin: agreeing to these files covers no later one.
-            "skip_failed_files": run.skip_failed_files and skip_failed_files,
             "wait_until": None,
             "rate_limited_since": None,
             "close_after": None,
         },
     )
     repos.jobs.after_commit(work_queued.raise_)
+    if retry_skipped_files:
+        # Before the new failures are left out as well, which must not come back with these.
+        await repos.jobs.requeue_reindex(run.id, now, waived=True)
     if skip_failed_files:
         await repos.jobs.waive_failures(run.id, before_pause=run.pauses)
-    await repos.jobs.requeue_reindex(run.id, now, keep_waived=skip_failed_files)
+    await repos.jobs.requeue_reindex(run.id, now, waived=False)
     await repos.jobs.wake_reindex(run.id, now)
     return run
 

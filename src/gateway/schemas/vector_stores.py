@@ -11,6 +11,7 @@ key.
 import re
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -27,6 +28,7 @@ from pydantic import (
 )
 
 from any_vector.postgres import MAX_CA_CERTIFICATE_CHARS
+from gateway.core.metered_pricing import quantize_cost
 from gateway.models.vector_stores import (
     ForgottenVectorStore,
     RemovalGivenUp,
@@ -409,7 +411,14 @@ class VectorStoreReindexCreateRequest(ReindexTarget):
 class VectorStoreReindexResumeRequest(BaseModel):
     skip_failed_files: bool = Field(
         default=False,
-        description="Go on without the files that failed before this pause. One that fails later pauses it again.",
+        description=(
+            "Go on without the files that failed before this pause. By default they are tried again. One that fails "
+            "later pauses the re-index again."
+        ),
+    )
+    retry_skipped_files: bool = Field(
+        default=False,
+        description="Try the files an earlier resume skipped again. By default they stay skipped.",
     )
 
 
@@ -444,6 +453,91 @@ class SearchAccess(BaseModel):
     keys_without_model: int
 
 
+def _usd(amount: Decimal | None) -> str | None:
+    return None if amount is None else f"{quantize_cost(amount):.6f}"
+
+
+class VectorStoreReindexEstimate(BaseModel):
+    """What re-indexing a store would take. Nothing is started, sent or spent."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    object: Literal["vector_store.reindex.estimate"] = "vector_store.reindex.estimate"
+    vector_store_id: str
+    from_: EmbeddingSettings = Field(alias="from")
+    to: EmbeddingSettings
+    file_count: int = Field(description="The files left to embed.")
+    estimated_tokens: int = Field(description="Their text at about four bytes a token, overlap included.")
+    estimated_cost_usd: str | None = Field(description="Null where the model has no known price.")
+    estimated_index_bytes: int | None = Field(
+        description=(
+            "The text and vectors the new index will hold, before what the database adds. Null when "
+            "embedding_dimension is left out."
+        )
+    )
+    passages_split_above_tokens: int | None = Field(
+        description=(
+            "Passages longer than this are cut for the new model. Null where its limit is not known; the re-index "
+            "then finds it out first."
+        )
+    )
+    search_access: SearchAccess | None
+
+    @classmethod
+    def of(
+        cls,
+        store: VectorStore,
+        target: ReindexTarget,
+        *,
+        files: int,
+        chunks: int,
+        text_bytes: int,
+        cost: Decimal | None,
+        text_limit: int | None,
+        search_access: SearchAccess | None,
+    ) -> Self:
+        dimension = target.embedding_dimension
+        return cls.model_validate(
+            {
+                "vector_store_id": store.id,
+                "from": {
+                    "embedding_model": store.embedding_model,
+                    "embedding_dimension": store.embedding_dimension,
+                },
+                "to": {"embedding_model": target.embedding_model, "embedding_dimension": dimension},
+                "file_count": files,
+                "estimated_tokens": -(-text_bytes // 4),
+                "estimated_cost_usd": _usd(cost),
+                "estimated_index_bytes": None if dimension is None else text_bytes + chunks * dimension * 4,
+                "passages_split_above_tokens": text_limit,
+                "search_access": search_access,
+            }
+        )
+
+
+class VectorStoreReindexFile(BaseModel):
+    """One file of a re-index. ``id`` is the file's own id. ``skipped`` says a failed one is left out for good, unless a
+    resume asks for it again.
+    """
+
+    id: str
+    object: Literal["vector_store.reindex.file"] = "vector_store.reindex.file"
+    created_at: int
+    vector_store_id: str
+    reindex_id: str
+    status: Literal["in_progress", "completed", "failed", "cancelled"]
+    skipped: bool
+    last_error: LastError | None
+
+
+class VectorStoreReindexFileList(BaseModel):
+    object: Literal["list"] = "list"
+    data: list[VectorStoreReindexFile]
+    first_id: str | None
+    last_id: str | None
+    has_more: bool
+
+
 class VectorStoreReindexObject(BaseModel):
     """One re-index of a store. ``old_index_kept_until`` is null while there is no old index to delete, and again once
     it is deleted. ``search_access`` is only on the answer that starts one, null when the model does not resolve.
@@ -459,6 +553,12 @@ class VectorStoreReindexObject(BaseModel):
     from_: EmbeddingSettings = Field(alias="from")
     to: EmbeddingSettings
     file_counts: FileCounts
+    estimated_cost_usd: str | None = Field(
+        description="What the start expected the whole re-index to cost. Null where the model had no known price."
+    )
+    cost_usd: str | None = Field(
+        description="What its embedding calls have cost so far. Null while none of them had a price."
+    )
     error: ReindexError | None
     completed_at: int | None
     old_index_kept_until: int | None
@@ -479,6 +579,8 @@ class VectorStoreReindexObject(BaseModel):
                 },
                 "to": {"embedding_model": row.to_embedding_model, "embedding_dimension": row.to_embedding_dimension},
                 "file_counts": counts,
+                "estimated_cost_usd": _usd(row.estimated_cost),
+                "cost_usd": _usd(row.cost),
                 "error": None if row.reason is None else {"code": row.reason, "message": row.error or ""},
                 "completed_at": None if row.completed_at is None else epoch_seconds(row.completed_at),
                 "old_index_kept_until": None if kept is None else epoch_seconds(kept),
