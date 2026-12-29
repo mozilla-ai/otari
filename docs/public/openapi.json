@@ -16042,6 +16042,10 @@
             ],
             "title": "Created By"
           },
+          "embedding_model": {
+            "title": "Embedding Model",
+            "type": "string"
+          },
           "file_count": {
             "title": "File Count",
             "type": "integer"
@@ -16080,6 +16084,7 @@
           "visibility",
           "created_by",
           "created_at",
+          "embedding_model",
           "usage_bytes",
           "file_count"
         ],
@@ -30699,6 +30704,75 @@
         "title": "StaticChunkingStrategy",
         "type": "object"
       },
+      "StoreMoveSize": {
+        "properties": {
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null where the model has no known price. A deployment that requires prices then refuses the start (402).",
+            "title": "Estimated Cost Usd"
+          },
+          "estimated_tokens": {
+            "title": "Estimated Tokens",
+            "type": "integer"
+          },
+          "file_count": {
+            "title": "File Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file_count",
+          "estimated_tokens",
+          "estimated_cost_usd"
+        ],
+        "title": "StoreMoveSize",
+        "type": "object"
+      },
+      "StoreStandings": {
+        "description": "How the stores the key reaches stand towards a model. Stores being deleted are not counted.",
+        "properties": {
+          "moving": {
+            "description": "Being re-indexed to this model, paused included.",
+            "title": "Moving",
+            "type": "integer"
+          },
+          "moving_elsewhere": {
+            "description": "Being re-indexed to another model or dimension. A start leaves these alone.",
+            "title": "Moving Elsewhere",
+            "type": "integer"
+          },
+          "on_model": {
+            "description": "Already on this model and dimension.",
+            "title": "On Model",
+            "type": "integer"
+          },
+          "to_move": {
+            "description": "On another model or dimension, with no re-index under way.",
+            "title": "To Move",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "to_move",
+          "moving",
+          "moving_elsewhere",
+          "on_model",
+          "total"
+        ],
+        "title": "StoreStandings",
+        "type": "object"
+      },
       "StoredCountryDatabasePublic": {
         "description": "The country file stored in the database, which every replica reads.",
         "properties": {
@@ -40818,6 +40892,282 @@
           "created_at"
         ],
         "title": "WorkspacePublic",
+        "type": "object"
+      },
+      "WorkspaceReindexEstimate": {
+        "description": "What moving every store the key reaches would take. The totals are of the stores still to move, whichever page\nis asked for. Nothing is started, sent or spent.",
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceReindexStore"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null where the model has no known price. A deployment that requires prices then refuses the start (402).",
+            "title": "Estimated Cost Usd"
+          },
+          "estimated_index_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The text and vectors the new indexes will hold, before what the database adds. Null when embedding_dimension is left out.",
+            "title": "Estimated Index Bytes"
+          },
+          "estimated_tokens": {
+            "description": "Their text at about four bytes a token, overlap included.",
+            "title": "Estimated Tokens",
+            "type": "integer"
+          },
+          "file_count": {
+            "title": "File Count",
+            "type": "integer"
+          },
+          "first_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Id"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "last_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Id"
+          },
+          "object": {
+            "const": "vector_store.workspace_reindex.estimate",
+            "default": "vector_store.workspace_reindex.estimate",
+            "title": "Object",
+            "type": "string"
+          },
+          "passages_split_above_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Passages longer than this are cut for the new model. Null where its limit is not known.",
+            "title": "Passages Split Above Tokens"
+          },
+          "search_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SearchAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "store_counts": {
+            "$ref": "#/components/schemas/StoreStandings"
+          },
+          "to": {
+            "$ref": "#/components/schemas/EmbeddingSettings"
+          }
+        },
+        "required": [
+          "to",
+          "store_counts",
+          "file_count",
+          "estimated_tokens",
+          "estimated_cost_usd",
+          "estimated_index_bytes",
+          "passages_split_above_tokens",
+          "search_access",
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "title": "WorkspaceReindexEstimate",
+        "type": "object"
+      },
+      "WorkspaceReindexStart": {
+        "description": "What a start of the whole workspace did. ``store_counts`` and ``data`` are as the stores stand after it. With\n``to_move`` above zero, some are left: the same call starts those.",
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceReindexStore"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the re-indexes this call started are expected to cost. Null where the model has no known price, and when none was started.",
+            "title": "Estimated Cost Usd"
+          },
+          "first_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Id"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "last_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Id"
+          },
+          "object": {
+            "const": "vector_store.workspace_reindex",
+            "default": "vector_store.workspace_reindex",
+            "title": "Object",
+            "type": "string"
+          },
+          "search_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SearchAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started": {
+            "description": "The re-indexes this call started.",
+            "title": "Started",
+            "type": "integer"
+          },
+          "store_counts": {
+            "$ref": "#/components/schemas/StoreStandings"
+          },
+          "to": {
+            "$ref": "#/components/schemas/EmbeddingSettings"
+          }
+        },
+        "required": [
+          "to",
+          "started",
+          "store_counts",
+          "estimated_cost_usd",
+          "search_access",
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "title": "WorkspaceReindexStart",
+        "type": "object"
+      },
+      "WorkspaceReindexStore": {
+        "description": "One store in a re-index of the whole workspace. ``reindex`` is the one under way, whatever its target.",
+        "properties": {
+          "estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StoreMoveSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What moving it would take. Only in an estimate, and only for a store still to move."
+          },
+          "from": {
+            "$ref": "#/components/schemas/EmbeddingSettings",
+            "description": "What the store uses now."
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "reindex": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LastReindex"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "standing": {
+            "enum": [
+              "to_move",
+              "moving",
+              "moving_elsewhere",
+              "on_model"
+            ],
+            "title": "Standing",
+            "type": "string"
+          },
+          "vector_store_id": {
+            "title": "Vector Store Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "vector_store_id",
+          "name",
+          "standing",
+          "from",
+          "reindex",
+          "estimate"
+        ],
+        "title": "WorkspaceReindexStore",
         "type": "object"
       },
       "WorkspaceUpdate": {
@@ -74083,6 +74433,379 @@
         ],
         "x-otari-key-scopes": [
           "vector-stores:write"
+        ]
+      }
+    },
+    "/api/v1/vector_stores/reindexes": {
+      "get": {
+        "description": "List the re-indexes of every vector store the key reaches, those that ended included.\n\n``filter=paused`` lists those that wait for somebody, each with why in ``error``.",
+        "operationId": "vector-stores-list_workspace_reindexes",
+        "parameters": [
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
+            }
+          },
+          {
+            "description": "Only re-indexes at this status.",
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "queued",
+                    "in_progress",
+                    "paused",
+                    "completed",
+                    "failed",
+                    "cancelled"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only re-indexes at this status.",
+              "title": "Filter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreReindexList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Workspace Reindexes",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:read"
+        ]
+      },
+      "post": {
+        "description": "Move every vector store the key reaches to another embedding model: the workspace's shared ones, and its user's\nprivate ones.\n\nStarts one re-index per store, as ``POST /vector_stores/{id}/reindexes`` does, all paid by this key. The start is\nrefused, and nothing begins, when the stores left to move do not fit the dollar and token limits that apply to the\nkey together. A store already on the model is left as it is, and so is one already being re-indexed, to this model\nor another.\n\nCalling again starts only what is left, so it is safe to repeat. With very many stores one call can end before all\nare started: ``store_counts.to_move`` is then above zero, and the same call carries on. The answer has the first\n``limit`` stores, newest first; ``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.",
+        "operationId": "vector-stores-create_workspace_reindex",
+        "parameters": [
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorStoreReindexCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceReindexStart"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The model does not resolve or makes no embeddings."
+          },
+          "402": {
+            "description": "The model has no price where one is required, or the balance is too low."
+          },
+          "403": {
+            "description": "The key lacks files:read or inference:run, may not use the model, or a budget does not cover all the stores left to move. Nothing was started."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "The key is over its rate limit. Retry-After gives the wait in seconds."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Create Workspace Reindex",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:write"
+        ]
+      }
+    },
+    "/api/v1/vector_stores/reindexes/estimate": {
+      "post": {
+        "description": "What moving every vector store the key reaches to this model would cost and take. Starts nothing and spends\nnothing.\n\nThe totals are of the stores still to move, and ``data`` lists every store a page at a time, each with how it\nstands. Asked again after a start, it says how many stores are on the model, moving, or still to move. The model is\nchecked for this key as at a start, budgets and balance aside.",
+        "operationId": "vector-stores-estimate_workspace_reindex",
+        "parameters": [
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
+            }
+          },
+          {
+            "description": "Only stores that stand this way.",
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "to_move",
+                    "moving",
+                    "moving_elsewhere",
+                    "on_model"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only stores that stand this way.",
+              "title": "Filter"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReindexTarget"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceReindexEstimate"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The model does not resolve or makes no embeddings."
+          },
+          "403": {
+            "description": "The key may not use the model."
+          },
+          "404": {
+            "description": "The key reaches no such vector store as after or before names."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "The key is over its rate limit. Retry-After gives the wait in seconds."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Estimate Workspace Reindex",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:read"
         ]
       }
     },

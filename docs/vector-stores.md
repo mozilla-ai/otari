@@ -611,7 +611,7 @@ nothing of a private store's files or search:
 
 | Route | What it does |
 | --- | --- |
-| `GET /api/v1/workspaces/{workspace_id}/vector-stores` | List every store of the workspace, private ones included: `id`, `name` (null for a private store), `visibility`, `created_by` (the creator's user id), `created_at`, `file_count` and `usage_bytes`. Paged and shaped like the store lists. |
+| `GET /api/v1/workspaces/{workspace_id}/vector-stores` | List every store of the workspace, private ones included: `id`, `name` (null for a private store), `visibility`, `created_by` (the creator's user id), `created_at`, `embedding_model`, `file_count` and `usage_bytes`. Paged and shaped like the store lists. |
 | `DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}` | Delete any store of the workspace, exactly as `DELETE /api/v1/vector_stores/{vector_store_id}` does. |
 | `POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget` | Forget a store whose database is gone (see [below](#forgetting-a-store-whose-database-is-gone)). |
 
@@ -850,6 +850,61 @@ its space until then. `delete_old_index` has a worker delete it now. A file that
 is still only in the old index then shows as failed and can be attached again.
 While the store is re-indexed once more, `delete_old_index` answers 409: the new
 re-index may still need the old index. It still goes on its date.
+
+#### Every store of a workspace
+
+Changing a connection's `default_embedding_model` applies to new stores only. To
+move the stores you have, make one call:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/vector_stores/reindexes \
+  -H "Otari-Key: <key>" \
+  -H "Content-Type: application/json" \
+  -d '{"embedding_model": "openai:text-embedding-3-large"}'
+```
+
+It starts one re-index per store, each as described above, and this key pays for
+all of them.
+
+| Route | What it does |
+| --- | --- |
+| `POST /api/v1/vector_stores/reindexes/estimate` | What moving them would cost, in total and per store, and how each store stands. Takes `embedding_model` and `embedding_dimension`, and starts nothing. |
+| `POST /api/v1/vector_stores/reindexes` | Start them. Takes `embedding_model`, `embedding_dimension` and `skip_failed_files`, which applies to each store. |
+| `GET /api/v1/vector_stores/reindexes` | List the re-indexes of every store, newest first, a page at a time. `filter=paused` lists those that wait for you. |
+
+**Which stores.** Those the key reaches: the workspace's shared stores and its
+user's private ones. Private stores of other people are not moved, and no answer
+mentions them. Their owners move them with their own keys; owners and admins of
+the workspace see each store's `embedding_model` in the
+[list of every store](#who-reaches-a-store).
+
+**How each store stands.** `store_counts` counts the stores, and `data` lists them
+a page at a time, each with its `standing`:
+
+| `standing` | What it means | What a start does |
+| --- | --- | --- |
+| `to_move` | On another model or dimension | Starts its re-index |
+| `moving` | Being re-indexed to this model, paused included | Nothing: it is not started again |
+| `moving_elsewhere` | Being re-indexed to another model or dimension, even if it is on this one today | Nothing: cancel that one first |
+| `on_model` | Already on this model and dimension | Nothing |
+
+**The budget.** The start is refused (403), and no store moves, when the stores
+left to move do not fit the dollar and token limits of the budgets that apply to
+the key together. As for one store, nothing is held afterwards. If the budget runs out during the move, each
+store not finished pauses and is resumed by itself.
+
+**Calling again is safe.** It starts only the stores still `to_move`. The answer
+says how many it `started`. If `store_counts.to_move` is above zero, a store could
+not be started, or there were too many for one call, which stops starting after 20
+seconds: make the same call again.
+
+A store whose re-index failed or was cancelled is `to_move` again, so another call
+starts it again, and embeds its files again. Look at `filter=failed` and
+`filter=cancelled` in the list first.
+
+**Following it.** Ask for the estimate again: the move is over when `to_move` and
+`moving` are both zero. List the re-indexes for the progress of each and for why
+one is paused.
 
 ### Files
 

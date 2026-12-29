@@ -40,6 +40,7 @@ from gateway.services.vector_stores import (
     VectorStoreReindexing,
     VectorStoreSearch,
     VectorStoreService,
+    WorkspaceReindexes,
 )
 
 
@@ -111,6 +112,13 @@ def get_vector_store_reindexes(
 
 
 VectorStoreReindexesDep = Annotated[VectorStoreReindexes, Depends(get_vector_store_reindexes)]
+
+
+def get_workspace_reindexes(uow: UnitOfWorkDep, keys: ApiKeyServiceDep) -> WorkspaceReindexes:
+    return WorkspaceReindexes(uow, VectorStoreRepositories.on(uow), keys=keys)
+
+
+WorkspaceReindexesDep = Annotated[WorkspaceReindexes, Depends(get_workspace_reindexes)]
 
 
 def _app_file_backends(app: Starlette) -> FileBackends | None:

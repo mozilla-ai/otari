@@ -5,7 +5,7 @@ prices and providers. The store is read again, locked, before anything is writte
 """
 
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -32,7 +32,7 @@ from gateway.models.vector_stores import (
     VectorStoreReindexStatus,
     VectorStoreVisibility,
 )
-from gateway.repositories.vector_stores import LeftOut, PageCut, ReindexedFile, VectorStoreRepositories
+from gateway.repositories.vector_stores import IndexProgress, LeftOut, PageCut, ReindexedFile, VectorStoreRepositories
 from gateway.schemas.vector_stores import (
     FileCounts,
     ReindexTarget,
@@ -185,6 +185,21 @@ class VectorStoreReindexes:
         access = await self._search_access(store, await payments.reached(model), payments)
         return VectorStoreReindexObject.of(run, counts=counts[run.id], search_access=access)
 
+    async def list_all_runs(
+        self, caller: StoreCaller, page: PageRequest, *, status: str | None
+    ) -> VectorStoreReindexList:
+        """Of every store the caller reaches."""
+        async with self._uow:
+            cut = PageCut(
+                limit=page.limit,
+                ascending=page.order == "asc",
+                after=await self._cursor_reached(caller, page.after),
+                before=await self._cursor_reached(caller, page.before),
+            )
+            return await self._listed(
+                cut, await self._repos.reindexes.page_reached(caller.audience, cut, status=status)
+            )
+
     async def list_runs(self, caller: StoreCaller, store_id: str, page: PageRequest) -> VectorStoreReindexList:
         async with self._uow:
             store = await reached_store(self._repos, caller, store_id)
@@ -194,18 +209,19 @@ class VectorStoreReindexes:
                 after=await self._cursor(store.id, page.after),
                 before=await self._cursor(store.id, page.before),
             )
-            rows = list(await self._repos.reindexes.page(store.id, cut))
-            has_more = len(rows) > page.limit
-            rows = rows[: page.limit]
-            if not cut.reads_forward:
-                rows.reverse()
-            counts = await self._counts(rows)
-            data = [VectorStoreReindexObject.of(row, counts=counts[row.id]) for row in rows]
+            return await self._listed(cut, await self._repos.reindexes.page(store.id, cut))
+
+    async def _listed(self, cut: PageCut, found: Sequence[VectorStoreReindex]) -> VectorStoreReindexList:
+        rows = list(found[: cut.limit])
+        if not cut.reads_forward:
+            rows.reverse()
+        counts = await self._counts(rows)
+        data = [VectorStoreReindexObject.of(row, counts=counts[row.id]) for row in rows]
         return VectorStoreReindexList(
             data=data,
             first_id=data[0].id if data else None,
             last_id=data[-1].id if data else None,
-            has_more=has_more,
+            has_more=len(found) > cut.limit,
         )
 
     async def get(self, caller: StoreCaller, store_id: str, reindex_id: str) -> VectorStoreReindexObject:
@@ -326,6 +342,15 @@ class VectorStoreReindexes:
             raise ReindexNotFoundError
         return cursor
 
+    async def _cursor_reached(self, caller: StoreCaller, reindex_id: str | None) -> tuple[datetime, str] | None:
+        if reindex_id is None:
+            return None
+        runs = self._repos.reindexes
+        cursor = await runs.cursor_reached(reindex_id, caller.audience) if could_be_an_id(reindex_id) else None
+        if cursor is None:
+            raise ReindexNotFoundError
+        return cursor
+
     async def _file_cursor(self, store_id: str, file_id: str | None) -> tuple[datetime, str] | None:
         if file_id is None:
             return None
@@ -341,13 +366,13 @@ class VectorStoreReindexes:
         """An active run counts every file the store has to bring over, queued yet or not; one that ended, the files
         it took up.
         """
-        files = self._repos.files
+        progress = await self._repos.files.progress([run.id for run in runs if run.status in ACTIVE_REINDEX])
         tallies = await self._repos.jobs.reindex_tallies([run.id for run in runs if run.status not in ACTIVE_REINDEX])
         counts: dict[str, FileCounts] = {}
         for run in runs:
             tally = tallies.get(run.id)
             if tally is None:
-                now = await files.progress(run.vector_store_id, run.to_index_version, run.id)
+                now = progress.get(run.id, IndexProgress(0, 0, 0))
                 counts[run.id] = FileCounts(
                     in_progress=now.missing - now.failed,
                     completed=now.total - now.missing,

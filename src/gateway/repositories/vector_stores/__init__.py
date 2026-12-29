@@ -18,6 +18,7 @@ from gateway.repositories.vector_stores.vector_store_file_repository import (
 )
 from gateway.repositories.vector_stores.vector_store_job_repository import LeftOut, VectorStoreJobRepository
 from gateway.repositories.vector_stores.vector_store_leftover_repository import Finished, RemovalDatabase
+from gateway.repositories.vector_stores.vector_store_reindex_repository import StandingStore, StoreMove, WorkspaceMove
 from gateway.repositories.vector_stores.vector_store_repository import (
     CallerGone,
     PageCut,
@@ -41,8 +42,10 @@ __all__ = [
     "ReindexedFile",
     "RemovalDatabase",
     "ServedFile",
+    "StandingStore",
     "StoreAudience",
     "StoreGone",
+    "StoreMove",
     "VectorDatabaseConnectionRepository",
     "VectorStoreChunkRepository",
     "VectorStoreFileRepository",
@@ -50,5 +53,6 @@ __all__ = [
     "VectorStoreRepositories",
     "VectorStoreRepository",
     "WorkspaceGone",
+    "WorkspaceMove",
     "WrittenChunks",
 ]

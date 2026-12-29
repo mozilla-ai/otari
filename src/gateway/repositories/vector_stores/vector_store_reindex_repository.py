@@ -1,11 +1,13 @@
 import uuid
 from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from enum import StrEnum
 from functools import partial
 from typing import Any, Never
 
-from sqlalchemy import Select, delete, false, func, literal, or_, select, tuple_, update
+from sqlalchemy import Select, Subquery, and_, case, delete, false, func, literal, or_, select, tuple_, update
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
@@ -15,13 +17,17 @@ from gateway.models.vector_stores import (
     LONGEST_CLOSING,
     VectorStoreReindex,
     VectorStoreReindexStatus,
+    VectorStoreVisibility,
 )
 from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.vector_stores.vector_store_repository import (
     PageCut,
+    StoreAudience,
     naming_the_caller,
     ordering,
     past,
+    stores_reached,
+    stores_towards,
     stores_without_collection,
 )
 
@@ -50,6 +56,87 @@ def stores_closing(now: datetime) -> Select[str]:
         VectorStoreReindex.status == VectorStoreReindexStatus.IN_PROGRESS,
         VectorStoreReindex.closing_since > now - LONGEST_CLOSING,
     )
+
+
+def runs_among(reindex_ids: Collection[str]) -> Subquery:
+    return (
+        select(VectorStoreReindex.id, VectorStoreReindex.vector_store_id, VectorStoreReindex.to_index_version)
+        .where(VectorStoreReindex.id.in_(list(reindex_ids)))
+        .subquery()
+    )
+
+
+class StoreMove(StrEnum):
+    """Where a store stands before a move of the whole workspace to one model."""
+
+    TO_MOVE = "to_move"
+    MOVING = "moving"
+    MOVING_ELSEWHERE = "moving_elsewhere"
+    ON_MODEL = "on_model"
+
+
+@dataclass(frozen=True)
+class WorkspaceMove:
+    """Every store ``audience`` reaches, taken to one model. Stores being deleted have no part in it."""
+
+    audience: StoreAudience
+    model: str
+    dimension: int | None
+
+    def standings(self) -> Subquery:
+        """Each store with its ``StoreMove``, by the rule ``already_moving`` applies to one store. One that is on
+        the model but moving off it is ``MOVING_ELSEWHERE``: it will not be on it for long.
+        """
+        run = VectorStoreReindex
+        requested = case((run.to_dimension_requested.is_(True), run.to_embedding_dimension), else_=None)
+        here = and_(run.to_embedding_model == self.model, requested.is_not_distinct_from(self.dimension))
+        runs = (
+            select(run.vector_store_id, run.id, run.status, here.label("here"))
+            .where(run.status.in_(ACTIVE_REINDEX))
+            .subquery()
+        )
+        stores = stores_towards(self.audience, self.model, self.dimension)
+        standing = case(
+            (runs.c.here.is_(True), StoreMove.MOVING),
+            (runs.c.id.is_not(None), StoreMove.MOVING_ELSEWHERE),
+            (stores.c.on_model, StoreMove.ON_MODEL),
+            else_=StoreMove.TO_MOVE,
+        )
+        return (
+            select(
+                stores,
+                runs.c.id.label("reindex_id"),
+                runs.c.status.label("reindex_status"),
+                standing.label("standing"),
+            )
+            .select_from(stores.outerjoin(runs, runs.c.vector_store_id == stores.c.id))
+            .subquery()
+        )
+
+    def to_move(self) -> Select[str]:
+        stores = self.standings()
+        return select(stores.c.id).where(stores.c.standing == StoreMove.TO_MOVE)
+
+
+@dataclass(frozen=True)
+class SearchedModel:
+    """What a search of some store embeds its query with today."""
+
+    visibility: VectorStoreVisibility
+    model: str
+    target: str | None
+    """The provider:model it resolved to, None before the store's first file."""
+
+
+@dataclass(frozen=True)
+class StandingStore:
+    store_id: str
+    name: str | None
+    embedding_model: str
+    embedding_dimension: int | None
+    standing: StoreMove
+    reindex: tuple[str, str] | None
+    """The id and status of its active run."""
 
 
 class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Never]):
@@ -94,15 +181,89 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         row = result.one_or_none()
         return None if row is None else (row[0], row[1])
 
+    async def cursor_reached(self, reindex_id: str, audience: StoreAudience) -> tuple[datetime, str] | None:
+        result = await self.db.execute(
+            select(VectorStoreReindex.created_at, VectorStoreReindex.id).where(
+                VectorStoreReindex.id == reindex_id, VectorStoreReindex.vector_store_id.in_(stores_reached(audience))
+            )
+        )
+        row = result.one_or_none()
+        return None if row is None else (row[0], row[1])
+
+    async def page_reached(
+        self, audience: StoreAudience, cut: PageCut, *, status: str | None
+    ) -> Sequence[VectorStoreReindex]:
+        """Of every store ``audience`` reaches."""
+        query = select(VectorStoreReindex).where(VectorStoreReindex.vector_store_id.in_(stores_reached(audience)))
+        if status is not None:
+            query = query.where(VectorStoreReindex.status == status)
+        return await self._paged(query, cut)
+
     async def page(self, store_id: str, cut: PageCut) -> Sequence[VectorStoreReindex]:
+        return await self._paged(select(VectorStoreReindex).where(VectorStoreReindex.vector_store_id == store_id), cut)
+
+    async def _paged(self, query: Select[VectorStoreReindex], cut: PageCut) -> Sequence[VectorStoreReindex]:
         created, key = VectorStoreReindex.created_at, VectorStoreReindex.id
-        query = select(VectorStoreReindex).where(VectorStoreReindex.vector_store_id == store_id)
         if cut.after is not None:
             query = query.where(past(created, key, cut.after, ascending=cut.ascending))
         if cut.before is not None:
             query = query.where(past(created, key, cut.before, ascending=not cut.ascending))
         query = query.order_by(*ordering(created, key, ascending=cut.fetch_ascending))
         return (await self.db.execute(query.limit(cut.limit + 1))).scalars().all()
+
+    async def standings(self, move: WorkspaceMove) -> dict[StoreMove, dict[VectorStoreVisibility, int]]:
+        """How many stores stand where, by visibility."""
+        stores = move.standings()
+        result = await self.db.execute(
+            select(stores.c.standing, stores.c.visibility, func.count()).group_by(
+                stores.c.standing, stores.c.visibility
+            )
+        )
+        counts: dict[StoreMove, dict[VectorStoreVisibility, int]] = {standing: {} for standing in StoreMove}
+        for standing, visibility, count in result.all():
+            counts[StoreMove(standing)][VectorStoreVisibility(visibility)] = int(count)
+        return counts
+
+    async def models_moved(self, move: WorkspaceMove) -> list[SearchedModel]:
+        """What the stores to move or moving are searched with, each once."""
+        stores = move.standings()
+        result = await self.db.execute(
+            select(stores.c.visibility, stores.c.embedding_model, stores.c.embedding_target)
+            .where(stores.c.standing.in_((StoreMove.TO_MOVE, StoreMove.MOVING)))
+            .distinct()
+        )
+        return [SearchedModel(VectorStoreVisibility(seen_by), model, target) for seen_by, model, target in result.all()]
+
+    async def page_of_move(self, move: WorkspaceMove, cut: PageCut, *, standing: str | None) -> list[StandingStore]:
+        stores = move.standings()
+        created, key = stores.c.created_at, stores.c.id
+        query = select(stores)
+        if standing is not None:
+            query = query.where(stores.c.standing == standing)
+        if cut.after is not None:
+            query = query.where(past(created, key, cut.after, ascending=cut.ascending))
+        if cut.before is not None:
+            query = query.where(past(created, key, cut.before, ascending=not cut.ascending))
+        query = query.order_by(*ordering(created, key, ascending=cut.fetch_ascending)).limit(cut.limit + 1)
+        return [
+            StandingStore(
+                store_id=row.id,
+                name=row.name,
+                embedding_model=row.embedding_model,
+                embedding_dimension=row.embedding_dimension,
+                standing=StoreMove(row.standing),
+                reindex=None if row.reindex_id is None else (row.reindex_id, row.reindex_status),
+            )
+            for row in (await self.db.execute(query)).all()
+        ]
+
+    async def stores_to_move(self, move: WorkspaceMove, *, after: str | None, limit: int) -> list[str]:
+        """By store id, from past ``after``."""
+        query = move.to_move().subquery()
+        page = select(query.c.id).order_by(query.c.id).limit(limit)
+        if after is not None:
+            page = page.where(query.c.id > after)
+        return list((await self.db.execute(page)).scalars())
 
     async def latest_of(self, store_ids: Collection[str]) -> dict[str, tuple[str, str]]:
         """The id and status of each store's last run, by store; no entry for a store that had none."""

@@ -19,7 +19,12 @@ from gateway.api.deps import (
     require_deployment_operator,
     verify_master_key,
 )
-from gateway.api.deps.vector_stores import VectorStoreReindexesDep, VectorStoreSearchDep, VectorStoreServiceDep
+from gateway.api.deps.vector_stores import (
+    VectorStoreReindexesDep,
+    VectorStoreSearchDep,
+    VectorStoreServiceDep,
+    WorkspaceReindexesDep,
+)
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._vector_store_reindex import PassthroughReindexPayments
 from gateway.api.routes._vector_store_search import PassthroughQueryEmbedder
@@ -30,7 +35,9 @@ from gateway.schemas.vector_stores import (
     ForgottenVectorStoreList,
     ForgottenVectorStorePublic,
     ManagedVectorStoreList,
+    ReindexStatus,
     ReindexTarget,
+    StoreStanding,
     VectorDatabaseConnectionPublic,
     VectorDatabaseConnectionUpdate,
     VectorDatabaseConnectionWrite,
@@ -54,6 +61,8 @@ from gateway.schemas.vector_stores import (
     VectorStoreSearchResult,
     VectorStoreSearchResultsPage,
     VectorStoreUpdateRequest,
+    WorkspaceReindexEstimate,
+    WorkspaceReindexStart,
 )
 from gateway.services.inference import client_country
 from gateway.services.log_writer import LogWriter
@@ -118,6 +127,29 @@ def _paying_caller(api_key: APIKey, request: Request, config: GatewayConfig) -> 
     return replace(_caller(api_key), client_country=country)
 
 
+def _reindex_payments(
+    api_key: CallingKey,
+    raw_request: Request,
+    response: Response,
+    db: PortSessionDep,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    log_writer: Annotated[LogWriter, Depends(get_log_writer)],
+    budgets: BudgetServiceDep,
+) -> PassthroughReindexPayments:
+    return PassthroughReindexPayments(
+        raw_request=raw_request,
+        response=response,
+        api_key=api_key,
+        db=db,
+        config=config,
+        log_writer=log_writer,
+        budgets=budgets,
+    )
+
+
+ReindexPaymentsDep = Annotated[PassthroughReindexPayments, Depends(_reindex_payments)]
+
+
 @router.post("", openapi_extra=_WRITE)
 async def create_vector_store(
     api_key: CallingKey,
@@ -149,6 +181,102 @@ async def list_vector_stores(
     """List the vector stores the key reaches: the workspace's shared ones, and its user's private ones."""
     return await service.list_stores(
         _caller(api_key), PageRequest(limit=limit, order=order, after=after, before=before)
+    )
+
+
+# The routes under /reindexes come before those under /{vector_store_id}, which would match them.
+@router.post(
+    "/reindexes",
+    openapi_extra=_WRITE,
+    responses={
+        400: {"description": "The model does not resolve or makes no embeddings."},
+        402: {"description": "The model has no price where one is required, or the balance is too low."},
+        403: {
+            "description": (
+                "The key lacks files:read or inference:run, may not use the model, or a budget does not cover all the "
+                "stores left to move. Nothing was started."
+            )
+        },
+        429: {"description": "The key is over its rate limit. Retry-After gives the wait in seconds."},
+    },
+)
+async def create_workspace_reindex(
+    api_key: CallingKey,
+    reindexes: WorkspaceReindexesDep,
+    payments: ReindexPaymentsDep,
+    body: VectorStoreReindexCreateRequest,
+    request: Request,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+) -> WorkspaceReindexStart:
+    """Move every vector store the key reaches to another embedding model: the workspace's shared ones, and its user's
+    private ones.
+
+    Starts one re-index per store, as ``POST /vector_stores/{id}/reindexes`` does, all paid by this key. The start is
+    refused, and nothing begins, when the stores left to move do not fit the dollar and token limits that apply to the
+    key together. A store already on the model is left as it is, and so is one already being re-indexed, to this model
+    or another.
+
+    Calling again starts only what is left, so it is safe to repeat. With very many stores one call can end before all
+    are started: ``store_counts.to_move`` is then above zero, and the same call carries on. The answer has the first
+    ``limit`` stores, newest first; ``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.
+    """
+    return await reindexes.start(_paying_caller(api_key, request, config), body, payments, limit=limit)
+
+
+@router.post(
+    "/reindexes/estimate",
+    openapi_extra=_READ,
+    responses={
+        400: {"description": "The model does not resolve or makes no embeddings."},
+        403: {"description": "The key may not use the model."},
+        404: {"description": "The key reaches no such vector store as after or before names."},
+        429: {"description": "The key is over its rate limit. Retry-After gives the wait in seconds."},
+    },
+)
+async def estimate_workspace_reindex(
+    api_key: CallingKey,
+    reindexes: WorkspaceReindexesDep,
+    payments: ReindexPaymentsDep,
+    body: ReindexTarget,
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+    order: Order = "desc",
+    after: Cursor = None,
+    before: Cursor = None,
+    filter: Annotated[StoreStanding | None, Query(description="Only stores that stand this way.")] = None,
+) -> WorkspaceReindexEstimate:
+    """What moving every vector store the key reaches to this model would cost and take. Starts nothing and spends
+    nothing.
+
+    The totals are of the stores still to move, and ``data`` lists every store a page at a time, each with how it
+    stands. Asked again after a start, it says how many stores are on the model, moving, or still to move. The model is
+    checked for this key as at a start, budgets and balance aside.
+    """
+    return await reindexes.estimate(
+        _caller(api_key),
+        body,
+        PageRequest(limit=limit, order=order, after=after, before=before),
+        payments,
+        standing=filter,
+    )
+
+
+@router.get("/reindexes", openapi_extra=_READ)
+async def list_workspace_reindexes(
+    api_key: CallingKey,
+    reindexes: VectorStoreReindexesDep,
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+    order: Order = "desc",
+    after: Cursor = None,
+    before: Cursor = None,
+    filter: Annotated[ReindexStatus | None, Query(description="Only re-indexes at this status.")] = None,
+) -> VectorStoreReindexList:
+    """List the re-indexes of every vector store the key reaches, those that ended included.
+
+    ``filter=paused`` lists those that wait for somebody, each with why in ``error``.
+    """
+    return await reindexes.list_all_runs(
+        _caller(api_key), PageRequest(limit=limit, order=order, after=after, before=before), status=filter
     )
 
 
@@ -371,27 +499,6 @@ async def delete_vector_store_file(
     return await service.remove_file(_caller(api_key), vector_store_id, file_id)
 
 
-def _reindex_payments(
-    api_key: CallingKey,
-    raw_request: Request,
-    response: Response,
-    db: PortSessionDep,
-    config: Annotated[GatewayConfig, Depends(get_config)],
-    log_writer: Annotated[LogWriter, Depends(get_log_writer)],
-    budgets: BudgetServiceDep,
-) -> PassthroughReindexPayments:
-    return PassthroughReindexPayments(
-        raw_request=raw_request,
-        response=response,
-        api_key=api_key,
-        db=db,
-        config=config,
-        log_writer=log_writer,
-        budgets=budgets,
-    )
-
-
-ReindexPaymentsDep = Annotated[PassthroughReindexPayments, Depends(_reindex_payments)]
 _NO_SUCH_REINDEX: dict[int | str, dict[str, Any]] = {
     404: {"description": "The key reaches no such vector store or re-index."}
 }

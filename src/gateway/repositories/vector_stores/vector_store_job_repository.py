@@ -77,7 +77,7 @@ def in_a_run(
 
 
 def failed_in_run(
-    reindex_id: str,
+    reindex_id: str | SQLColumnExpression[str],
     store_id: SQLColumnExpression[str],
     file_id: SQLColumnExpression[str],
     *,

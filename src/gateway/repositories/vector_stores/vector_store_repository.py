@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, Select, and_, delete, false, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, Subquery, and_, delete, false, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from gateway.core.database import database_refusal
@@ -107,6 +107,36 @@ class StoreAudience:
         if self.user_id is not None:
             reached = or_(reached, VectorStore.created_by == self.user_id)
         return and_(in_workspace, reached)
+
+
+def stores_reached(audience: StoreAudience) -> Select[str]:
+    return select(VectorStore.id).where(audience.predicate())
+
+
+def stores_towards(audience: StoreAudience, model: str, dimension: int | None) -> Subquery:
+    """The stores ``audience`` reaches, those being deleted aside, each with whether it already is ``on_model`` with
+    that dimension: the model's own for None.
+    """
+    width = VectorStore.embedding_dimension
+    has_it = (
+        or_(VectorStore.embedding_dimension_requested.is_(False), width.is_(None))
+        if dimension is None
+        else width == dimension
+    )
+    return (
+        select(
+            VectorStore.id,
+            VectorStore.created_at,
+            VectorStore.name,
+            VectorStore.visibility,
+            VectorStore.embedding_model,
+            VectorStore.embedding_target,
+            width,
+            and_(VectorStore.embedding_model == model, has_it).label("on_model"),
+        )
+        .where(audience.predicate(), VectorStore.removing_at.is_(None))
+        .subquery()
+    )
 
 
 def stores_without_collection(connection_id: uuid.UUID) -> Select[str]:

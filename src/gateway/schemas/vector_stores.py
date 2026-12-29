@@ -613,6 +613,180 @@ class VectorStoreReindexList(BaseModel):
     has_more: bool
 
 
+class StoreStandings(BaseModel):
+    """How the stores the key reaches stand towards a model. Stores being deleted are not counted."""
+
+    to_move: int = Field(description="On another model or dimension, with no re-index under way.")
+    moving: int = Field(description="Being re-indexed to this model, paused included.")
+    moving_elsewhere: int = Field(
+        description="Being re-indexed to another model or dimension. A start leaves these alone."
+    )
+    on_model: int = Field(description="Already on this model and dimension.")
+    total: int
+
+
+class StoreMoveSize(BaseModel):
+    file_count: int
+    estimated_tokens: int
+    estimated_cost_usd: str | None = Field(
+        description=(
+            "Null where the model has no known price. A deployment that requires prices then refuses the start (402)."
+        )
+    )
+
+    @classmethod
+    def of(cls, *, files: int, text_bytes: int, cost: Decimal | None) -> Self:
+        return cls(file_count=files, estimated_tokens=tokens_of(text_bytes), estimated_cost_usd=_usd(cost))
+
+
+StoreStanding = Literal["to_move", "moving", "moving_elsewhere", "on_model"]
+
+
+class WorkspaceReindexStore(BaseModel):
+    """One store in a re-index of the whole workspace. ``reindex`` is the one under way, whatever its target."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    vector_store_id: str
+    name: str | None
+    standing: StoreStanding
+    from_: EmbeddingSettings = Field(alias="from", description="What the store uses now.")
+    reindex: LastReindex | None
+    estimate: StoreMoveSize | None = Field(
+        description="What moving it would take. Only in an estimate, and only for a store still to move."
+    )
+
+    @classmethod
+    def of(
+        cls,
+        *,
+        store_id: str,
+        name: str | None,
+        standing: StoreStanding,
+        uses: EmbeddingSettings,
+        reindex: tuple[str, str] | None,
+        estimate: StoreMoveSize | None,
+    ) -> Self:
+        return cls.model_validate(
+            {
+                "vector_store_id": store_id,
+                "name": name,
+                "standing": standing,
+                "from": uses,
+                "reindex": None if reindex is None else {"id": reindex[0], "status": reindex[1]},
+                "estimate": estimate,
+            }
+        )
+
+
+class WorkspaceReindexEstimate(BaseModel):
+    """What moving every store the key reaches would take. The totals are of the stores still to move, whichever page
+    is asked for. Nothing is started, sent or spent.
+    """
+
+    object: Literal["vector_store.workspace_reindex.estimate"] = "vector_store.workspace_reindex.estimate"
+    to: EmbeddingSettings
+    store_counts: StoreStandings
+    file_count: int
+    estimated_tokens: int = Field(description="Their text at about four bytes a token, overlap included.")
+    estimated_cost_usd: str | None = Field(
+        description=(
+            "Null where the model has no known price. A deployment that requires prices then refuses the start (402)."
+        )
+    )
+    estimated_index_bytes: int | None = Field(
+        description=(
+            "The text and vectors the new indexes will hold, before what the database adds. Null when "
+            "embedding_dimension is left out."
+        )
+    )
+    passages_split_above_tokens: int | None = Field(
+        description="Passages longer than this are cut for the new model. Null where its limit is not known."
+    )
+    search_access: SearchAccess | None
+    data: list[WorkspaceReindexStore]
+    first_id: str | None
+    last_id: str | None
+    has_more: bool
+
+    @classmethod
+    def of(
+        cls,
+        target: ReindexTarget,
+        *,
+        counts: StoreStandings,
+        files: int,
+        chunks: int,
+        text_bytes: int,
+        cost: Decimal | None,
+        text_limit: int | None,
+        search_access: SearchAccess | None,
+        stores: list[WorkspaceReindexStore],
+        has_more: bool,
+    ) -> Self:
+        dimension = target.embedding_dimension
+        return cls(
+            to=EmbeddingSettings(embedding_model=target.embedding_model, embedding_dimension=dimension),
+            store_counts=counts,
+            file_count=files,
+            estimated_tokens=tokens_of(text_bytes),
+            estimated_cost_usd=_usd(cost),
+            estimated_index_bytes=None if dimension is None else text_bytes + chunks * dimension * 4,
+            passages_split_above_tokens=text_limit,
+            search_access=search_access,
+            data=stores,
+            first_id=stores[0].vector_store_id if stores else None,
+            last_id=stores[-1].vector_store_id if stores else None,
+            has_more=has_more,
+        )
+
+
+class WorkspaceReindexStart(BaseModel):
+    """What a start of the whole workspace did. ``store_counts`` and ``data`` are as the stores stand after it. With
+    ``to_move`` above zero, some are left: the same call starts those.
+    """
+
+    object: Literal["vector_store.workspace_reindex"] = "vector_store.workspace_reindex"
+    to: EmbeddingSettings
+    started: int = Field(description="The re-indexes this call started.")
+    store_counts: StoreStandings
+    estimated_cost_usd: str | None = Field(
+        description="What the re-indexes this call started are expected to cost. Null where the model has no known "
+        "price, and when none was started."
+    )
+    search_access: SearchAccess | None
+    data: list[WorkspaceReindexStore]
+    first_id: str | None
+    last_id: str | None
+    has_more: bool
+
+    @classmethod
+    def of(
+        cls,
+        target: ReindexTarget,
+        *,
+        started: int,
+        counts: StoreStandings,
+        cost: Decimal | None,
+        search_access: SearchAccess | None,
+        stores: list[WorkspaceReindexStore],
+        has_more: bool,
+    ) -> Self:
+        return cls(
+            to=EmbeddingSettings(
+                embedding_model=target.embedding_model, embedding_dimension=target.embedding_dimension
+            ),
+            started=started,
+            store_counts=counts,
+            estimated_cost_usd=_usd(cost),
+            search_access=search_access,
+            data=stores,
+            first_id=stores[0].vector_store_id if stores else None,
+            last_id=stores[-1].vector_store_id if stores else None,
+            has_more=has_more,
+        )
+
+
 # What the stored column holds.
 MAX_API_BASE_CHARS = 1024
 _PASSWORD_IN_ADDRESS = (
@@ -834,6 +1008,7 @@ class ManagedVectorStore(BaseModel):
     visibility: Visibility
     created_by: str | None
     created_at: int
+    embedding_model: str
     usage_bytes: int
     file_count: int
 
@@ -845,6 +1020,7 @@ class ManagedVectorStore(BaseModel):
             visibility=_visibility(row),
             created_by=row.created_by,
             created_at=epoch_seconds(row.created_at),
+            embedding_model=row.embedding_model,
             usage_bytes=usage_bytes,
             file_count=file_count,
         )
