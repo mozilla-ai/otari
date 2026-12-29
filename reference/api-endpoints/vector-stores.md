@@ -44,6 +44,38 @@
 [OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
 {% endopenapi-operation %}
 
+{% openapi-operation spec="otari-openapi-spec-preview" path="/api/v1/vector_stores/{vector_store_id}/reindexes" method="get" %}
+[OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
+{% endopenapi-operation %}
+
+{% openapi-operation spec="otari-openapi-spec-preview" path="/api/v1/vector_stores/{vector_store_id}/reindexes" method="post" %}
+[OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
+{% endopenapi-operation %}
+
+{% openapi-operation spec="otari-openapi-spec-preview" path="/api/v1/vector_stores/{vector_store_id}/reindexes/estimate" method="post" %}
+[OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
+{% endopenapi-operation %}
+
+{% openapi-operation spec="otari-openapi-spec-preview" path="/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}" method="get" %}
+[OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
+{% endopenapi-operation %}
+
+{% openapi-operation spec="otari-openapi-spec-preview" path="/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/cancel" method="post" %}
+[OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
+{% endopenapi-operation %}
+
+{% openapi-operation spec="otari-openapi-spec-preview" path="/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/delete_old_index" method="post" %}
+[OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
+{% endopenapi-operation %}
+
+{% openapi-operation spec="otari-openapi-spec-preview" path="/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/files" method="get" %}
+[OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
+{% endopenapi-operation %}
+
+{% openapi-operation spec="otari-openapi-spec-preview" path="/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/resume" method="post" %}
+[OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
+{% endopenapi-operation %}
+
 {% openapi-operation spec="otari-openapi-spec-preview" path="/api/v1/vector_stores/{vector_store_id}/search" method="post" %}
 [OpenAPI otari-openapi-spec-preview](https://raw.githubusercontent.com/mozilla-ai/otari/gitbook-docs-preview/api/openapi.json)
 {% endopenapi-operation %}
