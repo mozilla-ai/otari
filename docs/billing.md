@@ -26,8 +26,9 @@ the Billing page, in the message, in a `billing_url` field and in the
 dashboard, and a refused Playground message offers **Add funds** in place.
 
 The banner stays away from a [plan](#subscription-plans) subscriber while the
-plan pays for their requests. When the plan is used up and pay as you go is
-off, the banner says so and links to the Billing page to turn it on.
+plan pays for their requests. When the plan is used up or its renewal is unpaid,
+and pay as you go is off, the banner and the Playground say so and link to the
+Billing page to turn on pay as you go or update the card.
 
 ## Your free first turn
 
