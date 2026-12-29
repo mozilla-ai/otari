@@ -126,10 +126,10 @@ class OrganizationModelPricingUpdate(OrganizationModelPricingRates):
     A full replacement rather than a patch: every rate field is present in the
     body and an omitted optional rate is cleared. That is the opposite of
     ``POST /api/v1/pricing``, which keeps an omitted cache rate from the version
-    in force where an operator set it in the same unit, and deliberately so:
-    that surface versions a catalog where each write adds a row, while this one
-    edits a single row in place and an inheriting patch would make the result
-    depend on what happened to be stored before.
+    in force in the same unit, and deliberately so: that surface versions a
+    catalog where each write adds a row, while this one edits a single row in
+    place and an inheriting patch would make the result depend on what happened
+    to be stored before.
 
     The exception is a price in ``rates`` that no rate field holds (web search,
     another modality, reasoning, a multiplier): omitting ``rates`` keeps it

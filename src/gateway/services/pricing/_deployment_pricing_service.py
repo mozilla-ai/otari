@@ -14,7 +14,9 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.money import to_usd
 from gateway.models.pricing import (
     API_ORIGIN,
+    CACHE_RATE_FIELDS,
     LISTED_ORIGIN,
+    REPRICE_KEEPS,
     SEED_ORIGIN,
     ModelPricing,
     PriceRow,
@@ -26,11 +28,7 @@ from gateway.repositories.pricing import ModelPricingRepository, OrganizationMod
 from gateway.types.price_rates import dump_rates, load_rates
 from gateway.types.price_unit import PriceUnit
 
-_CACHE_RATE_FIELDS = (
-    "cache_read_price_per_million",
-    "cache_write_price_per_million",
-)
-_RATE_FIELDS = ("input_price_per_million", "output_price_per_million", *_CACHE_RATE_FIELDS)
+_RATE_FIELDS = ("input_price_per_million", "output_price_per_million", *CACHE_RATE_FIELDS)
 
 
 def _resolve_defaults(
@@ -186,7 +184,7 @@ class DeploymentPricingService:
         unit: PriceUnit | None = None,
     ) -> ModelPricing:
         """A new version over the one in force; what it leaves unsaid follows :func:`price_write`."""
-        unknown = set(cache_rates) - set(_CACHE_RATE_FIELDS)
+        unknown = set(cache_rates) - set(CACHE_RATE_FIELDS)
         if unknown:
             msg = f"not a cache rate: {sorted(unknown)}"
             raise ValueError(msg)
@@ -199,6 +197,7 @@ class DeploymentPricingService:
                 input_price_per_million=to_usd(input_price_per_million),
                 output_price_per_million=to_usd(output_price_per_million),
                 stated=cache_rates,
+                from_any_origin=REPRICE_KEEPS,
             )
             version = latest if latest is not None and latest.effective_at == effective_at else None
             if version is None:

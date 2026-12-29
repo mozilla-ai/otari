@@ -32,7 +32,9 @@ from gateway.models.api_keys import APIKey
 from gateway.models.money import USDRate, as_float, to_usd
 from gateway.models.pricing import (
     API_ORIGIN,
+    CACHE_RATE_FIELDS,
     MODEL_KIND,
+    SET_PRICE_KEEPS,
     ModelPricing,
     PricingKind,
     apply_columns,
@@ -474,11 +476,11 @@ async def set_pricing(
 ) -> PricingResponse:
     """Set or update pricing for a model.
 
-    An omitted cache rate or ``pricing_tiers``, and without ``rates`` every
-    other price of the block, keeps the value of the version in force at
-    ``effective_at`` where an operator set it and ``unit`` is unchanged; a web
-    search price is per search and stays through a change of unit. An explicit
-    null clears a cache rate or the tiers.
+    An omitted cache rate or ``pricing_tiers`` keeps the value of the version in
+    force at ``effective_at`` while ``unit`` is unchanged, whoever set it; an
+    explicit null clears it. Without ``rates``, every other price of the block
+    is kept only where an operator set that version, in the same unit; a web
+    search price is per search and stays through a change of unit.
 
     Rejects an alias or a routing policy: pricing, budgets, and usage all key on
     the model a request resolves to, so a row stored under either name would
@@ -509,9 +511,7 @@ async def set_pricing(
     pricing = await price_version_at(db, [normalized_key], effective_at, request.row_kind)
     previous = pricing or await price_in_effect(db, [normalized_key], effective_at, request.row_kind)
     stated: dict[str, Any] = {
-        name: getattr(request, name)
-        for name in ("cache_read_price_per_million", "cache_write_price_per_million")
-        if name in request.model_fields_set
+        name: getattr(request, name) for name in CACHE_RATE_FIELDS if name in request.model_fields_set
     }
     if "pricing_tiers" in request.model_fields_set:
         stated["pricing_tiers"] = [tier.model_dump(exclude_none=True) for tier in request.pricing_tiers or []]
@@ -523,6 +523,7 @@ async def set_pricing(
         input_price_per_million=to_usd(request.input_price_per_million),
         output_price_per_million=to_usd(request.output_price_per_million),
         stated=stated,
+        from_any_origin=SET_PRICE_KEEPS,
     )
     if request.rates is not None:
         rates = request.rates.document()

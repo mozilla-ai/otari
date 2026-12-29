@@ -6975,11 +6975,11 @@ export interface paths {
          * Set Pricing
          * @description Set or update pricing for a model.
          *
-         *     An omitted cache rate or ``pricing_tiers``, and without ``rates`` every
-         *     other price of the block, keeps the value of the version in force at
-         *     ``effective_at`` where an operator set it and ``unit`` is unchanged; a web
-         *     search price is per search and stays through a change of unit. An explicit
-         *     null clears a cache rate or the tiers.
+         *     An omitted cache rate or ``pricing_tiers`` keeps the value of the version in
+         *     force at ``effective_at`` while ``unit`` is unchanged, whoever set it; an
+         *     explicit null clears it. Without ``rates``, every other price of the block
+         *     is kept only where an operator set that version, in the same unit; a web
+         *     search price is per search and stays through a change of unit.
          *
          *     Rejects an alias or a routing policy: pricing, budgets, and usage all key on
          *     the model a request resolves to, so a row stored under either name would
@@ -17403,7 +17403,7 @@ export interface components {
          *
          *     A price is the input/output pair or nothing: sending the pair writes a new
          *     pricing version. A cache rate the caller omits keeps the value in force
-         *     where an operator set it and ``unit`` is unchanged (a scheduled price lends
+         *     while ``unit`` is unchanged, whoever set it (a scheduled price lends
          *     nothing), and an explicit null clears it. An omitted ``unit`` carries the
          *     stored one forward. ``enabled`` travels alone freely, so a toggle never
          *     re-sends rates it did not change.
@@ -22017,10 +22017,10 @@ export interface components {
          *     A full replacement rather than a patch: every rate field is present in the
          *     body and an omitted optional rate is cleared. That is the opposite of
          *     ``POST /api/v1/pricing``, which keeps an omitted cache rate from the version
-         *     in force where an operator set it in the same unit, and deliberately so:
-         *     that surface versions a catalog where each write adds a row, while this one
-         *     edits a single row in place and an inheriting patch would make the result
-         *     depend on what happened to be stored before.
+         *     in force in the same unit, and deliberately so: that surface versions a
+         *     catalog where each write adds a row, while this one edits a single row in
+         *     place and an inheriting patch would make the result depend on what happened
+         *     to be stored before.
          *
          *     The exception is a price in ``rates`` that no rate field holds (web search,
          *     another modality, reasoning, a multiplier): omitting ``rates`` keeps it

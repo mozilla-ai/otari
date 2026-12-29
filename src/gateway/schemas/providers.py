@@ -1094,7 +1094,7 @@ class HostedModelUpdateRequest(SQLModel):
 
     A price is the input/output pair or nothing: sending the pair writes a new
     pricing version. A cache rate the caller omits keeps the value in force
-    where an operator set it and ``unit`` is unchanged (a scheduled price lends
+    while ``unit`` is unchanged, whoever set it (a scheduled price lends
     nothing), and an explicit null clears it. An omitted ``unit`` carries the
     stored one forward. ``enabled`` travels alone freely, so a toggle never
     re-sends rates it did not change.

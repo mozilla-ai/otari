@@ -1,6 +1,6 @@
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal, cast
@@ -270,6 +270,13 @@ def rates_of(row: PriceRow) -> dict[str, Any]:
     return row.rates if row.rates is not None else rates_from_columns(rate_columns(row))
 
 
+CACHE_RATE_FIELDS = ("cache_read_price_per_million", "cache_write_price_per_million")
+
+# What each writer keeps of a seeded or listed version too; every other detail needs an operator's.
+SET_PRICE_KEEPS = (*CACHE_RATE_FIELDS, "pricing_tiers")
+REPRICE_KEEPS = CACHE_RATE_FIELDS
+
+
 def set_by_operator(origin: str | None) -> bool:
     """A seeded or listed rate is what a dataset or a provider said; nobody chose it."""
     return origin not in (SEED_ORIGIN, LISTED_ORIGIN)
@@ -282,21 +289,25 @@ def price_write(
     input_price_per_million: Decimal,
     output_price_per_million: Decimal,
     stated: Mapping[str, Any],
+    from_any_origin: Collection[str],
 ) -> tuple[RateColumns, dict[str, Any]]:
     """The columns and block of a price written over ``previous``, the version in force when it takes effect.
 
     ``stated`` holds the cache rates and ``pricing_tiers`` the writer named, a
-    ``None`` clearing one. A detail left unsaid is kept only from an operator's
-    version in the same unit; a web search price, being per search, is kept from
-    an operator's version in any unit.
+    ``None`` clearing one. A detail left unsaid is kept only from a version in
+    the same unit: one named in ``from_any_origin`` whoever wrote it, any other
+    only where an operator did. A web search price, being per search, is also
+    kept from an operator's version in another unit.
     """
     chosen = previous is not None and set_by_operator(previous.origin)
-    kept = previous if previous is not None and chosen and (previous.unit or "token") == unit else None
+    same_unit = previous is not None and (previous.unit or "token") == unit
 
     def detail(name: str) -> Any:
         if name in stated:
             return stated[name]
-        return None if kept is None else getattr(kept, name)
+        if previous is None or not same_unit or not (chosen or name in from_any_origin):
+            return None
+        return getattr(previous, name)
 
     columns = RateColumns(
         unit=unit,
