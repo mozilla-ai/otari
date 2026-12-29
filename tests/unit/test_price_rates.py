@@ -570,3 +570,31 @@ def test_a_rule_on_a_condition_models_dev_does_not_allow_is_refused(when: dict[s
     for document in (override, multiplier):
         with pytest.raises(ValidationError, match=reason.replace("[", r"\[").replace("]", r"\]")):
             RatesDocument.model_validate(document)
+
+
+def test_a_stored_price_in_a_unit_not_known_here_is_left_off_the_wire() -> None:
+    block = {
+        "text": {"input": {"price": 3}, "output": {"price": 15}},
+        "audio": {"input": {"price": 0.4, "unit": "hour"}},
+        "video": {"input": {"price": 0.1, "unit": "second"}, "output": {"price": 2, "unit": "hour"}},
+        "web_search": {"price": 1, "unit": "hour"},
+    }
+
+    assert stored_rates(block).document() == {
+        "text": {"input": {"price": 3}, "output": {"price": 15}},
+        "video": {"input": {"price": 0.1, "unit": "second"}},
+    }
+    assert block["audio"] == {"input": {"price": 0.4, "unit": "hour"}}
+    with pytest.raises(ValidationError):
+        RatesDocument.model_validate(block)
+
+
+@pytest.mark.parametrize("output", [Decimal(0), Decimal(7)], ids=["no-output-rate", "output-rate"])
+def test_a_column_write_rewrites_the_slot_the_columns_were_read_from(output: Decimal) -> None:
+    block = {"video": {"output": {"price": 0.1, "unit": "second"}}, "web_search": {"price": 10}}
+    columns = RateColumns(unit="second", input_price_per_million=Decimal(200_000), output_price_per_million=output)
+
+    assert rates_with_columns(block, columns) == {
+        "video": {"output": {"price": Decimal("0.2"), "unit": "second"}},
+        "web_search": {"price": 10},
+    }

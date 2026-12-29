@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_ROOT, GatewayConfig
-from gateway.models.pricing import OrganizationModelPricing
+from gateway.models.pricing import ModelPricing, OrganizationModelPricing
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User
 from gateway.ports.model_provider_port import NO_ORGANIZATION
 from gateway.services import model_catalog_service as mcs
@@ -412,6 +412,65 @@ def test_a_session_is_priced_at_its_organizations_override(
         _NEBIUS_GLM: "deployment",
         _FIREWORKS_GLM: "deployment",
     }
+
+
+def test_a_model_listed_under_its_legacy_spelling_is_priced_at_the_organizations_override(
+    catalog_client: TestClient, master_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    session = db_session_factory()
+    try:
+        organization = Organization(name="Acme", slug="acme")
+        session.add(organization)
+        session.commit()
+        session.refresh(organization)
+        user = User(email="admin@acme.test", full_name="Admin", active_organization_id=organization.id)
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        session.add(OrganizationMember(organization_id=organization.id, user_id=user.id, role="admin", status="active"))
+        token = "otari-sess-legacy"
+        session.add(
+            DashboardSession(
+                token_hash=hash_session_token(token),
+                user_id=user.id,
+                created_at=datetime.now(UTC),
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+            )
+        )
+        # Written to the table because POST /pricing stores the canonical spelling.
+        session.add(
+            ModelPricing(
+                model_key=_NEBIUS_GLM.replace(":", "/", 1),
+                effective_at=datetime.now(UTC) - timedelta(days=1),
+                input_price_per_million=0.5,
+                output_price_per_million=2.0,
+            )
+        )
+        session.add(
+            OrganizationModelPricing(
+                organization_id=organization.id,
+                model_key=_NEBIUS_GLM,
+                input_price_per_million=0.1,
+                output_price_per_million=0.4,
+                pricing_tiers=[],
+                effective_from=datetime.now(UTC) - timedelta(days=1),
+                unit="token",
+                origin="api",
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    catalog_client.cookies.set(SESSION_COOKIE_NAME, token)
+    try:
+        body = _get(catalog_client, f"{API_ROOT}/catalog/models/z-ai/glm-5.3")
+    finally:
+        catalog_client.cookies.clear()
+
+    [offering] = body["offerings"]
+    assert offering["price_source"] == "organization"
+    assert offering["pricing"]["input_price_per_million"] == 0.1
 
 
 # ---------------------------------------------------------------------------

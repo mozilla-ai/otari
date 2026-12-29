@@ -198,3 +198,27 @@ def test_the_window_is_bounded_like_every_other_list_route(
 
     assert client.get(f"{API_ROOT}/pricing/current?limit=1001", headers=master_key_header).status_code == 422
     assert client.get(f"{API_ROOT}/pricing/current?skip=-1", headers=master_key_header).status_code == 422
+
+
+def test_deleting_a_model_deletes_both_of_its_spellings(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    """A row left under the other spelling would start pricing the model again."""
+    now = datetime.now(UTC)
+    _price(client, master_key_header, "openai:gpt-4o", rate=3, effective_at=now - timedelta(days=1))
+    db_session.add(
+        ModelPricing(
+            model_key="openai/gpt-4o",
+            effective_at=now - timedelta(days=2),
+            input_price_per_million=Decimal(99),
+            output_price_per_million=Decimal(99),
+        )
+    )
+    db_session.commit()
+
+    deleted = client.delete(f"{API_ROOT}/pricing/openai:gpt-4o", headers=master_key_header)
+
+    assert deleted.status_code == 204, deleted.text
+    assert client.get(f"{API_ROOT}/pricing", headers=master_key_header).json() == []

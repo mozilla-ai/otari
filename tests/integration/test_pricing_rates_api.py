@@ -168,3 +168,43 @@ def test_a_search_price_given_as_rates_is_per_request(client: TestClient, master
     assert response.status_code == status.HTTP_200_OK, response.text
     row = response.json()
     assert (row["unit"], row["price_per_request"], row["input_price_per_million"]) == ("request", 0.005, 5000.0)
+
+
+def test_rewriting_a_version_inherits_from_that_version(client: TestClient, master_key_header: Headers) -> None:
+    """A later version's cache rates and tiers stay its own when an earlier one is corrected."""
+    first = {"effective_at": "2020-01-01T00:00:00Z", "cache_read_price_per_million": 0.1}
+    later = {
+        "effective_at": "2099-01-01T00:00:00Z",
+        "cache_read_price_per_million": 0.5,
+        "cache_write_price_per_million": 4,
+        "pricing_tiers": [{"min_input_tokens": 200_000, "input_price_per_million": 9}],
+    }
+    for version in (first, later):
+        written = _set(client, master_key_header, input_price_per_million=3, output_price_per_million=15, **version)
+        assert written.status_code == status.HTTP_200_OK, written.text
+
+    corrected = _set(
+        client,
+        master_key_header,
+        input_price_per_million=2,
+        output_price_per_million=8,
+        effective_at=first["effective_at"],
+    )
+
+    assert corrected.status_code == status.HTTP_200_OK, corrected.text
+    row = corrected.json()
+    kept = (row["cache_read_price_per_million"], row["cache_write_price_per_million"], row["pricing_tiers"])
+    assert kept == (0.1, None, [])
+
+
+def test_rates_take_a_null_for_every_optional_price(client: TestClient, master_key_header: Headers) -> None:
+    cache = {"read": None, "write": None, "storage": None, "explicit": None}
+    rates = {
+        "text": {"input": {"price": 3, "unit": None, "reasoning": None, "cache": cache}, "output": {"price": 15}},
+        "web_search": None,
+    }
+
+    response = _set(client, master_key_header, rates=rates)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert response.json()["cache_write_price_per_million"] is None
