@@ -1001,7 +1001,8 @@ and `filter=cancelled` in the list first. A store that went back from this model
 `to_move` too: another call moves it forward again, and embeds all its files again.
 
 **Undoing it.** Call `roll_back` for each store, as [above](#re-indexing-to-another-model):
-it uses the index the store left. A start for the earlier model does not. It makes a
+it uses the index the store left, so it only works while that index is kept, 7 days
+by default. A start for the earlier model does not. It makes a
 new index for each store and embeds every file again.
 
 **Following it.** Ask for the estimate again: the move is over when `on_model`

@@ -12,6 +12,7 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from gateway.models.vector_stores import VectorStore
+from gateway.services.vector_stores import VectorStoreReindexing
 
 from ._vector_database_fake import run_removals
 from .test_vector_store_ingestion import (
@@ -56,8 +57,6 @@ from .test_vector_store_reindexing import (
 from .test_vector_store_search import SearchFakeDatabases, fake_db  # noqa: F401
 from .test_vector_store_workspace_reindex import _counts, _estimate, _list, _post, _standing
 from .test_vector_store_workspace_resume import _counted, _outcomes, _resume
-
-from gateway.services.vector_stores import VectorStoreReindexing  # isort: skip
 
 
 @pytest.mark.parametrize("now", [_SMALL, None], ids=["repointed", "removed"])
