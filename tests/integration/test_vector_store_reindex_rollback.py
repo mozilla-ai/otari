@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from any_vector import DimensionMismatchError
 from gateway.api.routes._vector_store_reindex import PassthroughReindexPayments
 from gateway.core.config import API_ROOT
 from gateway.models.usage import UsageLog
@@ -83,7 +84,7 @@ from .test_vector_store_reindexing import (
     filled,  # noqa: F401
     worker,  # noqa: F401
 )
-from .test_vector_store_search import SearchFakeDatabases, fake_db  # noqa: F401
+from .test_vector_store_search import SearchFakeDatabase, SearchFakeDatabases, fake_db  # noqa: F401
 
 _WEEK = timedelta(days=7, minutes=1)
 
@@ -1273,6 +1274,74 @@ def test_a_return_to_a_store_whose_first_upload_only_pinned_its_model_is_to_that
     assert {model for model, _texts in embeddings.sent} == {_LARGE}
 
 
+def test_a_return_cancelled_as_its_index_is_made_leaves_one_the_next_can_use(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    named: Callable[..., None],
+    ready: str,
+    embeddings: TwoModels,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store_id = _aliased(client, api_key_header)
+    first = _start(client, api_key_header, store_id, embedding_model=_SMALL)["id"]
+    _drive(client, worker, clock)
+    back = _back(client, api_key_header, store_id, first)["id"]
+    create = SearchFakeDatabase._create_collection
+
+    async def cancelled_meanwhile(self: SearchFakeDatabase, *args: Any, **kwargs: Any) -> Any:
+        made = await create(self, *args, **kwargs)
+        await asyncio.to_thread(_act, client, api_key_header, store_id, back, "cancel")
+        return made
+
+    with monkeypatch.context() as patched:
+        patched.setattr(SearchFakeDatabase, "_create_collection", cancelled_meanwhile)
+        _drive(client, worker, clock)
+    assert _get(client, api_key_header, store_id, back)["status"] == "cancelled"
+    assert _collection(fake_db, store_id, 1) == {}
+
+    named("openai:text-embedding-ada-002")
+    again = _back(client, api_key_header, store_id, first)["id"]
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, store_id, again)["status"] == "completed"
+    store = _store_row(test_db, store_id)
+    assert (store.index_version, store.embedding_target, store.embedding_dimension) == (1, _OLD, _WIDE)
+
+
+def test_a_return_whose_index_was_refused_does_not_hold_the_next_to_its_model(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    named: Callable[..., None],
+    ready: str,
+    embeddings: TwoModels,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store_id = _aliased(client, api_key_header)
+    first = _start(client, api_key_header, store_id, embedding_model=_SMALL)["id"]
+    _drive(client, worker, clock)
+
+    async def refused(*_args: Any, **_kwargs: Any) -> None:
+        raise DimensionMismatchError("fake", None, expected=8, actual=12)
+
+    back = _back(client, api_key_header, store_id, first)["id"]
+    with monkeypatch.context() as patched:
+        patched.setattr(SearchFakeDatabase, "_create_collection", refused)
+        _drive(client, worker, clock)
+    error = _get(client, api_key_header, store_id, back)["error"]
+    assert error["message"] == "The vector database refused an index of 12 dimensions."
+    named("openai:text-embedding-ada-002")
+    again = _back(client, api_key_header, store_id, first)["id"]
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, store_id, again)["status"] == "completed"
+    assert _store_row(test_db, store_id).embedding_target == "openai:text-embedding-ada-002"
+
+
 def test_a_return_whose_index_has_another_size_says_what_to_do(
     client: TestClient,
     api_key_header: dict[str, str],
@@ -1284,23 +1353,19 @@ def test_a_return_whose_index_has_another_size_says_what_to_do(
     clock: Clock,
     test_db: Session,
 ) -> None:
-    named(_SMALL)
     store_id = _aliased(client, api_key_header)
-    first = _start(client, api_key_header, store_id)["id"]
+    test_db.execute(update(VectorStore).where(VectorStore.id == store_id).values(embedding_target=_OLD))
+    test_db.commit()
+    first = _start(client, api_key_header, store_id, embedding_model=_SMALL)["id"]
     _drive(client, worker, clock)
-    # Made by a return that stopped before recording it.
+    # Made by the first upload, which stopped before recording it, when the model answered with fewer values.
     fake_db.state.collections[f"otari_{store_id}_v1"] = {}
     fake_db.state.dimensions[f"otari_{store_id}_v1"] = 8
-    named(_OLD)
     back = _back(client, api_key_header, store_id, first)["id"]
     _drive(client, worker, clock)
     shown = _get(client, api_key_header, store_id, back)
     assert (shown["status"], shown["error"]["code"]) == ("failed", "vector_database")
     message = shown["error"]["message"]
     assert "refused an index of 12 dimensions" in message
-    for way_out in ("docs-embed", "point it back", "re-index the store to the earlier model", "delete the old index"):
+    for way_out in (_OLD, "Re-index the store to the earlier model", "delete the old index"):
         assert way_out in message
-    named(_SMALL)
-    again = _back(client, api_key_header, store_id, first)["id"]
-    _drive(client, worker, clock)
-    assert _get(client, api_key_header, store_id, again)["status"] == "completed"

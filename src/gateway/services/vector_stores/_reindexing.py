@@ -916,6 +916,8 @@ class VectorStoreReindexing(VectorStoreIngestion):
             self._check_fits(store, current, database, model, dimension)
             first = not current.to_collection_attempted
             await repos.reindexes.change(current, {"to_collection_attempted": True})
+            # Before the index is made: it stays if this run is cancelled, and the next one is to make the same.
+            pinned = await _pin_old_index(repos, current, model)
         try:
             async with opened(self._databases, database, deadline=OPERATION_SECONDS) as client:
                 await client.create_collection(
@@ -923,12 +925,15 @@ class VectorStoreReindexing(VectorStoreIngestion):
                 )
         except _PERMANENT_DATABASE_ERRORS:
             refused = f"The vector database refused an index of {dimension} dimensions."
-            if run.rolls_back is not None:
-                # An earlier return may have made it, and stopped before that was recorded.
+            if pinned:
+                async with self._tx() as repos:
+                    _held, current = await _led(repos, step)
+                    await _unpin_old_index(repos, current)
+            elif run.rolls_back is not None:
+                # An earlier return, or the store's first upload, may have made it.
                 refused += (
-                    f" If {run.to_embedding_model} was pointed at another model since the old index was made, point it "
-                    "back and go back again. Otherwise re-index the store to the earlier model, or delete the old "
-                    "index."
+                    f" The old index may have been made when {model} answered with vectors of another size. Re-index "
+                    "the store to the earlier model instead, or delete the old index."
                 )
             raise _CannotMove(VectorStoreReindexReason.VECTOR_DATABASE, refused) from None
         except (AnyVectorError, ValueError, TimeoutError) as exc:
@@ -938,6 +943,8 @@ class VectorStoreReindexing(VectorStoreIngestion):
                 async with self._tx() as repos:
                     _held, current = await _led(repos, step)
                     await repos.reindexes.change(current, {"to_collection_attempted": False})
+                    if pinned:
+                        await _unpin_old_index(repos, current)
             raise failure from None
         async with self._tx() as repos:
             held, current = await _led(repos, step)
@@ -1248,6 +1255,24 @@ class VectorStoreReindexing(VectorStoreIngestion):
             closely = now - run.completed_at < _CATCH_UP_CLOSELY_FOR
             every = _CATCH_UP_EVERY if closely else _CATCH_UP_LATER_EVERY
             return every if over else min(every, run.old_index_kept_until - now)
+
+
+async def _pin_old_index(repos: VectorStoreRepositories, run: VectorStoreReindex, model: str) -> bool:
+    """Record what the old index a return is about to make is made with, for the returns after it. False when that was
+    known, or the run is no return. Its dimension is recorded once it exists.
+    """
+    undone = None if run.rolls_back is None else await repos.reindexes.locked(run.rolls_back)
+    if undone is None or undone.from_embedding_target is not None:
+        return False
+    await repos.reindexes.change(undone, {"from_embedding_target": model})
+    return True
+
+
+async def _unpin_old_index(repos: VectorStoreRepositories, run: VectorStoreReindex) -> None:
+    """Nothing was made, so the next return may use what the name reaches then."""
+    undone = None if run.rolls_back is None else await repos.reindexes.locked(run.rolls_back)
+    if undone is not None:
+        await repos.reindexes.change(undone, {"from_embedding_target": None})
 
 
 async def _undo(repos: VectorStoreRepositories, store: VectorStore, reindex_id: str, *, now: datetime) -> None:
