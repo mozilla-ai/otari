@@ -4,12 +4,12 @@ SQLite reject the query.
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import create_mock_engine
+from sqlalchemy import create_mock_engine, select
 from sqlalchemy.engine import Dialect
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
@@ -23,6 +23,7 @@ from gateway.repositories.usage_and_telemetry.usage_log_repository import (
     UsageScope,
     usage_conditions,
 )
+from gateway.services.usage_admin_service import UsageSelection, _selection_conditions
 
 pytestmark = pytest.mark.asyncio
 
@@ -129,3 +130,31 @@ def test_the_key_reaches_neither_dialect_as_sql_text(dialect: str) -> None:
 
 def _bound(condition: object, dialect: Dialect) -> dict[str, object]:
     return dict(condition.compile(dialect=dialect).params)  # type: ignore[attr-defined]
+
+
+async def test_offset_bounds_select_the_instants_they_name(repo: UsageLogRepository) -> None:
+    """Rows either side of each bound, asked for in an offset that moves the wall clock past them."""
+    scope = UsageScope(workspaces={_WORKSPACE})
+    start = datetime(2026, 5, 31, 22, tzinfo=UTC)
+    end = start + timedelta(hours=1)
+    for row_id, at in (
+        ("before", start - timedelta(minutes=1)),
+        ("first", start),
+        ("inside", start + timedelta(minutes=30)),
+        ("at-end", end),
+    ):
+        row = _row(row_id, {})
+        row.timestamp, row.source, row.counts_toward_budget = at, "claude_code", False
+        await repo.add(row)
+
+    for hours in (2, -7):
+        offset = timezone(timedelta(hours=hours))
+        filters = UsageFilters(start_date=start.astimezone(offset), end_date=end.astimezone(offset))
+        listed = await repo.page(filters, scope, skip=0, limit=10)
+        assert [row.id for row in listed] == ["inside", "first"], hours
+        assert await repo.count_matching(filters, scope) == 2, hours
+        selection = UsageSelection(by_filter=True, start_date=filters.start_date, end_date=filters.end_date)
+        selected = await repo.db.execute(
+            select(UsageLog.id).where(*_selection_conditions(selection, workspace_ids={_WORKSPACE}))
+        )
+        assert set(selected.scalars()) == {"first", "inside"}, hours

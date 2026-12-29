@@ -23,7 +23,7 @@ from gateway.core.config import (
     PRICING_SOURCE_HEADER,
     ROUTER_HEADER,
 )
-from gateway.core.database import DATA_ERRORS, DATABASE_ERRORS, describe_database_error
+from gateway.core.database import DATA_ERRORS, DATABASE_IO_ERRORS, describe_database_error
 from gateway.core.error_codes import error_headers
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
@@ -272,7 +272,7 @@ def retryable_on_database_outage(what: str) -> Iterator[None]:
         yield
     except DATA_ERRORS:
         raise
-    except DATABASE_ERRORS as exc:
+    except DATABASE_IO_ERRORS as exc:
         logger.warning("%s: database unavailable, asking the sender to retry: %s", what, describe_database_error(exc))
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

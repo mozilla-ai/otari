@@ -135,6 +135,26 @@ async def test_a_record_that_cannot_be_written_is_raised_so_the_job_is_not_hande
 
 
 @pytest.mark.asyncio
+async def test_a_record_refused_a_connection_is_tried_again(async_db: AsyncSession) -> None:
+    service = await _service(async_db)
+    write = service._jobs.add
+    attempts = 0
+
+    async def _refused_once(**fields: Any) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ConnectionRefusedError("connection refused")
+        await write(**fields)
+
+    service._jobs.add = _refused_once  # type: ignore[method-assign,assignment]
+
+    await _record(service, "video_retried")
+
+    assert await service.find("video_retried") is not None
+
+
+@pytest.mark.asyncio
 async def test_the_page_holds_the_newest_jobs_of_one_user_in_one_workspace(async_db: AsyncSession) -> None:
     service = await _service(async_db)
     workspace_id = await default_workspace_id(async_db)

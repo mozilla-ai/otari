@@ -458,7 +458,7 @@ async def get_user_usage(
     usage_result = await db.execute(
         select(UsageLog)
         .where(UsageLog.user_id == user_id, UsageLog.workspace_id.in_(workspace_ids))
-        .order_by(UsageLog.timestamp.desc())
+        .order_by(UsageLog.timestamp.desc(), UsageLog.id.desc())
         .offset(skip)
         .limit(limit)
     )

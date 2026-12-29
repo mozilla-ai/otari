@@ -144,12 +144,6 @@ class _SummaryParts:
     labels: Mapping[str, Mapping[str, str | None]] = field(default_factory=dict)
 
 
-def _utc_window(start_date: datetime | None, end_date: datetime | None) -> tuple[datetime, datetime]:
-    # In UTC, not the caller's offset: SQLite compares a bound's wall-clock digits and drops the offset.
-    start, end = resolve_window(start_date, end_date)
-    return start.astimezone(UTC), end.astimezone(UTC)
-
-
 class UsageService:
     def __init__(
         self,
@@ -261,10 +255,11 @@ class UsageService:
         or set a budget for also carries their budget. Its spend is theirs alone, read
         ``budget_window`` back and not over the window, so it need not match the row's cost.
         """
-        start, end = _utc_window(start_date, end_date)
+        start, end = resolve_window(start_date, end_date)
         filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids)
         by_repo: dict[str, list[ReceiptRow]] = {}
         limits: dict[tuple[str, str], Decimal] = {}
+        spent: dict[tuple[str, str], Decimal] = {}
         async with self._uow:
             rows = await self._task_contexts.receipts(filters, scope, skip=skip, limit=limit + 1)
             if budget_user_id is not None and budget_window is not None and rows:
@@ -272,9 +267,21 @@ class UsageService:
                 own = replace(filters, start_date=now - budget_window, end_date=now, user_id=[budget_user_id])
                 for row in await self._task_contexts.receipts(own, scope, limit=_HISTORY_MAX_TASKS):
                     by_repo.setdefault(row.repo, []).append(row)
+                # The capped history can leave out a cheap listed branch.
+                spent = await self._task_contexts.receipt_costs(
+                    own, scope, branches=[(row.repo, row.branch) for row in rows[:limit]]
+                )
                 limits = await self._task_budgets.limits_of(scope.workspaces, budget_user_id)
         # A branch is the user's to budget when they spent on it or already set its budget.
-        theirs = {(row.repo, row.branch) for repo_rows in by_repo.values() for row in repo_rows} | set(limits)
+        theirs = set(spent) | set(limits)
+
+        def budget_of(repo: str, branch: str) -> TaskBudget | None:
+            if (repo, branch) not in theirs:
+                return None
+            budget = _task_budget(by_repo.get(repo, ()), branch, limits.get((repo, branch)))
+            own_spend = float(quantize_cost(spent.get((repo, branch), Decimal(0))))
+            return budget.model_copy(update={"spent_usd": own_spend})
+
         return ReceiptList(
             items=[
                 Receipt(
@@ -286,9 +293,7 @@ class UsageService:
                     sessions=row.sessions,
                     first_activity=utc_iso(row.first_activity),
                     last_activity=utc_iso(row.last_activity),
-                    budget=_task_budget(by_repo.get(row.repo, ()), row.branch, limits.get((row.repo, row.branch)))
-                    if (row.repo, row.branch) in theirs
-                    else None,
+                    budget=budget_of(row.repo, row.branch),
                 )
                 for row in rows[:limit]
             ],
@@ -307,7 +312,7 @@ class UsageService:
         end_date: datetime | None,
         user_ids: list[str] | None,
     ) -> ReceiptDetail | None:
-        start, end = _utc_window(start_date, end_date)
+        start, end = resolve_window(start_date, end_date)
         filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids)
         async with self._uow:
             # Totals are read apart from the two lists because each is capped and a total of a
@@ -506,7 +511,7 @@ class UsageService:
         include_series: bool = True,
         group_by_tag: str | None = None,
     ) -> UsageSummary:
-        start, end = _utc_window(filters.start_date, filters.end_date)
+        start, end = resolve_window(filters.start_date, filters.end_date)
         filters = replace(filters, start_date=start, end_date=end)
         requested = _ALL_SUMMARY_DIMENSIONS if dimensions is None else {d for d in dimensions if d != "none"}
         caps = {name: cap for name, cap in _SUMMARY_DIMENSIONS.items() if name in requested}

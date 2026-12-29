@@ -8,7 +8,6 @@ once, since each embedding call of the run takes its own.
 """
 
 import asyncio
-import contextlib
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
 from functools import partial
@@ -177,8 +176,10 @@ class PassthroughReindexPayments:
                 except (Exception, asyncio.CancelledError) as exc:
                     # The holds are given back on this same session, which a failed statement leaves unusable. A
                     # refusal does not tell: a failed give-back of its own is only logged.
-                    with contextlib.suppress(asyncio.CancelledError):
+                    try:
                         await run_to_completion(self._uow.abandon())
+                    except asyncio.CancelledError as cancelled:
+                        raise _InterruptedError(cancelled) from exc
                     if isinstance(exc, HTTPException):
                         raise
                     raise _InterruptedError(exc) from exc

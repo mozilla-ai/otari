@@ -30,7 +30,7 @@ from gateway.api.routes import (
     workspaces,
 )
 from gateway.core.config import GatewayConfig
-from gateway.core.database import DATABASE_ERRORS, describe_database_error
+from gateway.core.database import DATABASE_IO_ERRORS, describe_database_error
 from gateway.core.feature import CoreFeature
 from gateway.core.surface import Surface
 from gateway.log_config import logger
@@ -40,10 +40,6 @@ from gateway.services.tenancy.user_service import operator_has_password, passwor
 from gateway.services.tenancy.webauthn_service import has_any_credential
 
 router = APIRouter(prefix="/bootstrap", tags=["bootstrap"])
-
-# asyncpg raises refused or reset connections as a bare OSError that SQLAlchemy does not wrap, so
-# DATABASE_ERRORS alone misses them.
-_UNREACHABLE_DATABASE: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError)
 
 
 SignInMethod = Literal["master_key", "password", "passkey"]
@@ -279,7 +275,7 @@ async def _sign_in_methods(db: AsyncSession, config: GatewayConfig) -> list[Sign
         claimed = await operator_has_password(db)
         passwords = await password_sign_in_possible(db)
         passkeys = await has_any_credential(db, config)
-    except _UNREACHABLE_DATABASE as exc:
+    except DATABASE_IO_ERRORS as exc:
         logger.warning("Could not read which sign-in methods this deployment offers: %s", describe_database_error(exc))
         return []
     methods: list[SignInMethod] = []
@@ -295,7 +291,7 @@ async def _sign_in_methods(db: AsyncSession, config: GatewayConfig) -> list[Sign
 async def _maintenance_mode(db: AsyncSession) -> bool:
     try:
         return await is_maintenance_mode(db)
-    except _UNREACHABLE_DATABASE as exc:
+    except DATABASE_IO_ERRORS as exc:
         logger.warning(
             "Could not read whether this deployment is in maintenance mode: %s", describe_database_error(exc)
         )

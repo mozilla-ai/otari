@@ -290,6 +290,9 @@ def _begin_sqlite_transactions(engine: AsyncEngine) -> None:
 # SQLAlchemy does not translate asyncpg's bare TimeoutError, and db_connect_timeout stays a plain
 # TimeoutError, so handlers catch both.
 DATABASE_ERRORS: tuple[type[BaseException], ...] = (SQLAlchemyError, TimeoutError)
+# asyncpg's refused or reset connection arrives as a bare OSError, as a provider's connection errors also do,
+# so this is only for a block whose one I/O is the database.
+DATABASE_IO_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError)
 
 # The database refused the row itself: retrying changes nothing, and other rows written with it may
 # be fine.
@@ -754,6 +757,7 @@ def reset_db() -> None:
 
 __all__ = [
     "DATABASE_ERRORS",
+    "DATABASE_IO_ERRORS",
     "LOG_POOL",
     "REQUEST_POOL",
     "PoolStats",

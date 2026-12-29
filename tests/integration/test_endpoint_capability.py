@@ -212,17 +212,17 @@ def test_the_refusal_comes_before_pricing_and_hides_the_provider_behind_an_alias
 
 def test_the_refusal_runs_under_run_to_completion(client: TestClient, api_key_header: dict[str, str]) -> None:
     """Proves the refusal is shielded the way the provider-error path is; it does not cancel a request."""
-    shielded: list[object] = []
+    shielded: list[str] = []
 
     async def spy(work: Any) -> Any:
-        shielded.append(work)
+        shielded.append(work.__name__)
         return await run_to_completion(work)
 
     with patch("gateway.api.routes._passthrough.run_to_completion", spy):
         response = client.post(f"{API_ROOT}/embeddings", json=_EMBEDDING, headers=api_key_header)
 
     assert response.status_code == 400
-    assert len(shielded) == 1
+    assert shielded.count("_refuse") == 1
 
 
 @pytest.fixture
