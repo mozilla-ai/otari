@@ -376,7 +376,7 @@ async def _embed_wider(**kwargs: Any) -> CreateEmbeddingResponse:
     return response
 
 
-def test_a_store_moves_to_another_model_and_its_old_table_goes(
+def test_a_store_moves_to_another_model_and_back_and_its_old_table_goes(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -420,19 +420,37 @@ def test_a_store_moves_to_another_model_and_its_old_table_goes(
         )
         return None if column is None else column.rpartition(".")[2]
 
-    with patch("gateway.api.routes.embeddings.aembedding", new=_embed_wider):
-        file_id = _ingested(client, api_key_header, store_id)
-        run_id = portal.call(start)
+    def drive() -> None:
+        nonlocal now
         for _ in range(12):
             while portal.call(worker.steer_once) or portal.call(worker.run_once):
                 pass
             now += datetime.timedelta(seconds=6)
+
+    with patch("gateway.api.routes.embeddings.aembedding", new=_embed_wider):
+        file_id = _ingested(client, api_key_header, store_id)
+        run_id = portal.call(start)
+        drive()
         assert (run().status, run().error) == ("completed", None)
         assert (type_of(1), type_of(2)) == ("vector(64)", "halfvec(3072)")
         for mode in ("hybrid", "vector"):
             page = _found(client, api_key_header, store_id, search_mode=mode, max_num_results=3)
             assert _KNOWN in page["data"][0]["content"][0]["text"], page
             assert page["data"][0]["file_id"] == file_id
+
+        added = _ingested(client, api_key_header, store_id)
+        # Back to the first model, then to the second again.
+        for _ in range(2):
+            back = client.post(
+                f"{API_ROOT}/vector_stores/{store_id}/reindexes/{run_id}/roll_back", headers=api_key_header
+            )
+            assert back.status_code == 200, back.text
+            run_id = back.json()["id"]
+            drive()
+            assert (run().status, run().error) == ("completed", None)
+            assert (type_of(1), type_of(2)) == ("vector(64)", "halfvec(3072)")
+            page = _found(client, api_key_header, store_id, search_mode="hybrid", max_num_results=20)
+            assert {hit["file_id"] for hit in page["data"]} == {file_id, added}
 
         now += datetime.timedelta(days=8)
         while portal.call(worker.steer_once):

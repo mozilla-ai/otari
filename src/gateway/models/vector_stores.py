@@ -183,7 +183,7 @@ class VectorStore(Base):
         CheckConstraint("visibility IN ('private', 'workspace')", name="ck_vector_stores_visibility"),
         CheckConstraint("index_version >= 1", name="ck_vector_stores_index_version"),
         CheckConstraint(
-            "next_index_version IS NULL OR next_index_version > index_version",
+            "next_index_version IS NULL OR next_index_version <> index_version",
             name="ck_vector_stores_next_index_version",
         ),
     )
@@ -418,6 +418,9 @@ class VectorStoreReindex(Base):
     ``wait_until`` holds the run's files back after a rate limit. While ``closing_since`` is set, uploads to the store
     wait so the last files can catch up; ``close_after`` is the earliest it may be set again. The old index stays
     until ``old_index_kept_until``.
+
+    A run that takes the store back to the index another left names that run in ``rolls_back``. Once it completes,
+    the other has no old index any more: its ``old_index_kept_until`` is None again.
     """
 
     __tablename__ = "vector_store_reindexes"
@@ -426,7 +429,7 @@ class VectorStoreReindex(Base):
             "status IN ('queued', 'in_progress', 'paused', 'completed', 'failed', 'cancelled')",
             name="ck_vector_store_reindexes_status",
         ),
-        UniqueConstraint("vector_store_id", "to_index_version", name="uq_vector_store_reindexes_version"),
+        Index("ix_vector_store_reindexes_version", "vector_store_id", "to_index_version"),
         Index(
             "uq_vector_store_reindexes_active",
             "vector_store_id",
@@ -452,6 +455,7 @@ class VectorStoreReindex(Base):
         ForeignKey("users.user_id", ondelete="SET NULL", name="fk_vector_store_reindexes_user"), default=None
     )
     client_country: Mapped[str | None] = mapped_column(String(2), default=None)
+    rolls_back: Mapped[str | None] = mapped_column(String(64), default=None)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=VectorStoreReindexStatus.QUEUED)
     reason: Mapped[str | None] = mapped_column(String(32), default=None)
     error: Mapped[str | None] = mapped_column(String(1024), default=None)

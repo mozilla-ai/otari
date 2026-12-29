@@ -766,6 +766,7 @@ These routes are Otari's own: OpenAI's API has none for this.
 | `GET .../{reindex_id}/files` | List its files, a page at a time. `filter=failed` lists those that failed, each with its `last_error`. |
 | `POST .../{reindex_id}/resume` | Carry on with a paused one. Takes `skip_failed_files` and `retry_skipped_files`. |
 | `POST .../{reindex_id}/cancel` | Stop one that has not completed. The store keeps its model and index. |
+| `POST .../{reindex_id}/roll_back` | Go back to the model and index the store had before a completed one. |
 | `POST .../{reindex_id}/delete_old_index` | Delete the index a completed one left, before its time. |
 
 The store itself answers `reindex`, the id and status of its latest one, null if
@@ -828,6 +829,34 @@ model (`keys_without_model`). It is a count for you to act on and blocks nothing
 (`vector_store_reindex_kept_index_days`), until `old_index_kept_until`, and takes
 its space until then. `delete_old_index` has a worker delete it now. A file that
 is still only in the old index then shows as failed and can be attached again.
+
+**Going back.** While the old index is kept, `roll_back` returns the store to it
+and to the model it was built with:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/vector_stores/<store-id>/reindexes/<reindex-id>/roll_back \
+  -H "Otari-Key: <key>"
+```
+
+It answers a new re-index, whose `rolls_back` is the id of the one it undoes.
+Follow it, resume it or cancel it like any other.
+
+- Files added since the change are embedded with the earlier model first, and the
+  key that asked pays for them. Until they are all in, the store stays as it is.
+  With no such file, the store changes within seconds and nothing is billed.
+- Files that were left out of the change are searchable again, with nothing to
+  attach or pay.
+- The index the store leaves is kept for the same 7 days, so you can roll back
+  the going back too, with its own id.
+- Asking twice answers the same re-index. Cancelling it keeps the store on the
+  newer model, and the old index until its time is over.
+- While it is under way, paused included, the old index is not deleted even if its
+  time runs out.
+
+It needs the scopes a start needs, and a key that may use the earlier model.
+Otari answers 409 when the re-index has not completed, when its old index was
+deleted or its time is over, when another re-index is under way, or when the
+store has changed index again since: roll back the latest one first.
 
 ### Files
 

@@ -607,7 +607,7 @@ class _FileCopies(VectorStoreIngestion):
             async with self._tx() as repos:
                 store, run = await _led(repos, claim, moving=True)
                 return await _fail(
-                    repos, store, run, _index_gone(), now=now, late_until=now + late_writes_window(self._config)
+                    repos, store, run, _index_gone(run), now=now, late_until=now + late_writes_window(self._config)
                 )
         except _Lost:
             return False
@@ -1116,7 +1116,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
             async with opened(self._databases, database, deadline=OPERATION_SECONDS) as client:
                 await client.describe_collection(collection)
         except NotFoundError:
-            raise _index_gone() from None
+            raise _index_gone(run) from None
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             raise self._database_failure(exc) from None
         return timedelta(0) if await self._move(step) else _STEP_EVERY
@@ -1183,6 +1183,8 @@ class VectorStoreReindexing(VectorStoreIngestion):
                 },
             )
             await repos.jobs.forgive_ingestion(store.id)
+            if run.rolls_back is not None:
+                await _undo(repos, store, run.rolls_back, now=now)
             left_out = await _show_left_out(
                 repos, store, run, now=now, late_until=now + late_writes_window(self._config)
             )
@@ -1207,7 +1209,9 @@ class VectorStoreReindexing(VectorStoreIngestion):
             assert run.old_index_kept_until is not None and run.completed_at is not None
             late_until = now + late_writes_window(self._config)
             over = now >= run.old_index_kept_until
-            if over:
+            active = await repos.reindexes.active(store.id)
+            going_back = active is not None and active.to_index_version == run.from_index_version
+            if over and not going_back:
                 await drop_old_index(repos, store, run, now=now, late_until=late_until)
                 return timedelta(0)
             if store.index_version == run.to_index_version:
@@ -1219,7 +1223,18 @@ class VectorStoreReindexing(VectorStoreIngestion):
                     await _show_left_out(repos, store, run, now=now, late_until=late_until)
             closely = now - run.completed_at < _CATCH_UP_CLOSELY_FOR
             every = _CATCH_UP_EVERY if closely else _CATCH_UP_LATER_EVERY
-            return min(every, run.old_index_kept_until - now)
+            return every if over else min(every, run.old_index_kept_until - now)
+
+
+async def _undo(repos: VectorStoreRepositories, store: VectorStore, reindex_id: str, *, now: datetime) -> None:
+    """The store is back on the index this run left: the run leaves none any more, brings no more files, and the ones
+    it left out are searchable again. The caller locks the store.
+    """
+    undone = await repos.reindexes.locked(reindex_id)
+    if undone is not None:
+        await repos.reindexes.change(undone, {"old_index_kept_until": None})
+        await repos.jobs.cancel_reindex(undone.id, now)
+    await repos.jobs.restore_ingestion(store.id, await repos.files.restore(store.id, store.index_version))
 
 
 async def drop_old_index(
@@ -1324,7 +1339,13 @@ async def _fail(
     return True
 
 
-def _index_gone() -> _CannotMove:
+def _index_gone(run: VectorStoreReindex) -> _CannotMove:
+    if run.rolls_back is not None:
+        return _CannotMove(
+            VectorStoreReindexReason.VECTOR_DATABASE,
+            "The index to go back to was deleted from the vector database by something other than Otari. The store "
+            "keeps the one it uses. Re-index it to the other model instead.",
+        )
     return _CannotMove(
         VectorStoreReindexReason.VECTOR_DATABASE,
         "The new index was deleted from the vector database by something other than Otari. The store still uses its "

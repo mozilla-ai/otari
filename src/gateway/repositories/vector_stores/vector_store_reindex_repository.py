@@ -5,7 +5,7 @@ from decimal import Decimal
 from functools import partial
 from typing import Any, Never
 
-from sqlalchemy import Select, delete, false, func, literal, or_, select, tuple_, update
+from sqlalchemy import Select, delete, false, func, literal, or_, select, update
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
@@ -108,15 +108,21 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         """The id and status of each store's last run, by store; no entry for a store that had none."""
         if not store_ids:
             return {}
-        last = (
-            select(VectorStoreReindex.vector_store_id, func.max(VectorStoreReindex.to_index_version))
+        latest_first = (VectorStoreReindex.created_at.desc(), VectorStoreReindex.id.desc())
+        runs = (
+            select(
+                VectorStoreReindex.vector_store_id,
+                VectorStoreReindex.id,
+                VectorStoreReindex.status,
+                func.row_number()
+                .over(partition_by=VectorStoreReindex.vector_store_id, order_by=latest_first)
+                .label("place"),
+            )
             .where(VectorStoreReindex.vector_store_id.in_(list(store_ids)))
-            .group_by(VectorStoreReindex.vector_store_id)
+            .subquery()
         )
         result = await self.db.execute(
-            select(VectorStoreReindex.vector_store_id, VectorStoreReindex.id, VectorStoreReindex.status).where(
-                tuple_(VectorStoreReindex.vector_store_id, VectorStoreReindex.to_index_version).in_(last)
-            )
+            select(runs.c.vector_store_id, runs.c.id, runs.c.status).where(runs.c.place == 1)
         )
         return {store_id: (reindex_id, status) for store_id, reindex_id, status in result.all()}
 
@@ -125,6 +131,16 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
             select(VectorStoreReindex).where(
                 VectorStoreReindex.vector_store_id == store_id, VectorStoreReindex.status.in_(ACTIVE_REINDEX)
             )
+        )
+        return result.scalar_one_or_none()
+
+    async def rollback_of(self, run: VectorStoreReindex) -> VectorStoreReindex | None:
+        """The last run that set out to undo this one."""
+        result = await self.db.execute(
+            select(VectorStoreReindex)
+            .where(VectorStoreReindex.vector_store_id == run.vector_store_id, VectorStoreReindex.rolls_back == run.id)
+            .order_by(VectorStoreReindex.created_at.desc(), VectorStoreReindex.id.desc())
+            .limit(1)
         )
         return result.scalar_one_or_none()
 
@@ -156,12 +172,13 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         return names
 
     async def kept_indexes(self, store_id: str) -> list[tuple[int, str]]:
-        """The version and collection of each index the store left and that is not removed yet."""
+        """The version and collection of each index the store left, did not go back to, and still has."""
         result = await self.db.execute(
             select(VectorStoreReindex.from_index_version, VectorStoreReindex.from_collection)
             .where(
                 VectorStoreReindex.vector_store_id == store_id,
                 VectorStoreReindex.status == VectorStoreReindexStatus.COMPLETED,
+                VectorStoreReindex.old_index_kept_until.is_not(None),
                 VectorStoreReindex.old_index_removed_at.is_(None),
             )
             .order_by(VectorStoreReindex.from_index_version)

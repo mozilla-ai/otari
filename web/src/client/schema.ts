@@ -9328,6 +9328,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/roll_back": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Roll Back Vector Store Reindex
+         * @description Take the store back to the model and index it had before a completed re-index, while that index is kept.
+         *
+         *     Answers a new re-index whose ``rolls_back`` is this one, to follow, resume or cancel as any other. Files added
+         *     since are embedded with the earlier model first, paid by the calling key; with none, the store changes at a
+         *     worker's next step. Files the re-index had left out are searchable again without being ingested again. The index
+         *     the store leaves is kept as long as the other was, so this can be rolled back too. Asking twice answers the same
+         *     re-index.
+         */
+        post: operations["vector-stores-roll_back_vector_store_reindex"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/vector_stores/{vector_store_id}/search": {
         parameters: {
             query?: never;
@@ -28380,7 +28406,8 @@ export interface components {
         /**
          * VectorStoreReindexObject
          * @description One re-index of a store. ``old_index_kept_until`` is null while there is no old index to delete, and again once
-         *     it is deleted. ``search_access`` is only on the answer that starts one, null when the model does not resolve.
+         *     it is deleted or the store went back to it. ``rolls_back`` is the id of the re-index this one undoes, null for any
+         *     other. ``search_access`` is only on the answer that starts one, null when the model does not resolve.
          */
         VectorStoreReindexObject: {
             /** Completed At */
@@ -28410,6 +28437,8 @@ export interface components {
             object: "vector_store.reindex";
             /** Old Index Kept Until */
             old_index_kept_until: number | null;
+            /** Rolls Back */
+            rolls_back: string | null;
             search_access?: components["schemas"]["SearchAccess"] | null;
             /**
              * Status
@@ -45820,7 +45849,7 @@ export interface operations {
                     "application/json": components["schemas"]["VectorStoreReindexObject"];
                 };
             };
-            /** @description The re-index has not completed, or the store is being deleted. */
+            /** @description The re-index has not completed, the store went back to its old index or is doing so, or the store is being deleted. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -45935,6 +45964,80 @@ export interface operations {
                 content?: never;
             };
             /** @description The store is being deleted or re-indexed to another model, or the re-index is not in a state for this. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The key is over its rate limit. Retry-After gives the wait in seconds. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "vector-stores-roll_back_vector_store_reindex": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vector_store_id: string;
+                reindex_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreReindexObject"];
+                };
+            };
+            /** @description The earlier model does not resolve any more, or makes no embeddings. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The model has no price where one is required, or the balance is too low. */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The key lacks files:read or inference:run, may not use the earlier model, or a budget does not cover the files added since. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The key reaches no such vector store or re-index. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The re-index has not completed, its old index was deleted or its time is over, the store has changed index again since, another re-index is under way, or the store is being deleted. */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -806,7 +806,7 @@ read. No store is re-indexed by the upgrade itself.
 As with the version before, older instances cannot be restarted once the
 migration has run: migrate, start the new workers, then stop the old instances.
 
-Start no re-index until every instance and worker runs the new version. An older
+Start no re-index, and roll none back, until every instance and worker runs the new version. An older
 worker does not know a store can change its index: a file it is ingesting when
 the store moves ends in the old index and is not searchable until a new worker
 brings it over, which is about a minute later. An older instance also does not
@@ -817,6 +817,10 @@ or while an old index is still kept, since the earlier version would neither
 finish the one nor delete the other. First
 [cancel what runs and delete the kept indexes](vector-stores.md#re-indexing-to-another-model),
 or let those expire (`vector_store_reindex_kept_index_days`).
+
+The same holds below `b6e1d4f8a2c7` for a store that is
+[going back](vector-stores.md#re-indexing-to-another-model) to an earlier index,
+or that still keeps the one it went back from.
 
 A downgrade also forgets how much text a store's new model takes at once
 (`vector_stores.embedding_text_limit`). A model that ignores the end of a long

@@ -16,6 +16,7 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.vector_stores_exceptions import (
     FileReadingRequiredError,
     InferenceRequiredError,
+    OldIndexBackInUseError,
     ReindexInProgressError,
     ReindexNotCompletedError,
     ReindexNotFoundError,
@@ -53,6 +54,8 @@ from gateway.services.vector_stores._reindexes import (
     already_moving,
     cancel_reindex,
     resume_reindex,
+    roll_back_reindex,
+    rolling_back,
     start_reindex,
 )
 from gateway.services.vector_stores._reindexing import drop_old_index
@@ -279,6 +282,34 @@ class VectorStoreReindexes:
             run = await cancel_reindex(self._repos, store, run, now=now, late_until=self._late_until(now))
             return await self._shown(run)
 
+    async def roll_back(
+        self, caller: StoreCaller, store_id: str, reindex_id: str, payments: ReindexPayments
+    ) -> VectorStoreReindexObject:
+        """The caller's key pays for the files added since, which the old index does not have yet."""
+        _require_embedding(caller)
+        async with self._uow:
+            store = await reached_store(self._repos, caller, store_id)
+            _refuse_removed(store)
+            run = await self._run(store, reindex_id)
+            model = run.from_embedding_model
+            begun = await rolling_back(self._repos, store, run, now=_now())
+            if begun is not None:
+                counts = await self._counts([begun])
+            else:
+                size = (await self._repos.files.missing_size(store.id, run.from_index_version)).text_bytes
+        if begun is None:
+            # With nothing to embed, a spent budget is no reason to stay.
+            price = await (payments.admit if size else payments.price)(model, text_bytes=size)
+            with refusing_a_deleted_caller():
+                async with self._uow:
+                    store, run = await self._locked(caller, store_id, reindex_id)
+                    begun = await roll_back_reindex(
+                        self._repos, store, run, payer=_payer(caller), now=_now(), estimated_cost=price.cost_usd
+                    )
+                    counts = await self._counts([begun])
+        access = await self._search_access(store, payments.reaches(model))
+        return VectorStoreReindexObject.of(begun, counts=counts[begun.id], search_access=access)
+
     async def delete_old_index(self, caller: StoreCaller, store_id: str, reindex_id: str) -> VectorStoreReindexObject:
         """Answers without reaching the database: a worker drops the collection afterwards."""
         async with self._uow:
@@ -286,6 +317,11 @@ class VectorStoreReindexes:
             if run.status != VectorStoreReindexStatus.COMPLETED:
                 raise ReindexNotCompletedError(run.status)
             if run.old_index_removed_at is None:
+                if run.old_index_kept_until is None:
+                    raise OldIndexBackInUseError
+                active = await self._repos.reindexes.active(store.id)
+                if active is not None and active.to_index_version == run.from_index_version:
+                    raise ReindexInProgressError(active.id, active.to_embedding_model)
                 now = _now()
                 await drop_old_index(self._repos, store, run, now=now, late_until=self._late_until(now))
                 # So the job that waited for the kept index to expire ends.

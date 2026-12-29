@@ -1,5 +1,5 @@
 """The re-index migrations on SQLite. Going back below ``ea33948b600a`` writes what a re-index served to the files, and
-is refused while one is unfinished. ``d3f7b1a9c5e8`` adds what a run costs.
+is refused while one is unfinished. ``d3f7b1a9c5e8`` adds what a run costs, ``b6e1d4f8a2c7`` going back.
 """
 
 import uuid
@@ -17,6 +17,7 @@ _ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
 _REVISION = "ea33948b600a"
 _PREVIOUS = parent_of(_REVISION, alembic_dir=_ALEMBIC_DIR)
 _COSTS = "d3f7b1a9c5e8"
+_BACK = "b6e1d4f8a2c7"
 _FIRST, _SECOND = uuid.uuid4().hex, uuid.uuid4().hex
 
 
@@ -158,3 +159,72 @@ def test_a_run_from_before_costs_were_kept_has_none(moved: tuple[Config, Engine]
     assert columns() == before
     with engine.connect() as connection:
         assert connection.execute(text("SELECT status FROM vector_store_reindexes")).scalar_one() == "paused"
+
+
+def _went_back(engine: Engine, status: str, *, kept: bool) -> None:
+    """``vsri_1`` completed and ``vsri_2`` takes the store back from it."""
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE vector_stores SET index_version = 1, collection_name = 'otari_vs_1_v1'"))
+        connection.execute(text("UPDATE vector_store_reindexes SET completed_at = '2026-12-28 00:00:00'"))
+        connection.execute(
+            text(
+                "INSERT INTO vector_store_reindexes (id, vector_store_id, workspace_id, status, from_index_version, "
+                "from_collection, from_embedding_model, to_index_version, to_collection, to_embedding_model, "
+                "rolls_back, completed_at, old_index_kept_until, old_index_removed_at) "
+                "VALUES ('vsri_2', 'vs_1', 'w', :status, 2, 'otari_vs_1_v2', 'm2', 1, 'otari_vs_1_v1', 'm', "
+                "'vsri_1', '2026-12-29 00:00:00', '2027-01-05 00:00:00', :removed)"
+            ),
+            {"status": status, "removed": None if kept else "2026-12-30 00:00:00"},
+        )
+
+
+@pytest.mark.parametrize(("status", "kept"), [("in_progress", True), ("paused", True), ("completed", True)])
+def test_a_downgrade_is_refused_while_a_store_goes_back_or_keeps_what_it_left(
+    moved: tuple[Config, Engine], status: str, kept: bool
+) -> None:
+    config, engine = moved
+    _run(engine, "completed", removed=False)
+    command.upgrade(config, _BACK)
+    _went_back(engine, status, kept=kept)
+    with pytest.raises(RuntimeError, match="going back"):
+        command.downgrade(config, _COSTS)
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT COUNT(*) FROM vector_store_reindexes")).scalar_one() == 2
+
+
+def test_a_downgrade_forgets_a_return_and_leaves_the_index_in_use_alone(moved: tuple[Config, Engine]) -> None:
+    config, engine = moved
+    _run(engine, "completed", removed=False)
+    command.upgrade(config, _BACK)
+    _went_back(engine, "completed", kept=False)
+
+    command.downgrade(config, _COSTS)
+
+    with engine.connect() as connection:
+        runs = connection.execute(text("SELECT id, old_index_removed_at FROM vector_store_reindexes")).all()
+    # As removed: the earlier version would delete it when its time is over.
+    assert runs == [("vsri_1", "2026-12-28 00:00:00")]
+    assert "rolls_back" not in {column["name"] for column in inspect(engine).get_columns("vector_store_reindexes")}
+    command.downgrade(config, _PREVIOUS)
+
+
+def test_a_store_has_one_active_run_and_may_have_several_for_one_index(moved: tuple[Config, Engine]) -> None:
+    config, engine = moved
+    _run(engine, "completed", removed=False)
+    command.upgrade(config, _BACK)
+    _went_back(engine, "paused", kept=True)
+    again = (
+        "INSERT INTO vector_store_reindexes (id, vector_store_id, workspace_id, status, from_index_version, "
+        "from_collection, from_embedding_model, to_index_version, to_collection, to_embedding_model) "
+        "SELECT :id, vector_store_id, workspace_id, :status, from_index_version, from_collection, "
+        "from_embedding_model, to_index_version, to_collection, to_embedding_model FROM vector_store_reindexes "
+        "WHERE id = 'vsri_2'"
+    )
+    with engine.begin() as connection:
+        connection.execute(text(again), {"id": "vsri_3", "status": "cancelled"})
+    with pytest.raises(IntegrityError), engine.begin() as connection:
+        connection.execute(text(again), {"id": "vsri_4", "status": "queued"})
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE vector_stores SET index_version = 2, next_index_version = 1"))
+    with pytest.raises(IntegrityError), engine.begin() as connection:
+        connection.execute(text("UPDATE vector_stores SET next_index_version = 2"))

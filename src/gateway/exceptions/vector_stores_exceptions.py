@@ -91,7 +91,25 @@ class ReindexNotFoundError(TenancyNotFoundError):
 
 class ReindexNotCompletedError(TenancyConflictError):
     def __init__(self, status: str) -> None:
-        super().__init__(f"Only a completed re-index leaves an old index to delete; this one is {status}")
+        super().__init__(f"Only a completed re-index leaves an old index; this one is {status}")
+
+
+class OldIndexGoneError(TenancyConflictError):
+    def __init__(self, model: str) -> None:
+        super().__init__(
+            f"The index this re-index left was deleted, or its time is over. Re-index the vector store to {model} "
+            "instead"
+        )
+
+
+class OldIndexBackInUseError(TenancyConflictError):
+    def __init__(self) -> None:
+        super().__init__("The vector store went back to the index this re-index left, so there is none to delete")
+
+
+class ReindexSupersededError(TenancyConflictError):
+    def __init__(self) -> None:
+        super().__init__("The vector store has changed index since this re-index. Roll back its latest one first")
 
 
 class ReindexInProgressError(TenancyConflictError):

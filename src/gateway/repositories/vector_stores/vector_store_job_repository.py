@@ -489,6 +489,39 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                     ],
                 )
 
+    async def restore_ingestion(self, vector_store_id: str, generations: dict[str, uuid.UUID]) -> None:
+        """The uploads of these files ended well, each in this generation: there is nothing left to try. A worker
+        still on one finds it is no longer its own. The caller locks the files.
+        """
+        file_ids = list(generations)
+        for start in range(0, len(file_ids), _IDS_PER_QUERY):
+            result = await self.db.execute(
+                select(VectorStoreJob.id, VectorStoreJob.file_id).where(
+                    VectorStoreJob.vector_store_id == vector_store_id,
+                    VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
+                    VectorStoreJob.status.in_(
+                        (VectorStoreJobStatus.FAILED, VectorStoreJobStatus.QUEUED, VectorStoreJobStatus.RUNNING)
+                    ),
+                    VectorStoreJob.file_id.in_(file_ids[start : start + _IDS_PER_QUERY]),
+                )
+            )
+            if jobs := result.all():
+                await self.db.execute(
+                    update(VectorStoreJob),
+                    [
+                        {
+                            "id": job_id,
+                            "status": VectorStoreJobStatus.SUCCEEDED,
+                            "generation": generations[file_id],
+                            "checkpoint": None,
+                            "kept_until": None,
+                            "last_error": None,
+                        }
+                        for job_id, file_id in jobs
+                        if file_id is not None
+                    ],
+                )
+
     async def any_done_since(self, reindex_id: str, since: datetime) -> bool:
         """Whether a file of the run was brought over since then."""
         result = await self.db.execute(

@@ -7,11 +7,15 @@ then its files and jobs.
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from gateway.exceptions.vector_stores_exceptions import (
+    OldIndexGoneError,
     ReindexInProgressError,
+    ReindexNotCompletedError,
     ReindexNotPausedError,
     ReindexOverError,
+    ReindexSupersededError,
     ReindexUnnecessaryError,
 )
 from gateway.models.vector_stores import (
@@ -77,17 +81,10 @@ async def start_reindex(
 
     while collection() in named:
         version += 1
-    run = await repos.reindexes.add(
-        vector_store_id=store.id,
-        workspace_id=store.workspace_id,
-        api_key_id=payer.api_key_id,
-        user_id=payer.user_id,
-        client_country=payer.client_country,
-        status=VectorStoreReindexStatus.QUEUED,
-        from_index_version=store.index_version,
-        from_collection=store.collection_name,
-        from_embedding_model=store.embedding_model,
-        from_embedding_dimension=store.embedding_dimension,
+    return await _begin(
+        repos,
+        store,
+        payer,
         to_index_version=version,
         to_collection=collection(),
         to_embedding_model=model,
@@ -96,10 +93,90 @@ async def start_reindex(
         skip_failed_files=skip_failed_files,
         estimated_cost=estimated_cost,
     )
+
+
+async def rolling_back(
+    repos: VectorStoreRepositories, store: VectorStore, run: VectorStoreReindex, *, now: datetime
+) -> VectorStoreReindex | None:
+    """The run that takes, or took, the store back from this one. None when one may start; refused when none may."""
+    if run.status != VectorStoreReindexStatus.COMPLETED:
+        raise ReindexNotCompletedError(run.status)
+    last = await repos.reindexes.rollback_of(run)
+    if last is not None and (
+        last.status in ACTIVE_REINDEX
+        or (last.status == VectorStoreReindexStatus.COMPLETED and store.index_version == last.to_index_version)
+    ):
+        return last
+    active = await repos.reindexes.active(store.id)
+    if active is not None:
+        raise ReindexInProgressError(active.id, active.to_embedding_model)
+    if run.old_index_removed_at is not None:
+        raise OldIndexGoneError(run.from_embedding_model)
+    if run.old_index_kept_until is None or store.index_version != run.to_index_version:
+        raise ReindexSupersededError
+    if run.old_index_kept_until <= now:
+        raise OldIndexGoneError(run.from_embedding_model)
+    return None
+
+
+async def roll_back_reindex(
+    repos: VectorStoreRepositories,
+    store: VectorStore,
+    run: VectorStoreReindex,
+    *,
+    payer: ReindexPayer,
+    now: datetime,
+    estimated_cost: Decimal | None = None,
+) -> VectorStoreReindex:
+    """Take the store back to the index this run left: a run of its own, which first brings that index the files
+    added since. The caller locks the run.
+    """
+    begun = await rolling_back(repos, store, run, now=now)
+    if begun is not None:
+        return begun
+    # A store that never had an upload has no index to go back to: one is made, as for any run.
+    ready = run.from_embedding_target is not None and run.from_embedding_dimension is not None
+    return await _begin(
+        repos,
+        store,
+        payer,
+        rolls_back=run.id,
+        status=VectorStoreReindexStatus.IN_PROGRESS if ready else VectorStoreReindexStatus.QUEUED,
+        to_index_version=run.from_index_version,
+        to_collection=run.from_collection,
+        to_collection_attempted=ready,
+        to_embedding_model=run.from_embedding_model,
+        to_embedding_target=run.from_embedding_target if ready else None,
+        to_embedding_dimension=run.from_embedding_dimension,
+        to_dimension_requested=run.from_dimension_requested,
+        to_text_limit=run.from_text_limit,
+        estimated_cost=estimated_cost,
+    )
+
+
+async def _begin(
+    repos: VectorStoreRepositories, store: VectorStore, payer: ReindexPayer, **target: Any
+) -> VectorStoreReindex:
+    run = await repos.reindexes.add(
+        vector_store_id=store.id,
+        workspace_id=store.workspace_id,
+        api_key_id=payer.api_key_id,
+        user_id=payer.user_id,
+        client_country=payer.client_country,
+        from_index_version=store.index_version,
+        from_collection=store.collection_name,
+        from_embedding_model=store.embedding_model,
+        from_embedding_dimension=store.embedding_dimension,
+        **target,
+    )
     # An instance of the version before re-indexes drops this index too when it deletes the store.
     await repos.stores.change(
         store,
-        {"next_index_version": version, "next_embedding_model": model, "next_embedding_dimension": dimension},
+        {
+            "next_index_version": run.to_index_version,
+            "next_embedding_model": run.to_embedding_model,
+            "next_embedding_dimension": run.to_embedding_dimension,
+        },
     )
     repos.jobs.after_commit(work_queued.raise_)
     await repos.jobs.enqueue(
@@ -177,17 +254,20 @@ async def abandon_reindex(
     reason: VectorStoreReindexReason | None = None,
     error: str | None = None,
 ) -> VectorStoreReindex:
-    """Stop the run and drop the index it was building. The store keeps the one it has."""
+    """Stop the run and drop the index it was building. The store keeps the one it has. An index the store was going
+    back to stays, for as long as the run that left it keeps it.
+    """
     await repos.jobs.cancel_reindex(run.id, now)
-    await stage_index_removal(
-        repos,
-        store,
-        run.to_index_version,
-        run.to_collection,
-        created=run.to_embedding_target is not None,
-        now=now,
-        late_until=late_until,
-    )
+    if run.rolls_back is None:
+        await stage_index_removal(
+            repos,
+            store,
+            run.to_index_version,
+            run.to_collection,
+            created=run.to_embedding_target is not None,
+            now=now,
+            late_until=late_until,
+        )
     await repos.stores.change(store, NO_NEXT_INDEX)
     return await repos.reindexes.change(
         run, {"status": status, "reason": reason, "error": error, "closing_since": None, "wait_until": None}
