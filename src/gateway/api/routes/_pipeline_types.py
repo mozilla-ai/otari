@@ -1340,11 +1340,13 @@ def _attribution_for(ctx: RequestContext, attempt: Attempt, *, absorbed: bool = 
 
 
 def _failure_attribution(ctx: RequestContext, stopped_on: Attempt | None = None) -> RoutingAttribution | None:
-    """Defaulting to the end of the plan would blame a provider never called, in a row that feeds
-    the by-provider breakdown and the error taxonomy.
+    """Defaults to the candidate last sent: the end of the plan would blame a provider never called,
+    in a row that feeds the by-provider breakdown and the error taxonomy.
     """
     if ctx.plan is None:
         return None
+    if stopped_on is None and ctx.serving is not None:
+        stopped_on = next((a for a in ctx.plan.attempts if (a.instance, a.model) == ctx.serving[:2]), None)
     return _attribution_for(ctx, stopped_on or ctx.plan.attempts[-1])
 
 

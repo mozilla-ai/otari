@@ -1862,11 +1862,13 @@ async def run_single_attempt_stream(
     except SandboxNotReachableError as exc:
         logger.error("Sandbox unreachable for %s:%s: %s", provider, model, type(exc).__name__)
         refusal = _sandbox_error(adapter, exc, tool_ctx=served_tools)
+        # A lost sandbox leaves a walk before it can report which candidate it was on.
+        sent_to, sent_model = ctx.serving[:2] if ctx.serving is not None else (provider, model)
         await _release_after_failure(
             ctx,
             adapter,
-            provider,
-            model,
+            sent_to,
+            sent_model,
             exc,
             error=str(refusal.detail),
             status_code=refusal.status_code,
@@ -2464,11 +2466,13 @@ async def run_non_stream(
         # when the sandbox container is down.
         logger.error("Sandbox unreachable for %s:%s: %s", provider, model, type(e).__name__)
         refusal = _sandbox_error(adapter, e, tool_ctx=served_tools)
+        # A lost sandbox leaves a walk before it can report which candidate it was on.
+        sent_to, sent_model = ctx.serving[:2] if ctx.serving is not None else (provider, model)
         await _release_after_failure(
             ctx,
             adapter,
-            provider,
-            model,
+            sent_to,
+            sent_model,
             e,
             error=str(refusal.detail),
             status_code=refusal.status_code,
