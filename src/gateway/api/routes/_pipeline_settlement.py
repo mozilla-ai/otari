@@ -696,6 +696,8 @@ async def release_reservation(ctx: RequestContext) -> None:
     """A refund releases the hold without recording spend, so when ctx.tool_charge is set the
     reservation is reconciled instead.
     """
+    if ctx.reservation_released:
+        return
     if ctx.rate_limit_grant is not None:
         await ctx.rate_limit_grant.settle(ctx.tool_charge_tokens)
     billable = bool(ctx.tool_charge or ctx.tool_charge_tokens)
@@ -708,10 +710,11 @@ async def release_reservation(ctx: RequestContext) -> None:
         await _facade_attr("reconcile_reservation", reconcile_reservation, _orig_reconcile_reservation)(
             ctx.db, ctx.reservation, ctx.tool_charge, actual_tokens=ctx.tool_charge_tokens
         )
-        return
-    # The refund commits what is written before it, so the claim goes back with the hold.
-    await _hand_back_sponsorship(ctx)
-    await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(ctx.db, ctx.reservation)
+    else:
+        # The refund commits what is written before it, so the claim goes back with the hold.
+        await _hand_back_sponsorship(ctx)
+        await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(ctx.db, ctx.reservation)
+    ctx.reservation_released = True
 
 
 async def throttle_early_rejection(raw_request: Request, user_id: str) -> bool:

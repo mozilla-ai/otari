@@ -506,6 +506,8 @@ class RequestContext:
         # Splits ``Server-Timing`` into the gateway's time and the provider's.
         self.dispatched_at: float | None = None
         self.serving: tuple[str, str, bool, str] | None = None
+        # Set once `release_reservation` has settled the hold, so a second call settles nothing.
+        self.reservation_released = False
         # The implementation served, which a hosted alternate region's instance name is not.
         self.served_provider_type: str | None = None
         self.request_extras: dict[str, Any] = {}

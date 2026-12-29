@@ -78,6 +78,7 @@ from gateway.core.error_codes import (
     ErrorKind,
     error_headers,
 )
+from gateway.core.run_to_completion import run_to_completion
 from gateway.core.settings.tools import effective_web_search_max_calls
 from gateway.exceptions import TenancyError
 from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
@@ -502,6 +503,7 @@ async def prepare_gateway_tools(
     """Callers must not release the budget reservation after a refusal from here."""
     web_policy = _RequestWebPolicy(backends.ports.web_search_policy, ctx.workspace_id)
     unpriced_tool: PricedTool | None = None
+    claims: dict[frozenset[str], _DeclaredClaims | _ToolRefusal] = {}
     try:
         file_search, tools = await FileSearchAdmission.admit(
             declared.tools, api_key=ctx.api_key, source=backends.file_search, config=ctx.config
@@ -521,14 +523,24 @@ async def prepare_gateway_tools(
             candidates,
             web_policy=web_policy,
             omit_claimed_search=declared.search_defaults.omit_if_claimed,
+            claims=claims,
         )
         if not any(isinstance(answer, _AdmittedTools) for answer in answers.values()):
             refusal = answers[candidates[0].claimed]
             assert isinstance(refusal, _ToolRefusal)
             unpriced_tool = refusal.unpriced_tool
             raise refusal.error
-    except TenancyError as exc:
-        await release_reservation(ctx)
+
+        admitted = {claimed: answer for claimed, answer in answers.items() if isinstance(answer, _AdmittedTools)}
+        if backends.billing is not None:
+            unfunded = await _admit_tool_funding(adapter, ctx, backends.billing, admitted)
+            answers = {**answers, **unfunded}
+            admitted = {claimed: answer for claimed, answer in admitted.items() if claimed not in unfunded}
+
+        # Gotcha: the connection must not be held across the provider call that follows.
+        await _facade_attr("release_session", release_session, _orig_release_session)(ctx.db)
+    except BaseException as exc:
+        await run_to_completion(_give_back_setup(ctx, claims.values(), exc))
         if isinstance(exc, KeyScopeMissingError):
             resolved = ctx.resolved_provider
             await log_missing_scope_rejection(
@@ -545,36 +557,12 @@ async def prepare_gateway_tools(
                 request_id=ctx.request_id,
                 tags=ctx.tags,
             )
-        raise domain_error(adapter, exc) from exc
-    except HTTPException:
-        await release_reservation(ctx)
         # After the refund, which `log_gateway_rejection` requires of its callers.
-        if unpriced_tool is not None:
+        elif isinstance(exc, HTTPException) and unpriced_tool is not None:
             await _log_unpriced_tool_rejection(adapter, ctx, unpriced_tool)
+        if isinstance(exc, TenancyError):
+            raise domain_error(adapter, exc) from exc
         raise
-    except DATABASE_ERRORS:
-        # The rollback comes first, because a failed statement leaves the session unusable for the
-        # release.
-        await ctx.uow.abandon()
-        with contextlib.suppress(*DATABASE_ERRORS):
-            await release_reservation(ctx)
-        raise
-    except (asyncio.CancelledError, Exception):
-        # A cancelled admission step, or a fault no step expected, may leave the session unusable,
-        # so it is rolled back before the release, as for a database failure.
-        await ctx.uow.abandon()
-        with contextlib.suppress(*DATABASE_ERRORS):
-            await release_reservation(ctx)
-        raise
-
-    admitted = {claimed: answer for claimed, answer in answers.items() if isinstance(answer, _AdmittedTools)}
-    if backends.billing is not None:
-        unfunded = await _admit_tool_funding(adapter, ctx, backends.billing, admitted)
-        answers = {**answers, **unfunded}
-        admitted = {claimed: answer for claimed, answer in admitted.items() if claimed not in unfunded}
-
-    # Gotcha: the connection must not be held across the provider call that follows.
-    await _facade_attr("release_session", release_session, _orig_release_session)(ctx.db)
 
     caps: dict[str, int] = {}
     for answer in admitted.values():
@@ -642,6 +630,26 @@ async def prepare_gateway_tools(
     return tool_ctx
 
 
+async def _give_back_setup(
+    ctx: RequestContext, claims: Iterable[_DeclaredClaims | _ToolRefusal], error: BaseException
+) -> None:
+    """Gives back the hold and the container claim of a request that will not be dispatched."""
+    broken_off = not isinstance(error, (HTTPException, TenancyError))
+    if broken_off:
+        # A failed or cancelled statement leaves the session unusable for the release.
+        await ctx.uow.abandon()
+    try:
+        with contextlib.suppress(*(DATABASE_ERRORS if broken_off else ())):
+            await release_reservation(ctx)
+    finally:
+        await _release_unused_claims(
+            _ToolRefusal(HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE), admitted=claim.code)
+            if isinstance(claim, _DeclaredClaims)
+            else claim
+            for claim in claims
+        )
+
+
 @dataclass(frozen=True)
 class _DeclaredClaims:
     code: AdmittedCodeExecution
@@ -686,45 +694,32 @@ async def _admit_candidates(
     *,
     web_policy: _RequestWebPolicy,
     omit_claimed_search: bool = False,
+    claims: dict[frozenset[str], _DeclaredClaims | _ToolRefusal],
 ) -> dict[frozenset[str], _AdmittedTools | _ToolRefusal]:
     beside_sandbox = any(CODE_EXECUTION_TOOL_NAME in candidate.claimed for candidate in candidates)
-    claims: dict[frozenset[str], _DeclaredClaims | _ToolRefusal] = {}
-    try:
-        for candidate in candidates:
-            if candidate.claimed not in claims:
-                claims[candidate.claimed] = await _declare_claims(
-                    adapter,
-                    ctx,
-                    code,
-                    candidate.claimed,
-                    beside_sandbox=beside_sandbox,
-                    omit_claimed_search=omit_claimed_search,
-                )
-        await _release_unused_claims(claims.values())
-        requested = [
-            tool
-            for tool in (WebTool.SEARCH, WebTool.FETCH)
-            if any(
-                isinstance(claim, _DeclaredClaims) and tool in claim.web.requested_tools for claim in claims.values()
-            )
-        ]
-        answers: dict[frozenset[str], _AdmittedTools | _ToolRefusal] = {}
-        for key, claim in claims.items():
-            if isinstance(claim, _ToolRefusal):
-                answers[key] = claim
-            else:
-                answers[key] = await _admit_claims(adapter, ctx, claim, web_policy=web_policy, requested=requested)
-        await _release_refusals_after_admission(claims, answers)
-    except BaseException:
-        # A failed statement leaves the session unable to run the release, so it is rolled back first.
-        await ctx.uow.abandon()
-        await _release_unused_claims(
-            _ToolRefusal(HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE), admitted=claim.code)
-            if isinstance(claim, _DeclaredClaims)
-            else claim
-            for claim in claims.values()
+
+    async def declare(claimed: frozenset[str]) -> None:
+        claims[claimed] = await _declare_claims(
+            adapter, ctx, code, claimed, beside_sandbox=beside_sandbox, omit_claimed_search=omit_claimed_search
         )
-        raise
+
+    for candidate in candidates:
+        if candidate.claimed not in claims:
+            # Runs whole, so a cancellation cannot lose the container claim it took.
+            await run_to_completion(declare(candidate.claimed))
+    await _release_unused_claims(claims.values())
+    requested = [
+        tool
+        for tool in (WebTool.SEARCH, WebTool.FETCH)
+        if any(isinstance(claim, _DeclaredClaims) and tool in claim.web.requested_tools for claim in claims.values())
+    ]
+    answers: dict[frozenset[str], _AdmittedTools | _ToolRefusal] = {}
+    for key, claim in claims.items():
+        if isinstance(claim, _ToolRefusal):
+            answers[key] = claim
+        else:
+            answers[key] = await _admit_claims(adapter, ctx, claim, web_policy=web_policy, requested=requested)
+    await _release_refusals_after_admission(claims, answers)
     return answers
 
 

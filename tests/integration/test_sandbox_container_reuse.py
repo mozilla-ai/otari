@@ -616,6 +616,7 @@ _SETUP_AWAITS: dict[str, tuple[Any, str, int, bool]] = {
         *((awaited, "cancelled") for awaited in _SETUP_AWAITS),
         ("funds-gate", "twice"),
         ("funds-gate", "fails"),
+        ("admit-claims", "fails"),
     ],
 )
 def test_tool_setup_stopped_part_way_holds_nothing(
