@@ -9066,8 +9066,9 @@ export interface paths {
          *     or another.
          *
          *     Calling again starts only what is left, so it is safe to repeat. With very many stores one call can end before all
-         *     are started: ``store_counts.to_move`` is then above zero, and the same call carries on. The answer has the first
-         *     ``limit`` stores, newest first; ``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.
+         *     are started: ``store_counts.to_move`` is then above zero, and the same call carries on. Stop when a call starts
+         *     none: ``refusals`` says why for each store that could not be started. The answer has the first ``limit`` stores,
+         *     newest first; ``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.
          */
         post: operations["vector-stores-create_workspace_reindex"];
         delete?: never;
@@ -9120,7 +9121,7 @@ export interface paths {
          *     that has no price where one is required, stays paused with the reason in ``data``, and the others go on.
          *
          *     Calling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end
-         *     before all are resumed: ``left`` is then above zero, and the same call carries on.
+         *     before all are resumed: ``left`` is then above zero, and the same call carries on. Stop when a call resumes none.
          */
         post: operations["vector-stores-resume_workspace_reindexes"];
         delete?: never;
@@ -24025,6 +24026,16 @@ export interface components {
             /** Message */
             message: string;
         };
+        /**
+         * ReindexRefusal
+         * @description Why a store is left as it was. ``store_busy`` passes: something else was changing the store.
+         */
+        ReindexRefusal: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
         /** ReindexTarget */
         ReindexTarget: {
             /**
@@ -24433,16 +24444,6 @@ export interface components {
             user?: string | null;
         } & {
             [key: string]: unknown;
-        };
-        /**
-         * ResumeRefusal
-         * @description Why a re-index stays paused. ``code`` is the one a resume of that re-index alone is refused with.
-         */
-        ResumeRefusal: {
-            /** Code */
-            code: string;
-            /** Message */
-            message: string;
         };
         /**
          * RotateMasterKeyRequest
@@ -30056,19 +30057,26 @@ export interface components {
             store_counts: components["schemas"]["StoreStandings"];
             to: components["schemas"]["EmbeddingSettings"];
         };
+        /** WorkspaceReindexRefusal */
+        WorkspaceReindexRefusal: {
+            refusal: components["schemas"]["ReindexRefusal"];
+            /** Vector Store Id */
+            vector_store_id: string;
+        };
         /**
          * WorkspaceReindexResume
-         * @description What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those.
+         * @description What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. One that
+         *     resumes none has nothing more to try until what ``data`` says is put right.
          */
         WorkspaceReindexResume: {
             /**
              * Data
-             * @description Those resumed, then those refused, 500 at most. `resumed` and `refused` count them all.
+             * @description Those resumed, then those refused or busy, 500 at most. The counts are of them all.
              */
             data: components["schemas"]["WorkspaceReindexResumeStore"][];
             /**
              * Left
-             * @description Those this call did not get to.
+             * @description Those still paused that another call may resume: not reached in time, busy, or paused since this one began.
              */
             left: number;
             /**
@@ -30079,7 +30087,7 @@ export interface components {
             object: "vector_store.workspace_reindex.resume";
             /**
              * Refused
-             * @description Those that stay paused, for the reason `data` gives.
+             * @description Those that stay paused until the reason `data` gives is put right.
              */
             refused: number;
             /**
@@ -30091,7 +30099,7 @@ export interface components {
         /** WorkspaceReindexResumeStore */
         WorkspaceReindexResumeStore: {
             /** @description Null when it was resumed. */
-            refusal: components["schemas"]["ResumeRefusal"] | null;
+            refusal: components["schemas"]["ReindexRefusal"] | null;
             /** Reindex Id */
             reindex_id: string;
             /** Resumed */
@@ -30102,7 +30110,8 @@ export interface components {
         /**
          * WorkspaceReindexStart
          * @description What a start of the whole workspace did. ``store_counts`` and ``data`` are as the stores stand after it. With
-         *     ``to_move`` above zero, some are left: the same call starts those.
+         *     ``to_move`` above zero, some are left: the same call starts those. One that starts none has nothing more to try
+         *     until what ``refusals`` says is put right.
          */
         WorkspaceReindexStart: {
             /** Data */
@@ -30124,6 +30133,11 @@ export interface components {
              * @constant
              */
             object: "vector_store.workspace_reindex";
+            /**
+             * Refusals
+             * @description The stores this call tried and could not start, the first 500. They are still `to_move`.
+             */
+            refusals: components["schemas"]["WorkspaceReindexRefusal"][];
             search_access: components["schemas"]["SearchAccess"] | null;
             /**
              * Started

@@ -13,7 +13,7 @@ from sqlalchemy import ColumnElement, Select, Subquery, and_, delete, false, fun
 from sqlalchemy.exc import IntegrityError
 
 from gateway.core.database import database_refusal
-from gateway.core.sql import dialect_name
+from gateway.core.sql import dialect_name, limit_lock_waits
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStore, VectorStoreVisibility, collection_name_for
 from gateway.repositories.base_repository import BaseRepository
@@ -157,6 +157,10 @@ def _another_name(store: VectorStore) -> str:
 class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, VectorStore)
+
+    async def limit_lock_waits(self, milliseconds: int) -> None:
+        """Of every statement left in this step, whatever it locks."""
+        await limit_lock_waits(self.db, milliseconds)
 
     async def add(self, **values: Any) -> VectorStore:
         row = VectorStore(**values)

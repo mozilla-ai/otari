@@ -326,6 +326,13 @@ def test_a_store_that_refuses_does_not_stop_the_others_and_the_next_call_starts_
     monkeypatch.setattr(_workspace_reindexes, "start_reindex", refused)
     started = _post(client, api_key_header)
     assert (started["started"], started["store_counts"]) == (4, _counts(to_move=1, moving=4))
+    assert [(entry["vector_store_id"], entry["refusal"]["code"]) for entry in started["refusals"]] == [
+        (refusing, "server_error")
+    ]
+    assert "refused this one" not in str(started)
+    # Nothing but that store is left, so a client that repeats the call can see to stop.
+    again = _post(client, api_key_header)
+    assert (again["started"], len(again["refusals"])) == (0, 1)
     assert _moving(test_db) == stores - {refusing}
     left = _estimate(client, api_key_header, params={"filter": "to_move"})
     assert _standing(left) == {refusing: "to_move"}
@@ -342,10 +349,65 @@ def test_a_call_that_runs_out_of_time_says_what_is_left_and_the_next_carries_on(
     ticks = itertools.count(step=8.0)
     monkeypatch.setattr(_workspace_reindexes, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
     seen = []
-    for _ in range(3):
+    for _ in range(2):
         answer = _post(client, api_key_header)
         seen.append((answer["started"], answer["store_counts"]["to_move"]))
-    assert seen == [(2, 3), (2, 1), (1, 0)]
+    assert seen == [(3, 2), (2, 0)]
+
+
+def test_a_call_whose_time_is_gone_before_the_first_store_still_starts_one(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add(test_db, ready)
+    ticks = itertools.count(step=30.0)
+    monkeypatch.setattr(_workspace_reindexes, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    assert [_post(client, api_key_header)["started"] for _ in range(3)] == [1, 1, 0]
+
+
+def test_a_store_added_or_filled_after_the_budget_check_waits_for_the_next_call(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stores = sorted({ready, *(_add(test_db, ready, text_bytes=100) for _ in range(2))})
+    late: list[str] = []
+
+    async def meanwhile(repos: VectorStoreRepositories, store: VectorStore, **options: Any) -> VectorStoreReindex:
+        if not late:
+            _add_file(test_db, stores[2], text_bytes=50)
+            late.extend((stores[2], _add(test_db, ready, text_bytes=100)))
+        return await start_reindex(repos, store, **options)
+
+    monkeypatch.setattr(_workspace_reindexes, "start_reindex", meanwhile)
+    started = _post(client, api_key_header)
+    assert (started["started"], started["refusals"]) == (2, [])
+    assert (started["store_counts"], _moving(test_db)) == (_counts(to_move=2, moving=2), set(stores[:2]))
+    assert (_post(client, api_key_header)["started"], _moving(test_db)) == (2, {*stores, *late})
+
+
+def test_a_store_held_by_another_change_is_passed_over(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = _add(test_db, ready)
+    monkeypatch.setattr(_workspace_reindexes, "_LOCK_WAIT_MS", 100)
+    test_db.execute(select(VectorStore.id).where(VectorStore.id == ready).with_for_update())
+    started = _post(client, api_key_header)
+    test_db.rollback()
+    assert (started["started"], started["store_counts"]) == (1, _counts(to_move=1, moving=1))
+    assert [(entry["vector_store_id"], entry["refusal"]["code"]) for entry in started["refusals"]] == [
+        (ready, "store_busy")
+    ]
+    assert _moving(test_db) == {other}
+    assert _post(client, api_key_header)["started"] == 1
+
+
+def test_a_model_the_key_cannot_call_is_refused_though_nothing_is_left_to_move(
+    client: TestClient, master_key_header: dict[str, str], api_key_header: dict[str, str], ready: str, test_db: Session
+) -> None:
+    _key_id, headers = _new_key(client, master_key_header, allowed_models=[_SMALL])
+    # This key reaches no store.
+    _post(client, headers, expected=403)
+    _start_one_store(client, api_key_header, ready, embedding_dimension=4)
+    _post(client, api_key_header, embedding_model="nowhere:some-model", expected=400)
+    assert _post(client, api_key_header)["store_counts"] == _counts(moving_elsewhere=1)
 
 
 def test_hundreds_of_stores_start_in_one_call_and_are_read_a_page_at_a_time(

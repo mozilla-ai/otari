@@ -903,13 +903,16 @@ key's budgets together (403) or the organization's balance (402). A re-index
 whose model this key may not use, or that has no price where one is required,
 stays paused, and the others go on. The answer counts the `resumed`, the
 `refused` and those `left`, and `data` gives each store with its `refusal`. If
-`left` is above zero, make the same call again. It resumes only what is paused at
-that time, so repeating it is safe.
+`left` is above zero, make the same call again, and stop when a call has resumed
+none: one call stops after 20 seconds or 500 stores, and one that pauses meanwhile
+waits for the next. Only what is paused is resumed, so repeating the call is safe.
 
 **Calling again is safe.** It starts only the stores still `to_move`. The answer
-says how many it `started`. If `store_counts.to_move` is above zero, a store could
-not be started, or there were too many for one call, which stops starting after 20
-seconds: make the same call again.
+says how many it `started`. If `store_counts.to_move` is above zero, make the same
+call again: one call stops starting after 20 seconds, and a store added or filled
+since it began waits for the next. Stop when a call has started none. `refusals`
+then says why for each store that could not be started. `store_busy` passes, since
+something else was changing the store: try later.
 
 A store whose re-index failed or was cancelled is `to_move` again, so another call
 starts it again, and embeds its files again. Look at `filter=failed` and

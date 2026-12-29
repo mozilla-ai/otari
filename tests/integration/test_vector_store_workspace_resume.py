@@ -2,23 +2,30 @@
 
 # ruff: noqa: F811
 
+import asyncio
+import concurrent.futures
 import itertools
 import uuid
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from gateway.api.routes import _passthrough, _vector_store_reindex
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import Workspace
+from gateway.models.usage import UsageLog
 from gateway.models.users import User
 from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob, VectorStoreReindex
 from gateway.repositories.vector_stores import VectorStoreRepositories
+from gateway.services.pricing_service import resolve_model_pricing
 from gateway.services.vector_stores import _workspace_reindexes
 from gateway.services.vector_stores._reindexes import resume_reindex
 from gateway.types.key_scope import KeyScope
@@ -361,19 +368,89 @@ def test_a_run_the_database_refuses_stays_paused_and_the_next_call_resumes_it(
     assert _outcomes(_resume(client, api_key_header)) == {runs[1]: None}
 
 
-def test_a_run_somebody_else_resumed_meanwhile_is_not_counted(
+def test_what_changes_during_the_call_is_neither_resumed_unchecked_nor_miscounted(
     client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runs = sorted(_paused(test_db, ready) for _ in range(2))
+    late: list[str] = []
 
-    async def beaten(repos: VectorStoreRepositories, run: VectorStoreReindex, **options: Any) -> VectorStoreReindex:
-        if run.id == runs[0]:
-            await repos.reindexes.change(run, {"status": "cancelled"})
+    async def meanwhile(repos: VectorStoreRepositories, run: VectorStoreReindex, **options: Any) -> VectorStoreReindex:
+        if not late:
+            test_db.execute(
+                update(VectorStoreReindex).where(VectorStoreReindex.id == runs[1]).values(status="cancelled")
+            )
+            late.extend(_paused(test_db, ready, text_bytes=100) for _ in range(3))
         return await resume_reindex(repos, run, **options)
 
-    monkeypatch.setattr(_workspace_reindexes, "resume_reindex", beaten)
+    monkeypatch.setattr(_workspace_reindexes, "resume_reindex", meanwhile)
     answer = _resume(client, api_key_header)
-    assert (_counted(answer), _outcomes(answer)) == ((1, 0, 0), {runs[1]: None})
+    assert (_counted(answer), _outcomes(answer)) == ((1, 0, 3), {runs[0]: None})
+    assert _still_paused(test_db) == set(late)
+    assert _counted(_resume(client, api_key_header)) == (3, 0, 0)
+
+
+def test_a_store_held_by_another_change_is_left_for_the_next_call(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held, free = _paused(test_db, ready), _paused(test_db, ready)
+    monkeypatch.setattr(_workspace_reindexes, "_LOCK_WAIT_MS", 100)
+    test_db.execute(select(VectorStoreReindex.id).where(VectorStoreReindex.id == held).with_for_update())
+    answer = _resume(client, api_key_header)
+    test_db.rollback()
+    assert (_counted(answer), _outcomes(answer)) == ((1, 0, 1), {free: None, held: "store_busy"})
+    assert _outcomes(_resume(client, api_key_header)) == {held: None}
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_check_that_breaks_off_gives_back_what_the_others_hold(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    cancelled: bool,
+) -> None:
+    models = (_LARGE, _ADA, _SMALL)
+    runs = {_paused(test_db, ready, model=model, text_bytes=400) for model in models}
+    _budget(client, master_key_header, test_db, token_limit=300)
+    held_before: list[int] = []
+    price = resolve_model_pricing
+
+    async def broken(db: AsyncSession, *args: Any, **options: Any) -> Any:
+        held = int((await db.execute(text("SELECT coalesce(sum(reserved_tokens), 0) FROM users"))).scalar_one())
+        if held == 200:
+            held_before.append(held)
+            try:
+                await db.execute(text("SELECT 1 / 0"))
+            except DBAPIError:
+                if not cancelled:
+                    raise
+                raise asyncio.CancelledError from None
+        return await price(db, *args, **options)
+
+    monkeypatch.setattr(_passthrough, "resolve_model_pricing", broken)
+    failure = (asyncio.CancelledError, concurrent.futures.CancelledError) if cancelled else DBAPIError
+    with pytest.raises(failure):
+        client.post(f"{_ALL}/resume", headers=api_key_header)
+    assert held_before == [200]
+    assert _still_paused(test_db) == runs
+    for user in test_db.query(User):
+        assert (float(user.reserved), user.reserved_tokens, user.reserved_requests) == (0, 0, 0)
+    # No provider was called, so none failed.
+    assert test_db.query(UsageLog).filter(UsageLog.status == "error").count() == 0
+
+
+def test_a_provider_that_cannot_be_used_is_not_called_a_bad_request(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept, down = _paused(test_db, ready), _paused(test_db, ready, model=_ADA)
+
+    def refuse(model: str, _resolved: Any) -> HTTPException | None:
+        return HTTPException(502, "No upstream provider is available") if model == _ADA else None
+
+    monkeypatch.setattr(_vector_store_reindex, "refuse_non_embedding", refuse)
+    assert _outcomes(_resume(client, api_key_header)) == {kept: None, down: "provider_error"}
 
 
 def test_a_call_that_runs_out_of_time_says_how_many_are_left_and_the_next_carries_on(
@@ -383,7 +460,7 @@ def test_a_call_that_runs_out_of_time_says_how_many_are_left_and_the_next_carrie
         _paused(test_db, ready)
     ticks = itertools.count(step=8.0)
     monkeypatch.setattr(_workspace_reindexes, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-    assert [_counted(_resume(client, api_key_header)) for _ in range(3)] == [(2, 0, 3), (2, 0, 1), (1, 0, 0)]
+    assert [_counted(_resume(client, api_key_header)) for _ in range(2)] == [(3, 0, 2), (2, 0, 0)]
 
 
 def test_hundreds_of_stores_resume_in_one_call_up_to_a_limit(

@@ -494,13 +494,15 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         )
         return {name: int(size) for name, size in result.all()}
 
-    async def searchable_sizes(self, vector_store_ids: Collection[str]) -> dict[str, MissingFiles]:
+    async def searchable_sizes(self, vector_store_ids: Collection[str] | Select[str]) -> dict[str, MissingFiles]:
         """What every searchable file of each store holds; no entry for a store without any."""
-        if not vector_store_ids:
-            return {}
+        if not isinstance(vector_store_ids, Select):
+            if not vector_store_ids:
+                return {}
+            vector_store_ids = list(vector_store_ids)
         store_id = VectorStoreFile.vector_store_id
         result = await self.db.execute(
-            select(store_id, *_size()).where(store_id.in_(list(vector_store_ids)), *_searchable()).group_by(store_id)
+            select(store_id, *_size()).where(store_id.in_(vector_store_ids), *_searchable()).group_by(store_id)
         )
         return {found: MissingFiles(int(n), int(chunks), int(size)) for found, n, chunks, size in result.all()}
 

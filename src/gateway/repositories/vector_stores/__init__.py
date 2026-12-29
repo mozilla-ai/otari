@@ -19,7 +19,7 @@ from gateway.repositories.vector_stores.vector_store_file_repository import (
 from gateway.repositories.vector_stores.vector_store_job_repository import LeftOut, VectorStoreJobRepository
 from gateway.repositories.vector_stores.vector_store_leftover_repository import Finished, RemovalDatabase
 from gateway.repositories.vector_stores.vector_store_reindex_repository import (
-    PausedRuns,
+    PausedRun,
     StandingStore,
     StoreMove,
     WorkspaceMove,
@@ -43,7 +43,7 @@ __all__ = [
     "LeftOut",
     "MissingFiles",
     "PageCut",
-    "PausedRuns",
+    "PausedRun",
     "PublishedFile",
     "ReindexedFile",
     "RemovalDatabase",

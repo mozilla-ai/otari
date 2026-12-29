@@ -14,6 +14,7 @@ from gateway.api.deps import (
     CallingKey,
     CurrentIdentity,
     PortSessionDep,
+    UnitOfWorkDep,
     get_config,
     get_log_writer,
     require_deployment_operator,
@@ -133,6 +134,7 @@ def _reindex_payments(
     raw_request: Request,
     response: Response,
     db: PortSessionDep,
+    uow: UnitOfWorkDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
     log_writer: Annotated[LogWriter, Depends(get_log_writer)],
     budgets: BudgetServiceDep,
@@ -142,6 +144,7 @@ def _reindex_payments(
         response=response,
         api_key=api_key,
         db=db,
+        uow=uow,
         config=config,
         log_writer=log_writer,
         budgets=budgets,
@@ -219,8 +222,9 @@ async def create_workspace_reindex(
     or another.
 
     Calling again starts only what is left, so it is safe to repeat. With very many stores one call can end before all
-    are started: ``store_counts.to_move`` is then above zero, and the same call carries on. The answer has the first
-    ``limit`` stores, newest first; ``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.
+    are started: ``store_counts.to_move`` is then above zero, and the same call carries on. Stop when a call starts
+    none: ``refusals`` says why for each store that could not be started. The answer has the first ``limit`` stores,
+    newest first; ``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.
     """
     return await reindexes.start(_paying_caller(api_key, request, config), body, payments, limit=limit)
 
@@ -292,7 +296,7 @@ async def resume_workspace_reindexes(
     that has no price where one is required, stays paused with the reason in ``data``, and the others go on.
 
     Calling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end
-    before all are resumed: ``left`` is then above zero, and the same call carries on.
+    before all are resumed: ``left`` is then above zero, and the same call carries on. Stop when a call resumes none.
     """
     return await reindexes.resume(
         _paying_caller(api_key, request, config), body or VectorStoreReindexResumeRequest(), payments

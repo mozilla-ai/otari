@@ -741,14 +741,30 @@ class WorkspaceReindexEstimate(BaseModel):
         )
 
 
+class ReindexRefusal(BaseModel):
+    """Why a store is left as it was. ``store_busy`` passes: something else was changing the store."""
+
+    code: str
+    message: str
+
+
+class WorkspaceReindexRefusal(BaseModel):
+    vector_store_id: str
+    refusal: ReindexRefusal
+
+
 class WorkspaceReindexStart(BaseModel):
     """What a start of the whole workspace did. ``store_counts`` and ``data`` are as the stores stand after it. With
-    ``to_move`` above zero, some are left: the same call starts those.
+    ``to_move`` above zero, some are left: the same call starts those. One that starts none has nothing more to try
+    until what ``refusals`` says is put right.
     """
 
     object: Literal["vector_store.workspace_reindex"] = "vector_store.workspace_reindex"
     to: EmbeddingSettings
     started: int = Field(description="The re-indexes this call started.")
+    refusals: list[WorkspaceReindexRefusal] = Field(
+        description="The stores this call tried and could not start, the first 500. They are still `to_move`."
+    )
     store_counts: StoreStandings
     estimated_cost_usd: str | None = Field(
         description="What the re-indexes this call started are expected to cost. Null where the model has no known "
@@ -766,6 +782,7 @@ class WorkspaceReindexStart(BaseModel):
         target: ReindexTarget,
         *,
         started: int,
+        refusals: list[WorkspaceReindexRefusal],
         counts: StoreStandings,
         cost: Decimal | None,
         search_access: SearchAccess | None,
@@ -777,6 +794,7 @@ class WorkspaceReindexStart(BaseModel):
                 embedding_model=target.embedding_model, embedding_dimension=target.embedding_dimension
             ),
             started=started,
+            refusals=refusals,
             store_counts=counts,
             estimated_cost_usd=_usd(cost),
             search_access=search_access,
@@ -787,29 +805,29 @@ class WorkspaceReindexStart(BaseModel):
         )
 
 
-class ResumeRefusal(BaseModel):
-    """Why a re-index stays paused. ``code`` is the one a resume of that re-index alone is refused with."""
-
-    code: str
-    message: str
-
-
 class WorkspaceReindexResumeStore(BaseModel):
     vector_store_id: str
     reindex_id: str
     resumed: bool
-    refusal: ResumeRefusal | None = Field(description="Null when it was resumed.")
+    refusal: ReindexRefusal | None = Field(description="Null when it was resumed.")
 
 
 class WorkspaceReindexResume(BaseModel):
-    """What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those."""
+    """What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. One that
+    resumes none has nothing more to try until what ``data`` says is put right.
+    """
 
     object: Literal["vector_store.workspace_reindex.resume"] = "vector_store.workspace_reindex.resume"
     resumed: int = Field(description="The re-indexes this call resumed.")
-    refused: int = Field(description="Those that stay paused, for the reason `data` gives.")
-    left: int = Field(description="Those this call did not get to.")
+    refused: int = Field(description="Those that stay paused until the reason `data` gives is put right.")
+    left: int = Field(
+        description=(
+            "Those still paused that another call may resume: not reached in time, busy, or paused since this one "
+            "began."
+        )
+    )
     data: list[WorkspaceReindexResumeStore] = Field(
-        description="Those resumed, then those refused, 500 at most. `resumed` and `refused` count them all."
+        description="Those resumed, then those refused or busy, 500 at most. The counts are of them all."
     )
 
 

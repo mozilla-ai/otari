@@ -7,6 +7,8 @@ only, since how many the run will make is not known yet. The hold it takes for t
 once, since each embedding call of the run takes its own.
 """
 
+import asyncio
+import contextlib
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
 from functools import partial
@@ -24,10 +26,13 @@ from gateway.core.error_codes import (
     BUDGET_EXCEEDED,
     INSUFFICIENT_FUNDS,
     INVALID_REQUEST,
+    PROVIDER_ERROR,
     USER_BLOCKED,
     USER_NOT_FOUND,
     error_code_of,
 )
+from gateway.core.run_to_completion import run_to_completion
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.schemas.vector_stores import tokens_of
@@ -51,6 +56,16 @@ class _Admitted(HTTPException):
         super().__init__(status.HTTP_409_CONFLICT, "Nothing is sent.")
 
 
+class _InterruptedError(HTTPException):
+    """What stopped a check made while others hold, as an HTTPException for the reason ``_Admitted`` is one: anything
+    else would count as a failed call to the provider of each model that holds.
+    """
+
+    def __init__(self, cause: BaseException) -> None:
+        super().__init__(status.HTTP_503_SERVICE_UNAVAILABLE, "The budget check was interrupted.")
+        self.cause = cause
+
+
 # These are about the key or its money, not about the model it asked for.
 _WHOLE_SET_CODES = frozenset({BUDGET_EXCEEDED, INSUFFICIENT_FUNDS, USER_BLOCKED, USER_NOT_FOUND})
 _WHOLE_SET_STATUSES = frozenset({status.HTTP_429_TOO_MANY_REQUESTS, status.HTTP_503_SERVICE_UNAVAILABLE})
@@ -68,6 +83,7 @@ class PassthroughReindexPayments:
         response: Response,
         api_key: APIKey,
         db: PortSessionDep,
+        uow: UnitOfWork,
         config: GatewayConfig,
         log_writer: LogWriter,
         budgets: BudgetService,
@@ -76,6 +92,7 @@ class PassthroughReindexPayments:
         self._response = response
         self._api_key = api_key
         self._db = db
+        self._uow = uow
         self._config = config
         self._log_writer = log_writer
         self._budgets = budgets
@@ -122,7 +139,10 @@ class PassthroughReindexPayments:
                 refused[model] = _refusal_of(exc)
         held = [(model, size) for model, size in texts.items() if size is not None and model not in refused]
         if held:
-            await self._hold_all(held)
+            try:
+                await self._hold_all(held)
+            except _InterruptedError as exc:
+                raise exc.cause from None
         return refused
 
     async def _hold_all(self, texts: Sequence[tuple[str, int]], *, within: str | None = None) -> None:
@@ -133,7 +153,15 @@ class PassthroughReindexPayments:
 
         async def ask_the_others(_resolved: ResolvedProvider) -> NoReturn:
             if others:
-                await self._hold_all(others, within=within or str(uuid4()))
+                try:
+                    await self._hold_all(others, within=within or str(uuid4()))
+                except HTTPException:
+                    raise
+                except (Exception, asyncio.CancelledError) as exc:
+                    # The holds are given back on this same session, which a failed statement leaves unusable.
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await run_to_completion(self._uow.abandon())
+                    raise _InterruptedError(exc) from exc
             raise _Admitted
 
         await self._ask(
@@ -190,7 +218,8 @@ def _refusal_of(exc: HTTPException) -> ModelRefusal:
     code = error_code_of(exc.headers)
     if code in _WHOLE_SET_CODES or exc.status_code in _WHOLE_SET_STATUSES:
         raise exc
-    return ModelRefusal(code or INVALID_REQUEST, str(exc.detail))
+    default = PROVIDER_ERROR if exc.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR else INVALID_REQUEST
+    return ModelRefusal(code or default, str(exc.detail))
 
 
 def _noting(costs: list[Decimal | None], text_bytes: int) -> Callable[[ModelPricing | None], Decimal]:

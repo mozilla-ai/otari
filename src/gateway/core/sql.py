@@ -211,6 +211,12 @@ def dialect_name(db: AsyncSession) -> str:
     return bind.dialect.name
 
 
+async def limit_lock_waits(db: AsyncSession, milliseconds: int) -> None:
+    """For the rest of the transaction. Does nothing on SQLite, which has no lock on a row."""
+    if dialect_name(db) == "postgresql":
+        await db.execute(text(f"SET LOCAL lock_timeout = {int(milliseconds)}"))
+
+
 # The insert skips what already landed and the sender retries a refused batch, so giving up early on
 # a lock loses nothing.
 INGEST_LOCK_TIMEOUT_MS = 2000

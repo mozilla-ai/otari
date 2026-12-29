@@ -87,12 +87,11 @@ def paused_runs(audience: StoreAudience) -> Subquery:
 
 
 @dataclass(frozen=True)
-class PausedRuns:
-    """The paused runs to one model."""
-
-    count: int
-    unprepared: int
-    """Those whose new index is not made yet, which embeds a few samples first."""
+class PausedRun:
+    id: str
+    store_id: str
+    model: str
+    prepared: bool
 
 
 class StoreMove(StrEnum):
@@ -286,35 +285,18 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
             for row in (await self.db.execute(query)).all()
         ]
 
-    async def stores_to_move(self, move: WorkspaceMove, *, after: str | None, limit: int) -> list[str]:
-        """By store id, from past ``after``."""
-        query = move.to_move().subquery()
-        page = select(query.c.id).order_by(query.c.id).limit(limit)
-        if after is not None:
-            page = page.where(query.c.id > after)
-        return list((await self.db.execute(page)).scalars())
+    async def stores_to_move(self, move: WorkspaceMove) -> list[str]:
+        stores = move.to_move().subquery()
+        return list((await self.db.execute(select(stores.c.id).order_by(stores.c.id))).scalars())
 
-    async def paused_by_model(self, audience: StoreAudience) -> dict[str, PausedRuns]:
+    async def paused(self, audience: StoreAudience) -> list[PausedRun]:
+        """By run id."""
         runs = paused_runs(audience)
-        model = runs.c.model
-        unprepared = func.count(case((runs.c.prepared.is_(False), 1)))
-        result = await self.db.execute(select(model, func.count(), unprepared).group_by(model).order_by(model))
-        return {name: PausedRuns(int(count), int(waiting)) for name, count, waiting in result.all()}
-
-    async def paused_to(
-        self, audience: StoreAudience, models: Collection[str], *, after: str | None, limit: int
-    ) -> list[tuple[str, str, str]]:
-        """The id, store and model of each paused run to one of these models, by run id, from past ``after``."""
-        runs = paused_runs(audience)
-        query = (
-            select(runs.c.id, runs.c.vector_store_id, runs.c.model)
-            .where(runs.c.model.in_(list(models)))
-            .order_by(runs.c.id)
-            .limit(limit)
-        )
-        if after is not None:
-            query = query.where(runs.c.id > after)
-        return [(run_id, store_id, model) for run_id, store_id, model in (await self.db.execute(query)).all()]
+        query = select(runs.c.id, runs.c.vector_store_id, runs.c.model, runs.c.prepared).order_by(runs.c.id)
+        return [
+            PausedRun(run_id, store_id, model, bool(prepared))
+            for run_id, store_id, model, prepared in (await self.db.execute(query)).all()
+        ]
 
     async def latest_of(self, store_ids: Collection[str]) -> dict[str, tuple[str, str]]:
         """The id and status of each store's last run, by store; no entry for a store that had none."""
