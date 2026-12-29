@@ -93,7 +93,9 @@ async def test_ingestion_asks_for_embeddings_of_every_provider_it_calls(
     monkeypatch.setattr(embedder, "_key", AsyncMock(return_value=MagicMock()))
 
     with pytest.raises(EmbeddingTargetMovedError):
-        await embedder.embed(ActingKey("k", "u", uuid.uuid4()), _OPENAI, ["a"], None, before_sending=AsyncMock())
+        await embedder.embed(
+            ActingKey("k", "u", uuid.uuid4()), _OPENAI, ["a"], None, before_sending=AsyncMock(), billed=AsyncMock()
+        )
 
     assert spy.await_args is not None
     assert spy.await_args.kwargs["capability"] is EMBEDDING

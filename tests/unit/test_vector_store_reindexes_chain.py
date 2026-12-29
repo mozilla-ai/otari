@@ -1,4 +1,6 @@
-"""``ea33948b600a`` on SQLite: what a re-index served is written back to the files, and an unfinished one refuses."""
+"""The re-index migrations on SQLite. Going back below ``ea33948b600a`` writes what a re-index served to the files, and
+is refused while one is unfinished. ``d3f7b1a9c5e8`` adds what a run costs and why a file failed.
+"""
 
 import uuid
 from collections.abc import Iterator
@@ -14,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 _ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
 _REVISION = "ea33948b600a"
 _PREVIOUS = parent_of(_REVISION, alembic_dir=_ALEMBIC_DIR)
+_COSTS = "d3f7b1a9c5e8"
 _FIRST, _SECOND = uuid.uuid4().hex, uuid.uuid4().hex
 
 
@@ -131,3 +134,29 @@ def test_a_migration_cut_short_changes_nothing_and_can_be_run_again(moved: tuple
     assert "vector_store_reindexes" not in inspect(engine).get_table_names()
     _cut_short(engine, on=False)
     command.upgrade(config, _REVISION)
+
+
+def test_a_run_from_before_costs_were_kept_has_none(moved: tuple[Config, Engine]) -> None:
+    config, engine = moved
+    _run(engine, "paused", removed=False)
+
+    def columns() -> set[tuple[str, str]]:
+        tables = ("vector_store_reindexes", "vector_store_jobs")
+        return {(table, column["name"]) for table in tables for column in inspect(engine).get_columns(table)}
+
+    before = columns()
+    _cut_short(engine, on=True)
+    with pytest.raises(IntegrityError, match="cut short"):
+        command.upgrade(config, _COSTS)
+    assert columns() == before
+    _cut_short(engine, on=False)
+    command.upgrade(config, _COSTS)
+    with engine.connect() as connection:
+        costs = connection.execute(text("SELECT estimated_cost, cost FROM vector_store_reindexes")).all()
+    assert costs == [(None, None)]
+    assert ("vector_store_jobs", "last_error_code") in columns() - before
+
+    command.downgrade(config, _REVISION)
+    assert columns() == before
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT status FROM vector_store_reindexes")).scalar_one() == "paused"

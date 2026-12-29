@@ -4,6 +4,7 @@ vector.
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
@@ -24,6 +25,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from gateway.models.base import Base, UtcDateTime
+from gateway.models.money import UsdCost
 
 
 def new_vector_store_id() -> str:
@@ -403,6 +405,8 @@ class VectorStoreJob(Base):
     claimed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     heartbeat_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     checkpoint: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    # Of a re-index's file that failed; an upload's is on the file itself.
+    last_error_code: Mapped[str | None] = mapped_column(String(64), default=None)
     last_error: Mapped[str | None] = mapped_column(String(1024), default=None)
     kept_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
@@ -472,6 +476,9 @@ class VectorStoreReindex(Base):
     to_text_limit: Mapped[int | None] = mapped_column(Integer, default=None)
     skip_failed_files: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     pauses: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    estimated_cost: Mapped[Decimal | None] = mapped_column(UsdCost(), default=None)
+    # None until a call that had a price.
+    cost: Mapped[Decimal | None] = mapped_column(UsdCost(), default=None)
     closing_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     wait_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     rate_limited_since: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)

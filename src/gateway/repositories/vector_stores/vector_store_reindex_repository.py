@@ -1,11 +1,15 @@
 import uuid
+from collections.abc import Collection, Sequence
 from datetime import datetime
+from decimal import Decimal
+from functools import partial
 from typing import Any, Never
 
-from sqlalchemy import Select, delete, false, func, or_, select
+from sqlalchemy import Select, delete, false, func, literal, or_, select, tuple_, update
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.models.money import UsdCost
 from gateway.models.vector_stores import (
     ACTIVE_REINDEX,
     LONGEST_CLOSING,
@@ -13,7 +17,15 @@ from gateway.models.vector_stores import (
     VectorStoreReindexStatus,
 )
 from gateway.repositories.base_repository import BaseRepository
-from gateway.repositories.vector_stores.vector_store_repository import stores_without_collection
+from gateway.repositories.vector_stores.vector_store_repository import (
+    PageCut,
+    naming_the_caller,
+    ordering,
+    past,
+    stores_without_collection,
+)
+
+_naming_the_caller = partial(naming_the_caller, "fk_vector_store_reindexes_api_key", "fk_vector_store_reindexes_user")
 
 
 def open_reindexes() -> Select[str]:
@@ -49,7 +61,8 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
     async def add(self, **values: Any) -> VectorStoreReindex:
         row = VectorStoreReindex(**values)
         self.db.add(row)
-        await self.db.flush()
+        async with _naming_the_caller():
+            await self.db.flush()
         await self.db.refresh(row)
         return row
 
@@ -71,6 +84,41 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
             .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
+
+    async def cursor_of(self, store_id: str, reindex_id: str) -> tuple[datetime, str] | None:
+        result = await self.db.execute(
+            select(VectorStoreReindex.created_at, VectorStoreReindex.id).where(
+                VectorStoreReindex.vector_store_id == store_id, VectorStoreReindex.id == reindex_id
+            )
+        )
+        row = result.one_or_none()
+        return None if row is None else (row[0], row[1])
+
+    async def page(self, store_id: str, cut: PageCut) -> Sequence[VectorStoreReindex]:
+        created, key = VectorStoreReindex.created_at, VectorStoreReindex.id
+        query = select(VectorStoreReindex).where(VectorStoreReindex.vector_store_id == store_id)
+        if cut.after is not None:
+            query = query.where(past(created, key, cut.after, ascending=cut.ascending))
+        if cut.before is not None:
+            query = query.where(past(created, key, cut.before, ascending=not cut.ascending))
+        query = query.order_by(*ordering(created, key, ascending=cut.fetch_ascending))
+        return (await self.db.execute(query.limit(cut.limit + 1))).scalars().all()
+
+    async def latest_of(self, store_ids: Collection[str]) -> dict[str, tuple[str, str]]:
+        """The id and status of each store's last run, by store; no entry for a store that had none."""
+        if not store_ids:
+            return {}
+        last = (
+            select(VectorStoreReindex.vector_store_id, func.max(VectorStoreReindex.to_index_version))
+            .where(VectorStoreReindex.vector_store_id.in_(list(store_ids)))
+            .group_by(VectorStoreReindex.vector_store_id)
+        )
+        result = await self.db.execute(
+            select(VectorStoreReindex.vector_store_id, VectorStoreReindex.id, VectorStoreReindex.status).where(
+                tuple_(VectorStoreReindex.vector_store_id, VectorStoreReindex.to_index_version).in_(last)
+            )
+        )
+        return {store_id: (reindex_id, status) for store_id, reindex_id, status in result.all()}
 
     async def active(self, store_id: str) -> VectorStoreReindex | None:
         result = await self.db.execute(
@@ -136,7 +184,17 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         return list(result.scalars())
 
     async def change(self, row: VectorStoreReindex, values: dict[str, Any]) -> VectorStoreReindex:
-        return await self.update(row, values)
+        async with _naming_the_caller():
+            return await self.update(row, values)
+
+    async def add_cost(self, reindex_id: str, cost: Decimal) -> None:
+        """Added in the database, since several workers bill one run at a time."""
+        await self.db.execute(
+            update(VectorStoreReindex)
+            .where(VectorStoreReindex.id == reindex_id)
+            .values(cost=func.coalesce(VectorStoreReindex.cost, 0) + literal(cost, UsdCost()))
+            .execution_options(synchronize_session=False)
+        )
 
     async def any_moving(self) -> bool:
         """Whether a run is queued or in progress: one paused waits for a person, and a completed one for a date."""

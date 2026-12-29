@@ -8,6 +8,7 @@ import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -304,6 +305,7 @@ class GatewayEmbedder:
         dimensions: int | None = None,
         *,
         before_sending: Callable[[], Awaitable[None]],
+        billed: Callable[[Decimal | None], Awaitable[None]],
     ) -> list[list[float]]:
         request = _request_for(self._app, country)
         try:
@@ -335,6 +337,8 @@ class GatewayEmbedder:
                         enforce_require_pricing=True,
                         billing=EMBEDDINGS_BILLING,
                         capability=EMBEDDING,
+                        # Shielded there with the charge, so a cancelled call that was charged is reported too.
+                        on_served=lambda served: billed(served.cost),
                     )
                 except _TargetMoved:
                     raise EmbeddingTargetMovedError from None

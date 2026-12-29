@@ -61,6 +61,13 @@ class KeySummary(NamedTuple):
     is_active: bool
 
 
+class KeyModels(NamedTuple):
+    """A usable key's user, and the models it may call: None for all of them."""
+
+    user_id: str
+    allowed_models: list[str] | None
+
+
 class ApiKeyService:
     def __init__(self, uow: UnitOfWork, repositories: ApiKeyRepositories, *, users: UserAccess) -> None:
         self._uow = uow
@@ -173,6 +180,21 @@ class ApiKeyService:
         async with self._uow:
             rows = await self._keys.summaries_in_workspace(workspace_id, key_ids)
         return [KeySummary(*row) for row in rows]
+
+    async def models_of_keys_holding(self, workspace_id: uuid.UUID, scopes: Collection[KeyScope]) -> list[KeyModels]:
+        """Every key of the workspace that works now and holds all these scopes."""
+        async with self._uow:
+            keys = [
+                (user_id, models)
+                for user_id, models, held in await self._keys.usable_in_workspace(workspace_id, datetime.now(UTC))
+                if all(scope in held for scope in scopes)
+            ]
+            users = await self._users.usable_lists({user_id for user_id, _models in keys})
+        return [
+            KeyModels(user_id, users[user_id].models if models is None else models)
+            for user_id, models in keys
+            if user_id in users
+        ]
 
     async def owners_in_workspace(self, workspace_id: uuid.UUID, user_ids: Collection[str]) -> set[str]:
         async with self._uow:

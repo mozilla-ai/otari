@@ -1,8 +1,8 @@
 import uuid
-from collections.abc import AsyncIterator, Collection, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, Never
 
 from sqlalchemy import (
@@ -10,6 +10,7 @@ from sqlalchemy import (
     Select,
     SQLColumnExpression,
     Subquery,
+    and_,
     case,
     delete,
     exists,
@@ -22,10 +23,8 @@ from sqlalchemy import (
     true,
     update,
 )
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
-from gateway.core.database import database_refusal
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreJob, VectorStoreJobKind, VectorStoreJobStatus
@@ -35,7 +34,7 @@ from gateway.repositories.vector_stores.vector_store_reindex_repository import (
     open_reindexes,
     stores_closing,
 )
-from gateway.repositories.vector_stores.vector_store_repository import FOREIGN_KEY_VIOLATION, CallerGone, stores_on
+from gateway.repositories.vector_stores.vector_store_repository import naming_the_caller, stores_on
 
 # Since when a job of each claimable status has been ready. A stale one counts from its last report.
 _READY_SINCE = {
@@ -60,20 +59,7 @@ class JobBacklog:
 
 
 _IDS_PER_QUERY = 10_000
-_CALLER_FKS = ("fk_vector_store_jobs_api_key", "fk_vector_store_jobs_user")
-
-
-@asynccontextmanager
-async def _naming_the_caller() -> AsyncIterator[None]:
-    """Around a write of a job: says so when the key or user it names is gone."""
-    try:
-        yield
-    except IntegrityError as exc:
-        code, constraint = database_refusal(exc)
-        # SQLite names no constraint. The caller holds the job's store and file, so only these two can be missing.
-        if code in FOREIGN_KEY_VIOLATION and constraint in (*_CALLER_FKS, None):
-            raise CallerGone from exc
-        raise
+_naming_the_caller = partial(naming_the_caller, "fk_vector_store_jobs_api_key", "fk_vector_store_jobs_user")
 
 
 def in_a_run(
@@ -96,6 +82,7 @@ def failed_in_run(
     file_id: SQLColumnExpression[str],
     *,
     waived: bool | None = None,
+    before_pause: int | None = None,
 ) -> ColumnElement[bool]:
     """Whether the run failed on this file, and with ``waived`` whether that was agreed to or not."""
     failed = exists().where(
@@ -104,7 +91,48 @@ def failed_in_run(
         VectorStoreJob.reindex_id == reindex_id,
         VectorStoreJob.status == VectorStoreJobStatus.FAILED,
     )
-    return failed if waived is None else failed.where(VectorStoreJob.waived.is_(waived))
+    if waived is not None:
+        failed = failed.where(VectorStoreJob.waived.is_(waived))
+    return failed if before_pause is None else failed.where(VectorStoreJob.failed_after_pauses < before_pause)
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """The files of a run that a resume would go on without: those ``skipped`` before, and those that failed before
+    the pause of this number. One that failed after that pause is tried again whatever the resume says.
+    """
+
+    reindex_id: str
+    skipped: bool = False
+    failed_before_pause: int | None = None
+
+
+def left_out_of_run(
+    left_out: LeftOut, store_id: SQLColumnExpression[str], file_id: SQLColumnExpression[str]
+) -> ColumnElement[bool]:
+    failed = partial(failed_in_run, left_out.reindex_id, store_id, file_id)
+    which: list[ColumnElement[bool]] = [false()]
+    if left_out.skipped:
+        which.append(failed(waived=True))
+    if left_out.failed_before_pause is not None:
+        which.append(failed(waived=False, before_pause=left_out.failed_before_pause))
+    return or_(*which)
+
+
+def files_of_run(reindex_id: str) -> Subquery:
+    """The job of each file the run took up."""
+    return (
+        select(
+            VectorStoreJob.vector_store_id,
+            VectorStoreJob.file_id,
+            VectorStoreJob.status,
+            VectorStoreJob.waived,
+            VectorStoreJob.last_error_code,
+            VectorStoreJob.last_error,
+        )
+        .where(VectorStoreJob.reindex_id == reindex_id, VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE)
+        .subquery()
+    )
 
 
 class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
@@ -357,6 +385,22 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         )
         return {status: int(count) for status, count in result.all()}
 
+    async def reindex_tallies(self, reindex_ids: Collection[str]) -> dict[str, dict[str, int]]:
+        """As ``reindex_tally``, for several runs."""
+        tallies: dict[str, dict[str, int]] = {reindex_id: {} for reindex_id in reindex_ids}
+        if tallies:
+            result = await self.db.execute(
+                select(VectorStoreJob.reindex_id, VectorStoreJob.status, func.count())
+                .where(
+                    VectorStoreJob.reindex_id.in_(list(tallies)), VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE
+                )
+                .group_by(VectorStoreJob.reindex_id, VectorStoreJob.status)
+            )
+            for reindex_id, status, count in result.all():
+                assert reindex_id is not None
+                tallies[reindex_id][status] = int(count)
+        return tallies
+
     async def cancel_reindex(self, reindex_id: str, now: datetime) -> None:
         await self.db.execute(
             update(VectorStoreJob)
@@ -368,15 +412,13 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             .execution_options(synchronize_session=False)
         )
 
-    async def requeue_reindex(self, reindex_id: str, now: datetime, *, keep_waived: bool) -> None:
-        """The run's files that wait or failed are due now, with all their tries; with ``keep_waived``, not the ones
-        to be left out. One tried before comes after the others, or the file that paused the run would do it again at
-        once.
+    async def requeue_reindex(self, reindex_id: str, now: datetime, *, waived: bool) -> None:
+        """The run's files that wait are due now, with all their tries. So are those that failed and were agreed to
+        be left out, or were not, as ``waived`` says. One tried before comes after the others, or the file that paused
+        the run would do it again at once.
         """
         due = VectorStoreJob.run_after.type
-        again = VectorStoreJob.status == VectorStoreJobStatus.FAILED
-        if keep_waived:
-            again &= VectorStoreJob.waived.is_(False)
+        again = and_(VectorStoreJob.status == VectorStoreJobStatus.FAILED, VectorStoreJob.waived.is_(waived))
         await self.db.execute(
             update(VectorStoreJob)
             .where(
@@ -393,6 +435,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 ),
                 claimed_by=None,
                 heartbeat_at=None,
+                last_error_code=None,
                 last_error=None,
                 waived=False,
                 failed_after_pauses=None,

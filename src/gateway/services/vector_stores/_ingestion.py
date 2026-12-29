@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from functools import partial
 from itertools import islice
 from typing import Any, Protocol
@@ -39,6 +40,7 @@ from any_vector import (
     in_,
 )
 from gateway.core.config import GatewayConfig
+from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.files_exceptions import FileNotServedError
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
@@ -198,14 +200,23 @@ class IngestionRefusedError(Exception):
     """
 
     def __init__(
-        self, code: str, message: str, *, resumable: bool = False, reason: VectorStoreReindexReason | None = None
+        self,
+        code: str,
+        message: str,
+        *,
+        resumable: bool = False,
+        reason: VectorStoreReindexReason | None = None,
+        for_the_run: str | None = None,
     ) -> None:
-        """``reason`` names what is wrong when it is not the file: it would refuse every other file too."""
+        """``reason`` names what is wrong when it is not the file: it would refuse every other file too.
+        ``for_the_run`` is what a re-index paused by it says, where that is more than the reason's own text.
+        """
         super().__init__(message)
         self.code = code
         self.message = message
         self.resumable = resumable
         self.reason = reason
+        self.for_the_run = for_the_run
 
 
 class FilesNotHandedBackError(Exception):
@@ -269,9 +280,11 @@ class Embedder(Protocol):
         dimensions: int | None = None,
         *,
         before_sending: Callable[[], Awaitable[None]],
+        billed: Callable[[Decimal | None], Awaitable[None]],
     ) -> list[list[float]]:
         """``before_sending`` runs once the call is admitted and its cost reserved; what it raises
-        propagates with nothing sent, billed or recorded.
+        propagates with nothing sent, billed or recorded. ``billed`` gets what an answered call cost, None where it
+        had no price, whether or not its vectors are any use.
         """
         ...
 
@@ -934,7 +947,7 @@ class VectorStoreIngestion:
                 target = await self._target(claim)
                 if target is None:
                     return
-                if claim.spent > self._limits.max_attempts:
+                if await self._spent(claim) > self._limits.max_attempts:
                     raise IngestionRetryableError("Ingestion did not finish after several attempts.")
                 await self._ingest_in_time(claim, target)
             except _Lost:
@@ -971,6 +984,14 @@ class VectorStoreIngestion:
         finally:
             # Bounded: its rollback can wait on a database that stopped answering.
             await _stopped(beat)
+
+    async def _spent(self, claim: _Claim) -> int:
+        """The tries used, as they count now: a store that moves gives its uploads theirs back, running ones too."""
+        async with self._tx() as repos:
+            job = await repos.jobs.get(claim.job_id)
+        if job is None or job.attempts != claim.attempt:
+            return claim.spent
+        return job.attempts - job.uncounted_attempts
 
     async def _heartbeat(self, claim: _Fence) -> None:
         interval = self._limits.lease.total_seconds() / 3
@@ -1332,6 +1353,7 @@ class VectorStoreIngestion:
                     target.country,
                     target.requested_dimension,
                     before_sending=partial(self._may_spend, claim, target),
+                    billed=partial(self._billed, claim.reindex_id),
                 )
             )
         except EmbeddingTargetMovedError:
@@ -1363,6 +1385,18 @@ class VectorStoreIngestion:
     async def _may_spend(self, claim: _Claim, target: _Target) -> None:
         """Whether to send, and pay for, another embedding call."""
         await self._still_current(claim, target)
+
+    async def _billed(self, reindex_id: str | None, cost: Decimal | None) -> None:
+        """Adds a call to its re-index's total. The usage row is what was charged, so failing to is no reason to lose
+        vectors already paid for.
+        """
+        if reindex_id is None or cost is None:
+            return
+        try:
+            async with self._tx() as repos:
+                await repos.reindexes.add_cost(reindex_id, cost)
+        except DATABASE_ERRORS as exc:
+            logger.warning("Re-index %s is missing a cost of %s: %s", reindex_id, cost, describe_database_error(exc))
 
     async def _ensure_collection(self, claim: _Claim, target: _Target, dimension: int) -> None:
         """Creating a collection is idempotent in any-vector, so two files finding none create the
@@ -1727,7 +1761,7 @@ class VectorStoreIngestion:
         await self._fail(claim, target, exc.code, exc.message, keep=exc.resumable)
 
     async def _retry_or_fail(self, claim: _Claim, target: _Target | None, exc: IngestionRetryableError) -> None:
-        if claim.spent >= self._limits.max_attempts:
+        if await self._spent(claim) >= self._limits.max_attempts:
             await self._fail(claim, target, "server_error", exc.message, keep=True)
             return
         await self._try_later(claim, target, exc.message)
@@ -1743,7 +1777,7 @@ class VectorStoreIngestion:
                     claim,
                     {
                         "status": VectorStoreJobStatus.QUEUED,
-                        "run_after": self._clock() + _backoff(claim.spent),
+                        "run_after": self._clock() + _backoff(job.attempts - job.uncounted_attempts),
                         "claimed_by": None,
                         "heartbeat_at": None,
                         "last_error": message[:1024],
@@ -1946,7 +1980,11 @@ class VectorStoreIngestion:
             return await self._connection_of(repos, store)
         except WorkspacePostgresDisabledError as exc:
             raise IngestionRefusedError(
-                "server_error", exc.message, resumable=True, reason=VectorStoreReindexReason.VECTOR_DATABASE
+                "server_error",
+                exc.message,
+                resumable=True,
+                reason=VectorStoreReindexReason.VECTOR_DATABASE,
+                for_the_run=f"{exc.message} Resume the re-index once that is done.",
             ) from None
         except _CONFIGURATION_ERRORS:
             raise _unconfigured() from None

@@ -371,6 +371,15 @@ async def admit_passthrough(*, raw_request: Request, response: Response | None, 
 CALL_HOLD = timedelta(minutes=15)
 
 
+class StoppedBeforeSendingError(HTTPException):
+    """Raised by a ``call_provider`` that never sends, to learn whether the call would be admitted. The caller goes on
+    from it, so it only comes out once what the call held is given back; otherwise a 503 does.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(status.HTTP_409_CONFLICT, "Nothing is sent.")
+
+
 async def run_passthrough(
     *,
     endpoint: str,
@@ -401,6 +410,8 @@ async def run_passthrough(
     rate_limit_checked: bool = False,
     within_request: str | None = None,
     capability: EndpointCapability | None = None,
+    estimated_tokens: int = 0,
+    check_funds: bool = True,
 ) -> PassthroughOutcome[ResultT]:
     """``enforce_require_pricing`` is honored only on the resolve-first path; a
     ``reserve_before_resolve`` route skips the gate and serves unpriced.
@@ -414,6 +425,9 @@ async def run_passthrough(
 
     ``capability`` is what the endpoint needs of a provider: a catalog id lands on an offering that
     has it, and a provider without it is refused.
+
+    ``estimated_tokens`` is held against token limits while the call runs. ``check_funds`` is False only to price a
+    call that ``call_provider`` never sends: the organization's balance is neither asked nor charged.
     """
     request_id = within_request or str(uuid.uuid4())
     if within_request is None:
@@ -510,6 +524,7 @@ async def run_passthrough(
                 # Freeness is priced on the resolved target once there is one, as the request is billed.
                 model=model if row_provider is None else row_model,
                 pricing_provider=row_provider,
+                estimated_tokens=estimated_tokens,
                 strategy=config.budget_strategy,
                 counts_toward_budget=not budget_exempt,
                 scope=BudgetScopeRequest(api_key=api_key, provider_instance=row_provider),
@@ -598,6 +613,8 @@ async def run_passthrough(
                     **error_headers(UNSUPPORTED_ENDPOINT),
                 )
             )
+        if not check_funds:
+            return served, None
         try:
             charge = await admit_deployment_paid(
                 billing_port_on(raw_request, db),
@@ -1037,10 +1054,10 @@ async def run_passthrough(
                 reservation, resolved, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL
             ) from exc
 
-    async def _end_hold() -> None:
+    async def _end_hold() -> bool:
         nonlocal held
         if deployment_charge is None or held <= 0:
-            return
+            return True
         amount, held = held, ZERO
         try:
             async with db.begin_nested():
@@ -1052,6 +1069,8 @@ async def run_passthrough(
                 deployment_charge.organization_id,
                 describe_port_error(exc),
             )
+            return False
+        return True
 
     usage_workspace_id = workspace_id
 
@@ -1100,16 +1119,21 @@ async def run_passthrough(
     cost: Decimal | None = None
     billed_on_completion = billing.bills_on_completion
 
+    given_back = False
+
     async def release_and_refund() -> None:
-        await _end_hold()
+        nonlocal given_back
+        released = await _end_hold()
         await refund_reservation(db, reservation)
+        # Set here, since a cancelled caller gets the cancellation in place of a result.
+        given_back = released
 
     try:
         require_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs)
         result = await call_provider(resolved)
         served = True
 
-    except (HTTPException, TenancyError):
+    except (HTTPException, TenancyError) as refusal:
         # Shielded like the cancellation below, so a task cancelled between the two writes does not
         # keep the hold it was about to give back.
         try:
@@ -1124,6 +1148,8 @@ async def run_passthrough(
                 reservation.reservation_id,
                 describe_port_error(refund_error),
             )
+        if isinstance(refusal, StoppedBeforeSendingError) and not given_back:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL) from refusal
         raise
     except asyncio.CancelledError:
         # A task cancelled during the provider call was never served, so its hold goes back here;

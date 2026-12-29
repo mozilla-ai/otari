@@ -3,7 +3,7 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Never
 
-from sqlalchemy import Update, case, inspect, select, update
+from sqlalchemy import Update, case, inspect, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -188,6 +188,21 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
             select(APIKey.user_id, APIKey.allowed_models, APIKey.allowed_tools).where(APIKey.is_active.is_(True))
         )
         return [(user_id, models, tools) for user_id, models, tools in result.all()]
+
+    async def usable_in_workspace(
+        self, workspace_id: uuid.UUID, now: datetime
+    ) -> list[tuple[str, list[str] | None, KeyScopeSet]]:
+        """The user, model list and scopes of each key that authenticates now; one with no user bills nobody, so it
+        is left out.
+        """
+        result = await self.db.execute(
+            select(APIKey.user_id, APIKey.allowed_models, APIKey.scopes).where(
+                APIKey.workspace_id == workspace_id,
+                APIKey.is_active.is_(True),
+                or_(APIKey.expires_at.is_(None), APIKey.expires_at >= now),
+            )
+        )
+        return [(user_id, models, scopes) for user_id, models, scopes in result.all() if user_id is not None]
 
     async def keys_reading_tools_off_models(self, user_id: str) -> list[APIKey]:
         """Filtered in Python: an explicit None in a JSON column is stored as JSON null, which IS
