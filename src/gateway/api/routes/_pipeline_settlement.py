@@ -1757,6 +1757,7 @@ async def run_single_attempt_stream(
                         attempt.model,
                         deployment_paid=attempt.deployment_paid,
                         provider_type=attempt.provider.value,
+                        position=attempt.position,
                     )
                     return await _facade_attr("open_stream", open_stream, _orig_open_stream)(
                         adapter=adapter,
@@ -1863,10 +1864,10 @@ async def run_single_attempt_stream(
         )
         raise
     except SandboxNotReachableError as exc:
-        logger.error("Sandbox unreachable for %s:%s: %s", provider, model, type(exc).__name__)
-        refusal = _sandbox_error(adapter, exc, tool_ctx=served_tools)
         # A lost sandbox leaves a walk before it can report which candidate it was on.
         sent_to, sent_model = ctx.serving[:2] if ctx.serving is not None else (provider, model)
+        logger.error("Sandbox unreachable for %s:%s: %s", sent_to, sent_model, type(exc).__name__)
+        refusal = _sandbox_error(adapter, exc, tool_ctx=served_tools)
         await _release_after_failure(
             ctx,
             adapter,
@@ -2216,6 +2217,7 @@ async def run_non_stream(
                         attempt.model,
                         deployment_paid=attempt.deployment_paid,
                         provider_type=attempt.provider.value,
+                        position=attempt.position,
                     )
                     result = await _facade_attr("dispatch_non_stream", dispatch_non_stream, _orig_dispatch_non_stream)(
                         adapter=adapter,
@@ -2468,10 +2470,10 @@ async def run_non_stream(
     except SandboxNotReachableError as e:
         # The sandbox is gateway-side infrastructure, so operators do not chase a provider outage
         # when the sandbox container is down.
-        logger.error("Sandbox unreachable for %s:%s: %s", provider, model, type(e).__name__)
-        refusal = _sandbox_error(adapter, e, tool_ctx=served_tools)
         # A lost sandbox leaves a walk before it can report which candidate it was on.
         sent_to, sent_model = ctx.serving[:2] if ctx.serving is not None else (provider, model)
+        logger.error("Sandbox unreachable for %s:%s: %s", sent_to, sent_model, type(e).__name__)
+        refusal = _sandbox_error(adapter, e, tool_ctx=served_tools)
         await _release_after_failure(
             ctx,
             adapter,
