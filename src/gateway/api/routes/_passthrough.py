@@ -2148,10 +2148,17 @@ async def run_decision(
     try:
         outcome = await call.dispatch()
     except DecisionCallError as exc:
-        await log_writer.put(
-            usage_row(status="error", error_message=stored_error_message(str(exc)), status_code=exc.logged_status)
+        failed_row = usage_row(
+            status="error", error_message=stored_error_message(str(exc)), status_code=exc.logged_status
         )
-        await undo()
+
+        async def record_and_undo() -> None:
+            try:
+                await log_writer.put(failed_row)
+            finally:
+                await undo()
+
+        await run_to_completion(record_and_undo())
         logger.error("Decision failed for %s:%s: %s", provider_name, model, exc)
         raise exc.response from exc
     except BaseException:
