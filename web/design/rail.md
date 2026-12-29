@@ -64,6 +64,15 @@ row in it:
 - **Deployment**: the deployment registry, shut until its heading is opened and
   open on one of its own pages. Collapsed, the heading is an icon.
 
+A search field leads the rail, focused by `/` on any settings page. While something is typed, the results stand
+where the groups were: a page or a setting on one, and under it where it is. It finds only pages the caller has.
+Opening a setting scrolls to it and outlines it for a moment; one in a dialog opens its page. Escape clears the
+search. Collapsed, it is an icon that opens the rail.
+
+The index writes itself when the dashboard is built (`web/settingsIndex.ts`), from each page's headings, labels,
+help, buttons and columns. Write those as plain text, or a constant in the same file: words put together at run
+time are not found. A word people use that no page says goes in `SYNONYMS` in `settingsEntries.ts`.
+
 ## Section headings in the rail
 
 `NAV_SECTION_HEADING_CLASS`, which is the `text-overline` role.

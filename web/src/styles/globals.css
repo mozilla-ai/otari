@@ -3853,3 +3853,9 @@ body {
     animation: none;
   }
 }
+
+/* What the settings search opened a page for, outlined by `revealSetting`. */
+[data-found] {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 4px;
+}

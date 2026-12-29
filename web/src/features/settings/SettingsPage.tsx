@@ -39,6 +39,7 @@ import {
   useUpdateSettings,
 } from "@/shared/api/settings"
 import { updateCheckQuery } from "@/shared/api/updateCheck"
+import { REVEAL_SETTING_EVENT } from "@/shared/helpers/revealSetting"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
 
 // A single settable field maps onto one key of UpdateSettingsRequest. The keys
@@ -665,25 +666,13 @@ export function SettingsPage() {
 
   const [search, setSearch] = useState("")
   const [settableOnly, setSettableOnly] = useState(false)
-  const searchRef = useRef<HTMLInputElement>(null)
-
-  // "/" focuses the search box (a common shortcut for filter-heavy pages),
-  // unless the user is already typing in a field.
   useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      const target = event.target as HTMLElement | null
-      const typing =
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT")
-      if (event.key === "/" && !typing) {
-        event.preventDefault()
-        searchRef.current?.focus()
-      }
+    const showAll = () => {
+      setSearch("")
+      setSettableOnly(false)
     }
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
+    window.addEventListener(REVEAL_SETTING_EVENT, showAll)
+    return () => window.removeEventListener(REVEAL_SETTING_EVENT, showAll)
   }, [])
 
   const patch = (body: UpdateSettingsRequest) => updateSettings.mutate(body)
@@ -708,18 +697,9 @@ export function SettingsPage() {
 
       <Toolbar>
         <input
-          ref={searchRef}
           type="search"
-          aria-label="Search settings"
-          // The shortcut is a keyboard's, so the hint asks for a fine pointer
-          // rather than for the field helper's "not coarse": with no pointer
-          // to go on, a hint about a key nobody may have is left out.
-          placeholder={
-            window.matchMedia?.("(pointer: fine)").matches
-              ? "Search settings (press / to focus)…"
-              : "Search settings…"
-          }
-          aria-keyshortcuts="/"
+          aria-label="Filter gateway settings"
+          placeholder="Filter these settings…"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           onKeyDown={(event) => {
