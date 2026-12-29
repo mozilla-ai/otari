@@ -689,29 +689,42 @@ async def _admit_candidates(
 ) -> dict[frozenset[str], _AdmittedTools | _ToolRefusal]:
     beside_sandbox = any(CODE_EXECUTION_TOOL_NAME in candidate.claimed for candidate in candidates)
     claims: dict[frozenset[str], _DeclaredClaims | _ToolRefusal] = {}
-    for candidate in candidates:
-        if candidate.claimed not in claims:
-            claims[candidate.claimed] = await _declare_claims(
-                adapter,
-                ctx,
-                code,
-                candidate.claimed,
-                beside_sandbox=beside_sandbox,
-                omit_claimed_search=omit_claimed_search,
+    try:
+        for candidate in candidates:
+            if candidate.claimed not in claims:
+                claims[candidate.claimed] = await _declare_claims(
+                    adapter,
+                    ctx,
+                    code,
+                    candidate.claimed,
+                    beside_sandbox=beside_sandbox,
+                    omit_claimed_search=omit_claimed_search,
+                )
+        await _release_unused_claims(claims.values())
+        requested = [
+            tool
+            for tool in (WebTool.SEARCH, WebTool.FETCH)
+            if any(
+                isinstance(claim, _DeclaredClaims) and tool in claim.web.requested_tools for claim in claims.values()
             )
-    await _release_unused_claims(claims.values())
-    requested = [
-        tool
-        for tool in (WebTool.SEARCH, WebTool.FETCH)
-        if any(isinstance(claim, _DeclaredClaims) and tool in claim.web.requested_tools for claim in claims.values())
-    ]
-    answers: dict[frozenset[str], _AdmittedTools | _ToolRefusal] = {}
-    for key, claim in claims.items():
-        if isinstance(claim, _ToolRefusal):
-            answers[key] = claim
-        else:
-            answers[key] = await _admit_claims(adapter, ctx, claim, web_policy=web_policy, requested=requested)
-    await _release_refusals_after_admission(claims, answers)
+        ]
+        answers: dict[frozenset[str], _AdmittedTools | _ToolRefusal] = {}
+        for key, claim in claims.items():
+            if isinstance(claim, _ToolRefusal):
+                answers[key] = claim
+            else:
+                answers[key] = await _admit_claims(adapter, ctx, claim, web_policy=web_policy, requested=requested)
+        await _release_refusals_after_admission(claims, answers)
+    except BaseException:
+        # A failed statement leaves the session unable to run the release, so it is rolled back first.
+        await ctx.uow.abandon()
+        await _release_unused_claims(
+            _ToolRefusal(HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE), admitted=claim.code)
+            if isinstance(claim, _DeclaredClaims)
+            else claim
+            for claim in claims.values()
+        )
+        raise
     return answers
 
 
