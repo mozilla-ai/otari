@@ -54,6 +54,7 @@ from gateway.services.pricing_service import (
     normalize_effective_at,
     price_history,
     price_in_effect,
+    price_rows_under_every_key,
     price_version_at,
     priced_model_count,
     pricing_versions_page,
@@ -478,33 +479,33 @@ async def set_pricing(
     )
     effective_at = normalize_effective_at(request.effective_at)
 
-    # A field the client omits inherits the model's latest stored cache rate, since each POST adds a
-    # version; an explicit null clears it.
+    pricing = await price_version_at(db, [normalized_key], effective_at, request.row_kind)
+
+    # An omitted cache or tier field keeps the value of the version being rewritten, or for a new
+    # version takes the latest one's; an explicit null clears it.
     cache_read_set = "cache_read_price_per_million" in request.model_fields_set
     cache_write_set = "cache_write_price_per_million" in request.model_fields_set
     tiers_set = "pricing_tiers" in request.model_fields_set
-    latest: ModelPricing | None = None
-    if not (cache_read_set and cache_write_set and tiers_set):
-        latest = await latest_price_version(db, normalized_key, request.row_kind)
+    inherited = pricing
+    if inherited is None and not (cache_read_set and cache_write_set and tiers_set):
+        inherited = await latest_price_version(db, normalized_key, request.row_kind)
     # The request carries JSON floats and the columns are exact, so the to_usd conversion is
     # explicit.
     cache_read = to_usd_or_none(
         request.cache_read_price_per_million
         if cache_read_set
-        else (latest.cache_read_price_per_million if latest else None)
+        else (inherited.cache_read_price_per_million if inherited else None)
     )
     cache_write = to_usd_or_none(
         request.cache_write_price_per_million
         if cache_write_set
-        else (latest.cache_write_price_per_million if latest else None)
+        else (inherited.cache_write_price_per_million if inherited else None)
     )
     pricing_tiers = (
         [tier.model_dump(exclude_none=True) for tier in request.pricing_tiers]
         if request.pricing_tiers is not None
-        else ([] if tiers_set else (latest.pricing_tiers if latest else []))
+        else ([] if tiers_set else (inherited.pricing_tiers if inherited else []))
     )
-
-    pricing = await price_version_at(db, [normalized_key], effective_at, request.row_kind)
 
     if pricing:
         pricing.input_price_per_million = to_usd(request.input_price_per_million)
@@ -679,7 +680,7 @@ async def delete_pricing(
                 ),
             )
     else:
-        targets = await price_history(db, candidates, kind)
+        targets = await price_rows_under_every_key(db, candidates, kind)
         if not targets:
             raise _pricing_not_found(model_key)
 
