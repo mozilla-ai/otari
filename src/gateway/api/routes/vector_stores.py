@@ -62,6 +62,7 @@ from gateway.schemas.vector_stores import (
     VectorStoreSearchResultsPage,
     VectorStoreUpdateRequest,
     WorkspaceReindexEstimate,
+    WorkspaceReindexResume,
     WorkspaceReindexStart,
 )
 from gateway.services.inference import client_country
@@ -258,6 +259,43 @@ async def estimate_workspace_reindex(
         PageRequest(limit=limit, order=order, after=after, before=before),
         payments,
         standing=filter,
+    )
+
+
+@router.post(
+    "/reindexes/resume",
+    openapi_extra=_WRITE,
+    responses={
+        402: {"description": "The balance is too low. Nothing was resumed."},
+        403: {
+            "description": (
+                "The key lacks files:read or inference:run, or a budget does not cover all that is left to embed. "
+                "Nothing was resumed."
+            )
+        },
+        429: {"description": "The key is over its rate limit. Retry-After gives the wait in seconds."},
+    },
+)
+async def resume_workspace_reindexes(
+    api_key: CallingKey,
+    reindexes: WorkspaceReindexesDep,
+    payments: ReindexPaymentsDep,
+    request: Request,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    body: VectorStoreReindexResumeRequest | None = None,
+) -> WorkspaceReindexResume:
+    """Carry on with every paused re-index of the stores the key reaches, whatever model each moves to.
+
+    Each is resumed as ``POST /vector_stores/{id}/reindexes/{reindex_id}/resume`` does, with the same options for all,
+    and this key pays from here on. The call is refused, and nothing resumes, when what they still have to embed does
+    not fit the dollar and token limits that apply to the key together. A re-index to a model the key may not use, or
+    that has no price where one is required, stays paused with the reason in ``data``, and the others go on.
+
+    Calling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end
+    before all are resumed: ``left`` is then above zero, and the same call carries on.
+    """
+    return await reindexes.resume(
+        _paying_caller(api_key, request, config), body or VectorStoreReindexResumeRequest(), payments
     )
 
 

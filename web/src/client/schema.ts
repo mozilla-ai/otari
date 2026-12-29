@@ -9101,6 +9101,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/vector_stores/reindexes/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Workspace Reindexes
+         * @description Carry on with every paused re-index of the stores the key reaches, whatever model each moves to.
+         *
+         *     Each is resumed as ``POST /vector_stores/{id}/reindexes/{reindex_id}/resume`` does, with the same options for all,
+         *     and this key pays from here on. The call is refused, and nothing resumes, when what they still have to embed does
+         *     not fit the dollar and token limits that apply to the key together. A re-index to a model the key may not use, or
+         *     that has no price where one is required, stays paused with the reason in ``data``, and the others go on.
+         *
+         *     Calling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end
+         *     before all are resumed: ``left`` is then above zero, and the same call carries on.
+         */
+        post: operations["vector-stores-resume_workspace_reindexes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/vector_stores/{vector_store_id}": {
         parameters: {
             query?: never;
@@ -24407,6 +24435,16 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * ResumeRefusal
+         * @description Why a re-index stays paused. ``code`` is the one a resume of that re-index alone is refused with.
+         */
+        ResumeRefusal: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /**
          * RotateMasterKeyRequest
          * @description The proof a session-authenticated master-key rotation has to supply.
          *
@@ -30017,6 +30055,49 @@ export interface components {
             search_access: components["schemas"]["SearchAccess"] | null;
             store_counts: components["schemas"]["StoreStandings"];
             to: components["schemas"]["EmbeddingSettings"];
+        };
+        /**
+         * WorkspaceReindexResume
+         * @description What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those.
+         */
+        WorkspaceReindexResume: {
+            /**
+             * Data
+             * @description Those resumed, then those refused, 500 at most. `resumed` and `refused` count them all.
+             */
+            data: components["schemas"]["WorkspaceReindexResumeStore"][];
+            /**
+             * Left
+             * @description Those this call did not get to.
+             */
+            left: number;
+            /**
+             * Object
+             * @default vector_store.workspace_reindex.resume
+             * @constant
+             */
+            object: "vector_store.workspace_reindex.resume";
+            /**
+             * Refused
+             * @description Those that stay paused, for the reason `data` gives.
+             */
+            refused: number;
+            /**
+             * Resumed
+             * @description The re-indexes this call resumed.
+             */
+            resumed: number;
+        };
+        /** WorkspaceReindexResumeStore */
+        WorkspaceReindexResumeStore: {
+            /** @description Null when it was resumed. */
+            refusal: components["schemas"]["ResumeRefusal"] | null;
+            /** Reindex Id */
+            reindex_id: string;
+            /** Resumed */
+            resumed: boolean;
+            /** Vector Store Id */
+            vector_store_id: string;
         };
         /**
          * WorkspaceReindexStart
@@ -45631,6 +45712,60 @@ export interface operations {
             };
             /** @description The key reaches no such vector store as after or before names. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The key is over its rate limit. Retry-After gives the wait in seconds. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "vector-stores-resume_workspace_reindexes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["VectorStoreReindexResumeRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceReindexResume"];
+                };
+            };
+            /** @description The balance is too low. Nothing was resumed. */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The key lacks files:read or inference:run, or a budget does not cover all that is left to embed. Nothing was resumed. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

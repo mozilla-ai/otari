@@ -5,13 +5,15 @@ and their runs, so a call that stops part way leaves nothing to repair.
 """
 
 import time
-from datetime import datetime
+from collections.abc import Collection
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.vector_stores_exceptions import (
     ReindexInProgressError,
+    ReindexNotPausedError,
     ReindexUnnecessaryError,
     VectorStoreBeingRemovedError,
     VectorStoreNotFoundError,
@@ -29,11 +31,15 @@ from gateway.repositories.vector_stores import (
 from gateway.schemas.vector_stores import (
     EmbeddingSettings,
     ReindexTarget,
+    ResumeRefusal,
     SearchAccess,
     StoreMoveSize,
     StoreStandings,
     VectorStoreReindexCreateRequest,
+    VectorStoreReindexResumeRequest,
     WorkspaceReindexEstimate,
+    WorkspaceReindexResume,
+    WorkspaceReindexResumeStore,
     WorkspaceReindexStart,
     WorkspaceReindexStore,
 )
@@ -42,6 +48,7 @@ from gateway.services.vector_stores._ingestion import safe_text_limit
 from gateway.services.vector_stores._reindex_service import (
     SEARCH_SCOPES,
     EmbeddingPrice,
+    ModelRefusal,
     ReachedModel,
     ReindexPayments,
     WorkspaceKeys,
@@ -49,7 +56,7 @@ from gateway.services.vector_stores._reindex_service import (
     _refuse_removed,
     _require_embedding,
 )
-from gateway.services.vector_stores._reindexes import already_moving, start_reindex
+from gateway.services.vector_stores._reindexes import already_moving, resume_reindex, start_reindex
 from gateway.services.vector_stores._service import (
     PageRequest,
     StoreCaller,
@@ -61,6 +68,8 @@ from gateway.services.vector_stores._service import (
 _STORES_AT_ONCE = 100
 # Below the minute after which a proxy usually gives up on an answer. The stores left are for the next call.
 _STARTING_SECONDS = 20.0
+_RESUMED_AT_ONCE = 500
+_NOT_WRITTEN = ModelRefusal("server_error", "The database refused the change. Make the same call again.")
 _NOTHING = MissingFiles(0, 0, 0)
 
 _Standings = dict[StoreMove, dict[VectorStoreVisibility, int]]
@@ -140,6 +149,95 @@ class WorkspaceReindexes:
             stores=[_shown(row, None) for row in rows],
             has_more=has_more,
         )
+
+    async def resume(
+        self, caller: StoreCaller, request: VectorStoreReindexResumeRequest, payments: ReindexPayments
+    ) -> WorkspaceReindexResume:
+        """Refused as a whole when what the paused runs still have to embed does not fit the caller's budgets, before
+        any is resumed. A run to a model this key cannot use stays paused and does not count.
+        """
+        _require_embedding(caller)
+        async with self._uow:
+            paused = await self._repos.reindexes.paused_by_model(caller.audience)
+            left = await self._repos.files.left_of_paused(
+                caller.audience, skip_failed=request.skip_failed_files, retry_skipped=request.retry_skipped_files
+            )
+        refused = await payments.admit_all(
+            {
+                model: left.get(model, 0) if left.get(model) or runs.unprepared else None
+                for model, runs in paused.items()
+            }
+        )
+        admitted = paused.keys() - refused.keys()
+        entries, taken = await self._resume_each(caller, admitted, request)
+        resumed = sum(entry.resumed for entry in entries)
+        failed = len(entries) - resumed
+        entries.sort(key=lambda entry: not entry.resumed)
+        if refused and len(entries) < _RESUMED_AT_ONCE:
+            async with self._uow:
+                rows = await self._repos.reindexes.paused_to(
+                    caller.audience, refused, after=None, limit=_RESUMED_AT_ONCE - len(entries)
+                )
+            entries += [_resumed(run_id, store_id, refused[model]) for run_id, store_id, model in rows]
+        return WorkspaceReindexResume(
+            resumed=resumed,
+            refused=failed + sum(paused[model].count for model in refused),
+            left=max(sum(paused[model].count for model in admitted) - taken, 0),
+            data=entries,
+        )
+
+    async def _resume_each(
+        self, caller: StoreCaller, models: Collection[str], request: VectorStoreReindexResumeRequest
+    ) -> tuple[list[WorkspaceReindexResumeStore], int]:
+        """What became of each paused run to one of ``models``, and how many this looked at. In the order of their
+        ids, so one that pauses again meanwhile is not taken twice.
+        """
+        ends = time.monotonic() + _STARTING_SECONDS
+        entries: list[WorkspaceReindexResumeStore] = []
+        taken, after = 0, None
+        while models and taken < _RESUMED_AT_ONCE:
+            async with self._uow:
+                rows = await self._repos.reindexes.paused_to(
+                    caller.audience, models, after=after, limit=_STORES_AT_ONCE
+                )
+            for run_id, store_id, _model in rows:
+                if time.monotonic() >= ends:
+                    return entries, taken
+                taken += 1
+                try:
+                    await self._resume_one(caller, store_id, run_id, request)
+                except (ReindexNotPausedError, VectorStoreBeingRemovedError, VectorStoreNotFoundError):
+                    # Somebody else resumed or cancelled it, or deleted its store, since it was listed.
+                    continue
+                except DATABASE_ERRORS as exc:
+                    logger.warning(
+                        "Could not resume the re-index of vector store %s: %s", store_id, describe_database_error(exc)
+                    )
+                    entries.append(_resumed(run_id, store_id, _NOT_WRITTEN))
+                else:
+                    entries.append(_resumed(run_id, store_id, None))
+            if len(rows) < _STORES_AT_ONCE:
+                break
+            after = rows[-1][0]
+        return entries, taken
+
+    async def _resume_one(
+        self, caller: StoreCaller, store_id: str, run_id: str, request: VectorStoreReindexResumeRequest
+    ) -> None:
+        with refusing_a_deleted_caller():
+            async with self._uow:
+                _refuse_removed(await reached_store(self._repos, caller, store_id, lock=True))
+                run = await self._repos.reindexes.locked(run_id)
+                if run is None:
+                    raise VectorStoreNotFoundError
+                await resume_reindex(
+                    self._repos,
+                    run,
+                    payer=_payer(caller),
+                    now=datetime.now(UTC),
+                    skip_failed_files=request.skip_failed_files,
+                    retry_skipped_files=request.retry_skipped_files,
+                )
 
     async def _start_each(
         self,
@@ -259,6 +357,15 @@ class WorkspaceReindexes:
 
 def _move(caller: StoreCaller, target: ReindexTarget) -> WorkspaceMove:
     return WorkspaceMove(caller.audience, target.embedding_model, target.embedding_dimension)
+
+
+def _resumed(run_id: str, store_id: str, refusal: ModelRefusal | None) -> WorkspaceReindexResumeStore:
+    return WorkspaceReindexResumeStore(
+        vector_store_id=store_id,
+        reindex_id=run_id,
+        resumed=refusal is None,
+        refusal=None if refusal is None else ResumeRefusal(code=refusal.code, message=refusal.message),
+    )
 
 
 def _share(price: EmbeddingPrice, text_bytes: int, whole: int) -> Decimal | None:

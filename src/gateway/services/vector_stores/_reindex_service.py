@@ -5,7 +5,7 @@ prices and providers. The store is read again, locked, before anything is writte
 """
 
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -85,6 +85,12 @@ class ReachedModel:
     """The most tokens it takes in one text, None where that is not known."""
 
 
+@dataclass(frozen=True)
+class ModelRefusal:
+    code: str
+    message: str
+
+
 class ReindexPayments(Protocol):
     """The calling key, as whoever pays for the embedding calls. ``text_bytes`` is all the text still to embed."""
 
@@ -94,6 +100,13 @@ class ReindexPayments(Protocol):
 
     async def admit(self, model: str, *, text_bytes: int) -> EmbeddingPrice:
         """Refuses as an embeddings call of that much text would be, budgets included. Nothing is sent or spent."""
+        ...
+
+    async def admit_all(self, texts: Mapping[str, int | None]) -> dict[str, ModelRefusal]:
+        """As ``admit``, for several models that must all fit the budgets together, each with its text: None where
+        nothing is to be embedded, which needs no budget. Raises when the set does not fit. A model refused for
+        itself is answered, and counts for nothing in the set.
+        """
         ...
 
     async def price(self, model: str, *, text_bytes: int) -> EmbeddingPrice:

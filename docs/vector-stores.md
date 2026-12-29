@@ -870,6 +870,7 @@ all of them.
 | --- | --- |
 | `POST /api/v1/vector_stores/reindexes/estimate` | What moving them would cost, in total and per store, and how each store stands. Takes `embedding_model` and `embedding_dimension`, and starts nothing. |
 | `POST /api/v1/vector_stores/reindexes` | Start them. Takes `embedding_model`, `embedding_dimension` and `skip_failed_files`, which applies to each store. |
+| `POST /api/v1/vector_stores/reindexes/resume` | Resume every paused one. Takes `skip_failed_files` and `retry_skipped_files`, which apply to each. |
 | `GET /api/v1/vector_stores/reindexes` | List the re-indexes of every store, newest first, a page at a time. `filter=paused` lists those that wait for you. |
 
 **Which stores.** Those the key reaches: the workspace's shared stores and its
@@ -891,7 +892,17 @@ a page at a time, each with its `standing`:
 **The budget.** The start is refused (403), and no store moves, when the stores
 left to move do not fit the dollar and token limits of the budgets that apply to
 the key together. As for one store, nothing is held afterwards. If the budget runs out during the move, each
-store not finished pauses and is resumed by itself.
+store not finished pauses.
+
+**Resuming.** One call resumes every paused re-index of the stores the key
+reaches, whatever model each moves to, and this key pays from then on. It is
+refused, and nothing resumes, when what they still have to embed does not fit the
+key's budgets together (403) or the organization's balance (402). A re-index
+whose model this key may not use, or that has no price where one is required,
+stays paused, and the others go on. The answer counts the `resumed`, the
+`refused` and those `left`, and `data` gives each store with its `refusal`. If
+`left` is above zero, make the same call again. It resumes only what is paused at
+that time, so repeating it is safe.
 
 **Calling again is safe.** It starts only the stores still `to_move`. The answer
 says how many it `started`. If `store_counts.to_move` is above zero, a store could

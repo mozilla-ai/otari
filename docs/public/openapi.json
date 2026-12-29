@@ -28130,6 +28130,25 @@
         "title": "ResponsesRequest",
         "type": "object"
       },
+      "ResumeRefusal": {
+        "description": "Why a re-index stays paused. ``code`` is the one a resume of that re-index alone is refused with.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ResumeRefusal",
+        "type": "object"
+      },
       "RotateMasterKeyRequest": {
         "description": "The proof a session-authenticated master-key rotation has to supply.\n\nOnly read when the caller authenticated with the dashboard session cookie. A request\ncarrying the master key is the deployment credential already, so it needs no further proof.",
         "properties": {
@@ -41013,6 +41032,83 @@
           "has_more"
         ],
         "title": "WorkspaceReindexEstimate",
+        "type": "object"
+      },
+      "WorkspaceReindexResume": {
+        "description": "What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those.",
+        "properties": {
+          "data": {
+            "description": "Those resumed, then those refused, 500 at most. `resumed` and `refused` count them all.",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceReindexResumeStore"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "left": {
+            "description": "Those this call did not get to.",
+            "title": "Left",
+            "type": "integer"
+          },
+          "object": {
+            "const": "vector_store.workspace_reindex.resume",
+            "default": "vector_store.workspace_reindex.resume",
+            "title": "Object",
+            "type": "string"
+          },
+          "refused": {
+            "description": "Those that stay paused, for the reason `data` gives.",
+            "title": "Refused",
+            "type": "integer"
+          },
+          "resumed": {
+            "description": "The re-indexes this call resumed.",
+            "title": "Resumed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "resumed",
+          "refused",
+          "left",
+          "data"
+        ],
+        "title": "WorkspaceReindexResume",
+        "type": "object"
+      },
+      "WorkspaceReindexResumeStore": {
+        "properties": {
+          "refusal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResumeRefusal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when it was resumed."
+          },
+          "reindex_id": {
+            "title": "Reindex Id",
+            "type": "string"
+          },
+          "resumed": {
+            "title": "Resumed",
+            "type": "boolean"
+          },
+          "vector_store_id": {
+            "title": "Vector Store Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "vector_store_id",
+          "reindex_id",
+          "resumed",
+          "refusal"
+        ],
+        "title": "WorkspaceReindexResumeStore",
         "type": "object"
       },
       "WorkspaceReindexStart": {
@@ -74806,6 +74902,75 @@
         ],
         "x-otari-key-scopes": [
           "vector-stores:read"
+        ]
+      }
+    },
+    "/api/v1/vector_stores/reindexes/resume": {
+      "post": {
+        "description": "Carry on with every paused re-index of the stores the key reaches, whatever model each moves to.\n\nEach is resumed as ``POST /vector_stores/{id}/reindexes/{reindex_id}/resume`` does, with the same options for all,\nand this key pays from here on. The call is refused, and nothing resumes, when what they still have to embed does\nnot fit the dollar and token limits that apply to the key together. A re-index to a model the key may not use, or\nthat has no price where one is required, stays paused with the reason in ``data``, and the others go on.\n\nCalling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end\nbefore all are resumed: ``left`` is then above zero, and the same call carries on.",
+        "operationId": "vector-stores-resume_workspace_reindexes",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/VectorStoreReindexResumeRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceReindexResume"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "402": {
+            "description": "The balance is too low. Nothing was resumed."
+          },
+          "403": {
+            "description": "The key lacks files:read or inference:run, or a budget does not cover all that is left to embed. Nothing was resumed."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "The key is over its rate limit. Retry-After gives the wait in seconds."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Resume Workspace Reindexes",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:write"
         ]
       }
     },

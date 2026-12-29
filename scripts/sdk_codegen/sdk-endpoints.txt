@@ -116,6 +116,7 @@ POST /api/v1/vector_stores/{vector_store_id}/search              # not yet wrapp
 # Re-indexing a vector store: Otari's own routes, not yet wrapped by any SDK shell.
 POST /api/v1/vector_stores/reindexes                                                   # not yet wrapped
 POST /api/v1/vector_stores/reindexes/estimate                                          # not yet wrapped
+POST /api/v1/vector_stores/reindexes/resume                                            # not yet wrapped
 GET /api/v1/vector_stores/reindexes                                                    # not yet wrapped
 POST /api/v1/vector_stores/{vector_store_id}/reindexes                                  # not yet wrapped
 POST /api/v1/vector_stores/{vector_store_id}/reindexes/estimate                         # not yet wrapped

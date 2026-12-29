@@ -787,6 +787,32 @@ class WorkspaceReindexStart(BaseModel):
         )
 
 
+class ResumeRefusal(BaseModel):
+    """Why a re-index stays paused. ``code`` is the one a resume of that re-index alone is refused with."""
+
+    code: str
+    message: str
+
+
+class WorkspaceReindexResumeStore(BaseModel):
+    vector_store_id: str
+    reindex_id: str
+    resumed: bool
+    refusal: ResumeRefusal | None = Field(description="Null when it was resumed.")
+
+
+class WorkspaceReindexResume(BaseModel):
+    """What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those."""
+
+    object: Literal["vector_store.workspace_reindex.resume"] = "vector_store.workspace_reindex.resume"
+    resumed: int = Field(description="The re-indexes this call resumed.")
+    refused: int = Field(description="Those that stay paused, for the reason `data` gives.")
+    left: int = Field(description="Those this call did not get to.")
+    data: list[WorkspaceReindexResumeStore] = Field(
+        description="Those resumed, then those refused, 500 at most. `resumed` and `refused` count them all."
+    )
+
+
 # What the stored column holds.
 MAX_API_BASE_CHARS = 1024
 _PASSWORD_IN_ADDRESS = (

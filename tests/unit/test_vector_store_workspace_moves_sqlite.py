@@ -5,6 +5,7 @@ import asyncio
 import uuid
 from pathlib import Path
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
@@ -16,6 +17,7 @@ from gateway.repositories.vector_stores import (
     IndexProgress,
     MissingFiles,
     PageCut,
+    PausedRuns,
     StoreAudience,
     StoreMove,
     VectorStoreRepositories,
@@ -112,6 +114,20 @@ def test_stores_and_runs_are_counted_on_sqlite(tmp_path: Path) -> None:
                     assert await repos.files.searchable_sizes(["left", "on"]) == {"left": size}
                     progress = await repos.files.progress(["vsri_moving", "vsri_elsewhere"])
                     assert progress == {"vsri_moving": IndexProgress(total=3, missing=3, failed=1)}
+
+                await session.execute(update(VectorStoreReindex).values(status="paused", pauses=1))
+                await session.execute(update(VectorStoreJob).values(failed_after_pauses=0))
+                await session.commit()
+                async with uow:
+                    repos = VectorStoreRepositories.on(uow)
+                    paused = await repos.reindexes.paused_by_model(move.audience)
+                    assert paused == {"new": PausedRuns(count=2, unprepared=2)}
+                    for skip_failed, left in ((False, 30), (True, 20)):
+                        assert await repos.files.left_of_paused(
+                            move.audience, skip_failed=skip_failed, retry_skipped=False
+                        ) == {"new": left}
+                    page = await repos.reindexes.paused_to(move.audience, ["new"], after="vsri_elsewhere", limit=5)
+                    assert page == [("vsri_moving", "moving", "new")]
         finally:
             await engine.dispose()
 

@@ -1,0 +1,396 @@
+"""One call that resumes every paused re-index of the stores a key reaches."""
+
+# ruff: noqa: F811
+
+import itertools
+import uuid
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
+
+from gateway.core.config import API_ROOT
+from gateway.models.api_keys import APIKey
+from gateway.models.tenancy import Workspace
+from gateway.models.users import User
+from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob, VectorStoreReindex
+from gateway.repositories.vector_stores import VectorStoreRepositories
+from gateway.services.vector_stores import _workspace_reindexes
+from gateway.services.vector_stores._reindexes import resume_reindex
+from gateway.types.key_scope import KeyScope
+
+from .conftest import ALL_KEY_SCOPES
+from .test_vector_store_ingestion import (
+    _secret_key,  # noqa: F401
+    ready,  # noqa: F401
+    workspace_id,  # noqa: F401
+)
+from .test_vector_store_reindex_routes import _budget, _new_key
+from .test_vector_store_reindexing import _LARGE, _SMALL, embeddings  # noqa: F401
+from .test_vector_store_search import fake_db  # noqa: F401
+from .test_vector_store_workspace_reindex import _ALL, _add
+
+_ADA = "openai:text-embedding-ada-002"
+
+
+def _resume(client: TestClient, headers: dict[str, str], *, expected: int = 200, **options: bool) -> dict[str, Any]:
+    response = client.post(f"{_ALL}/resume", json=options or None, headers=headers)
+    assert response.status_code == expected, response.text
+    answer: dict[str, Any] = response.json()
+    return answer
+
+
+def _paused(
+    test_db: Session,
+    ready: str,
+    *,
+    model: str = _LARGE,
+    text_bytes: int | None = None,
+    status: str = "paused",
+    prepared: bool = True,
+    **store: Any,
+) -> str:
+    """The run of another store beside ``ready``, with one file of that size still to bring over."""
+    store_id = _add(test_db, ready, text_bytes=text_bytes, **store)
+    row = test_db.get(VectorStore, store_id)
+    assert row is not None
+    run_id = f"vsri_{uuid.uuid4().hex}"
+    test_db.add(
+        VectorStoreReindex(
+            id=run_id,
+            vector_store_id=store_id,
+            workspace_id=row.workspace_id,
+            status=status,
+            reason="budget" if status == "paused" else None,
+            pauses=1,
+            from_index_version=1,
+            from_collection=row.collection_name,
+            from_embedding_model=_SMALL,
+            to_index_version=2,
+            to_collection=f"otari_{store_id}_v2",
+            to_embedding_model=model,
+            to_embedding_target=model if prepared else None,
+        )
+    )
+    test_db.commit()
+    return run_id
+
+
+def _still_paused(test_db: Session) -> set[str]:
+    test_db.expire_all()
+    return set(test_db.execute(select(VectorStoreReindex.id).where(VectorStoreReindex.status == "paused")).scalars())
+
+
+def _priced(client: TestClient, master: dict[str, str], *models: str) -> None:
+    for model in models:
+        body = {"model_key": model, "input_price_per_million": 1_000_000, "output_price_per_million": 0.0}
+        assert client.post(f"{API_ROOT}/pricing", json=body, headers=master).status_code == 200
+
+
+def _outcomes(answer: dict[str, Any]) -> dict[str, str | None]:
+    return {entry["reindex_id"]: (entry["refusal"] or {"code": None})["code"] for entry in answer["data"]}
+
+
+def _counted(answer: dict[str, Any]) -> tuple[int, int, int]:
+    return answer["resumed"], answer["refused"], answer["left"]
+
+
+def test_one_call_resumes_every_paused_run_and_repeating_it_changes_nothing(
+    client: TestClient, api_key_header: dict[str, str], api_key_obj: dict[str, Any], ready: str, test_db: Session
+) -> None:
+    runs = {_paused(test_db, ready, text_bytes=100), _paused(test_db, ready, model=_ADA, visibility="workspace")}
+    unprepared = _paused(test_db, ready, prepared=False)
+    others = {status: _paused(test_db, ready, status=status) for status in ("queued", "cancelled", "failed")}
+
+    answer = _resume(client, api_key_header)
+    assert (_counted(answer), _outcomes(answer)) == ((3, 0, 0), dict.fromkeys(runs | {unprepared}))
+    test_db.expire_all()
+    for run in test_db.query(VectorStoreReindex).filter(VectorStoreReindex.id.in_(runs)):
+        assert (run.status, run.reason, run.api_key_id) == ("in_progress", None, api_key_obj["id"])
+        store_id = next(entry["vector_store_id"] for entry in answer["data"] if entry["reindex_id"] == run.id)
+        assert store_id == run.vector_store_id
+    first = test_db.get(VectorStoreReindex, unprepared)
+    assert first is not None and first.status == "queued"
+    for status, run_id in others.items():
+        left_alone = test_db.get(VectorStoreReindex, run_id)
+        assert left_alone is not None and (left_alone.status, left_alone.api_key_id) == (status, None)
+
+    again = _resume(client, api_key_header)
+    assert (_counted(again), again["data"]) == ((0, 0, 0), [])
+
+
+def test_a_set_the_budget_does_not_cover_is_refused_whole_whatever_the_models(
+    client: TestClient, master_key_header: dict[str, str], api_key_header: dict[str, str], ready: str, test_db: Session
+) -> None:
+    _priced(client, master_key_header, _LARGE, _ADA)
+    runs = {_paused(test_db, ready, text_bytes=2400), _paused(test_db, ready, model=_ADA, text_bytes=1600)}
+    # Either model fits alone.
+    for limits in ({"limit": 999}, {"token_limit": 999}):
+        _budget(client, master_key_header, test_db, **limits)
+        refused = client.post(f"{_ALL}/resume", headers=api_key_header)
+        assert (refused.status_code, refused.headers["Otari-Error-Code"]) == (403, "budget_exceeded")
+        assert _still_paused(test_db) == runs
+
+    _budget(client, master_key_header, test_db, 1000, token_limit=1000)
+    assert _counted(_resume(client, api_key_header)) == (2, 0, 0)
+    test_db.expire_all()
+    held = test_db.query(User).filter(
+        (User.reserved != 0) | (User.reserved_tokens != 0) | (User.reserved_requests != 0)
+    )
+    assert held.count() == 0
+
+
+def test_the_whole_set_counts_as_one_request(
+    client: TestClient, master_key_header: dict[str, str], api_key_header: dict[str, str], ready: str, test_db: Session
+) -> None:
+    for model in (_LARGE, _ADA, _SMALL):
+        _paused(test_db, ready, model=model, text_bytes=100)
+    used = sum(user.current_requests for user in test_db.query(User))
+    _budget(client, master_key_header, test_db, request_limit=used)
+    _resume(client, api_key_header, expected=403)
+    _budget(client, master_key_header, test_db, request_limit=used + 1)
+    assert _resume(client, api_key_header)["resumed"] == 3
+
+
+def test_a_run_with_nothing_left_to_embed_needs_no_budget(
+    client: TestClient, master_key_header: dict[str, str], api_key_header: dict[str, str], ready: str, test_db: Session
+) -> None:
+    _priced(client, master_key_header, _LARGE)
+    _budget(client, master_key_header, test_db, 0)
+    done = _paused(test_db, ready)
+    unprepared = _paused(test_db, ready, prepared=False)
+    _resume(client, api_key_header, expected=403)
+    test_db.execute(
+        update(VectorStoreReindex).where(VectorStoreReindex.id == unprepared).values(to_embedding_target=_LARGE)
+    )
+    test_db.commit()
+    assert _outcomes(_resume(client, api_key_header)) == {done: None, unprepared: None}
+
+
+@pytest.mark.parametrize(
+    ("options", "queued", "text_bytes"),
+    [
+        ({}, {"failed"}, 400),
+        ({"skip_failed_files": True}, set(), 0),
+        ({"retry_skipped_files": True}, {"failed", "skipped"}, 1000),
+        ({"skip_failed_files": True, "retry_skipped_files": True}, {"skipped"}, 600),
+    ],
+)
+def test_the_options_apply_to_every_run_and_only_what_is_tried_again_is_paid_for(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    options: dict[str, bool],
+    queued: set[str],
+    text_bytes: int,
+) -> None:
+    runs = [_paused(test_db, ready) for _ in range(2)]
+    for run_id in runs:
+        run = test_db.get(VectorStoreReindex, run_id)
+        assert run is not None
+        for name, size, waived in (("failed", 400, False), ("skipped", 600, True)):
+            generation = uuid.uuid4()
+            test_db.add(
+                VectorStoreFile(
+                    vector_store_id=run.vector_store_id,
+                    file_id=name,
+                    status="completed",
+                    chunking_strategy={"type": "auto"},
+                    chunk_count=1,
+                    usage_bytes=size,
+                    published_generation=generation,
+                )
+            )
+            test_db.flush()
+            test_db.add(
+                VectorStoreJob(
+                    generation=uuid.uuid4(),
+                    vector_store_id=run.vector_store_id,
+                    workspace_id=run.workspace_id,
+                    file_id=name,
+                    kind="reindex_file",
+                    status="failed",
+                    reindex_id=run_id,
+                    waived=waived,
+                    failed_after_pauses=0,
+                )
+            )
+    test_db.commit()
+    needed = 2 * text_bytes // 4
+    if needed:
+        _budget(client, master_key_header, test_db, token_limit=needed - 1)
+        _resume(client, api_key_header, expected=403, **options)
+    _budget(client, master_key_header, test_db, token_limit=needed)
+    assert _resume(client, api_key_header, **options)["resumed"] == 2
+    test_db.expire_all()
+    for run_id in runs:
+        jobs = test_db.query(VectorStoreJob).filter_by(reindex_id=run_id, kind="reindex_file")
+        assert {job.file_id for job in jobs if job.status == "queued"} == queued
+
+
+def test_a_model_the_key_may_not_use_holds_back_its_own_runs_only(
+    client: TestClient, master_key_header: dict[str, str], ready: str, test_db: Session
+) -> None:
+    shared = {"visibility": "workspace", "text_bytes": 400}
+    runs = {model: _paused(test_db, ready, model=model, **shared) for model in (_LARGE, _ADA, _SMALL)}  # type: ignore[arg-type]
+    finished = _paused(test_db, ready, model="openai:text-embedding-4", visibility="workspace")
+    _budget(client, master_key_header, test_db, token_limit=100)
+    _key_id, headers = _new_key(client, master_key_header, allowed_models=[_LARGE])
+    answer = _resume(client, headers)
+    assert _counted(answer) == (1, 3, 0)
+    assert _outcomes(answer) == {
+        runs[_LARGE]: None,
+        **dict.fromkeys((runs[_ADA], runs[_SMALL], finished), "model_not_allowed"),
+    }
+    assert answer["data"][0]["reindex_id"] == runs[_LARGE]
+    assert all(entry["refusal"]["message"] for entry in answer["data"][1:])
+    assert _still_paused(test_db) == {runs[_ADA], runs[_SMALL], finished}
+    # What this key could not resume is there for one that can.
+    again = _resume(client, headers)
+    assert (_counted(again), len(again["data"])) == ((0, 3, 0), 3)
+
+
+def test_a_model_with_no_price_where_one_is_required_holds_back_its_own_runs_only(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cast(Any, client.app).state.config, "require_pricing", True)
+    _priced(client, master_key_header, _LARGE)
+    kept = _paused(test_db, ready, text_bytes=400)
+    unpriced = _paused(test_db, ready, model=_ADA, text_bytes=400)
+    _budget(client, master_key_header, test_db, token_limit=100)
+    answer = _resume(client, api_key_header)
+    assert (_counted(answer), _outcomes(answer)) == ((1, 1, 0), {kept: None, unpriced: "pricing_required"})
+
+
+def test_a_model_that_no_longer_resolves_holds_back_its_own_runs_only(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session
+) -> None:
+    gone = _paused(test_db, ready, model="nowhere:some-model", text_bytes=400)
+    kept = _paused(test_db, ready, text_bytes=400)
+    answer = _resume(client, api_key_header)
+    assert (_counted(answer), _outcomes(answer)[kept]) == ((1, 1, 0), None)
+    assert _still_paused(test_db) == {gone}
+
+
+def test_private_stores_of_somebody_else_and_stores_being_deleted_are_left_out(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    test_user: dict[str, Any],
+    ready: str,
+    test_db: Session,
+) -> None:
+    _budget(client, master_key_header, test_db, token_limit=100)
+    private = _paused(test_db, ready, text_bytes=100_000)
+    shared = _paused(test_db, ready, text_bytes=400, visibility="workspace")
+    own = _paused(test_db, ready, created_by=test_user["user_id"])
+    _key_id, headers = _new_key(client, master_key_header, user_id=test_user["user_id"])
+    answer = _resume(client, headers)
+    assert (_counted(answer), _outcomes(answer)) == ((2, 0, 0), {shared: None, own: None})
+    assert _still_paused(test_db) == {private}
+
+    run = test_db.get(VectorStoreReindex, private)
+    assert run is not None
+    store = test_db.get(VectorStore, run.vector_store_id)
+    assert store is not None
+    store.removing_at = store.created_at
+    test_db.commit()
+    assert _counted(_resume(client, api_key_header)) == (0, 0, 0)
+
+
+def test_a_key_of_another_workspace_resumes_nothing(
+    client: TestClient, api_key_header: dict[str, str], api_key_obj: dict[str, Any], ready: str, test_db: Session
+) -> None:
+    runs = {_paused(test_db, ready), _paused(test_db, ready, visibility="workspace")}
+    store = test_db.get(VectorStore, ready)
+    assert store is not None
+    home = test_db.get(Workspace, store.workspace_id)
+    assert home is not None
+    elsewhere = Workspace(name="Elsewhere", organization_id=home.organization_id)
+    test_db.add(elsewhere)
+    test_db.commit()
+    test_db.execute(update(APIKey).where(APIKey.id == api_key_obj["id"]).values(workspace_id=elsewhere.id))
+    test_db.commit()
+    answer = _resume(client, api_key_header)
+    assert (_counted(answer), answer["data"]) == ((0, 0, 0), [])
+    assert _still_paused(test_db) == runs
+
+
+def test_a_run_the_database_refuses_stays_paused_and_the_next_call_resumes_it(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = sorted(_paused(test_db, ready) for _ in range(4))
+    broken = [runs[1]]
+
+    async def refused(repos: VectorStoreRepositories, run: VectorStoreReindex, **options: Any) -> VectorStoreReindex:
+        resumed = await resume_reindex(repos, run, **options)
+        if run.id in broken:
+            raise OperationalError("update", {}, Exception("the database refused this one"))
+        return resumed
+
+    monkeypatch.setattr(_workspace_reindexes, "resume_reindex", refused)
+    answer = _resume(client, api_key_header)
+    assert (_counted(answer), _outcomes(answer)[runs[1]]) == ((3, 1, 0), "server_error")
+    assert "refused this one" not in str(answer)
+    assert _still_paused(test_db) == {runs[1]}
+    broken.clear()
+    assert _outcomes(_resume(client, api_key_header)) == {runs[1]: None}
+
+
+def test_a_run_somebody_else_resumed_meanwhile_is_not_counted(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = sorted(_paused(test_db, ready) for _ in range(2))
+
+    async def beaten(repos: VectorStoreRepositories, run: VectorStoreReindex, **options: Any) -> VectorStoreReindex:
+        if run.id == runs[0]:
+            await repos.reindexes.change(run, {"status": "cancelled"})
+        return await resume_reindex(repos, run, **options)
+
+    monkeypatch.setattr(_workspace_reindexes, "resume_reindex", beaten)
+    answer = _resume(client, api_key_header)
+    assert (_counted(answer), _outcomes(answer)) == ((1, 0, 0), {runs[1]: None})
+
+
+def test_a_call_that_runs_out_of_time_says_how_many_are_left_and_the_next_carries_on(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for _ in range(5):
+        _paused(test_db, ready)
+    ticks = itertools.count(step=8.0)
+    monkeypatch.setattr(_workspace_reindexes, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    assert [_counted(_resume(client, api_key_header)) for _ in range(3)] == [(2, 0, 3), (2, 0, 1), (1, 0, 0)]
+
+
+def test_hundreds_of_stores_resume_in_one_call_up_to_a_limit(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = {_paused(test_db, ready, text_bytes=40) for _ in range(230)}
+    monkeypatch.setattr(_workspace_reindexes, "_RESUMED_AT_ONCE", 200)
+    first = _resume(client, api_key_header)
+    second = _resume(client, api_key_header)
+    assert (_counted(first), _counted(second)) == ((200, 0, 30), (30, 0, 0))
+    assert set(_outcomes(first)) | set(_outcomes(second)) == runs
+    assert _still_paused(test_db) == set()
+
+
+@pytest.mark.parametrize("missing", [KeyScope.VECTOR_STORES_WRITE, KeyScope.FILES_READ, KeyScope.INFERENCE_RUN])
+def test_resuming_needs_the_scopes_of_a_start(
+    client: TestClient, master_key_header: dict[str, str], ready: str, test_db: Session, missing: KeyScope
+) -> None:
+    run_id = _paused(test_db, ready, visibility="workspace")
+    scopes = [scope for scope in ALL_KEY_SCOPES if scope != missing]
+    _key_id, headers = _new_key(client, master_key_header, scopes=scopes)
+    _resume(client, headers, expected=403)
+    assert _still_paused(test_db) == {run_id}

@@ -43,12 +43,13 @@ from gateway.repositories.vector_stores.vector_store_job_repository import (
     in_a_run,
     left_out_of_run,
 )
-from gateway.repositories.vector_stores.vector_store_reindex_repository import runs_among
+from gateway.repositories.vector_stores.vector_store_reindex_repository import paused_runs, runs_among
 from gateway.repositories.vector_stores.vector_store_repository import (
     FOREIGN_KEY_VIOLATION,
     UNIQUE_VIOLATION,
     CallerGone,
     PageCut,
+    StoreAudience,
     ordering,
     past,
 )
@@ -468,6 +469,30 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
             query = query.where(~left_out_of_run(besides, VectorStoreFile.vector_store_id, VectorStoreFile.file_id))
         files, chunks, size = (await self.db.execute(query)).one()
         return MissingFiles(int(files), int(chunks), int(size))
+
+    async def left_of_paused(
+        self, audience: StoreAudience, *, skip_failed: bool, retry_skipped: bool
+    ) -> dict[str, int]:
+        """The bytes of text that resuming every paused run ``audience`` reaches would embed, by the run's model; no
+        entry for a model with nothing left.
+        """
+        runs = paused_runs(audience)
+        left_out = LeftOut(
+            runs.c.id, skipped=not retry_skipped, failed_before_pause=runs.c.pauses if skip_failed else None
+        )
+        model = runs.c.to_embedding_model
+        result = await self.db.execute(
+            select(model, func.coalesce(func.sum(VectorStoreFile.usage_bytes), 0))
+            .select_from(runs)
+            .join(VectorStoreFile, VectorStoreFile.vector_store_id == runs.c.vector_store_id)
+            .where(
+                *_searchable(),
+                _generation_in(runs.c.to_index_version).is_(None),
+                ~left_out_of_run(left_out, VectorStoreFile.vector_store_id, VectorStoreFile.file_id),
+            )
+            .group_by(model)
+        )
+        return {name: int(size) for name, size in result.all()}
 
     async def searchable_sizes(self, vector_store_ids: Collection[str]) -> dict[str, MissingFiles]:
         """What every searchable file of each store holds; no entry for a store without any."""

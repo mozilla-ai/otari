@@ -82,7 +82,7 @@ def failed_in_run(
     file_id: SQLColumnExpression[str],
     *,
     waived: bool | None = None,
-    before_pause: int | None = None,
+    before_pause: int | SQLColumnExpression[int] | None = None,
 ) -> ColumnElement[bool]:
     """Whether the run failed on this file, and with ``waived`` whether that was agreed to or not."""
     failed = exists().where(
@@ -102,9 +102,9 @@ class LeftOut:
     the pause of this number. One that failed after that pause is tried again whatever the resume says.
     """
 
-    reindex_id: str
+    reindex_id: str | SQLColumnExpression[str]
     skipped: bool = False
-    failed_before_pause: int | None = None
+    failed_before_pause: int | SQLColumnExpression[int] | None = None
 
 
 def left_out_of_run(

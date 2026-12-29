@@ -7,10 +7,11 @@ only, since how many the run will make is not known yet. The hold it takes for t
 once, since each embedding call of the run takes its own.
 """
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
 from functools import partial
 from typing import NoReturn
+from uuid import uuid4
 
 from any_llm.exceptions import AnyLLMError
 from fastapi import HTTPException, Request, Response, status
@@ -19,6 +20,14 @@ from gateway.api.deps import PortSessionDep, key_outside_budgets
 from gateway.api.routes._passthrough import run_passthrough
 from gateway.api.routes.embeddings import USAGE_ENDPOINT, refuse_non_embedding
 from gateway.core.config import GatewayConfig
+from gateway.core.error_codes import (
+    BUDGET_EXCEEDED,
+    INSUFFICIENT_FUNDS,
+    INVALID_REQUEST,
+    USER_BLOCKED,
+    USER_NOT_FOUND,
+    error_code_of,
+)
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.schemas.vector_stores import tokens_of
@@ -31,7 +40,7 @@ from gateway.services.pricing import can_price
 from gateway.services.pricing_service import model_context_window
 from gateway.services.provider_kwargs import ResolvedProvider, resolve_provider_selector
 from gateway.services.providers import load_request_provider_filter
-from gateway.services.vector_stores import EmbeddingPrice, ReachedModel
+from gateway.services.vector_stores import EmbeddingPrice, ModelRefusal, ReachedModel
 from gateway.services.workspace_scope import organization_for_workspace_id
 
 
@@ -40,6 +49,11 @@ class _Admitted(HTTPException):
 
     def __init__(self) -> None:
         super().__init__(status.HTTP_409_CONFLICT, "Nothing is sent.")
+
+
+# These are about the key or its money, not about the model it asked for.
+_WHOLE_SET_CODES = frozenset({BUDGET_EXCEEDED, INSUFFICIENT_FUNDS, USER_BLOCKED, USER_NOT_FOUND})
+_WHOLE_SET_STATUSES = frozenset({status.HTTP_429_TOO_MANY_REQUESTS, status.HTTP_503_SERVICE_UNAVAILABLE})
 
 
 async def _send_nothing(_resolved: ResolvedProvider) -> NoReturn:
@@ -93,7 +107,55 @@ class PassthroughReindexPayments:
     async def price(self, model: str, *, text_bytes: int) -> EmbeddingPrice:
         return await self._ask(key_outside_budgets(self._api_key), model, text_bytes, check_funds=False)
 
-    async def _ask(self, api_key: APIKey, model: str, text_bytes: int, *, check_funds: bool = True) -> EmbeddingPrice:
+    async def admit_all(self, texts: Mapping[str, int | None]) -> dict[str, ModelRefusal]:
+        refused: dict[str, ModelRefusal] = {}
+        # A budget is asked before the model is checked, so a model refused for itself is left out first.
+        for nth, (model, text_bytes) in enumerate(texts.items()):
+            try:
+                price = await self._ask(
+                    key_outside_budgets(self._api_key), model, 0, check_funds=False, rate_limit_checked=nth > 0
+                )
+                if text_bytes is not None and price.cost_usd is None:
+                    # Whether a price is required is only asked of a key inside its budgets.
+                    await self._ask(self._api_key, model, 0, rate_limit_checked=True)
+            except HTTPException as exc:
+                refused[model] = _refusal_of(exc)
+        held = [(model, size) for model, size in texts.items() if size is not None and model not in refused]
+        if held:
+            await self._hold_all(held)
+        return refused
+
+    async def _hold_all(self, texts: Sequence[tuple[str, int]], *, within: str | None = None) -> None:
+        """Each model asks while the holds of those before it stand, so the last one passes only if all fit. Together
+        they count as one request.
+        """
+        (model, text_bytes), *others = texts
+
+        async def ask_the_others(_resolved: ResolvedProvider) -> NoReturn:
+            if others:
+                await self._hold_all(others, within=within or str(uuid4()))
+            raise _Admitted
+
+        await self._ask(
+            self._api_key,
+            model,
+            text_bytes,
+            call_provider=ask_the_others,
+            rate_limit_checked=True,
+            within=within,
+        )
+
+    async def _ask(
+        self,
+        api_key: APIKey,
+        model: str,
+        text_bytes: int,
+        *,
+        check_funds: bool = True,
+        call_provider: Callable[[ResolvedProvider], Awaitable[NoReturn]] = _send_nothing,
+        rate_limit_checked: bool = False,
+        within: str | None = None,
+    ) -> EmbeddingPrice:
         costs: list[Decimal | None] = []
         try:
             await run_passthrough(
@@ -107,7 +169,7 @@ class PassthroughReindexPayments:
                 model=model,
                 user=None,
                 budgets=self._budgets,
-                call_provider=_send_nothing,
+                call_provider=call_provider,
                 refuse_model=partial(refuse_non_embedding, model),
                 estimate=_noting(costs, text_bytes),
                 enforce_require_pricing=True,
@@ -115,11 +177,20 @@ class PassthroughReindexPayments:
                 capability=EMBEDDING,
                 estimated_tokens=tokens_of(text_bytes),
                 check_funds=check_funds,
+                rate_limit_checked=rate_limit_checked,
+                within_request=within,
             )
         except _Admitted:
             pass
         # Priced again once a hosted provider's own rate is known, so the last one is what a call will cost.
         return EmbeddingPrice(cost_usd=costs[-1] if costs else None)
+
+
+def _refusal_of(exc: HTTPException) -> ModelRefusal:
+    code = error_code_of(exc.headers)
+    if code in _WHOLE_SET_CODES or exc.status_code in _WHOLE_SET_STATUSES:
+        raise exc
+    return ModelRefusal(code or INVALID_REQUEST, str(exc.detail))
 
 
 def _noting(costs: list[Decimal | None], text_bytes: int) -> Callable[[ModelPricing | None], Decimal]:

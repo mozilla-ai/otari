@@ -113,6 +113,11 @@ def stores_reached(audience: StoreAudience) -> Select[str]:
     return select(VectorStore.id).where(audience.predicate())
 
 
+def stores_kept(audience: StoreAudience) -> Select[str]:
+    """Those ``audience`` reaches, without those being deleted."""
+    return stores_reached(audience).where(VectorStore.removing_at.is_(None))
+
+
 def stores_towards(audience: StoreAudience, model: str, dimension: int | None) -> Subquery:
     """The stores ``audience`` reaches, those being deleted aside, each with whether it already is ``on_model`` with
     that dimension: the model's own for None.

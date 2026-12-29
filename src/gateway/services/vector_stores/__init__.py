@@ -21,6 +21,7 @@ from gateway.services.vector_stores._ingestion import (
 from gateway.services.vector_stores._membership import VectorStoreMembershipListener
 from gateway.services.vector_stores._reindex_service import (
     EmbeddingPrice,
+    ModelRefusal,
     ReachedModel,
     ReindexPayments,
     VectorStoreReindexes,
@@ -63,6 +64,7 @@ __all__ = [
     "Embedder",
     "EmbeddingInputTooLongError",
     "EmbeddingPrice",
+    "ModelRefusal",
     "ReachedModel",
     "EmbeddingTargetMovedError",
     "IngestedFiles",
