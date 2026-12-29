@@ -2642,6 +2642,7 @@ async def resolve_request_context(
                     tokens=post_estimated_tokens,
                     model=model,
                     strategy=config.budget_strategy,
+                    model_is_free=is_free_pricing(gate_pricing) and post_estimate == 0,
                 )
         except HTTPException:
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
