@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
 
 import pytest
-from any_llm.exceptions import InvalidRequestError
+from any_llm.exceptions import ContextLengthExceededError, InvalidRequestError
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
@@ -1000,6 +1001,40 @@ def test_a_key_with_no_user_is_answered_as_a_search_answers_it(
     assert test_db.query(VectorStoreReindex).count() == 0
 
 
+def test_a_file_with_a_passage_too_long_for_the_new_model_fails_as_an_upload_does(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+) -> None:
+    long = _attach(client, api_key_header, ready, content=b"zzzz " * 20)
+    _work(client, worker)
+
+    def too_long(*models: str) -> None:
+        embeddings.fails = lambda model, texts: (
+            ContextLengthExceededError("too long", provider_name="openai")
+            if model in models and any("z" in text for text in texts)
+            else None
+        )
+
+    too_long(_LARGE)
+    run_id = _start(client, api_key_header, ready)["id"]
+    _drive(client, worker, clock)
+    path = f"{_runs(ready)}/{run_id}/files"
+    [failed] = client.get(path, params={"filter": "failed"}, headers=api_key_header).json()["data"]
+    assert failed["id"] == long
+    _act(client, api_key_header, ready, run_id, "cancel")
+    too_long(_SMALL)
+    upload = _attach(client, api_key_header, ready, content=b"zzzz " * 20)
+    _work(client, worker)
+    refused = _file(client, api_key_header, ready, upload)["last_error"]
+    assert failed["last_error"] == refused
+    assert refused["code"] == "invalid_file"
+
+
 def test_the_old_index_stays_while_another_re_index_can_still_need_it(
     client: TestClient,
     api_key_header: dict[str, str],
@@ -1111,6 +1146,72 @@ def test_a_key_that_may_not_use_the_model_does_not_resume(
     refused = client.post(f"{_runs(ready)}/{run_id}/resume", headers=headers)
     assert (refused.status_code, refused.headers["Otari-Error-Code"]) == (403, "model_not_allowed")
     assert _get(client, api_key_header, ready, run_id)["status"] == "paused"
+
+
+_OLD = "old:text-embedding-3-large"
+
+
+@pytest.fixture
+def named(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Points ``docs-embed`` at a model, or at none, with or without the provider ``old`` configured."""
+    config = cast(Any, client.app).state.config
+    providers = dict(config.providers)
+
+    def point(target: str | None, *, old: bool = True) -> None:
+        extra = {"old": {"provider_type": "openai", "api_key": "sk-test-old"}} if old else {}
+        monkeypatch.setattr(config, "providers", providers | extra)
+        monkeypatch.setattr(config, "aliases", {} if target is None else {"docs-embed": target})
+
+    point(_OLD)
+    return point
+
+
+@pytest.mark.parametrize("now", [_SMALL, None], ids=["repointed", "deleted"])
+def test_a_resume_asks_for_the_model_the_new_index_is_made_with_whatever_its_name_reaches_now(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    embeddings: TwoModels,
+    named: Callable[..., None],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    now: str | None,
+) -> None:
+    run_id = _start(client, api_key_header, ready, embedding_model="docs-embed")["id"]
+    assert _steer(client, worker)
+    _pause(test_db, run_id)
+    named(now)
+    embeddings.sent.clear()
+    _key_id, barred = _new_key(client, master_key_header, allowed_models=[_SMALL])
+    _act(client, barred, ready, run_id, "resume", expected=403)
+    _act(client, api_key_header, ready, run_id, "resume")
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, ready, run_id)["status"] == "completed"
+    assert {model for model, _texts in embeddings.sent} == {_LARGE}
+
+
+def test_a_resume_is_refused_once_the_model_of_the_new_index_is_gone_though_nothing_is_left_to_embed(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    named: Callable[..., None],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    test_db: Session,
+) -> None:
+    run_id = _start(client, api_key_header, ready, embedding_model="docs-embed")["id"]
+    for _ in range(2):
+        assert _steer(client, worker)
+    _work(client, worker)
+    _pause(test_db, run_id)
+    named(_SMALL, old=False)
+    _act(client, api_key_header, ready, run_id, "resume", expected=400)
+    assert _get(client, api_key_header, ready, run_id)["status"] == "paused"
+    named(None)
+    _act(client, api_key_header, ready, run_id, "resume")
 
 
 def test_the_files_of_a_re_index_are_listed_a_page_at_a_time(
