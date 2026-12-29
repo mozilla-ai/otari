@@ -579,14 +579,18 @@ def test_a_top_up_that_is_refused_keeps_nothing_and_does_not_hide_a_cancellation
     """The deployment's own rate asks for more than the first hold, and only the last ceiling lacks the room."""
     grown = 0
 
-    async def growing(db: AsyncSession, reservation: Any, **kwargs: Any) -> None:
-        nonlocal grown
-        grown += 1
+    def fill() -> None:
         with gateway.engine.begin() as conn:
             # As much as is left once this request's own hold is counted.
             conn.execute(
                 text("UPDATE scoped_budgets SET current_spend = 100 - reserved_spend WHERE scope_type = 'organization'")
             )
+
+    async def growing(db: AsyncSession, reservation: Any, **kwargs: Any) -> None:
+        nonlocal grown
+        grown += 1
+        # Off the loop, where a worker that holds SQLite's one write lock has to run to commit and let it go.
+        await asyncio.to_thread(fill)
         await increase_reservation(db, reservation, **kwargs)
 
     def send() -> Any:
