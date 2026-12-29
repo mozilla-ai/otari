@@ -59,6 +59,9 @@ class _QuietListener:
     async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None:
         return None
 
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
+        return None
+
 
 class _FailingListener(_QuietListener):
     async def member_joined(self, member: WorkspaceMember) -> None:
@@ -164,3 +167,17 @@ async def test_a_refusal_that_is_not_a_duplicate_is_not_reported_as_one(sqlite_d
         with pytest.raises(IntegrityError):
             await WorkspaceMemberRepository(db).add(workspace_id=workspace_id, user_id=uuid.uuid4())
         await db.rollback()
+
+
+async def test_a_member_added_back_gets_their_membership_id_again(sqlite_database: None) -> None:
+    owner_id, workspace_id, joiner_id = await _seed()
+
+    async with create_session() as db:
+        owner = await UserRepository(db).get(owner_id)
+        assert owner is not None
+        service = _workspace_service(db, _QuietListener())
+        first = await service.add_member(user=owner, workspace_id=workspace_id, user_id=joiner_id)
+        await service.remove_member(user=owner, workspace_id=workspace_id, user_id=joiner_id)
+        back = await service.add_member(user=owner, workspace_id=workspace_id, user_id=joiner_id)
+
+    assert back.id == first.id

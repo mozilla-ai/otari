@@ -3,6 +3,12 @@
 repos:
   - repo: local
     hooks:
+      - id: check-uv-version
+        name: uv version pin
+        entry: uv run --no-project --no-config --python ">=3.11" python scripts/check_uv_version.py
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: check-architecture
         name: architecture check
         entry: uv run python scripts/check_architecture.py

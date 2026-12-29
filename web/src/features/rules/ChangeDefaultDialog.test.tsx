@@ -24,7 +24,7 @@ async function renderDialog(teamDefault: TeamDefault) {
   await renderWithRouter(
     <ChangeDefaultDialog teamDefault={teamDefault} onClose={() => {}} />,
     {
-      url: "/rules",
+      url: "/guardrails",
       shell: (
         <Provider>
           <DeploymentProvider value={bootstrap()}>
@@ -36,7 +36,7 @@ async function renderDialog(teamDefault: TeamDefault) {
   )
 }
 
-describe("Change the limit for everyone in a workspace", () => {
+describe("Change a workspace's default limit", () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
@@ -49,9 +49,20 @@ describe("Change the limit for everyone in a workspace", () => {
     expect(field).toHaveValue("25")
     expect(
       screen.getByText(
-        "A request that would take a person past the limit is refused until their week resets, and the refusal shows in Sessions.",
+        "A request that would take a person past the limit is refused until their week resets, and the refusal shows in Traces.",
       ),
     ).toBeVisible()
+  })
+
+  it("says it is for each person added to the workspace", async () => {
+    await renderDialog(WEEKLY)
+    expect(
+      await screen.findByRole("dialog", {
+        name: `Default limit for each person added to ${WEEKLY.team}`,
+      }),
+    ).toHaveTextContent(
+      "Each person gets the full amount, people added later included.",
+    )
   })
 
   it("opens a $0 limit on $0, not empty", async () => {

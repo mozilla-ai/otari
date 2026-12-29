@@ -33,9 +33,6 @@ _KNOWN_DIFFERENCES = {
     "block order": "any-llm puts an assistant turn's text before its tool calls; the Responses path keeps "
     "the original order. Both are compared per turn, as text plus calls.",
     "stop_sequences": "any-llm forwards them as stop; the Responses API has no equivalent, so it refuses them.",
-    "user documents": "any-llm passes a document block in a user message through unconverted (it converts "
-    "one only inside a tool result); the Responses path sends it as input_file or text. Pinned by "
-    "test_a_user_document_converts_the_same_way, which fails strict once any-llm converts it.",
 }
 
 _DOCUMENTS: dict[str, Any] = {
@@ -265,7 +262,6 @@ def test_both_conversions_tell_the_model_the_same_thing(name: str) -> None:
     assert _responses_view(responses) == _chat_view(chat)
 
 
-@pytest.mark.xfail(strict=True, reason=_KNOWN_DIFFERENCES["user documents"])
 def test_a_user_document_converts_the_same_way() -> None:
     request = {"max_tokens": 512, **_DOCUMENTS}
     chat = messages_params_to_completion_params(MessagesParams(model="gpt-5", **request))

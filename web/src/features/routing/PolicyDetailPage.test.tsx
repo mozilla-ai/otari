@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import type { PolicySpec } from "@/client"
 import { PolicyDetailPage } from "@/features/routing/PolicyDetailPage"
 import { API_ROOT } from "@/shared/api/client"
+import { DeploymentProvider } from "@/shared/hooks/useDeployment"
+import { apiKey, bootstrap, SURFACES } from "@/tests/fixtures"
 import {
   adminContext,
   CHAIN,
@@ -86,6 +88,59 @@ describe("PolicyDetailPage", () => {
     expect(policyWrites(calls)).toHaveLength(0)
   })
 
+  it("points a read-only policy's guardrails at the organization's Guardrails page", async () => {
+    mockApi([
+      policy(
+        "smart",
+        {
+          ...UNKNOWN_ROUTER,
+          guardrails: [{ profile: "pii", mode: "block" }],
+        },
+        { is_dynamic: true },
+      ),
+    ])
+    renderPolicy("smart")
+
+    const guardrails = await section("Guardrails")
+    expect(
+      await guardrails.findByRole("link", { name: "Guardrails page" }),
+    ).toHaveAttribute("href", "/organization/guardrails")
+  })
+
+  it("names the Guardrails page without a link where the deployment does not serve it", async () => {
+    mockApi([
+      policy(
+        "smart",
+        {
+          ...UNKNOWN_ROUTER,
+          guardrails: [{ profile: "pii", mode: "block" }],
+        },
+        { is_dynamic: true },
+      ),
+    ])
+    renderPage(
+      <DeploymentProvider
+        value={bootstrap({
+          surfaces: SURFACES.filter((one) => one !== "organization_guardrails"),
+        })}
+      >
+        <PolicyDetailPage name="smart" />
+      </DeploymentProvider>,
+      "/routing/smart",
+      [{ path: "/routing/$name", element: <p>Moved</p> }],
+    )
+
+    const guardrails = await section("Guardrails")
+    expect(
+      await guardrails.findByText(
+        /Profiles and the service are managed on the/,
+      ),
+    ).toHaveTextContent("managed on the Guardrails page.")
+    expect(
+      guardrails.queryByRole("link", { name: "Guardrails page" }),
+    ).toBeNull()
+  })
+
   it("shows every section of a policy and where its requests go", async () => {
     mockApi([policy("fast", CHAIN)])
     renderPolicy("fast")
@@ -108,7 +163,7 @@ describe("PolicyDetailPage", () => {
     expect(
       screen.getByRole("region", { name: "Where requests go" }),
     ).toHaveTextContent(/Requests to fast go to .*If that fails/)
-    expect(screen.getByRole("link", { name: "← Routing" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Routing" })).toHaveAttribute(
       "href",
       "/routing",
     )
@@ -531,7 +586,7 @@ describe("PolicyDetailPage", () => {
     const guardrails = await section("Guardrails")
     expect(
       guardrails.getByRole("link", { name: "Guardrails page" }),
-    ).toHaveAttribute("href", "/tools/guardrails")
+    ).toHaveAttribute("href", "/organization/guardrails")
     await waitFor(() =>
       expect(
         guardrails.getByRole("button", { name: "Add a guardrail" }),
@@ -569,7 +624,7 @@ describe("PolicyDetailPage", () => {
     ).toBeInTheDocument()
     expect(
       guardrails.getByRole("link", { name: "Guardrails page" }),
-    ).toHaveAttribute("href", "/tools/guardrails")
+    ).toHaveAttribute("href", "/organization/guardrails")
   })
 
   it("opens the user's own row when the address names one", async () => {
@@ -756,6 +811,88 @@ describe("PolicyDetailPage test section", () => {
         budget_used_pct: 85,
       }),
     )
+  })
+
+  it("compiles as a chosen key, so its allow-list decides the plan", async () => {
+    const user = userEvent.setup()
+    const { calls } = mockApi(undefined, undefined, [], {
+      keys: [
+        apiKey({
+          id: "key-9",
+          key_name: "anthropic-only",
+          allowed_models: ["anthropic:*"],
+        }),
+      ],
+    })
+    renderPolicy("fast")
+
+    const test = await section("Test")
+    await user.click(await test.findByRole("button", { name: /As API key/ }))
+    await user.click(
+      await screen.findByRole("option", { name: "anthropic-only" }),
+    )
+
+    // The allow-list rides along: the endpoint evaluates `key_id` against
+    // `when.key_id` conditions and reads no allow-list of its own.
+    await waitFor(() =>
+      expect(
+        calls
+          .filter((call) =>
+            call.url.endsWith(`${API_ROOT}/routing/policies/explain`),
+          )
+          .at(-1)?.body,
+      ).toMatchObject({
+        name: "fast",
+        key_id: "key-9",
+        allowed_models: ["anthropic:*"],
+      }),
+    )
+  })
+
+  it("shows a weighted policy's split, which needs no request to know", async () => {
+    mockApi(undefined, undefined, [], {
+      explain: {
+        ...EXPLAINED,
+        selection_reason: "router:weighted",
+        router_backend: "weighted",
+        router_weights: {
+          "openai:gpt-5": 80,
+          "anthropic:claude-sonnet-4-5": 20,
+        },
+        candidates: [
+          {
+            position: 1,
+            instance: "openai",
+            model: "gpt-5",
+            selection_reason: "router:weighted",
+            dispatch_model: "openai:gpt-5",
+          },
+        ],
+        dropped: [],
+      },
+    })
+    renderPolicy("fast")
+
+    const test = await section("Test")
+    expect(await test.findByText(/Traffic split:/)).toHaveTextContent("80%")
+    expect(test.getByText(/router weighted/)).toBeInTheDocument()
+  })
+
+  it("says when this build has no router the policy names", async () => {
+    mockApi(undefined, undefined, [], {
+      explain: {
+        ...EXPLAINED,
+        router_backend: "cheapest",
+        selection_reason: "default",
+        dropped: [],
+      },
+    })
+    renderPolicy("fast")
+
+    const test = await section("Test")
+    expect(
+      await test.findByText(/This build has no router named cheapest/),
+    ).toBeInTheDocument()
   })
 
   it("says so when no model is left", async () => {

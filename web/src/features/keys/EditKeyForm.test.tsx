@@ -1,6 +1,7 @@
-import { screen, waitFor } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import type { KeyScope } from "@/client"
 import { EditKeyForm } from "@/features/keys/EditKeyForm"
 import { API_ROOT } from "@/shared/api/client"
 import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
@@ -128,5 +129,107 @@ describe("EditKeyForm's budget picker", () => {
     expect(
       await screen.findAllByRole("option", { name: /Each Data member/ }),
     ).toHaveLength(1)
+  })
+})
+
+describe("EditKeyForm's scopes", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  /** The form for a key holding `scopes`, on the operator's surface or a member's. */
+  async function openForm(scopes: KeyScope[], isDeploymentWide: boolean) {
+    const patches: Record<string, unknown>[] = []
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input)
+      if ((init?.method ?? "GET").toUpperCase() === "PATCH") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<
+          string,
+          unknown
+        >
+        patches.push(body)
+        return json(apiKey({ id: KEY_ID, scopes: body.scopes as KeyScope[] }))
+      }
+      if (url === `${API_ROOT}/organizations/me`) {
+        return json(
+          organizationContext({
+            role: "admin",
+            deployment_operator: isDeploymentWide,
+          }),
+        )
+      }
+      const paginated = [
+        "/organizations/me/budgets",
+        "/organizations/me/spend-ceilings",
+        "/member-budget-policies",
+        `${API_ROOT}/workspaces?`,
+      ].some((path) => url.includes(path))
+      return json(paginated ? { data: [], count: 0 } : [])
+    })
+    const user = userEvent.setup()
+    await renderWithRouter(<div />, {
+      shell: (
+        <Provider>
+          <DeploymentProvider value={bootstrap()}>
+            <SelectedWorkspaceProvider>
+              <EditKeyForm
+                isOpen
+                isDeploymentWide={isDeploymentWide}
+                apiKey={apiKey({ id: KEY_ID, key_name: "scraper", scopes })}
+                onClose={() => undefined}
+              />
+            </SelectedWorkspaceProvider>
+          </DeploymentProvider>
+        </Provider>
+      ),
+    })
+    const dialog = await screen.findByRole("dialog")
+    const save = async () => {
+      const submit = within(dialog).getByRole("button", { name: "Save" })
+      await waitFor(() => expect(submit).toBeEnabled())
+      await user.click(submit)
+      await waitFor(() => expect(patches).toHaveLength(1))
+      return patches[0]
+    }
+    return { user, dialog, save }
+  }
+
+  const metricsBox = (dialog: HTMLElement) =>
+    within(dialog).queryByRole("checkbox", {
+      name: /Scrape Prometheus metrics/,
+    })
+
+  it("lets the operator grant the metrics scope", async () => {
+    const { user, dialog, save } = await openForm(["inference:run"], true)
+    await user.click(
+      within(dialog).getByRole("button", { name: /Advanced scopes/ }),
+    )
+    const box = metricsBox(dialog)
+    if (!box) throw new Error("no metrics scope on the operator's form")
+    await user.click(box)
+
+    expect((await save()).scopes).toEqual(["inference:run", "metrics:read"])
+  })
+
+  it("keeps the metrics scope an operator granted when a member saves", async () => {
+    const { dialog, save } = await openForm(
+      ["inference:run", "metrics:read"],
+      false,
+    )
+    expect(metricsBox(dialog)).toBeChecked()
+
+    expect((await save()).scopes).toEqual(["inference:run", "metrics:read"])
+  })
+
+  it("lets a member drop the metrics scope", async () => {
+    const { user, dialog, save } = await openForm(
+      ["inference:run", "metrics:read"],
+      false,
+    )
+    const box = metricsBox(dialog)
+    if (!box) throw new Error("no metrics scope on the member's form")
+    await user.click(box)
+
+    expect((await save()).scopes).toEqual(["inference:run"])
   })
 })

@@ -18,6 +18,9 @@ serves [pi](pi.md) is also an omp plugin.
    omp login otari
    ```
 
+   From omp 19.2.0, the login asks which region your workspace is in and keeps
+   the answer with the key. Older versions take the URL from `OTARI_BASE_URL`.
+
 3. Pick an `otari` model with `/model` and prompt as usual. Every model your key
    can use is listed; there is no `/scoped-models` step.
 
@@ -30,7 +33,8 @@ On a gateway you run, set `OTARI_BASE_URL` to its URL plus `/api/v1` first, as o
 
 ## Differences from pi
 
-Sessions, web search and fetch, and guardrails work as on pi. Subagent routing does not: it relies on pi-subagents, which runs
+Sessions, web search and fetch, guardrails and
+[private inference](pi.md#what-else-it-does) work as on pi. Subagent routing does not: it relies on pi-subagents, which runs
 on pi only. The details are under "Install and use on omp" in the
 [pi-otari README](https://github.com/mozilla-ai/pi-otari#install-and-use-on-omp).
 

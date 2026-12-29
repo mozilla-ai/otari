@@ -23,10 +23,12 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
+from _roster_support import SeededMember, seed_member_for_the_operator
+from _two_client_support import another_browser
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.log_config import logger as gateway_logger
 from gateway.main import create_app
-from gateway.models.tenancy import DashboardSession
+from gateway.models.tenancy import DashboardSession, OrganizationMemberRole
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 from gateway.services.password_service import MAX_PASSWORD_BYTES, MIN_PASSWORD_LENGTH, hash_password
 from gateway.services.tenancy.provisioning_service import BOOTSTRAP_IDENTITY_KEY
@@ -48,6 +50,19 @@ def _config(tmp_path: Path) -> GatewayConfig:
 
 def _client(tmp_path: Path) -> TestClient:
     return TestClient(create_app(_config(tmp_path)))
+
+
+def _add_member(
+    client: TestClient, tmp_path: Path, *, email: str, role: OrganizationMemberRole = "member"
+) -> SeededMember:
+    """Put a member on the roster holding the address and no way to sign in."""
+    return seed_member_for_the_operator(
+        client,
+        {"Otari-Key": MASTER_KEY},
+        f"sqlite:///{tmp_path / 'password-test.db'}",
+        email=email,
+        role=role,
+    )
 
 
 def _sign_in_with_master_key(client: TestClient) -> dict[str, object]:
@@ -199,8 +214,7 @@ def test_claiming_an_address_another_identity_holds_is_refused(tmp_path: Path) -
     """
     with _client(tmp_path) as client:
         headers = {"Otari-Key": MASTER_KEY}
-        added = client.post(f"{API_ROOT}/organizations/me/members", json={"email": EMAIL}, headers=headers)
-        assert added.status_code == 201, added.text
+        _add_member(client, tmp_path, email=EMAIL)
 
         response = client.put(
             f"{API_ROOT}/auth/password",
@@ -334,15 +348,12 @@ def test_a_second_identity_without_a_password_cannot_be_given_one_by_anyone(tmp_
     an unclaimed deployment can only have been minted by the master key. Once
     #650 mints sessions another way that stops being self-evident, so the other
     half of the guarantee is pinned here: the endpoint only ever acts on the
-    caller's own identity, so a member added by address is not reachable through
+    caller's own identity, so an invited member is not reachable through
     it at all, whoever is calling.
     """
     with _client(tmp_path) as client:
         headers = {"Otari-Key": MASTER_KEY}
-        added = client.post(
-            f"{API_ROOT}/organizations/me/members", json={"email": "member@example.com"}, headers=headers
-        )
-        assert added.status_code == 201, added.text
+        _add_member(client, tmp_path, email="member@example.com")
         _claim(client)
 
         # The master key acts as the bootstrap operator, never as the member, so
@@ -570,7 +581,11 @@ def test_the_membership_context_reports_whether_the_caller_holds_a_password(tmp_
             client.put(f"{API_ROOT}/auth/password", json={"email": EMAIL, "new_password": PASSWORD}).status_code == 200
         )
 
-        assert client.get(f"{API_ROOT}/organizations/me").json()["caller"]["has_password"] is True
+        caller = client.get(f"{API_ROOT}/organizations/me").json()["caller"]
+        assert caller["has_password"] is True
+        # The third fact that form reads, from the membership context's own builder rather than
+        # the profile route's: the operator names no provider, so a password is available to it.
+        assert caller["signs_in_with_a_provider"] is False
 
 
 def test_the_membership_context_reports_whether_a_password_claims_the_deployment(tmp_path: Path) -> None:
@@ -656,7 +671,8 @@ def test_the_master_key_resets_a_forgotten_password_without_the_old_one(tmp_path
 
 def test_a_password_change_revokes_the_identity_s_other_sessions(tmp_path: Path) -> None:
     """A cookie minted under the old password must not outlive it."""
-    with _client(tmp_path) as elsewhere, _client(tmp_path) as here:
+    with _client(tmp_path) as here:
+        elsewhere = another_browser(here)
         _claim(here)
         assert (
             elsewhere.post(f"{API_ROOT}/auth/session", json={"email": EMAIL, "password": PASSWORD}).status_code == 200
@@ -859,12 +875,8 @@ def test_a_member_s_password_leaves_an_unclaimed_deployment_on_the_master_key(tm
     and the screen used to offer them the master-key box alone.
     """
     with _client(tmp_path) as client:
-        headers = {"Otari-Key": MASTER_KEY}
         _sign_in_with_master_key(client)  # provisions the operator identity
-        added = client.post(
-            f"{API_ROOT}/organizations/me/members", json={"email": "member@example.com"}, headers=headers
-        )
-        assert added.status_code == 201, added.text
+        _add_member(client, tmp_path, email="member@example.com")
 
         _add_a_password(tmp_path, "member@example.com", PASSWORD)
 
@@ -881,12 +893,8 @@ def test_a_member_changing_their_password_is_told_the_master_key_still_signs_in(
     password on an unclaimed deployment must not be the thing that reports it.
     """
     with _client(tmp_path) as client:
-        headers = {"Otari-Key": MASTER_KEY}
         _sign_in_with_master_key(client)
-        added = client.post(
-            f"{API_ROOT}/organizations/me/members", json={"email": "member@example.com"}, headers=headers
-        )
-        assert added.status_code == 201, added.text
+        _add_member(client, tmp_path, email="member@example.com")
         _add_a_password(tmp_path, "member@example.com", PASSWORD)
 
         client.cookies.clear()
@@ -912,12 +920,8 @@ def test_a_member_on_an_unclaimed_deployment_is_offered_the_form_that_works(tmp_
     no key for as the only thing on the page.
     """
     with _client(tmp_path) as client:
-        headers = {"Otari-Key": MASTER_KEY}
         _sign_in_with_master_key(client)
-        added = client.post(
-            f"{API_ROOT}/organizations/me/members", json={"email": "member@example.com"}, headers=headers
-        )
-        assert added.status_code == 201, added.text
+        _add_member(client, tmp_path, email="member@example.com")
         _add_a_password(tmp_path, "member@example.com", PASSWORD)
         client.cookies.clear()
 
@@ -934,12 +938,8 @@ def test_deactivating_the_only_password_holder_withdraws_the_form(tmp_path: Path
     a refusal.
     """
     with _client(tmp_path) as client:
-        headers = {"Otari-Key": MASTER_KEY}
         _sign_in_with_master_key(client)
-        added = client.post(
-            f"{API_ROOT}/organizations/me/members", json={"email": "member@example.com"}, headers=headers
-        )
-        assert added.status_code == 201, added.text
+        _add_member(client, tmp_path, email="member@example.com")
         _add_a_password(tmp_path, "member@example.com", PASSWORD)
 
         engine = create_engine(f"sqlite:///{tmp_path / 'password-test.db'}")

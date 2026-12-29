@@ -1,5 +1,3 @@
-"""Data access for the one health check settings row. Flushes, never commits."""
-
 from datetime import datetime
 
 from sqlalchemy import or_, update
@@ -15,16 +13,10 @@ from gateway.schemas.health_checks import HealthCheckSettingsUpdate
 class HealthCheckSettingsRepository(
     BaseRepository[HealthCheckSettings, HealthCheckSettingsUpdate, HealthCheckSettingsUpdate]
 ):
-    """Repository for the ``health_check_settings`` row."""
-
     def __init__(self, db: AsyncSession | UnitOfWork):
         super().__init__(db, HealthCheckSettings)
 
     async def get_or_create(self) -> HealthCheckSettings:
-        """The settings row, created with its defaults the first time it is read.
-
-        Concurrent first reads return the same row.
-        """
         row = await self.db.get(HealthCheckSettings, SETTINGS_ROW_ID, populate_existing=True)
         if row is None:
             await insert_ignoring_duplicates(
@@ -39,10 +31,7 @@ class HealthCheckSettingsRepository(
         return row
 
     async def claim_due_run(self, now: datetime, next_run_at: datetime) -> int | None:
-        """Move ``next_run_at`` forward if a run is due, returning the run's number, or None.
-
-        One statement, so of two replicas polling at once only one sees its update match the row.
-        """
+        """One statement, so of two replicas polling at once only one sees its update match the row."""
         result = await self.db.execute(
             update(HealthCheckSettings)
             .where(

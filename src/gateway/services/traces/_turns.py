@@ -1,19 +1,5 @@
-"""What a request says about the agent loop it is part of, read from its own body.
-
-Two facts, and nothing else is kept:
-
-- whether the request opens a turn: its last input is the user's own text, so a
-  new prompt starts here, rather than a tool result the agent is handing back;
-- which tool calls it answers: the results at the end of its input, each named
-  by the tool call in the history that asked for it, and whether it failed.
-
-The second is how tools the client ran itself (a shell, a file read) enter the
-trace: the request that carries a result is the one that saw the tool finish.
-Only the call id, the tool's name and the error flag are read. The prompt, and
-each answered call's arguments and result, are held as the body's own values,
-unread, for :mod:`._turn_content` to read where the request keeps content. The
-body is the client's, so every field is type-checked before use: a malformed
-one reads as absent, never as an error.
+"""The request carrying a result is the one that saw a client-run tool finish, which is how such
+tools enter the trace.
 """
 
 from collections.abc import Mapping, Sequence
@@ -25,11 +11,8 @@ Dialect = Literal["chat", "messages", "responses"]
 
 @dataclass(frozen=True)
 class AnsweredCall:
-    """A tool call the client ran, answered in this request.
-
-    ``position`` is the index in the input of the item carrying the result. A
-    retried request repeats it, while a later call reusing the same id answers
-    further down a longer history, so the two stay apart.
+    """A retried request repeats position, while a later call reusing the same id answers further
+    down a longer history.
     """
 
     call_id: str
@@ -48,7 +31,6 @@ class TurnFacts:
 
 
 def read_turn(dialect: Dialect, input_items: Any) -> TurnFacts:
-    """Read a request's messages (Chat, Messages) or input items (Responses)."""
     if dialect == "responses":
         return _responses(input_items)
     if not isinstance(input_items, list) or not input_items:
@@ -70,10 +52,16 @@ def _chat(messages: list[Any]) -> TurnFacts:
     items = _dicts(messages)
     if not items:
         return TurnFacts(opens_turn=False)
-    if items[-1].get("role") == "user":
-        return TurnFacts(opens_turn=True, prompt=items[-1].get("content"))
+    # A mid-conversation system message is the harness's context, not the input, so the input is under it.
+    last = len(items) - 1
+    while last >= 0 and items[last].get("role") == "system":
+        last -= 1
+    if last < 0:
+        return TurnFacts(opens_turn=False)
+    if items[last].get("role") == "user":
+        return TurnFacts(opens_turn=True, prompt=items[last].get("content"))
     trailing: list[tuple[int, Mapping[str, Any]]] = []
-    for position in range(len(items) - 1, -1, -1):
+    for position in range(last, -1, -1):
         if items[position].get("role") != "tool":
             break
         trailing.append((position, items[position]))
@@ -177,5 +165,4 @@ def _responses(input_items: Any) -> TurnFacts:
 
 
 def _call_arguments(call: Mapping[str, Any]) -> Any:
-    """A Responses call's arguments: a function call's ``arguments``, a custom tool call's ``input``."""
     return call.get("arguments") if call.get("type") == "function_call" else call.get("input")

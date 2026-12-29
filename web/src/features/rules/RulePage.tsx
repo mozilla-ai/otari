@@ -25,7 +25,7 @@ import { NotYet } from "@/shared/components/NotYet"
 import { formatDate, formatUsd } from "@/shared/helpers/format"
 
 /**
- * One rule: what it is and who it reaches, the people under it, the refusals
+ * One guardrail: what it is and who it reaches, the people under it, the refusals
  * its subject met, and what the control plane stores for it. Owners and
  * admins change a limit from here; anyone else reads the rule as the server
  * gives it to them.
@@ -40,16 +40,16 @@ export function RulePage({ ruleId }: { ruleId: string }) {
     if (error) {
       return (
         <>
-          <BackLink to="/rules" label="Rules" />
+          <BackLink to="/guardrails" label="Guardrails" />
           <ErrorBanner error={error} />
         </>
       )
     }
     return (
       <>
-        <BackLink to="/rules" label="Rules" />
+        <BackLink to="/guardrails" label="Guardrails" />
         <EmptyState
-          title="No rule at this link"
+          title="No guardrail at this link"
           description="It may have been removed."
         />
       </>
@@ -60,59 +60,60 @@ export function RulePage({ ruleId }: { ruleId: string }) {
   const target = spend?.target
   const teamDefault = isManager ? rule.teamDefault : undefined
   // A single ceiling's spend has no people table to live in.
-  const hasPeriod = isManager && spend !== undefined && !spend.isEach
+  const hasPeriod =
+    isManager && spend !== undefined && !spend.isEach && spend.max !== null
   const action = target ? (
     <Button onPress={() => setPending({ action: "change-limit", rule })}>
       Change spend limit
     </Button>
   ) : teamDefault ? (
     <Button onPress={() => setPending({ action: "change-default", rule })}>
-      Change the limit for everyone in {teamDefault.team}
+      Change default limit
     </Button>
   ) : undefined
 
   return (
     <>
-      <BackLink to="/rules" label="Rules" />
-      <div className="otari-rules-intro is-stacked">
+      <BackLink to="/guardrails" label="Guardrails" />
+      <div className="otari-page-intro otari-rules-intro is-stacked">
         <PageIntro title={rule.name} action={action} />
       </div>
       <ErrorBanner error={error} />
 
-      <Section
-        className="border-y border-border"
-        // Each fact as wide as it reads, spread across the row, so a long
-        // Applies to is not cut to fit an equal share.
-        contentClassName={`grid grid-cols-2 gap-x-8 gap-y-5 py-5 md:justify-between ${hasPeriod ? "md:grid-cols-[repeat(6,auto)]" : "md:grid-cols-[repeat(5,auto)]"}`}
-      >
-        <Fact label="Type">{RULE_TYPE_LABEL[rule.type]}</Fact>
-        <Fact label="Applies to">
-          <ScopeCell scope={rule.scope} />
-        </Fact>
-        {rule.type === "data" ? null : (
-          <Fact label="Limit">
-            <LimitCell rule={rule} />
+      <Section>
+        {/* Each fact as wide as it reads, spread across the row, so a long Applies to is not cut to fit an equal share. */}
+        <div
+          className={`grid grid-cols-2 gap-x-8 gap-y-5 md:justify-between ${hasPeriod ? "md:grid-cols-[repeat(6,auto)]" : "md:grid-cols-[repeat(5,auto)]"}`}
+        >
+          <Fact label="Type">{RULE_TYPE_LABEL[rule.type]}</Fact>
+          <Fact label="Applies to">
+            <ScopeCell scope={rule.scope} />
           </Fact>
-        )}
-        <Fact label="Enforced in">Gateway</Fact>
-        <Fact label="Mode">
-          <ModeChip mode={rule.mode} />
-        </Fact>
-        {hasPeriod && spend.spent !== undefined ? (
-          <Fact label="This period">
-            <span className="flex flex-col gap-1.5">
-              <span className="tabular-nums">
-                {formatUsd(spend.spent)}
-                <span className="text-muted"> of {formatUsd(spend.max)}</span>
+          {rule.type === "data" ? null : (
+            <Fact label="Limit">
+              <LimitCell rule={rule} />
+            </Fact>
+          )}
+          <Fact label="Enforced in">Gateway</Fact>
+          <Fact label="Mode">
+            <ModeChip mode={rule.mode} />
+          </Fact>
+          {hasPeriod && spend.spent !== undefined && spend.max !== null ? (
+            <Fact label="This period">
+              <span className="flex flex-col gap-1.5">
+                <span className="tabular-nums">
+                  {formatUsd(spend.spent)}
+                  <span className="text-muted"> of {formatUsd(spend.max)}</span>
+                </span>
+                <SpendMeter
+                  spent={spend.spent}
+                  allocated={spend.max}
+                  ariaLabel={`${rule.name} spent`}
+                />
               </span>
-              <SpendMeter
-                spent={spend.spent}
-                allocated={spend.max}
-                ariaLabel={`${rule.name} spent`}
-              />
-            </span>
-          </Fact>
-        ) : null}
+            </Fact>
+          ) : null}
+        </div>
       </Section>
 
       {!isManager && rule.type === "spend" ? (
@@ -129,9 +130,9 @@ export function RulePage({ ruleId }: { ruleId: string }) {
       ) : (
         <Band title="Decision log">
           <NotYet>
-            Every decision this rule made would be listed here, each opening its
-            session. The gateway does not record guardrail decisions per rule
-            yet.
+            Every decision this guardrail made would be listed here, each
+            opening its session. The gateway does not record content moderation
+            decisions per guardrail yet.
           </NotYet>
         </Band>
       )}

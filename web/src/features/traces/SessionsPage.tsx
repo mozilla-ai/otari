@@ -6,6 +6,7 @@ import { RefreshButton } from "@/design-system/actions/RefreshButton"
 import { DataTable } from "@/design-system/data/DataTable"
 import {
   PAGE_SIZE_OPTIONS,
+  rowsOnPageOf,
   TablePagination,
 } from "@/design-system/data/TablePagination"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -14,10 +15,13 @@ import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { SearchField } from "@/design-system/forms/SearchField"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { ActivityTimeline } from "@/features/activity/ActivityTimeline"
+import { rememberRange } from "@/features/observe/rememberedRange"
 import { useObserveScope } from "@/features/observe/useObserveScope"
 import { useViewWorkspace } from "@/features/observe/viewWorkspace"
+import { useShowUserColumn } from "@/features/users/teamUsers"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {
   DEFAULT_TRACE_SORT,
@@ -48,7 +52,7 @@ import { SessionContent, ShareSessionAction } from "./SessionContent"
 import { columns } from "./sessionColumns"
 import { TracePeek } from "./TracePeek"
 
-const DEFAULT_PAGE_SIZE = 50
+export const DEFAULT_PAGE_SIZE = 50
 
 // The list's filters, window and page live in the URL beside the open session
 // and its picked span, so a shared link or Back returns to the list the panel
@@ -80,6 +84,7 @@ const SORT_COLUMNS: Record<TraceSortKey, string> = {
   errors: "levels",
   latency: "latency",
   tokens: "tokens",
+  spans: "spans",
   cost: "cost",
 }
 const isSortKey = (value: string): value is TraceSortKey =>
@@ -288,7 +293,9 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
     (!peekWorkspace || opened.summary.workspace_id === peekWorkspace)
       ? opened
       : undefined
-  if (opened && !openedHere) setOpened(undefined)
+  useEffect(() => {
+    if (opened && !openedHere) setOpened(undefined)
+  }, [opened, openedHere])
   const shown = openedHere ?? detail.data
 
   const points = seriesQuery.data?.points
@@ -321,10 +328,22 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
   const win = custom ?? { start: chartStart, end: now }
 
   const rows = traces.data?.items ?? []
+  const isListLoading = traces.isPending && !traces.data
+  // The count usually lands before the page, so the page is drawn at its size.
+  const expectedRows = isListLoading
+    ? rowsOnPageOf(count.data?.count, page, pageSize)
+    : undefined
   const withMarks = anyHarnessMark(rows)
+  const showUser = useShowUserColumn(
+    rows.map((one) => one.user_id),
+    {
+      scope: JSON.stringify([base, range, custom?.start, custom?.end]),
+      isPlaceholder: traces.isPlaceholderData,
+    },
+  )
   const tableColumns = useMemo(
-    () => columns(peekId, withMarks),
-    [peekId, withMarks],
+    () => columns(peekId, withMarks, showUser),
+    [peekId, withMarks, showUser],
   )
   const openIndex = rows.findIndex((session) => session.trace_id === peekId)
   // The read's own summary once it lands: the list is a snapshot, and a
@@ -405,7 +424,7 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
       {/* Below md the panel covers the page, which then takes no focus or
           presses until it closes. */}
       <div className="flex flex-col" inert={open !== null && isMobile}>
-        {embedded ? null : <PageIntro title="Sessions" />}
+        {embedded ? null : <PageIntro title="Traces" />}
         {keepsContent ? (
           <InfoBanner>
             {workspaceId ? "This workspace keeps" : "Your workspaces keep"} what
@@ -432,6 +451,7 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
             }
             onPreset={(preset) => {
               pendingSelection.current = ""
+              rememberRange(preset.key)
               url.patch({
                 range: preset.key,
                 start_date: "",
@@ -462,6 +482,8 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
             additive={false}
             totals={windowTotals(count)}
           />
+        </div>
+        <Section>
           <div className="otari-toolbar flex flex-wrap items-center gap-2">
             <SearchField
               label="Search sessions"
@@ -486,7 +508,8 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
               getRowKey={(session) => session.trace_id}
               sortDescriptor={sortDescriptor}
               onSortChange={onSortChange}
-              isLoading={traces.isPending && !traces.data}
+              isLoading={isListLoading}
+              loadingRows={expectedRows}
               emptyContent={
                 search
                   ? `No sessions in this window match “${search}”.`
@@ -503,7 +526,7 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
             page={page}
             pageSize={pageSize}
             total={count.data?.count ?? null}
-            rowsOnPage={rows.length}
+            rowsOnPage={expectedRows ?? rows.length}
             onPageChange={(nextPage) => url.patch({ page: nextPage })}
             onPageSizeChange={(size) => url.patch({ size, page: 0 })}
             pageSizeOptions={PAGE_SIZE_OPTIONS}
@@ -511,8 +534,8 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
             hasNextFallback={traces.data?.has_more ?? false}
             label="Sessions"
           />
-          {isOwner ? <BreakGlassLog /> : null}
-        </div>
+        </Section>
+        {isOwner ? <BreakGlassLog /> : null}
       </div>
 
       {open ? (

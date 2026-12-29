@@ -8,12 +8,12 @@ import {
 } from "@tanstack/react-router"
 import { act, render } from "@testing-library/react"
 import type { ReactElement, ReactNode } from "react"
-
 import {
   parseSearch,
   stringifySearch,
   validateSearch,
 } from "@/shared/helpers/search"
+import { ToastProvider } from "@/shared/hooks/useToast"
 
 export interface TestRouterOptions {
   /** Where the router starts, query string included. */
@@ -91,7 +91,13 @@ export function withRouter({
 
   return function Wrapper({ children }: { children: ReactNode }) {
     slot.current = children
-    return <RouterProvider router={router} />
+    // The app's toast queue sits above the router, so a page that confirms an
+    // action with a toast can be rendered on its own.
+    return (
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>
+    )
   }
 }
 

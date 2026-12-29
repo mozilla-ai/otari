@@ -81,6 +81,7 @@ def test_client_metadata_accepts_registered_ids_with_slashes(client: TestClient,
         ],
         "verified": True,
         "spend_limits": True,
+        "credential": "api_key",
     }
 
 

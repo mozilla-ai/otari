@@ -5,6 +5,7 @@ import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { RadioGroup } from "@/design-system/forms/RadioGroup"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
+import { allowsFieldAutoFocus } from "@/design-system/helpers/autoFocus"
 import { ModelComboBox } from "@/features/models/ModelComboBox"
 import { isValidModelKey } from "@/features/models/modelKey"
 import {
@@ -18,7 +19,6 @@ import {
   unitOutputRateLabel,
   unitRateLabel,
 } from "@/features/models/pricingUnit"
-import { allowsFieldAutoFocus } from "@/shared/helpers/autoFocus"
 
 // Per-1M rates an operator enters to price a model. Input and output are
 // required; the cache rates are optional (blank folds those tokens into the
@@ -83,7 +83,7 @@ export interface SetPriceDialogProps {
   /**
    * Saves the rates. Awaited, and a rejection is reported inside this dialog:
    * the pending and error state live here, below the caller's key, so a refused
-   * save cannot greet the next open (feedback.md). The callers each own a
+   * save cannot greet the next open (dialogs.md). The callers each own a
    * different endpoint, which is why the mutation itself stays with them.
    */
   onSubmit: (rates: ManualRates, modelKey: string) => Promise<unknown>

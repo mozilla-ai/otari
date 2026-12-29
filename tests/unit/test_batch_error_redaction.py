@@ -1,12 +1,20 @@
+from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from any_llm.types.batch import BatchResultError
+from fastapi.testclient import TestClient
 
+from gateway.api.deps import reset_config
+from gateway.core.config import API_ROOT, GatewayConfig
+from gateway.core.database import reset_db
 from gateway.core.error_details import ProviderDetail
+from gateway.main import create_app
 from gateway.services.inference import BatchLineError
 
 _SECRET = "sk-proj-AAAAAAAAAAAAAAAAAAAAAAAA"
+_GITHUB_TOKEN = "gho_" + "A1b2" * 9
 
 
 @pytest.mark.parametrize(
@@ -53,6 +61,61 @@ def test_an_exhausted_provider_account_reads_as_billing_not_a_bad_request() -> N
     result = BatchLineError.of(error)
 
     assert result.public["message"] == ProviderDetail.BILLING
+
+
+def test_a_failed_batch_create_stores_provider_text_redacted(tmp_path: Path) -> None:
+    """Every workspace member reads the usage row, so the create failure is redacted like the result lines."""
+    config = GatewayConfig(
+        database_url=f"sqlite:///{tmp_path / 'batches.db'}",
+        master_key="test-master-key",
+        require_pricing=False,
+        providers={"openai": {"api_key": "test-openai-key"}},
+        import_configured_providers=False,
+    )
+    headers = {"Authorization": "Bearer test-master-key"}
+    user = "batch-create-redaction-user"
+    upstream_error = (
+        f"provider down: submission to https://api.openai.com/v1/batches failed "
+        f"with key {_SECRET} and {_GITHUB_TOKEN} nonsense"
+    )
+
+    class _SupportsBatch:
+        SUPPORTS_BATCH = True
+
+    try:
+        with TestClient(create_app(config)) as client:
+            assert client.post(f"{API_ROOT}/users", json={"user_id": user}, headers=headers).status_code == 200
+            with (
+                patch(
+                    "gateway.api.routes.batches.acreate_batch",
+                    new_callable=AsyncMock,
+                    side_effect=RuntimeError(upstream_error),
+                ),
+                patch("gateway.api.routes.batches.AnyLLM.get_provider_class", return_value=_SupportsBatch),
+            ):
+                response = client.post(
+                    f"{API_ROOT}/batches",
+                    json={
+                        "model": "openai:gpt-4o-mini",
+                        "user": user,
+                        "requests": [{"custom_id": "req-1", "body": {"messages": [{"role": "user", "content": "Hi"}]}}],
+                    },
+                    headers=headers,
+                )
+            assert response.status_code == 502, response.text
+            assert _SECRET not in response.text
+
+            rows = client.get(f"{API_ROOT}/users/{user}/usage", headers=headers).json()
+            stored = next(
+                row["error_message"] for row in rows if row["endpoint"] == "/v1/batches" and row["status"] == "error"
+            )
+            assert "provider down" in stored
+            assert _SECRET not in stored
+            assert _GITHUB_TOKEN not in stored
+            assert "https://api.openai.com" not in stored
+    finally:
+        reset_config()
+        reset_db()
 
 
 def test_a_numeric_error_code_is_classified_as_its_http_status() -> None:

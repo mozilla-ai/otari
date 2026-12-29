@@ -1,3 +1,4 @@
+import type { UseQueryResult } from "@tanstack/react-query"
 import { useState } from "react"
 import {
   useIsOrganizationManager,
@@ -24,6 +25,12 @@ import {
   useAllWorkspaceBudgetDefaults,
   useWorkspaces,
 } from "@/shared/api/workspaces"
+
+// Pending and not idle, not TanStack's `isLoading`: that is false while a read
+// is paused (offline), which would read as an empty list. A read that is off on
+// purpose is idle, so it is never waited on.
+const isWaiting = (read: Pick<UseQueryResult, "isPending" | "fetchStatus">) =>
+  read.isPending && read.fetchStatus !== "idle"
 
 /**
  * Every rule the caller may read, asking only what the server answers them.
@@ -77,7 +84,7 @@ export function useRules(): {
       isManager,
       // The defaults name the rows, so the list waits for them rather than
       // renaming its rows as they land.
-      isLoading: members.isLoading || keys.isLoading || defaults.isLoading,
+      isLoading: isWaiting(members) || isWaiting(keys) || defaults.isLoading,
       error: members.error ?? keys.error ?? defaults.error,
     }
   }
@@ -97,12 +104,12 @@ export function useRules(): {
     // A per-person rule that is a workspace's default is changed through it,
     // so the list waits for the defaults as a member's does.
     isLoading:
-      ceilings.isLoading ||
-      budgets.isLoading ||
-      guardrails.isLoading ||
-      members.isLoading ||
-      keys.isLoading ||
-      workspaces.isLoading ||
+      isWaiting(ceilings) ||
+      isWaiting(budgets) ||
+      isWaiting(guardrails) ||
+      isWaiting(members) ||
+      isWaiting(keys) ||
+      isWaiting(workspaces) ||
       defaults.isLoading,
     error:
       ceilings.error ??

@@ -275,6 +275,74 @@ describe("harnessMark", () => {
     expect(harnessMark("curl")?.source).toBe("BsTerminalFill")
   })
 
+  it("draws the SDK, runtime or browser a client names in place of a harness", () => {
+    const sources: Record<string, string> = {
+      "ai-sdk-openai-compatible": "SiVercel",
+      "langchainjs-openai": "SiLangchain",
+      "pydantic-ai": "SiPydantic",
+      node: "SiNodedotjs",
+      undici: "SiNodedotjs",
+      "node-fetch": "SiNodedotjs",
+      bun: "SiBun",
+      mozilla: "BsGlobe2",
+    }
+    for (const [harness, source] of Object.entries(sources)) {
+      expect(hasHarnessMark(harness)).toBe(true)
+      expect(harnessMark(harness)?.source).toBe(source)
+    }
+    // An SDK wears its maker's mark rather than a copy of it.
+    expect(hasHarnessMark("openai")).toBe(true)
+    expect(harnessMark("openai")).toBe(providerMark("openai"))
+    expect(harnessMark("anthropic")).toBe(providerMark("anthropic"))
+  })
+
+  it("draws an SDK under its package scope or client class name as the SDK", () => {
+    for (const [alias, sdk] of [
+      ["@anthropic-ai", "anthropic"],
+      ["asyncopenai", "openai"],
+      ["openaiclientasyncimpl", "openai"],
+    ]) {
+      expect(hasHarnessMark(alias)).toBe(true)
+      expect(harnessMark(alias)).toBe(harnessMark(sdk))
+    }
+  })
+
+  it("draws DeepSeek Harness, oh-my-pi's old name and gptel", () => {
+    expect(harnessMark("deepseek-harness")).toBe(providerMark("deepseek"))
+    expect(harnessMark("omp")).toBe(harnessMark("oh-my-pi"))
+    expect(harnessMark("gptel")?.source).toBe("SiGnuemacs")
+    for (const harness of ["deepseek-harness", "omp", "gptel"]) {
+      expect(hasHarnessMark(harness)).toBe(true)
+    }
+  })
+
+  it("gives Otari's own clients the product mark", () => {
+    for (const harness of [
+      "otari-playground",
+      "otari-python",
+      "otari-ts",
+      "otari-go",
+      "otari-rust",
+      "otari-vscode",
+      "otari-cli",
+      "otari-hook",
+    ]) {
+      expect(hasHarnessMark(harness)).toBe(true)
+      expect(harnessMark(harness)).toBeUndefined()
+    }
+  })
+
+  it("does not give the product mark to any client that calls itself otari-", () => {
+    for (const harness of [
+      "otari-shim",
+      "otari-gateway",
+      "otari-pool",
+      "otari-elixir",
+    ]) {
+      expect(hasHarnessMark(harness)).toBe(false)
+    }
+  })
+
   it("has no mark for a harness LobeHub does not draw, or one a client named itself", () => {
     // The caller tiles these: Crush has no mark in the source set, and any
     // other `User-Agent` product can reach a session as its harness.

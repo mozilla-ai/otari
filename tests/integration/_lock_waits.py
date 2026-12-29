@@ -1,0 +1,38 @@
+"""Waiting, in a test, until another transaction is blocked on a PostgreSQL row lock."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+
+def lock_waiters(session_factory: Callable[[], Session]) -> int:
+    """How many sessions on this test's database are waiting for a lock right now."""
+    session = session_factory()
+    try:
+        return int(
+            session.execute(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )
+            ).scalar_one()
+        )
+    finally:
+        session.close()
+
+
+async def until_a_session_waits_on_a_lock(session_factory: Callable[[], Session], *, within: float = 10.0) -> None:
+    """Return once another session is blocked on a lock; fail if none is within ``within`` seconds.
+
+    Polled from a thread, so the event loop serving the other request keeps running.
+    """
+    deadline = time.monotonic() + within
+    while not await asyncio.to_thread(lock_waiters, session_factory):
+        if time.monotonic() > deadline:
+            raise AssertionError("No session came to wait on a lock")
+        await asyncio.sleep(0.02)

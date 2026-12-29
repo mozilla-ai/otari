@@ -1,48 +1,16 @@
-"""You.com: ``POST /v1/search``, with the key in the ``X-API-Key`` header.
-
-Sends what You.com's SDK (``youdotcom`` 3.6.0) sends: the query, ``count``,
-``language`` ``EN``, ``knowledge`` ``core``, highlights extraction, and the
-native options passed. ``None`` is not sent, so ``knowledge=None`` or
-``extraction=None`` turns that default off.
-``count`` is ``max_results`` (10 when unset), at most 100, and at most 50 under
-highlights. ``time_range`` becomes ``freshness`` and wins over that option.
-
-Joined highlights are the snippet, falling back to joined ``snippets``, then
-``description`` when neither has nonblank text.
-``contents.markdown``, only under ``full_page``, is the text, so ``markdown`` is
-added to ``full_page.extraction_formats`` when they lack it. ``page_age`` is
-the date when it parses as ISO 8601, taken as UTC; another form stays in
-``raw``.
-
-401, 403 and 422 are tagged by status (``unauthorized``, ``forbidden``,
-``invalid_request``): those bodies are a sentence or the gateway's, not a code.
-A 402 is tagged from its ``error``, else ``payment_required``. Any other status
-is ``http_error``.
-
-``results`` must be an object when present; without it there are no hits.
-``web`` must be a list when present. Each item read
-must have ``url`` and ``page_age`` as a string or null, ``title`` and
-``description`` as strings, ``snippets`` as a list of strings when present,
-and, when present, ``contents`` as an object whose
-``highlights`` is a list of strings and whose ``markdown`` is a string. A
-``page_age`` that looks like ISO 8601 but does not parse is refused. A result
-without an http or https URL is dropped. Anything else raises
-``unexpected_response``. Unread fields are ignored. You.com reports no cost.
-
-API: https://you.com/docs/api-reference/search/v1-search. Pricing, read
-2026-11-09, https://you.com/docs/administration/billing: $5.00 per 1,000 calls.
-Full-page extraction adds $1.00 per 1,000 pages crawled live.
-"""
+"""You.com caps ``count`` at 100, and at 50 under highlights extraction."""
 
 import re
-from datetime import UTC, datetime
+from datetime import datetime
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_search._api import AnySearch
-from any_search._errors import ProviderError, safe_tag
+from any_search._errors import safe_tag
 from any_search._http import is_web_url
+from any_search._response import parse_iso_datetime, read_json_object, unexpected_response
 from any_search._types import OptionSpec, ProviderMetadata, SearchHit, SearchResult, TimeRange
 
 MAX_RESULTS = 100
@@ -54,7 +22,6 @@ HIGHLIGHTS_MAX_RESULTS = 50
 DEFAULT_COUNT = 10
 """The ``count`` You.com's SDK sends when none is passed, and You.com's own default."""
 
-# Native options copied into the request as they are; time_range wins over freshness.
 _PASSED_THROUGH = (
     "freshness",
     "offset",
@@ -73,7 +40,6 @@ _PASSED_THROUGH = (
 # The tags of the statuses whose body is a sentence or the gateway's; a 402's comes from its body.
 _STATUS_TAGS = {401: "unauthorized", 403: "forbidden", 422: "invalid_request"}
 
-# How an ISO 8601 date starts, to tell a broken one from a date in another form.
 _ISO_DATE_START = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 _COUNTRIES = [
@@ -89,13 +55,10 @@ _LANGUAGES = [
 
 
 def _defaults() -> dict[str, Any]:
-    """What You.com's SDK sends unless told otherwise, built per request so no caller shares the object."""
     return {"language": "EN", "knowledge": "core", "extraction": {"extraction_mode": "highlights"}}
 
 
 class YouDotComProvider(AnySearch):
-    """You.com's Web Search API."""
-
     METADATA = ProviderMetadata(
         name="youdotcom",
         doc_url="https://you.com/docs/api-reference/search/v1-search",
@@ -131,8 +94,8 @@ class YouDotComProvider(AnySearch):
                 enum=_COUNTRIES,
                 description="Country to focus on, a two-letter code in capitals.",
             ),
-            # language and knowledge name their values in the description, not an enum: a host refuses a
-            # value its enum lacks, and null, which turns the default off, is in none.
+            # No enum: a host refuses a value its enum lacks, and null, which turns the default off,
+            # is in none.
             OptionSpec(
                 name="language",
                 type="string",
@@ -226,14 +189,13 @@ class YouDotComProvider(AnySearch):
 
         endpoint = f"{(self._api_base or '').rstrip('/')}/v1/search"
         response = await self._http.request("POST", endpoint, json=payload, headers={"X-API-Key": self._api_key or ""})
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         results = body.get("results", {})
         if not isinstance(results, dict):
             raise _unexpected(response)
         web = results.get("web", [])
         if not isinstance(web, list):
             raise _unexpected(response)
-        # Only the items read until the count is reached are checked, as only they reach the caller.
         hits: list[SearchHit] = []
         for item in web:
             if len(hits) == payload["count"]:
@@ -245,7 +207,6 @@ class YouDotComProvider(AnySearch):
 
 
 def _with_markdown(extraction: Any) -> Any:
-    """``extraction`` as given, with ``markdown`` among the full page's formats, since the text is the Markdown."""
     if not isinstance(extraction, dict) or extraction.get("extraction_mode") != "full_page":
         return extraction
     full_page = extraction.get("full_page")
@@ -257,30 +218,16 @@ def _with_markdown(extraction: Any) -> Any:
     return {**extraction, "full_page": {**full_page, "extraction_formats": ["markdown", *formats]}}
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object You.com answered with, or raise the error it signaled."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    status = response.status_code
-    if status >= 400:
-        tag = _STATUS_TAGS.get(status)
-        if status == 402:
-            tag = (safe_tag(body.get("error")) if isinstance(body, dict) else None) or "payment_required"
-        raise ProviderError(YouDotComProvider.METADATA.name, status, tag or "http_error")
-    if not isinstance(body, dict):
-        raise ProviderError(YouDotComProvider.METADATA.name, status, "invalid_response")
-    return body
+def _error_tag(status: int, body: dict[str, Any]) -> str | None:
+    if status == 402:
+        return safe_tag(body.get("error")) or "payment_required"
+    return _STATUS_TAGS.get(status)
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field the adapter needs, or carries one of the wrong type."""
-    return ProviderError(YouDotComProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, YouDotComProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit | None:
-    """One web result as a hit, or ``None`` for one without a URL a caller can fetch."""
     if not isinstance(item, dict):
         raise _unexpected(response)
     url, title, description = item.get("url"), item.get("title", ""), item.get("description", "")
@@ -312,18 +259,7 @@ def _hit(item: Any, response: httpx.Response) -> SearchHit | None:
 
 
 def _published(value: Any, response: httpx.Response) -> datetime | None:
-    """``page_age`` as an aware datetime, UTC since it carries no zone.
-
-    ``None`` when You.com sends none, or one in another form, which stays in ``raw``.
-    """
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise _unexpected(response)
-    try:
-        published = datetime.fromisoformat(value)
-    except ValueError:
-        if _ISO_DATE_START.match(value):
-            raise _unexpected(response) from None
-        return None
-    return published if published.tzinfo is not None else published.replace(tzinfo=UTC)
+    iso = isinstance(value, str) and _ISO_DATE_START.match(value)
+    return parse_iso_datetime(
+        value, provider=YouDotComProvider.METADATA.name, response=response, invalid="raise" if iso else "none"
+    )

@@ -17,6 +17,8 @@ import type {
   WorkspaceHostedProvider,
   WorkspaceMember,
   WorkspaceMemberRole,
+  WorkspaceProviderFiltersPublic,
+  WorkspaceProviderFiltersRequest,
   WorkspaceProviderKeyOverride,
   WorkspaceProviderPolicy,
 } from "@/client"
@@ -25,7 +27,10 @@ import { fetchAllPaged } from "@/shared/api/paging"
 import {
   AUTOMATIC_FALLBACKS,
   CATALOG,
+  KEYS,
   MODELS,
+  NO_RETRY,
+  ORGANIZATION_MEMBERS,
   ORGANIZATIONS,
   TRACES,
   WORKSPACES,
@@ -82,7 +87,7 @@ export function useCreateWorkspace() {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
-      // The switcher reads its list from `workspace_memberships` on the
+      // The switcher reads its list from `workspaces` on the
       // organization context, not from this key, so a workspace created
       // here would not be offered and a deleted one would stay selected.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
@@ -100,7 +105,7 @@ export function useUpdateWorkspace() {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
-      // The switcher reads its list from `workspace_memberships` on the
+      // The switcher reads its list from `workspaces` on the
       // organization context, not from this key, so a workspace created
       // here would not be offered and a deleted one would stay selected.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
@@ -117,7 +122,7 @@ export function useDeleteWorkspace() {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
-      // The switcher reads its list from `workspace_memberships` on the
+      // The switcher reads its list from `workspaces` on the
       // organization context, not from this key, so a workspace created
       // here would not be offered and a deleted one would stay selected.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
@@ -145,10 +150,12 @@ export function useAddWorkspaceMember() {
       ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
-      // The switcher reads its list from `workspace_memberships` on the
+      // The switcher reads its list from `workspaces` on the
       // organization context, not from this key, so a roster change that moves
       // the caller in or out of a workspace has to refresh it too.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
+      // People reads each member's workspaces and role off the roster.
+      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
     },
   })
 }
@@ -171,10 +178,15 @@ export function useUpdateWorkspaceMemberRole() {
       ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
-      // The switcher reads its list from `workspace_memberships` on the
+      // The switcher reads its list from `workspaces` on the
       // organization context, not from this key, so a roster change that moves
       // the caller in or out of a workspace has to refresh it too.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
+      // People reads each member's workspaces and role off the roster.
+      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+      // The server turns off their keys here on a removal or a change to
+      // Viewer, so the key list and counts read again.
+      void queryClient.invalidateQueries({ queryKey: [KEYS] })
     },
   })
 }
@@ -226,6 +238,9 @@ export function useAllWorkspaceBudgetDefaults(workspaceIds: string[]) {
           default: row,
         })),
       ),
+      // The workspaces whose read succeeded, which tells one with no default
+      // from one not heard from yet.
+      loaded: workspaceIds.filter((_, index) => results[index]?.isSuccess),
       isLoading: results.some((result) => result.isLoading),
       // The first failure, surfaced rather than swallowed: a rejected read
       // contributes nothing to `data`, so without this the caller cannot tell a
@@ -333,18 +348,6 @@ export function useWorkspaceProviderKeys(workspaceId: string | null) {
   })
 }
 
-/**
- * Every workspace's view of its organization's provider keys, as one map.
- *
- * A fan-out for the reason `useAllWorkspaceBudgetDefaults` is: the view is only
- * served per workspace, and a deployment has few of them, so N small cached
- * reads beat adding a route. Each shares the cache entry
- * `useWorkspaceProviderKeys` uses, so opening a workspace afterwards costs
- * nothing.
- *
- * This is what lets the workspaces list say a workspace departs from what its
- * organization holds without the operator opening each one in turn (#2106).
- */
 export function useAllWorkspaceProviderKeys(workspaceIds: string[]) {
   return useQueries({
     queries: workspaceIds.map((workspaceId) => ({
@@ -528,14 +531,17 @@ export function useWorkspaceProviderPolicy(workspaceId: string | null) {
       ),
     enabled: workspaceId !== null,
     staleTime: 60_000,
+    // Another tab can save the policy; the app turns focus refetches off.
+    refetchOnWindowFocus: "always",
   })
 }
 
 /**
  * Set what the workspace requires of every provider serving it: zero data
- * retention, and the data locations a hosted provider must declare. Either
- * left out keeps what is stored, so one control never writes the other's
- * value back. For the list, null accepts any location and an empty list none.
+ * retention, and the data locations a hosted provider must declare. Anything
+ * left out keeps what is stored, so one control never writes another's value
+ * back. For the location list, null accepts any location and an empty list
+ * none.
  */
 export function useSetWorkspaceProviderPolicy() {
   const queryClient = useQueryClient()
@@ -643,10 +649,15 @@ export function useRemoveWorkspaceMember() {
       ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
-      // The switcher reads its list from `workspace_memberships` on the
+      // The switcher reads its list from `workspaces` on the
       // organization context, not from this key, so a roster change that moves
       // the caller in or out of a workspace has to refresh it too.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
+      // People reads each member's workspaces and role off the roster.
+      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+      // The server turns off their keys here on a removal or a change to
+      // Viewer, so the key list and counts read again.
+      void queryClient.invalidateQueries({ queryKey: [KEYS] })
     },
   })
 }
@@ -707,6 +718,51 @@ export function useDeleteWorkspaceTraceContent() {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [TRACES] })
+    },
+  })
+}
+
+/** A workspace's provider and model maker lists, with its organization's read-only. */
+export function useWorkspaceProviderFilters(workspaceId: string | null) {
+  return useQuery({
+    ...NO_RETRY,
+    queryKey: [WORKSPACES, workspaceId, "provider-filters"],
+    meta: workspaceMeta(workspaceId),
+    queryFn: () =>
+      apiFetch<WorkspaceProviderFiltersPublic>(
+        `/workspaces/${encodeURIComponent(workspaceId as string)}/provider-filters`,
+      ),
+    enabled: workspaceId !== null,
+    staleTime: 60_000,
+    // Another tab can save the lists; the app turns focus refetches off.
+    refetchOnWindowFocus: "always",
+  })
+}
+
+export function useSetWorkspaceProviderFilters(workspaceId: string) {
+  const queryClient = useQueryClient()
+  const queryKey = [WORKSPACES, workspaceId, "provider-filters"]
+  return useMutation({
+    mutationFn: (body: WorkspaceProviderFiltersRequest) =>
+      apiFetch<WorkspaceProviderFiltersPublic>(
+        `/workspaces/${encodeURIComponent(workspaceId)}/provider-filters`,
+        { method: "PUT", body: JSON.stringify(body) },
+      ),
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey })
+    },
+    onSuccess: (filters, body) => {
+      queryClient.setQueryData<WorkspaceProviderFiltersPublic>(
+        queryKey,
+        (current) =>
+          body.expected_version && current?.version !== body.expected_version
+            ? current
+            : filters,
+      )
+      void queryClient.invalidateQueries({ queryKey })
+      void queryClient.invalidateQueries({ queryKey: [MODELS] })
+      void queryClient.invalidateQueries({ queryKey: [CATALOG] })
+      void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
     },
   })
 }

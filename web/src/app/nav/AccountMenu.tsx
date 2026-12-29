@@ -9,20 +9,16 @@ import {
   FiChevronDown,
   FiChevronRight,
   FiFileText,
-  FiHardDrive,
   FiLogOut,
   FiMessageCircle,
-  FiMoon,
   FiSettings,
   FiShield,
-  FiSun,
 } from "react-icons/fi"
-
+import type { SettingsTarget } from "@/app/nav/navigationHistory"
 import {
   AccountBadge,
   useAccountBadgeLabel,
 } from "@/app/nav/overlayAccountBadge"
-import { AccountMenuRows } from "@/app/nav/overlayAccountMenuRows"
 import { PLAYGROUND_NAV_ITEM } from "@/app/nav/registry"
 import { useNavVisibility } from "@/app/nav/useNavVisibility"
 import type { OrganizationContext } from "@/client"
@@ -31,7 +27,6 @@ import { useSessionCaller } from "@/shared/api/auth"
 import { OTARI_COMMUNITY_URL } from "@/shared/helpers/community"
 import { documentationHref } from "@/shared/helpers/docs"
 import { useDeployment } from "@/shared/hooks/useDeployment"
-import { useTheme } from "@/shared/hooks/useTheme"
 import {
   NAV_ICON_CLASS,
   NAV_TRANSITION,
@@ -39,26 +34,9 @@ import {
   navRowClass,
 } from "./rowStyles"
 
-// The control that ends the sidebar, and the menu it opens: account settings,
-// appearance, the legal pages, and the way out. The design's account-menu
-// artboard is the order and the geometry. Who you
-// are signed in as is the trigger's own line, not a row inside the menu: the
-// menu repeated it under an avatar the trigger already draws, so that block is
-// gone and /account is where an identity is actually read.
-//
-// Three of these are real in this build. Appearance drives the dark
-// token block globals.css has carried since the design foundation was rehomed,
-// logging out ends the session, and Account settings opens the page that owns
-// the credential it was minted from (otari#653): a session is per-identity
-// since otari#647, and the identity holds a password of its own since otari#649,
-// so the row this menu carried disabled from the start now has a destination.
-// Data & Privacy stays a disabled row when unset rather than vanishing: the
-// settings surface it will become is coming, and a menu that silently lacks it
-// reads as a menu that never will.
-
-// 36px rows at 13.5px, which is the menu's own scale: a step down from the
-// rail's 44px/14px, because a menu row is read once on the way to a decision
-// rather than scanned as a standing list.
+// 36px rows at 13.5px, which is the menu's own scale rather than the rail's,
+// because a menu row is read once on the way to a decision rather than scanned
+// as a standing list.
 //
 // That 36px is a desk figure. This menu also renders inside the mobile drawer,
 // where these rows are tapped, so below `md` they take the 44px touch floor and
@@ -73,24 +51,6 @@ const MENU_ROW_DISABLED = "cursor-not-allowed text-muted opacity-60"
 const MENU_ICON_CLASS = `${NAV_ICON_CLASS} text-muted`
 const MENU_DIVIDER = "h-px shrink-0 bg-border"
 
-// Whose session this is, as the trigger at the foot of the rail names it: the
-// person, not their standing (#832).
-// `OrganizationMembershipContextPublic.caller` is the identity itself, on the
-// read `AppShellChrome` already makes, so naming the person costs no request.
-//
-// The operator reads "Operator" because that *is* their name: first boot provisions the identity with it (`OPERATOR_FULL_NAME`), and
-// the roster shows the same word in the same place.
-//
-// Three answers, each for a real identity this deployment can hold. A member
-// added to the roster by address has no name until they claim it, so the
-// address stands in and is a better answer than a role. An identity with
-// neither, and a context that has not landed or could not be read, get
-// "Signed in": naming nobody is the honest answer, and it is what the trigger
-// showed before the first paint anyway. A caller with no organization, whom
-// the context answers with a 404, is named from the profile read instead.
-//
-// The mark beside the name is the person's avatar: see
-// `overlayAccountBadge`.
 function sessionIdentity(caller: OrganizationContext["caller"]): {
   name: string
 } {
@@ -105,10 +65,7 @@ function MenuItem({
   onPress,
   isDisabled,
   title,
-  trailing,
   trailingIcon,
-  hasTrailingGutter = false,
-  ariaLabel,
   className = "",
 }: {
   label: string
@@ -117,17 +74,7 @@ function MenuItem({
   onPress?: () => void
   isDisabled?: boolean
   title?: string
-  trailing?: string
-  /** Fills the same lane as `trailing`, for a mark rather than a value. */
   trailingIcon?: ReactNode
-  /**
-   * Leaves an empty chevron-width slot after the value, so a value ends where
-   * the value of a row that does end in a chevron does. A row an edition adds
-   * to this menu (the data region) ends in one, and without the slot the
-   * appearance row's value would stop 26px to the right of it.
-   */
-  hasTrailingGutter?: boolean
-  ariaLabel?: string
   className?: string
 }) {
   return (
@@ -138,31 +85,18 @@ function MenuItem({
       // A disabled button takes no focus, so the tooltip is pointer-only. Fold
       // the reason into the name instead, which a screen reader still reads
       // when browsing past the item.
-      aria-label={
-        isDisabled && title ? `${label} (${title})` : (ariaLabel ?? undefined)
-      }
+      aria-label={isDisabled && title ? `${label} (${title})` : undefined}
       onClick={onPress}
       className={`${MENU_ROW} ${isDisabled ? MENU_ROW_DISABLED : MENU_ROW_RESTING} ${className}`}
     >
       <Icon aria-hidden="true" className={MENU_ICON_CLASS} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {/* The trailing lane is held open on every row, at the width a value
-          takes, so the one row that carries a value does not push its own label
-          out of the column the others sit in. */}
+      {/* The trailing lane is held open on every row, so labels share a column. */}
       {trailingIcon ? (
         <span className="flex w-11 shrink-0 justify-end">{trailingIcon}</span>
-      ) : trailing ? (
-        <span className="w-11 shrink-0 text-right text-shell-secondary font-normal text-muted">
-          {trailing}
-        </span>
       ) : (
         <span aria-hidden="true" className="h-0 w-11 shrink-0" />
       )}
-      {hasTrailingGutter ? (
-        // 8px from the value, not the row's 10: the chevron it stands in for sits
-        // 8px from its own row's value.
-        <span aria-hidden="true" className="-ml-0.5 size-4 shrink-0" />
-      ) : null}
     </button>
   )
 }
@@ -178,6 +112,8 @@ function MenuLink({
   label,
   icon: Icon,
   to,
+  params,
+  search,
   onNavigate,
   className = "",
   trailing,
@@ -186,6 +122,8 @@ function MenuLink({
   icon: IconType
   /** Typed off `Link` itself, so the route tree is what validates it. */
   to: LinkProps["to"]
+  params?: LinkProps["params"]
+  search?: LinkProps["search"]
   onNavigate: () => void
   className?: string
   /** Fills the lane the spacer otherwise holds open, so nothing moves. */
@@ -194,6 +132,8 @@ function MenuLink({
   return (
     <Link
       to={to}
+      params={params}
+      search={search}
       onClick={onNavigate}
       className={`${MENU_ROW} ${MENU_ROW_RESTING} ${className}`}
     >
@@ -233,59 +173,29 @@ function MenuExternalLink({
   )
 }
 
-/**
- * Appearance: one row that names the current theme and flips to the other.
- *
- * The design draws only the closed state, a row with the theme on the right,
- * which is what a menu wants: the setting is one line, not two. Light and dark
- * are the whole choice. Until one is chosen the dashboard follows the operating
- * system, and the row names what that resolved to.
- *
- * The trailing value is the visible state, and `aria-label` is the same fact
- * for a screen reader plus what activating will do, because a button whose
- * meaning changes on every press cannot say it in a static name.
- */
-function AppearanceControl() {
-  const { resolved, toggle } = useTheme()
-  const current = resolved === "dark" ? "Dark" : "Light"
-  const next = resolved === "dark" ? "Light" : "Dark"
-
-  return (
-    <MenuItem
-      label="Appearance"
-      icon={resolved === "dark" ? FiMoon : FiSun}
-      trailing={current}
-      hasTrailingGutter
-      ariaLabel={`Appearance: ${current}. Switch to ${next}.`}
-      onPress={toggle}
-    />
-  )
-}
-
 export function AccountMenu({
   isCollapsed,
-  deploymentLanding,
+  settingsTarget,
   triggerRef,
-  onOpenDeploymentLevel,
+  onOpenSettingsLevel,
+  onSettingsNavigate,
   onOpenFeedback,
 }: {
   isCollapsed: boolean
-  /**
-   * Where the Deployment row goes, or nothing when that rail has no rows for
-   * this caller. Resolved by the shell rather than here, because it is the
-   * remembered location of a rail and the shell is what owns that memory.
-   */
-  deploymentLanding?: LinkProps["to"]
+  /** Where the Settings row goes, resolved by the shell, which owns the memory. */
+  settingsTarget: SettingsTarget
   /** So the shell can return focus here when a level it opened closes. */
   triggerRef?: React.RefObject<HTMLButtonElement | null>
   /**
-   * Below `md`, what the Deployment row does instead of navigating: the rail
-   * opens it as a level inside the drawer, and this popover has closed by then.
+   * Below `md`, what the Settings row does instead of navigating: the rail opens
+   * as a level inside the drawer, and this popover has closed by then.
    */
-  onOpenDeploymentLevel?: () => void
+  onOpenSettingsLevel?: () => void
+  /** Called when the Settings row navigates. */
+  onSettingsNavigate?: () => void
   /**
    * Below `md`, opens the Contact dialog, which the shell mounts outside this
-   * popover. From `md` up the top bar carries it beside Documentation.
+   * popover. From `md` up the top bar carries it beside Docs.
    */
   onOpenFeedback?: () => void
 }) {
@@ -312,9 +222,8 @@ export function AccountMenu({
         // static `aria-label` wins over the children, so a screen reader
         // otherwise hears "Account" and never who is signed in. On the
         // collapsed rail the name is not rendered at all, so this is the only
-        // place it could reach anybody there. `AppearanceControl` folds its own
-        // visible state in for the same reason. What the badge shows follows
-        // the name when a build gives it words of its own.
+        // place it could reach anybody there. What the badge shows follows the
+        // name when a build gives it words of its own.
         aria-label={triggerLabel}
         // `expandedJustify` rather than a `justify-start` appended here: this is
         // a HeroUI `Button`, which arrives centered, and the collapsed rail
@@ -347,85 +256,39 @@ export function AccountMenu({
           aria-label="Account"
           className="flex w-[17rem] flex-col gap-1.5"
         >
-          <MenuLink
-            label="Account settings"
-            icon={FiSettings}
-            to="/account"
-            onNavigate={() => setOpen(false)}
-          />
-          {/* Whatever an edition adds under the account itself, before the
-              appearance row: it belongs with who is signed in, not with how
-              the page looks. */}
-          <AccountMenuRows closeMenu={() => setOpen(false)} />
-          <AppearanceControl />
-          {/* The deployment's own pages, which used to sit in the organization
-              rail's General section. They are the deployment talking about
-              itself rather than the tenant, and that rail is where a tenant
-              reads, so they hang off the account control instead.
-
-              No divider above: the heading already separates, and two marks for
-              one break read as noise. The divider below is the existing one,
-              and it is load-bearing now rather than decorative, because without
-              it Data & Privacy sits directly under Accounts and reads as a
-              third deployment row.
-
-              Rows and heading appear together or not at all. Each row is gated
-              on the value it declares (`/settings` 403s, `/admin/accounts`
-              404s), so a caller can be refused both, and a label over nothing
-              names a group that is not there. */}
-          {/* One row, not the pages themselves: it changes which rail the
-              shell is showing, the way the Organization row in the footer does.
-              The pages behind it are the deployment's own (the running process,
-              and every account across the organizations on it), which is why
-              they are a context rather than a section inside a tenant's rail.
-
-              Absent entirely when the caller operates nothing there, since the
-              rail it opens would have no rows: same predicate the rail runs,
-              so the control and its destination cannot disagree. */}
-          {deploymentLanding ? (
-            onOpenDeploymentLevel ? (
-              // Below `md` this opens a level inside the drawer rather than
-              // navigating, so it is a button: the page behind the drawer has
-              // not moved, and a link would claim it had.
-              <MenuItem
-                label="Deployment"
-                icon={FiHardDrive}
-                trailingIcon={
-                  <FiChevronRight
-                    aria-hidden="true"
-                    className={MENU_ICON_CLASS}
-                  />
-                }
-                onPress={() => {
-                  setOpen(false)
-                  onOpenDeploymentLevel()
-                }}
-              />
-            ) : (
-              <MenuLink
-                label="Deployment"
-                // Not `FiServer`, which the drawing shows: that mark is already
-                // "MCP servers" on the workspace rail, and this menu opens over
-                // that rail, so the two would be on screen together.
-                // `FiHardDrive` is unused across the nav and cannot collide with
-                // either row in the rail this opens.
-                icon={FiHardDrive}
-                to={deploymentLanding}
-                onNavigate={() => setOpen(false)}
-                // The only thing in the menu that says "this opens rather than
-                // goes": every other row leaves for a page, this one changes
-                // which rail is showing. It sits in the 44px trailing lane every
-                // row already holds open, the one Appearance puts its value in,
-                // so nothing shifts.
-                trailing={
-                  <FiChevronRight
-                    aria-hidden="true"
-                    className={MENU_ICON_CLASS}
-                  />
-                }
-              />
-            )
-          ) : null}
+          {onOpenSettingsLevel ? (
+            // A button, not a link: the page behind the drawer has not moved.
+            <MenuItem
+              label="Settings"
+              icon={FiSettings}
+              trailingIcon={
+                <FiChevronRight
+                  aria-hidden="true"
+                  className={MENU_ICON_CLASS}
+                />
+              }
+              onPress={() => {
+                setOpen(false)
+                onOpenSettingsLevel()
+              }}
+            />
+          ) : (
+            <MenuLink
+              label="Settings"
+              icon={FiSettings}
+              {...settingsTarget}
+              onNavigate={() => {
+                setOpen(false)
+                onSettingsNavigate?.()
+              }}
+              trailing={
+                <FiChevronRight
+                  aria-hidden="true"
+                  className={MENU_ICON_CLASS}
+                />
+              }
+            />
+          )}
           <div className={MENU_DIVIDER} />
           {/* The top bar's destinations remain reachable in the mobile drawer. */}
           {isNavVisible(PLAYGROUND_NAV_ITEM) && (
@@ -438,7 +301,7 @@ export function AccountMenu({
             />
           )}
           <MenuExternalLink
-            label="Documentation"
+            label="Docs"
             icon={FiBookOpen}
             href={documentationHref({ docs_url })}
             className="md:hidden"

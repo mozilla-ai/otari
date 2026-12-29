@@ -1,5 +1,3 @@
-"""Data access for the authorizations in flight, one row per pending sign-in."""
-
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Never
@@ -15,8 +13,6 @@ from gateway.repositories.base_repository import BaseRepository
 
 @dataclass(frozen=True)
 class ClaimedAuthorization:
-    """One pending authorization, read back by the claim that removed it."""
-
     provider: str
     code_verifier: str | None
     nonce: str | None
@@ -27,13 +23,10 @@ class ClaimedAuthorization:
 
 
 class OAuthPendingStateRepository(BaseRepository[OAuthPendingState, Never, Never]):
-    """Query and stage pending authorizations. Writes flush and never commit."""
-
     def __init__(self, db: AsyncSession | UnitOfWork) -> None:
         super().__init__(db, OAuthPendingState)
 
     async def get_provider(self, state_hash: str) -> str | None:
-        """The provider this pending authorization names, leaving it pending."""
         result = await self.db.execute(
             select(col(OAuthPendingState.provider)).where(col(OAuthPendingState.state_hash) == state_hash)
         )
@@ -50,7 +43,6 @@ class OAuthPendingStateRepository(BaseRepository[OAuthPendingState, Never, Never
         redirect_uri: str,
         expires_at: datetime,
     ) -> None:
-        """Stage one pending authorization."""
         self.db.add(
             OAuthPendingState(
                 state_hash=state_hash,
@@ -65,16 +57,10 @@ class OAuthPendingStateRepository(BaseRepository[OAuthPendingState, Never, Never
         await self.db.flush()
 
     async def delete_expired(self, now: datetime) -> None:
-        """Stage the removal of every authorization that is no longer in flight."""
         await self.db.execute(delete(OAuthPendingState).where(col(OAuthPendingState.expires_at) <= now))
 
     async def claim(self, state_hash: str) -> ClaimedAuthorization | None:
-        """Remove one pending authorization and return what it held, or None.
-
-        One conditional DELETE rather than a read and then a delete, because single use is the
-        property the row carries: two callbacks replaying one state would both find it, while
-        deleting by primary key and reading what came back admits exactly one.
-        """
+        """One conditional DELETE, so two callbacks replaying one state cannot both claim it."""
         row = (
             await self.db.execute(
                 delete(OAuthPendingState)

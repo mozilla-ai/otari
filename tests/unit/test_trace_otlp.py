@@ -27,8 +27,10 @@ from gateway.services.traces import (
 )
 from gateway.services.traces._collector import call_id_digest
 from gateway.services.traces._otlp import (
+    HOOK_SCOPE,
     MAX_TRACES_PER_EXPORT,
     PricedRequest,
+    otlp_harness,
     otlp_sessions,
     priced_requests,
     record_priced_requests,
@@ -1143,3 +1145,9 @@ def test_a_priced_call_on_a_stored_span_comes_before_one_past_the_export_cap(
     )
 
     assert [request.request_id for request in requests] == ["msg_kept", "msg_late"]
+
+
+def test_an_exporter_cannot_claim_the_playground_as_its_harness() -> None:
+    assert otlp_harness(_span("a", attrs={"otari.client_name": "otari-playground"})) is None
+    assert otlp_harness(_span("b", attrs={"otari.harness": "Otari-Playground"}, scope=HOOK_SCOPE)) is None
+    assert otlp_harness(_span("c", attrs={"otari.client_name": "my-app"})) == "my-app"

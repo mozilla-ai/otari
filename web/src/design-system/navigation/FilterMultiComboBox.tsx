@@ -13,6 +13,8 @@ export function FilterMultiComboBox({
   maxVisible = 50,
   maxValues = 50,
   allowsCustom = false,
+  isLoading = false,
+  onOpenChange,
 }: {
   label: string
   values: string[]
@@ -30,6 +32,10 @@ export function FilterMultiComboBox({
   // enumerable (any model name the log might hold, not just the ones a windowed
   // suggestion list knows) can still be filtered on. The options stay suggestions.
   allowsCustom?: boolean
+  /** While the options are still being read, so an empty menu says so rather than "nothing". */
+  isLoading?: boolean
+  /** Lets a caller read its options only once someone opens the menu. */
+  onOpenChange?: (isOpen: boolean) => void
 }) {
   const [text, setText] = useState("")
 
@@ -68,6 +74,7 @@ export function FilterMultiComboBox({
       allowsEmptyCollection
       allowsCustomValue={allowsCustom}
       menuTrigger="focus"
+      onOpenChange={onOpenChange}
       inputValue={text}
       onInputChange={setText}
       // Never a committed selection of its own: the picked values live in
@@ -104,10 +111,13 @@ export function FilterMultiComboBox({
           // though it never speaks a validation message.
           renderEmptyState={() => (
             <ComboBoxEmpty
-              isSourceEmpty={options.every((option) =>
-                values.includes(option.value),
-              )}
-              emptyMessage="Nothing left to filter by."
+              isSourceEmpty={
+                isLoading ||
+                options.every((option) => values.includes(option.value))
+              }
+              emptyMessage={
+                isLoading ? "Loading…" : "Nothing left to filter by."
+              }
               // `!atLimit` because Enter is inert at the ceiling: `add` returns
               // without changing `values`, so offering the key would promise
               // nothing.

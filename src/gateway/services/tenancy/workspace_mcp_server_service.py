@@ -1,38 +1,3 @@
-"""Workspace-scoped MCP server configuration: CRUD, and the request-path resolve.
-
-Ported from otari-ai's `MCPServerService` (otari#658). An MCP server is stored
-per workspace, its bearer token encrypted on save and decrypted when a request
-names the server by id, and never returned in a public response.
-
-**Where it plugs in.** A request names stored servers with `mcp_server_ids`.
-They are resolved here, through
-:func:`resolve_workspace_mcp_servers`, called at admission where the request's session is live and
-`RequestContext.workspace_id` already names the workspace its key belongs to.
-That is the seam otari#655 settled and otari#678 wrote down; MCP is the
-exception that decision names, because there is no deployment-wide server list
-for a workspace row to narrow, so a row here is the only source of the
-configuration rather than a narrowing of one.
-
-**Deliberate divergences from otari-ai's version:**
-
-- Authorization is this repository's own workspace check
-  (`services.tenancy.authorization`), so a workspace owner/admin qualifies and
-  not only an organization owner/admin. Every *write* is management-gated,
-  because these rows decide which external endpoints the gateway connects to
-  and authenticates against on the workspace's behalf. The list read is not
-  (otari-ai#1942): those endpoints act on every request a member sends through
-  the workspace, so seeing them is a member's to do, and a reader who cannot
-  manage the workspace gets any credential in the URL masked.
-- URL safety is one check in this layer rather than the platform's split
-  between a synchronous ingress validator and a service-layer SSRF pass. This
-  repository's `validate_mcp_url` is a single async function that already does
-  both, and these routes are async, so the reason for the split does not apply.
-- No analytics events, and no `status` field on the public shape. The
-  platform's is derived from configuration alone; this one publishes `health`
-  instead, the outcome of actually connecting, which a server gets when it is
-  stored, when its connection details change, and on request.
-"""
-
 from __future__ import annotations
 
 import dataclasses
@@ -40,8 +5,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from contextlib import AbstractAsyncContextManager
 from functools import partial
-from typing import TYPE_CHECKING, Annotated, Literal
-from urllib.parse import urlsplit
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import BackgroundTasks
 from pydantic import BaseModel, Field, model_validator
@@ -54,12 +18,16 @@ from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions import TenancyError
+from gateway.exceptions.organizations_exceptions import NotAuthorizedError, WorkspaceNotFoundError
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.exceptions.tools_exceptions import (
     McpCheckSignInRequiredError,
     McpConnectionFlowError,
     McpConnectionSetupError,
     McpConnectionUnavailableError,
+    McpServerFoldError,
+    McpServerIsOrganizationsError,
+    McpServerNameTakenError,
     McpSignInLinkNeedsSessionError,
     McpSignInRequiredError,
     WorkspaceMcpServerAccessDeniedError,
@@ -71,10 +39,11 @@ from gateway.exceptions.tools_exceptions import (
     WorkspaceMcpServerKeyNotFoundError,
     WorkspaceMcpServerLimitReachedError,
     WorkspaceMcpServerNotFoundError,
+    WorkspaceMcpServerTokenRequiredError,
     WorkspaceMcpServerUnsafeUrlError,
 )
 from gateway.log_config import logger
-from gateway.models.mcp import AttachedTimeBudget, McpServerConfig, ResolvedMcpServer
+from gateway.models.mcp import MAX_MCP_SERVER_IDS, AttachedTimeBudget, McpServerConfig, ResolvedMcpServer
 from gateway.models.tenancy import MANAGEMENT_ROLES, User
 from gateway.models.tools import (
     McpCredentialMode,
@@ -85,14 +54,17 @@ from gateway.models.tools import (
 from gateway.ports.growth_signal_port import GrowthAction, GrowthSignalPort
 from gateway.repositories.tenancy import (
     OrganizationMemberRepository,
+    OrganizationRepository,
     UserRepository,
     WorkspaceMemberRepository,
     WorkspaceRepository,
 )
 from gateway.repositories.tools import (
     McpOAuthFlowRepository,
+    McpServerAliasRepository,
     McpUserConnectionRepository,
     WorkspaceMcpServerGrantRepository,
+    WorkspaceMcpServerOverrideRepository,
     WorkspaceMcpServerRepository,
 )
 from gateway.repositories.users_repository import lock_live_users, provision_attribution_users
@@ -106,13 +78,14 @@ from gateway.schemas.tools import (
     McpServerLeftOut,
 )
 
-# The module as well as the names, so the check is looked up at call time and a
-# test can stand in for the network.
+# The module is imported as well as the names so the check is looked up at call time and a test can
+# stand in for the network.
 from gateway.services import mcp_stateless
 from gateway.services.mcp_client import ATTACHED_CONNECT_BUDGET_S
 from gateway.services.mcp_stateless import CheckFailure, McpCapacityUnavailable, ServerCheck
 from gateway.services.model_access import (
     MCP_READ_PRESET,
+    clip_mcp_tool_patterns,
     expand_mcp_tool_patterns,
     is_mcp_tool_allowed,
     mcp_read_tools,
@@ -133,11 +106,15 @@ from gateway.services.tools import (
     LinkSignIn,
     McpConnectionService,
     McpRevocation,
+    McpServerFold,
+    McpServerFoldCandidate,
+    McpServerInWorkspace,
     McpServerRef,
     McpServerRequestService,
     McpSignInNeeded,
     McpSignInReason,
     McpUserTokens,
+    McpWorkspaceServers,
     SignInLinkTarget,
     StoredMcpOAuthClient,
     WorkspaceMcpServerHealth,
@@ -152,10 +129,8 @@ if TYPE_CHECKING:
     from gateway.services.api_keys import ApiKeyService, KeySummary
     from gateway.services.model_access import McpAccess
 
-# What a workspace may configure. A resolved request opens a session to every
-# server it names, so this bounds the fan-out one workspace can ask a gateway
-# process for. Same value the platform uses: generous for any real setup, low
-# enough that the list is not a resource in itself.
+# A resolved request opens a session to every server it names, so this bounds the fan-out one
+# workspace can ask of a gateway process.
 MAX_MCP_SERVERS_PER_WORKSPACE = 50
 
 MAX_OAUTH_CLIENT_ID_LENGTH = 512
@@ -164,8 +139,7 @@ _MAX_LIST_LIMIT = 1000
 
 _PER_USER_TAKES_NO_TOKEN = "a per_user server takes no authorization_token: each user signs in with their own account"
 
-# Sentinel for "this PATCH did not mention the token", which is not the same as
-# "this PATCH set it to null": see `WorkspaceMcpServerUpdate`.
+# Sentinel for "this PATCH did not mention the token", which differs from setting it to null.
 _UNSET = object()
 
 
@@ -179,6 +153,14 @@ class WorkspaceMcpServerCreate(BaseModel):
 
     name: str = Field(min_length=1, max_length=128, description="Label for the server, unique within the workspace")
     url: str = Field(min_length=1, max_length=2048, description="Streamable HTTP MCP endpoint")
+    fold_server_ids: list[uuid.UUID] = Field(
+        default_factory=list,
+        max_length=MAX_MCP_SERVER_IDS,
+        description="On an organization's server: workspaces' own servers at the same URL to fold into it. Each "
+        "one's rules become its workspace's settings on the new server, its id keeps working there, and it is "
+        "deleted. A personal sign-in is kept where the new server is personal at its very URL and can renew it: "
+        "the sign-in holds a refresh token and was made through the new server's client. The rest end",
+    )
     authorization_token: str | None = Field(
         default=None,
         max_length=8192,
@@ -249,7 +231,9 @@ class WorkspaceMcpServerUpdate(BaseModel):
     ``""`` to clear it, send a value to rotate it. An explicit ``null`` also
     leaves it alone, matching the platform: a client that serializes its whole
     form back, with an empty token box it never filled in, must not destroy a
-    token it was never shown. ``oauth_client_secret`` follows the same three
+    token it was never shown. A new ``url`` is the exception: the stored token
+    was entered for the old one, so the edit must send a token or ``""`` while
+    one is stored. ``oauth_client_secret`` follows the same three
     states, and so does ``oauth_client_id``, where ``""`` goes back to letting
     Otari register itself.
 
@@ -260,11 +244,8 @@ class WorkspaceMcpServerUpdate(BaseModel):
     credential.
     """
 
-    # ``SkipJsonSchema[None]`` on the three that back NOT NULL columns: ``None``
-    # is this schema's "not sent" marker, and the validator below refuses it as a
-    # value, so the published schema must not advertise ``null`` as accepted.
-    # Without it the OpenAPI spec and the generated TypeScript client tell a
-    # client that ``{"url": null}`` is valid and the server answers 422.
+    # ``None`` is this schema's not-sent marker and the validator refuses it, so
+    # ``SkipJsonSchema[None]`` keeps the spec from advertising ``null``.
     name: Annotated[str, Field(min_length=1, max_length=128)] | SkipJsonSchema[None] = None
     url: Annotated[str, Field(min_length=1, max_length=2048)] | SkipJsonSchema[None] = None
     authorization_token: str | None = Field(default=None, max_length=8192)
@@ -286,15 +267,8 @@ class WorkspaceMcpServerUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _reject_explicit_nulls(self) -> WorkspaceMcpServerUpdate:
-        """Refuse an explicit ``null`` for a column that cannot hold one.
-
-        ``None`` is this schema's "not sent" marker, so a caller that means to
-        clear a required field is expressing something the row cannot store.
-        Caught here rather than at the flush: a ``NOT NULL`` violation arrives
-        as the same ``IntegrityError`` the unique index raises, and the service
-        would report a name collision that never happened.
-        ``purpose_hint``, ``allowed_tools`` and ``read_tools`` are nullable and are
-        deliberately clearable this way, and the token has its own three-state rule above.
+        """``None`` is the not-sent marker; a ``NOT NULL`` violation would raise the same
+        ``IntegrityError`` as the unique index and read as a name collision.
         """
         nulled = [
             field
@@ -321,9 +295,9 @@ class WorkspaceMcpServerCheckRequest(BaseModel):
     """Connection details to check without storing them, for a form to test before it saves.
 
     ``server_id`` names a stored server whose credential stands in when
-    ``authorization_token`` is omitted, so an edit form can test a new path with
-    a token it was never shown. The credential is only sent to that server's own
-    origin. ``""`` checks with no token at all.
+    ``authorization_token`` is omitted, so an edit form can test the server's
+    own URL with a token it was never shown. The credential is only sent to
+    that URL, not to a new path on the same host. ``""`` checks with no token at all.
     """
 
     url: str = Field(min_length=1, max_length=2048, description="Streamable HTTP MCP endpoint")
@@ -334,7 +308,7 @@ class WorkspaceMcpServerCheckRequest(BaseModel):
         default=None, max_length=MAX_ALLOWED_TOOLS, description="The allow-list to report the catalog against"
     )
     server_id: uuid.UUID | None = Field(
-        default=None, description="A stored server whose credential to use, when `url` is on that server's origin"
+        default=None, description="A stored server whose credential to use, when `url` is that server's own URL"
     )
 
 
@@ -354,22 +328,125 @@ class McpSharedAccountPublic(BaseModel):
 
 
 def _needs_setup(server: WorkspaceMcpServer, *, has_account: bool) -> bool:
-    """Whether a shared server holds no credential and its server asked for one the last time it was reached.
-
-    Read from the recorded health, so a server that takes no credential at all is never held back.
-    """
     if server.credential_mode != McpCredentialMode.SHARED or server.encrypted_token is not None or has_account:
         return False
     return (server.health or {}).get("error") == CheckFailure.UNAUTHORIZED
 
 
-def _caller_access(server: WorkspaceMcpServer, tools: Sequence[str]) -> McpCallerAccess:
-    """What a rule's tool patterns come to on a server, in one word, under the server's own allow-list."""
-    if not server.enabled or not tools or server.allowed_tools == []:
+def _caller_access(
+    server: WorkspaceMcpServer, tools: Sequence[str], view: McpServerInWorkspace | None = None
+) -> McpCallerAccess:
+    enabled = server.enabled if view is None else view.enabled
+    if not enabled or not tools or server.allowed_tools == []:
         return "none"
-    if "*" in tools:
-        return "all" if server.allowed_tools is None else "some"
-    return "read" if list(tools) == [MCP_READ_PRESET] else "some"
+    limit = None if view is None else view.tool_limit
+    if limit is None and server.allowed_tools is None:
+        if "*" in tools:
+            return "all"
+        return "read" if list(tools) == [MCP_READ_PRESET] else "some"
+    read_tools = _read_tools(server)
+    reached = expand_mcp_tool_patterns(tools, read_tools)
+    for ceiling in (limit, server.allowed_tools):
+        if ceiling is not None:
+            reached = clip_mcp_tool_patterns(reached, ceiling)
+    if not reached:
+        return "none"
+    if "*" in reached:
+        return "all"
+    if list(tools) == [MCP_READ_PRESET] or (read_tools and set(reached) == set(read_tools)):
+        return "read"
+    return "some"
+
+
+class McpServerWorkspaceSettings(BaseModel):
+    """One workspace's settings on its organization's server, and whether the workspace reaches it."""
+
+    reached: bool = Field(
+        description="The workspace's requests reach the server: neither the organization nor the workspace turned it "
+        "off here, and the server itself is on"
+    )
+    enabled: bool = Field(description="The workspace's own switch")
+    everyone_tools: list[str] | None = Field(
+        description="What every key of the workspace may call; null takes the server's own"
+    )
+    attach_by_default: bool | None = Field(description="Whether the workspace attaches it; null takes the server's own")
+    organization_tools: list[str] | None = Field(
+        description="The organization's limit for the workspace, which caps every rule set here; null sets none"
+    )
+
+    @classmethod
+    def of(cls, view: McpServerInWorkspace) -> McpServerWorkspaceSettings:
+        override = view.override
+        return cls(
+            reached=view.visible,
+            enabled=override is None or override.enabled,
+            everyone_tools=None
+            if override is None or override.everyone_tools is None
+            else list(override.everyone_tools),
+            attach_by_default=None if override is None else override.attach_by_default,
+            organization_tools=None
+            if override is None or override.organization_tools is None
+            else list(override.organization_tools),
+        )
+
+
+class WorkspaceMcpServerSettingsUpdate(BaseModel):
+    """A change to a workspace's own settings on its organization's server. A field left out keeps what is stored."""
+
+    enabled: bool | SkipJsonSchema[None] = Field(
+        default=None, description="The workspace's own switch: false turns the server off for this workspace"
+    )
+    everyone_tools: list[str] | None = Field(
+        default=None,
+        description="Tool patterns every key of the workspace may call; [] denies everyone; null takes the server's",
+    )
+    attach_by_default: bool | None = Field(
+        default=None, description="Whether every request of the workspace gets the server; null takes the server's"
+    )
+
+    @model_validator(mode="after")
+    def _check(self) -> WorkspaceMcpServerSettingsUpdate:
+        if "enabled" in self.model_fields_set and self.enabled is None:
+            raise ValueError("enabled cannot be null; omit the field to leave it unchanged")
+        if self.everyone_tools is not None:
+            self.everyone_tools = validate_mcp_tool_patterns(self.everyone_tools)
+        return self
+
+    def changes(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in self.model_fields_set}
+
+
+class McpServerFoldCandidates(BaseModel):
+    """The workspaces' own servers an organization's server could take the place of, and what that would do."""
+
+    data: list[McpServerFoldCandidate]
+
+
+class McpServerFoldLookup(BaseModel):
+    """Which workspaces' copies to list: those of a new server at ``url``, or of the server ``server_id`` names."""
+
+    url: str | None = Field(
+        default=None, min_length=1, max_length=2048, description="The URL of the server to add; not sent with server_id"
+    )
+    credential_mode: McpCredentialMode = Field(
+        default=McpCredentialMode.SHARED, description="How the new server signs in, when no server_id is given"
+    )
+    with_token: bool = Field(
+        default=False, description="The new server is added with a token of its own, when no server_id is given"
+    )
+    server_id: uuid.UUID | None = Field(
+        default=None, description="The server about to be made the organization's, whose own URL is matched, if any"
+    )
+
+
+class McpServerPromote(BaseModel):
+    """Making a workspace's own server its organization's."""
+
+    fold_server_ids: list[uuid.UUID] = Field(
+        default_factory=list,
+        max_length=MAX_MCP_SERVER_IDS,
+        description="Other workspaces' own servers at the same URL to fold into it, as for a new organization server",
+    )
 
 
 class WorkspaceMcpServerPublic(BaseModel):
@@ -382,7 +459,10 @@ class WorkspaceMcpServerPublic(BaseModel):
     """
 
     id: uuid.UUID
-    workspace_id: uuid.UUID
+    workspace_id: uuid.UUID | None = Field(description="The workspace that owns the server; null for an organization's")
+    scope: Literal["workspace", "organization"] = Field(
+        description="Who owns the server: one workspace, or its organization"
+    )
     name: str
     url: str
     purpose_hint: str | None
@@ -433,6 +513,11 @@ class WorkspaceMcpServerPublic(BaseModel):
         "'all' every tool, 'read' the read tools only, 'some' a named subset, 'none' nothing. "
         "A key with a rule of its own can differ",
     )
+    in_workspace: McpServerWorkspaceSettings | None = Field(
+        default=None,
+        description="On an organization's server read through a workspace: that workspace's own settings on it, "
+        "and the organization's limit there. The fields above are the organization's definition",
+    )
     created_at: str
     updated_at: str
 
@@ -445,22 +530,17 @@ class WorkspaceMcpServerPublic(BaseModel):
         caller_tools: Sequence[str] | None = None,
         shared_account: McpSharedAccountPublic | None = None,
         connected_users: int | None = None,
+        view: McpServerInWorkspace | None = None,
     ) -> WorkspaceMcpServerPublic:
-        """Shape one row, optionally masking any credential embedded in its URL.
-
-        ``redact_url`` is what keeps the member read from being a wider
-        disclosure than the management read it was split from: the token column
-        was never returned either way, but nothing rejects a URL that carries a
-        credential in its userinfo (``https://user:secret@host``) or a query
-        parameter, so a caller who may read the row without managing it gets
-        those components masked. A manager sees the URL as stored, because the
-        edit form restates it and would otherwise save the mask back.
+        """``redact_url`` masks a credential in a URL for non-managers; a manager sees it as stored,
+        or the edit form would save the mask.
         """
         client = McpConnectionService.stored_oauth_client(server)
         own_client = client if client is not None and not client.dynamic else None
         return cls(
             id=server.id,
             workspace_id=server.workspace_id,
+            scope="workspace" if server.workspace_id is not None else "organization",
             name=server.name,
             url=redact_url_secrets(server.url) if redact_url else server.url,
             purpose_hint=server.purpose_hint,
@@ -478,7 +558,8 @@ class WorkspaceMcpServerPublic(BaseModel):
             has_oauth_client_secret=own_client is not None and own_client.encrypted_secret is not None,
             attach_by_default=server.attach_by_default,
             health=WorkspaceMcpServerHealth.model_validate(server.health) if server.health is not None else None,
-            caller_access=None if caller_tools is None else _caller_access(server, caller_tools),
+            caller_access=None if caller_tools is None else _caller_access(server, caller_tools, view),
+            in_workspace=McpServerWorkspaceSettings.of(view) if view is not None and view.of_organization else None,
             created_at=server.created_at.isoformat(),
             updated_at=server.updated_at.isoformat(),
         )
@@ -498,7 +579,7 @@ class WorkspaceMcpServersPublic(BaseModel):
 MAX_GRANTS_PER_SERVER = 1000
 """Grants one server may hold. Bounds the access list a page reads, and what a request's resolve scans."""
 
-McpAccessDecider = Literal["key", "user", "everyone", "server"]
+McpAccessDecider = Literal["key", "user", "everyone", "server", "organization"]
 
 
 class WorkspaceMcpServerGrantPublic(BaseModel):
@@ -565,8 +646,9 @@ class WorkspaceMcpServerAccessCheck(BaseModel):
 
     allowed: bool
     decided_by: McpAccessDecider = Field(
-        description="The key's own grant, its owner's, the server's everyone_tools, or the server itself "
-        "(disabled, or its allowed_tools leaves the tool out)"
+        description="The key's own grant, its owner's, the server's everyone_tools, the server itself "
+        "(disabled, or its allowed_tools leaves the tool out), or on an organization's server the organization's "
+        "limit for the workspace"
     )
     grant_id: uuid.UUID | None = Field(description="The deciding grant, when a grant decided")
     tools: list[str] = Field(
@@ -586,6 +668,10 @@ class WorkspaceMcpServerKeyAccess(BaseModel):
     allowed_tools: list[str] | None = Field(description="The server's own ceiling; null exposes every tool")
     read_tools: list[str] = Field(
         default_factory=list, description="The server's tools labeled read, which '@read' in tools stands for"
+    )
+    organization_tools: list[str] | None = Field(
+        default=None,
+        description="On an organization's server, its limit for this workspace, which caps every rule; null sets none",
     )
 
 
@@ -646,7 +732,6 @@ _NO_USER_DETAIL = (
 
 
 def _own_client(client_id: str | None, client_secret: str | None) -> dict[str, object] | None:
-    """A manager's own OAuth client in its stored shape, its secret encrypted; ``None`` when they named none."""
     if not client_id:
         return None
     return StoredMcpOAuthClient(
@@ -655,18 +740,13 @@ def _own_client(client_id: str | None, client_secret: str | None) -> dict[str, o
 
 
 def _edited_client(
-    current: StoredMcpOAuthClient | None, client_id: object, client_secret: object, *, moves_host: bool = False
+    current: StoredMcpOAuthClient | None, client_id: object, client_secret: object, *, moves_url: bool = False
 ) -> tuple[dict[str, object] | None, bool, bool]:
-    """A server's stored client after an edit: the client, whether to store it, and whether it is another one.
-
-    Each of the two fields is left alone when omitted or null, cleared by ``""``, and set by a value.
-    Clearing the ID goes back to the client Otari registers itself. A new secret on the same ID is
-    the same client, so it keeps the users' connections: their grants name the client, not its secret.
-    An edit that ``moves_host`` keeps no stored secret, even under the same ID: it was issued for the
-    old host, and the new host's token endpoint would be sent it. Only a secret in the edit is kept.
+    """Each field is left alone when omitted or null, cleared by ``""``, set by a value; an edit
+    that ``moves_url`` keeps no stored secret.
     """
     stored = current if current is not None and not current.dynamic else None
-    own = stored.model_copy(update={"encrypted_secret": None}) if moves_host and stored is not None else stored
+    own = stored.model_copy(update={"encrypted_secret": None}) if moves_url and stored is not None else stored
     target_id = own.client_id if own is not None else None
     if isinstance(client_id, str):
         target_id = client_id or None
@@ -682,47 +762,19 @@ def _edited_client(
     return edited.model_dump(), edited != stored, not same_client
 
 
-_DEFAULT_PORTS = {"http": 80, "https": 443}
-
-
-def _origin(url: str) -> str:
-    """A URL's scheme, host and port, as a client registered with one authorization server is bound to them.
-
-    Compared as an origin rather than as text: the default port written out (``:443``), letter case
-    and credentials in the URL name the same host, so none of them counts as a move.
-    """
-    parts = urlsplit(url)
-    scheme = parts.scheme.lower()
-    try:
-        port = parts.port or _DEFAULT_PORTS.get(scheme)
-    except ValueError:
-        return f"{scheme}://{parts.netloc.lower()}"
-    return f"{scheme}://{(parts.hostname or '').lower()}:{port}"
-
-
 @dataclasses.dataclass(frozen=True, slots=True)
 class McpSignInLinkPreview:
-    """What the page a sign-in link opens says before anything starts."""
-
     server_name: str
     server_host: str
-    # The user the sign-in will be attached to, by the most recognizable name it has.
     user_label: str
-    # The dashboard account the link was opened in, when there is one.
     opened_as: str | None
-    # That account is not the user the link was made for, so the sign-in is not offered.
     other_user: bool
-    # The user is a dashboard account, so the sign-in continues only in a session of that account.
     needs_session: bool = False
 
 
 class WorkspaceMcpConnectionEligibility:
-    """Whether a user may still hold a connection to a workspace's servers, for ``McpConnectionService``.
-
-    Runs inside the connection service's Unit of Work block, on the repositories it is given. It takes
-    the workspace lock a member's removal takes before it reads the membership, and the user row
-    lock a user's deletion takes, so a sign-in finishing and a removal running serialize: whichever
-    commits second sees the other.
+    """Takes the workspace lock a member's removal takes and the user row lock a user's deletion
+    takes, so a finishing sign-in and a removal serialize.
     """
 
     def __init__(
@@ -740,15 +792,11 @@ class WorkspaceMcpConnectionEligibility:
         self._accounts = accounts
 
     async def hold(self, workspace_id: uuid.UUID) -> None:
-        """Take the workspace lock a member's removal and the workspace's deletion take first."""
         await self._workspaces.lock(workspace_id)
 
     async def may_connect(self, workspace_id: uuid.UUID, user_id: str) -> bool:
-        """A live user who, when they are a dashboard account, can still reach the workspace.
-
-        A dashboard account reaches it as an active member of it, or as an owner or admin of its
-        organization. A request-plane user that is no dashboard account belongs to no workspace,
-        so only its deletion ends its connections. Locks the user's row as their deletion does.
+        """A request-plane user that is no dashboard account belongs to no workspace, so only its
+        deletion ends its connections.
         """
         if user_id not in await lock_live_users(self._uow, [user_id]):
             return False
@@ -758,24 +806,31 @@ class WorkspaceMcpConnectionEligibility:
             return True
         if str(identity) != user_id:
             return True
-        # A dashboard account is a request-plane user under its own id. A UUID-shaped id with no
-        # account behind it is a request-plane user like any other.
+        # A UUID-shaped id with no account behind it is a request-plane user like any other.
         if not await self._accounts.get_by_ids([identity]):
-            return True
-        # Locked as read: an organization's removal of the person changes these rows without the
-        # workspace lock, and must wait for this sign-in, or be seen by it.
-        if await self._members.get_active_pairs([workspace_id], [identity], lock=True):
             return True
         workspace = await self._workspaces.get(workspace_id)
         if workspace is None:
             return False
+        # Locked as read: an organization's removal of the person changes these rows without the
+        # workspace lock and must wait for this sign-in or be seen by it.
+        role = await self._organization_members.active_role(workspace.organization_id, identity, lock=True)
+        if role is None:
+            return False
+        if role in MANAGEMENT_ROLES:
+            return True
+        return bool(await self._members.get_active_pairs([workspace_id], [identity], lock=True))
+
+    async def organization_of(self, workspace_id: uuid.UUID) -> uuid.UUID | None:
+        return await self._workspaces.get_organization_id(workspace_id)
+
+    async def may_manage_organization(self, organization_id: uuid.UUID, identity_id: uuid.UUID) -> bool:
         managers = await self._organization_members.active_with_roles(
-            workspace.organization_id, {identity}, MANAGEMENT_ROLES, lock=True
+            organization_id, {identity_id}, MANAGEMENT_ROLES, lock=True
         )
-        return identity in managers
+        return identity_id in managers
 
     async def may_manage(self, workspace_id: uuid.UUID, identity_id: uuid.UUID) -> bool:
-        """An owner or admin of the workspace, or of its organization, as the management routes require."""
         membership = await self._members.get_active_by_workspace_and_user(workspace_id, identity_id)
         if membership is not None and membership.role in MANAGEMENT_ROLES:
             return True
@@ -789,12 +844,9 @@ class WorkspaceMcpConnectionEligibility:
 
 
 async def _validate_url(url: str, *, has_token: bool) -> None:
-    """Run the same SSRF/TLS check a request-body MCP server faces, at write time.
-
-    Checked here as well as on the request path (`services/tools/_mcp_admission.py`)
-    rather than instead of it: this catches an operator's mistake at the moment
-    they make it, and the request-path check is what still holds when DNS moves
-    under a URL that was safe when it was stored.
+    """Checked at write to catch mistakes and again on the request path
+    (`services/tools/_mcp_admission.py`), which holds when DNS moves under a URL that was safe
+    when stored.
     """
     try:
         await validate_mcp_url(url, has_authorization_token=has_token, private_hosts=mcp_private_hosts())
@@ -803,7 +855,6 @@ async def _validate_url(url: str, *, has_token: bool) -> None:
 
 
 def _read_tools(server: WorkspaceMcpServer) -> list[str]:
-    """The tools ``@read`` stands for: a manager's labels, or the hints of the server's first listing."""
     return mcp_read_tools(server.read_tools, server.read_tools_hinted)
 
 
@@ -815,24 +866,17 @@ def _encrypted(token: str) -> str:
 
 
 def _stored_token(server: WorkspaceMcpServer) -> str | None:
-    """The row's token in the clear.
-
-    Raises:
-        SecretDecryptionError: the stored token will not decrypt.
-        SecretBoxUnavailableError: ``OTARI_SECRET_KEY`` is not configured.
-    """
     return decrypt_secret(server.encrypted_token) if server.encrypted_token else None
 
 
 def _connect(url: str, token: str | None, *, server_id: uuid.UUID | None = None) -> Awaitable[ServerCheck]:
-    """The connection check itself, looked up at call time so a test can stand in for the network."""
+    """Looked up at call time so a test can stand in for the network."""
     return mcp_stateless.check_stored_server(
         ResolvedMcpServer(id=server_id or uuid.uuid4(), name="check", url=url, authorization_token=token)
     )
 
 
-class _NoCredential:
-    """Stands for a server's token that could not be read, where a token or ``None`` would go."""
+class _NoCredential: ...
 
 
 _UNREADABLE = _NoCredential()
@@ -841,11 +885,6 @@ _UNREADABLE = _NoCredential()
 async def _check_credential(
     server: WorkspaceMcpServer, tokens: McpUserTokens, user_id: str
 ) -> str | None | _NoCredential:
-    """The token a connection check sends: the workspace's, or on a per-user server the asker's own.
-
-    Raises:
-        McpSignInRequiredError: the server is per-user and the person asking has not signed in to it.
-    """
     try:
         if server.credential_mode == McpCredentialMode.PER_USER:
             return await tokens.token_for(server, user_id)
@@ -855,13 +894,8 @@ async def _check_credential(
 
 
 async def _check(server: WorkspaceMcpServer, token: str | None | _NoCredential) -> ServerCheck:
-    """Run the connection check on a stored row with the token settled for it, checking its URL first.
-
-    The same order the request path takes: a token that will not decrypt and a
-    URL that is no longer safe each stop the check before anything is sent.
-
-    Raises:
-        McpCapacityUnavailable: no check slot was free, so nothing was checked.
+    """The same order the request path takes: a token that will not decrypt and a URL no longer safe
+    each stop the check before anything is sent.
     """
     if isinstance(token, _NoCredential):
         return ServerCheck(tool_names=[], failure=CheckFailure.CREDENTIALS_UNAVAILABLE)
@@ -880,30 +914,8 @@ async def resolve_workspace_mcp_servers(
     access: McpAccess,
     tokens: McpUserTokens | None = None,
 ) -> list[McpServerConfig]:
-    """Swap a request's ``mcp_server_ids`` for the workspace's stored configs.
-
-    IDs are de-duplicated with their order preserved.
-    An ID naming no server *in this workspace* raises :class:`WorkspaceMcpServerNotFoundError`.
-    So does one the caller's ``access`` grants nothing on, which answers exactly as an unknown ID does,
-    and each returned config carries the tool patterns the caller holds on it.
-    A disabled server is skipped rather than refused.
-
-    A per-user server carries the token of ``access.user_id``, read through ``tokens``. A caller
-    with no user cannot use one, which also answers as an unknown ID. One whose user has not
-    signed in raises :class:`McpSignInRequiredError` naming the server, after the access rules
-    admitted it, and one whose expired token cannot be renewed right now raises
-    :class:`McpConnectionUnavailableError`.
-
-    No authorization check, and none is missing: ``workspace_id`` comes off the
-    key that authenticated the request (`services/workspace_scope.py`), never
-    off a header, so there is no caller-supplied scope here to verify. An id
-    belonging to another workspace is simply not found, which is also what
-    keeps this from being an existence oracle across tenants.
-
-    Raises `secret_box.SecretDecryptionError` when a stored token will not
-    decrypt. Dropping the token and connecting anyway would silently send an
-    unauthenticated request to a server the workspace configured a credential
-    for, so the request fails instead.
+    """An id naming no server in this workspace, or one ``access`` grants nothing on, raises the
+    same not-found, so there is no cross-tenant oracle.
     """
     resolved = await _resolve_for_request(
         db, workspace_id=workspace_id, server_ids=server_ids, attach=False, access=access, tokens=tokens, defer=False
@@ -913,8 +925,6 @@ async def resolve_workspace_mcp_servers(
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class RequestMcpServers:
-    """The stored servers one model request reaches, and the per-user ones it reaches only through a sign-in."""
-
     servers: list[McpServerConfig] = dataclasses.field(default_factory=list)
     sign_in: list[McpSignInNeeded] = dataclasses.field(default_factory=list)
 
@@ -933,41 +943,44 @@ async def _resolve_for_request(
         return RequestMcpServers()
     tokens = tokens or McpUserTokens(McpUserConnectionRepository(db))
 
-    named = list(dict.fromkeys(server_ids))
-    rows = await WorkspaceMcpServerRepository(db).for_request(workspace_id, named, attached=attach)
-    by_id = {row.id: row for row in rows}
+    organization_id = await WorkspaceRepository(db).get_organization_id(workspace_id)
+    if organization_id is None:
+        if server_ids:
+            raise WorkspaceMcpServerNotFoundError(server_ids[0])
+        return RequestMcpServers()
+    seen, names = await _mcp_views(db).for_request(workspace_id, organization_id, server_ids, attached=attach)
+    by_id = {view.id: view.row for view in seen}
+    in_workspace = {view.id: view for view in seen}
 
-    patterns = {row.id: access.patterns_for(row.id, row.everyone_tools, _read_tools(row)) for row in rows}
-    # Only a deferring caller is told a per-user server needs a user it does not have; the others answer 404.
+    patterns = {view.id: view.patterns_for(access) for view in seen}
+    # Only a deferring caller is told a per-user server needs a user it lacks; the others get a 404
+    # naming the id the caller sent.
     missing = [
-        server_id
-        for server_id in named
+        given
+        for given, server_id in names.items()
         if server_id not in by_id or not patterns[server_id] or (not defer and _needs_a_user(by_id[server_id], access))
     ]
     if missing:
         raise WorkspaceMcpServerNotFoundError(missing[0])
+    named = list(dict.fromkeys(names.values()))
     attached = [
-        row.id
-        for row in rows
-        if row.attach_by_default and row.id not in named and patterns[row.id] and not _needs_a_user(row, access)
+        view.id
+        for view in seen
+        if view.attach_by_default and view.id not in named and patterns[view.id] and not _needs_a_user(view.row, access)
     ]
     cooling = [server_id for server_id in attached if WorkspaceMcpServerHealth.cooling_down(by_id[server_id].health)]
     for server_id in cooling:
         logger.info("Attached MCP server left out while it cools down after failing server_id=%s", server_id)
     attached = [server_id for server_id in attached if server_id not in cooling]
 
-    # One budget for every phase of every attached server: a renewal here, then the URL check and the
-    # connection, which draw on what it leaves.
     budget = AttachedTimeBudget(ATTACHED_CONNECT_BUDGET_S)
-    # Every row is read before any token is: reading one may release the session, and a release
-    # whose commit fails rolls back, which expires the rows still to come.
+    # Every row is read before any token: reading one may release the session, and a release whose
+    # commit fails rolls back, expiring the rows still to come.
     planned: list[tuple[McpServerConfig, McpServerRef | None, McpSignInNeeded]] = []
-    # A shared server with no token: its account's token is read below, and with neither it is
-    # skipped as a disabled one is when its server last asked for a credential.
     accounts: dict[uuid.UUID, tuple[McpServerRef, bool]] = {}
     for server_id in named + attached:
         row = by_id[server_id]
-        if not row.enabled:
+        if not in_workspace[server_id].enabled:
             continue
         granted = patterns[server_id]
         per_user = row.credential_mode == McpCredentialMode.PER_USER
@@ -988,8 +1001,9 @@ async def _resolve_for_request(
             purpose_hint=row.purpose_hint,
             allowed_tools=row.allowed_tools,
             caller_tool_patterns=None if "*" in granted else granted,
-            caller_access_source=f"mcp_{access.decide(row.id, row.everyone_tools)[0]}",
+            caller_access_source=f"mcp_{access.decide(row.id, in_workspace[server_id].everyone_tools)[0]}",
             stored_server_id=str(row.id),
+            credential_mode=row.credential_mode,
             attached=server_id not in named,
             attached_budget=budget if server_id not in named else None,
         )
@@ -1067,24 +1081,19 @@ async def _resolve_for_request(
 
 
 def _leave_out_unreadable(server_id: uuid.UUID) -> None:
-    """Log an attached server left out of a request because a credential it sends will not decrypt.
-
-    A named server fails the request instead: connecting without the credential would send an
-    unauthenticated request. An attached one joins every request of its workspace, so it cannot fail them all.
+    """A named server fails the request, since connecting without the credential would be
+    unauthenticated; an attached one would fail every request.
     """
     logger.error("Attached MCP server left out: a stored credential will not decrypt server_id=%s", server_id)
 
 
 def _needs_a_user(row: WorkspaceMcpServer, access: McpAccess | None) -> bool:
-    """Whether a server sends each user's own credential and the caller has no user to send one for."""
     return row.credential_mode == McpCredentialMode.PER_USER and (access is None or access.user_id is None)
 
 
 def _shared_renewer(tokens: McpUserTokens, ref: McpServerRef, generation: str) -> Callable[[str], Awaitable[str]]:
-    """What the call path asks a shared account's new token with: only ever the account it resolved.
-
-    A sign-in to another account while the call waits would otherwise hand that account's token to a
-    call resolved, and for the MCP endpoints authorized by revision, for the earlier one.
+    """Only ever the account it resolved: a sign-in to another account while the call waits would
+    otherwise hand that account's token to a call resolved for the earlier one.
     """
 
     async def renew(rejected: str) -> str:
@@ -1100,22 +1109,14 @@ def _shared_renewer(tokens: McpUserTokens, ref: McpServerRef, generation: str) -
 def _renewer(
     row: WorkspaceMcpServer, access: McpAccess | None, tokens: McpUserTokens
 ) -> Callable[[str], Awaitable[str]] | None:
-    """What the call path asks for a new token with when the server refuses one, on a per-user server only."""
     if row.credential_mode != McpCredentialMode.PER_USER or access is None or access.user_id is None:
         return None
-    # A copy: the call runs after the request's session may have been released, which can expire the row.
+    # A copy: the call runs after the request's session may have been released, which can expire the
+    # row.
     return partial(tokens.renew_rejected, McpServerRef.of(row), access.user_id)
 
 
 async def _caller_token(ref: McpServerRef, access: McpAccess | None, tokens: McpUserTokens) -> str:
-    """A per-user server's token for the caller's own user, read from a copy of the row.
-
-    Raises:
-        WorkspaceMcpServerNotFoundError: the caller has no user, who could hold a connection.
-        McpSignInRequiredError: the caller's user has not signed in to it.
-        McpConnectionUnavailableError: that user's token has expired and cannot be renewed right now.
-        SecretDecryptionError: a stored token will not decrypt.
-    """
     if access is None or access.user_id is None:
         raise WorkspaceMcpServerNotFoundError(ref.id)
     return await tokens.token_for(ref, access.user_id)
@@ -1129,70 +1130,44 @@ async def resolve_workspace_mcp_server(
     access: McpAccess | None = None,
     tokens: McpUserTokens | None = None,
 ) -> ResolvedMcpServer | None:
-    """Resolve one stored server for the caller-orchestrated MCP endpoints.
-
-    The singular sibling of :func:`resolve_workspace_mcp_servers`. It differs
-    from that one in the two ways the stored-server endpoints need. It reports a
-    disabled server instead of skipping it, because a disabled server is a
-    named 404 here rather than one entry quietly missing from a list; and it
-    returns the id, so a revision can be derived over the configuration that
-    was actually resolved.
-
-    ``None`` means no such server *in this workspace*, which covers an id
-    belonging to another one: the same non-oracle answer the plural resolver
-    gives, since ``workspace_id`` comes off the authenticating key.
-
-    Raises `secret_box.SecretDecryptionError` when a stored token will not
-    decrypt, for the same reason the plural resolver does: connecting without a
-    credential the workspace configured would send an unauthenticated request
-    to a server that expects one.
-
-    With the caller's ``access``, a disabled server is ``None`` and one the
-    access list grants nothing on raises
-    :class:`~gateway.exceptions.tools_exceptions.WorkspaceMcpServerAccessDeniedError`,
-    both before the token is decrypted, so a token that will not decrypt cannot
-    tell a caller with no access that the server exists.
-
-    A per-user server is ``None`` for a caller with no user, and raises
-    :class:`McpSignInRequiredError` when the caller's user has not signed in
-    to it, which is only ever said to a caller the access list admitted.
-
-    A shared server with no token sends its shared account's. With neither, and a
-    server that last asked for a credential, it is ``None`` for a caller with ``access``,
-    as a disabled one is.
+    """With ``access``, a disabled or ungranted server is refused before token decryption, so a bad
+    token cannot reveal it to a caller without access.
     """
-    row = (
-        await db.execute(
-            select(WorkspaceMcpServer).where(
-                WorkspaceMcpServer.workspace_id == workspace_id,
-                WorkspaceMcpServer.id == server_id,
-            )
-        )
-    ).scalar_one_or_none()
-    if row is None:
+    organization_id = await WorkspaceRepository(db).get_organization_id(workspace_id)
+    if organization_id is None:
         return None
+    seen, _ = await _mcp_views(db).for_request(workspace_id, organization_id, [server_id], attached=False)
+    if not seen:
+        return None
+    view = seen[0]
+    row = view.row
     if access is not None:
-        if not row.enabled:
+        if not view.enabled:
             return None
-        if not access.patterns_for(row.id, row.everyone_tools, _read_tools(row)):
-            source, _ = access.decide(row.id, row.everyone_tools)
-            raise WorkspaceMcpServerAccessDeniedError(row.id, name=row.name, decided_by=f"mcp_{source}")
+        if not view.patterns_for(access):
+            raise WorkspaceMcpServerAccessDeniedError(
+                row.id, name=row.name, decided_by=f"mcp_{view.refused_by(access)}"
+            )
     if _needs_a_user(row, access):
         return None
     per_user = row.credential_mode == McpCredentialMode.PER_USER
     tokens = tokens or McpUserTokens(McpUserConnectionRepository(db))
-    # Read in full before the token is: reading a per-user one may release the session and expire the row.
+    # Read in full before the token: reading a per-user one may release the session and expire the
+    # row.
     resolved = ResolvedMcpServer(
         id=row.id,
         name=row.name,
         url=row.url,
         authorization_token=None if per_user else _stored_token(row),
         renew_token=_renewer(row, access, tokens),
-        # A user's token changes at every renewal, which is not a change to the server's configuration.
+        # A user's token changes at every renewal, which is not a change to the server's
+        # configuration.
         credential_revision=McpCredentialMode.PER_USER if per_user else None,
-        enabled=row.enabled,
-        everyone_tools=row.everyone_tools,
-        read_tools=_read_tools(row),
+        credential_mode=row.credential_mode,
+        enabled=view.enabled,
+        everyone_tools=view.everyone_tools,
+        read_tools=view.read_tools,
+        tool_limit=view.tool_limit,
         purpose_hint=row.purpose_hint,
         allowed_tools=row.allowed_tools,
     )
@@ -1215,16 +1190,10 @@ async def resolve_workspace_mcp_server(
 async def list_reachable_mcp_servers(
     db: AsyncSession, *, workspace_id: uuid.UUID, access: McpAccess, tokens: McpUserTokens | None = None
 ) -> list[McpServerSummary]:
-    """The enabled stored servers of a workspace the caller may reach, oldest first.
-
-    A per-user server is left out for a caller with no user, and marked ``sign_in_required`` for
-    one whose user has not signed in to it. A shared server that still needs a credential is left out.
-    """
-    rows = await WorkspaceMcpServerRepository(db).enabled_in_workspace(workspace_id)
     reachable = [
-        row
-        for row in rows
-        if access.patterns_for(row.id, row.everyone_tools, _read_tools(row)) and not _needs_a_user(row, access)
+        view.row
+        for view in await _enabled_in_workspace(db, workspace_id)
+        if view.patterns_for(access) and not _needs_a_user(view.row, access)
     ]
     per_user = [row.id for row in reachable if row.credential_mode == McpCredentialMode.PER_USER]
     tokens = tokens or McpUserTokens(McpUserConnectionRepository(db))
@@ -1243,43 +1212,50 @@ async def list_reachable_mcp_servers(
     ]
 
 
+def _mcp_views(db: AsyncSession) -> McpWorkspaceServers:
+    return McpWorkspaceServers(
+        WorkspaceMcpServerRepository(db), WorkspaceMcpServerOverrideRepository(db), McpServerAliasRepository(db)
+    )
+
+
+async def _enabled_in_workspace(db: AsyncSession, workspace_id: uuid.UUID) -> list[McpServerInWorkspace]:
+    organization_id = await WorkspaceRepository(db).get_organization_id(workspace_id)
+    if organization_id is None:
+        return []
+    return await _mcp_views(db).enabled(workspace_id, organization_id)
+
+
 async def _grant_or_404(
-    repository: WorkspaceMcpServerGrantRepository, server_id: uuid.UUID, grant_id: uuid.UUID
+    repository: WorkspaceMcpServerGrantRepository, server_id: uuid.UUID, grant_id: uuid.UUID, workspace_id: uuid.UUID
 ) -> WorkspaceMcpServerGrant:
-    grant = await repository.get_on_server(server_id, grant_id)
+    grant = await repository.get_on_server(server_id, grant_id, workspace_id)
     if grant is None:
         raise WorkspaceMcpServerGrantNotFoundError(grant_id)
     return grant
 
 
 def _decide(
-    key: KeySummary, server: WorkspaceMcpServer, grants: list[WorkspaceMcpServerGrant]
+    key: KeySummary, everyone_tools: Sequence[str], grants: list[WorkspaceMcpServerGrant]
 ) -> tuple[Literal["key", "user", "everyone"], uuid.UUID | None, list[str]]:
-    """The rule that decides a key's access to a server, among that server's grants: the same order a request uses."""
     for grant in grants:
         if grant.api_key_id == key.id:
             return "key", grant.id, list(grant.tools)
     for grant in grants:
         if key.user_id is not None and grant.user_id == key.user_id:
             return "user", grant.id, list(grant.tools)
-    return "everyone", None, list(server.everyone_tools)
+    return "everyone", None, list(everyone_tools)
 
 
 class WorkspaceMcpServers:
-    """The MCP servers a workspace may reach, as a request reads them.
-
-    A caller connects to a returned server directly; nothing here proxies MCP traffic.
-    """
+    """A caller connects to a returned server directly; nothing here proxies MCP traffic."""
 
     def __init__(self, db: AsyncSession, tokens: McpUserTokens | None = None) -> None:
         self._db = db
-        # Reads the token a per-user server's caller carries, on the same session.
         self._tokens = tokens or McpUserTokens(McpUserConnectionRepository(db))
 
     async def resolve_many(
         self, workspace_id: uuid.UUID, server_ids: list[uuid.UUID], access: McpAccess
     ) -> list[McpServerConfig]:
-        """See :func:`resolve_workspace_mcp_servers`."""
         return await resolve_workspace_mcp_servers(
             self._db, workspace_id=workspace_id, server_ids=server_ids, access=access, tokens=self._tokens
         )
@@ -1287,18 +1263,8 @@ class WorkspaceMcpServers:
     async def resolve_for_request(
         self, workspace_id: uuid.UUID, server_ids: list[uuid.UUID], access: McpAccess, *, attach: bool
     ) -> RequestMcpServers:
-        """The stored servers a model request reaches: the ones it names, then with ``attach`` the attached ones.
-
-        A named server follows :func:`resolve_workspace_mcp_servers`, except that a per-user one the
-        request cannot open does not fail it: it comes back in ``sign_in``, with why. A server marked
-        ``attach_by_default`` that the request did not name is added as if it had been, after the named
-        ones, and is silently left out where the caller's access grants nothing on it, where the caller
-        has no user to sign in as, where it is disabled, or while it cools down after a request found it
-        unreachable. The attached servers share one ``AttachedTimeBudget`` for every phase.
-
-        Raises:
-            WorkspaceMcpServerNotFoundError: a named ID is unknown or grants the caller nothing.
-            SecretDecryptionError: a stored token will not decrypt.
+        """A per-user server the request cannot open returns in ``sign_in``; an
+        ``attach_by_default`` server is silently left out if unusable.
         """
         return await _resolve_for_request(
             self._db,
@@ -1310,39 +1276,45 @@ class WorkspaceMcpServers:
             defer=True,
         )
 
-    async def any_attached(self, workspace_id: uuid.UUID) -> bool:
-        """Whether the workspace has an enabled server marked ``attach_by_default``, as this worker last read it."""
-        return AttachedMcpServerIndex.has_attached(workspace_id)
+    async def any_attached(self, workspace_id: uuid.UUID, organization_id: uuid.UUID | None = None) -> bool:
+        """As this worker last read it, so nothing is read per request."""
+        if organization_id is None:
+            organization_id = await WorkspaceRepository(self._db).get_organization_id(workspace_id)
+        return AttachedMcpServerIndex.has_attached(workspace_id, organization_id)
 
     async def list_reachable(self, workspace_id: uuid.UUID, access: McpAccess) -> list[McpServerSummary]:
-        """See :func:`list_reachable_mcp_servers`."""
         return await list_reachable_mcp_servers(self._db, workspace_id=workspace_id, access=access, tokens=self._tokens)
 
     async def list_needing_a_user(self, workspace_id: uuid.UUID, access: McpAccess) -> list[McpServerLeftOut]:
-        """The enabled per-user servers the caller's access grants but :meth:`list_reachable` leaves out.
-
-        Empty for a caller with a user. A caller with none (a key made with no user, which bills to the
-        shared default user) cannot sign in, so it reaches none of these; this names them so it can say why.
+        """A caller with no user (a key made with no user bills to the shared default user) cannot
+        sign in; this names those servers so it can say why.
         """
         if access.user_id is not None:
             return []
         return [
-            McpServerLeftOut(id=row.id, name=row.name, reason="key_has_no_user", detail=_NO_USER_DETAIL)
-            for row in await WorkspaceMcpServerRepository(self._db).enabled_in_workspace(workspace_id)
-            if _needs_a_user(row, access) and access.patterns_for(row.id, row.everyone_tools, _read_tools(row))
+            McpServerLeftOut(id=view.id, name=view.row.name, reason="key_has_no_user", detail=_NO_USER_DETAIL)
+            for view in await _enabled_in_workspace(self._db, workspace_id)
+            if _needs_a_user(view.row, access) and view.patterns_for(access)
         ]
 
     async def resolve_one(
         self, workspace_id: uuid.UUID, server_id: uuid.UUID, access: McpAccess | None = None
     ) -> ResolvedMcpServer | None:
-        """See :func:`resolve_workspace_mcp_server`."""
         return await resolve_workspace_mcp_server(
             self._db, workspace_id=workspace_id, server_id=server_id, access=access, tokens=self._tokens
         )
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class _Scope:
+    organization_id: uuid.UUID
+    workspace_id: uuid.UUID | None
+
+
 class WorkspaceMcpServerService:
-    """CRUD for a workspace's MCP servers. Writes are management-gated; the list is not."""
+    """With ``workspace_id=None`` acts on the caller's organization's own servers, which only the
+    organization's owners and admins manage.
+    """
 
     def __init__(
         self,
@@ -1351,35 +1323,26 @@ class WorkspaceMcpServerService:
         *,
         connections: McpConnectionService | None = None,
         requests: McpServerRequestService | None = None,
+        fold: McpServerFold | None = None,
         config: GatewayConfig | None = None,
     ):
         self.db = db
         self.organizations = OrganizationService(db, membership_listener=None)
-        # Reads the workspace's keys, which a server's access list names.
         self.api_keys = api_keys
-        # Runs a user's sign-in to a per-user server, on the request's Unit of Work.
         self.connections = connections
-        # Approves the members' requests a new server answers, in the transaction that stores it.
         self.requests = requests
+        self.fold = fold
         self.config = config
         self._tokens = McpUserTokens(McpUserConnectionRepository(db))
 
     async def forget_secrets(
         self, organization_ids: Collection[uuid.UUID], workspace_ids: Collection[uuid.UUID]
     ) -> None:
-        """Stage clearing the MCP server tokens these workspaces hold, for the caller's transaction."""
         await WorkspaceMcpServerRepository(self.db).forget_secrets(organization_ids, workspace_ids)
 
     async def _require_management(self, user: User, workspace_id: uuid.UUID) -> uuid.UUID:
-        """Resolve the workspace and confirm the caller may manage it.
-
-        Writes only. The list used to sit behind this gate too, on the argument
-        that a server's URL is not something every member needs; the roles
-        matrix settled it the other way (otari-ai#1942): a member may *view*
-        what shapes their own requests, and these servers already act on every
-        request the member sends through the workspace. Tokens were never
-        exposed either way (`WorkspaceMcpServerPublic` carries `has_token`
-        alone), so the read gate is member visibility, in `list_servers`.
+        """Writes only: members may view what shapes their own requests, and tokens are never
+        exposed (`WorkspaceMcpServerPublic` carries `has_token` alone).
         """
         workspace = await authorization.resolve_visible_workspace(
             self.db, user=user, workspace_id=workspace_id, organizations=self.organizations
@@ -1389,11 +1352,64 @@ class WorkspaceMcpServerService:
         )
         return workspace.id
 
-    async def _get_or_404(self, workspace_id: uuid.UUID, server_id: uuid.UUID) -> WorkspaceMcpServer:
-        server = await self.db.get(WorkspaceMcpServer, server_id)
-        if server is None or server.workspace_id != workspace_id:
+    async def _managed(self, user: User, workspace_id: uuid.UUID | None) -> _Scope:
+        if workspace_id is not None:
+            resolved = await self._require_management(user, workspace_id)
+            organization_id = await WorkspaceRepository(self.db).get_organization_id(resolved)
+            if organization_id is None:
+                raise WorkspaceNotFoundError(workspace_id)
+            return _Scope(organization_id, resolved)
+        organization = await self.organizations.get_active_organization_for_user(user)
+        await self.organizations.require_active_organization_management_access(user=user, organization=organization)
+        return _Scope(organization.id, None)
+
+    async def _server_in(self, scope: _Scope, server_id: uuid.UUID) -> WorkspaceMcpServer:
+        return self._require_in(scope, await self.db.get(WorkspaceMcpServer, server_id), server_id)
+
+    @staticmethod
+    def _require_in(scope: _Scope, server: WorkspaceMcpServer | None, server_id: uuid.UUID) -> WorkspaceMcpServer:
+        if (
+            server is not None
+            and scope.workspace_id is not None
+            and server.workspace_id is None
+            and server.organization_id == scope.organization_id
+        ):
+            raise McpServerIsOrganizationsError(server.name)
+        if (
+            server is None
+            or server.organization_id != scope.organization_id
+            or server.workspace_id != scope.workspace_id
+        ):
             raise WorkspaceMcpServerNotFoundError(server_id)
         return server
+
+    async def _reached(
+        self, workspace_id: uuid.UUID, server_id: uuid.UUID, *, all_states: bool = False
+    ) -> McpServerInWorkspace:
+        """An organization's server turned off for the workspace is a 404 unless ``all_states``, for
+        the workspace's admins, who may turn it back on.
+        """
+        organization_id = await WorkspaceRepository(self.db).get_organization_id(workspace_id)
+        server = None
+        if organization_id is not None:
+            servers = WorkspaceMcpServerRepository(self.db)
+            server = await servers.find_reached(server_id, workspace_id, organization_id)
+            if server is None:
+                # The old id of a copy folded into an organization's server names that server in its
+                # workspace.
+                folded_into = (await McpServerAliasRepository(self.db).targets(workspace_id, [server_id])).get(
+                    server_id
+                )
+                if folded_into is not None:
+                    server = await servers.find_reached(folded_into, workspace_id, organization_id)
+        views = (
+            []
+            if server is None
+            else await _mcp_views(self.db).seen_from(workspace_id, [server], include_hidden=all_states)
+        )
+        if not views:
+            raise WorkspaceMcpServerNotFoundError(server_id)
+        return views[0]
 
     def _connection_service(self) -> McpConnectionService:
         if self.connections is None:
@@ -1401,17 +1417,12 @@ class WorkspaceMcpServerService:
         return self.connections
 
     def _require_per_user_support(self) -> None:
-        """Refuse per-user mode where this deployment could not run a sign-in or keep its tokens."""
         if self.config is None:
             raise RuntimeError("WorkspaceMcpServerService was built without the config per-user mode reads")
         McpConnectionService.require_per_user_support(self.config)
 
     async def _revocations(self, server: WorkspaceMcpServer) -> tuple[list[McpRevocation], int]:
-        """What to ask the authorization server to end once this server's connections are deleted.
-
-        Read while the server still holds the client the tokens were issued to. Also how many it
-        leaves unread past the page one removal reads.
-        """
+        """Read while the server still holds the client the tokens were issued to."""
         connections = McpUserConnectionRepository(self.db)
         rows, total = await connections.revocable(server_ids=[server.id])
         account = await connections.find_shared(server.id)
@@ -1420,11 +1431,8 @@ class WorkspaceMcpServerService:
         ), total - len(rows)
 
     async def _end_connections(self, server: WorkspaceMcpServer) -> None:
-        """Stage the end of every sign-in to a server, and of the client Otari registered for it.
-
-        For a change after which the tokens no longer fit: another URL, another client, the other mode,
-        or a token set in the shared account's place. A manager's own client is kept, so a server
-        moved to the other mode and back still has it.
+        """For a change after which the tokens no longer fit; a manager's own client is kept, so a
+        server moved to the other mode and back still has it.
         """
         connections = McpUserConnectionRepository(self.db)
         await connections.remove_for_server(server.id)
@@ -1435,32 +1443,19 @@ class WorkspaceMcpServerService:
             server.oauth_client = None
             McpConnectionService.unpin_client(server)
 
+    async def _read_again(self, server: WorkspaceMcpServer) -> bool:
+        return await WorkspaceMcpServerRepository(self.db).find(server.id, lock=True) is not None
+
     async def _record_check(
         self, server: WorkspaceMcpServer, *, required: bool = False, check_token: str | None = None
     ) -> bool:
-        """Check a stored server's connection and save the outcome as its health.
-
-        A shared server is checked with its stored token, or its shared account's. A per-user server is checked with
-        ``check_token``, from a sign-in made for this check alone, and never with anyone's
-        connection. Without one (unless the check is ``required``), only its sign-in setup is
-        checked, so a setup nobody could sign in through shows on the server as soon as it is saved.
-
-        The transaction is ended first, so no pooled connection is held while
-        the gateway waits on a remote server for up to the discovery deadline.
-        Returns false when no check slot was free, leaving the row's health as
-        it was.
-
-        An edit can land while the check waits. The row is re-read under a lock
-        before the write, and a check of a URL, token, allow-list or shared account
-        the row no longer holds is dropped: that change cleared health and runs its own.
-
-        Raises:
-            McpCheckSignInRequiredError: ``required`` on a per-user server with no ``check_token``.
+        """The transaction ends first so no pooled connection is held while waiting on a remote
+        server; a check of state the row no longer holds is dropped.
         """
         checked = (server.url, server.encrypted_token, server.allowed_tools, server.credential_mode)
         per_user = server.credential_mode == McpCredentialMode.PER_USER
-        # Which shared account the check's token belongs to, read with it: a sign-in to another account
-        # while the check waits replaces the account and clears health, and this check describes the old one.
+        # The shared account the check's token belongs to is read with it, since a sign-in to
+        # another account during the check clears health.
         generation: str | None = None
         if per_user and check_token is None:
             await self.db.commit()
@@ -1468,7 +1463,8 @@ class WorkspaceMcpServerService:
                 raise McpCheckSignInRequiredError
             problem = await McpConnectionService.sign_in_problem(server.url)
             if problem is None:
-                await self.db.refresh(server)
+                await self._read_again(server)
+                await self.db.commit()
                 return True
             check = ServerCheck(tool_names=[], failure=problem)
         else:
@@ -1493,7 +1489,11 @@ class WorkspaceMcpServerService:
             except McpCapacityUnavailable:
                 logger.info("MCP server check skipped server_id=%s reason=capacity", server.id)
                 return False
-        await self.db.refresh(server, with_for_update=True)
+        if not await self._read_again(server):
+            # Folded or deleted while the check waited: no row is left to record it on.
+            await self.db.commit()
+            logger.info("MCP server check dropped server_id=%s reason=gone", server.id)
+            return True
         account_now = None if per_user else await self._tokens.shared_generation(server.id)
         if (
             server.url,
@@ -1505,11 +1505,11 @@ class WorkspaceMcpServerService:
             await self.db.commit()
             logger.info("MCP server check dropped server_id=%s reason=edited", server.id)
             return True
-        health = WorkspaceMcpServerHealth.from_check(server.allowed_tools, check)
-        if check.failure is not None and server.health is not None:
-            # What '@read' stands for until a manager labels tools: one failed check, possibly with one
-            # user's token, must not empty it for everyone, as one failed contact does not.
-            previous = WorkspaceMcpServerHealth.model_validate(server.health)
+        previous = WorkspaceMcpServerHealth.model_validate(server.health) if server.health is not None else None
+        health = WorkspaceMcpServerHealth.from_check(server.allowed_tools, check).following(previous)
+        if check.failure is not None and previous is not None:
+            # What '@read' stands for until a manager labels tools: one failed check, possibly with
+            # one user's token, must not empty it for everyone.
             health = health.model_copy(update={"read_only_hinted_tools": previous.read_only_hinted_tools})
         server.health = health.model_dump(mode="json")
         WorkspaceMcpServerHealth.keep_first_read_hints(server)
@@ -1526,11 +1526,7 @@ class WorkspaceMcpServerService:
         skip: int = 0,
         limit: int = 100,
     ) -> WorkspaceMcpServersPublic:
-        """List a page of the workspace's servers, plus the total.
-
-        Any member who can see the workspace may call this.
-        A caller who cannot manage the workspace gets any credential in a server URL masked.
-        """
+        """Credentials in a server URL are masked for a caller who cannot manage the workspace."""
         workspace = await authorization.resolve_visible_workspace(
             self.db, user=user, workspace_id=workspace_id, organizations=self.organizations
         )
@@ -1539,19 +1535,46 @@ class WorkspaceMcpServerService:
             self.db, user=user, workspace=workspace, organizations=self.organizations
         )
         limit = min(limit, _MAX_LIST_LIMIT)
+        views = await self._views_in(workspace_id, include_hidden=manages)
+        count = len(views)
+        page = views[skip : skip + limit]
+        servers = [view.row for view in page]
+        own = await self._own_rules(user, [server.id for server in servers], workspace_id)
+        accounts = await self._shared_accounts(servers)
+        # Only the workspace's own: an organization's server counts sign-ins from every workspace
+        # and shows none here.
+        own_rows = [view.row for view in page if not view.of_organization]
+        connected = await self._connected_users(own_rows) if manages else {}
+        return WorkspaceMcpServersPublic(
+            data=[
+                WorkspaceMcpServerPublic.from_model(
+                    view.row,
+                    redact_url=not manages or view.of_organization,
+                    caller_tools=own.get(view.id, view.everyone_tools),
+                    shared_account=accounts.get(view.id),
+                    connected_users=connected.get(view.id) if not view.of_organization else None,
+                    view=view,
+                )
+                for view in page
+            ],
+            count=count,
+            sign_in_unavailable=None if self.config is None else McpConnectionService.sign_in_unavailable(self.config),
+        )
 
-        count = (
-            await self.db.execute(
-                select(func.count())
-                .select_from(WorkspaceMcpServer)
-                .where(WorkspaceMcpServer.workspace_id == workspace_id)
-            )
-        ).scalar_one()
+    async def list_organization_servers(
+        self, *, user: User, skip: int = 0, limit: int = 100
+    ) -> WorkspaceMcpServersPublic:
+        scope = await self._managed(user, None)
+        limit = min(limit, _MAX_LIST_LIMIT)
+        owned = (WorkspaceMcpServer.organization_id == scope.organization_id) & WorkspaceMcpServer.workspace_id.is_(
+            None
+        )
+        count = (await self.db.execute(select(func.count()).select_from(WorkspaceMcpServer).where(owned))).scalar_one()
         servers = (
             (
                 await self.db.execute(
                     select(WorkspaceMcpServer)
-                    .where(WorkspaceMcpServer.workspace_id == workspace_id)
+                    .where(owned)
                     .order_by(WorkspaceMcpServer.created_at, WorkspaceMcpServer.id)
                     .offset(skip)
                     .limit(limit)
@@ -1560,17 +1583,12 @@ class WorkspaceMcpServerService:
             .scalars()
             .all()
         )
-        own = await self._own_rules(user, [server.id for server in servers])
         accounts = await self._shared_accounts(servers)
-        connected = await self._connected_users(servers) if manages else {}
+        connected = await self._connected_users(servers)
         return WorkspaceMcpServersPublic(
             data=[
                 WorkspaceMcpServerPublic.from_model(
-                    server,
-                    redact_url=not manages,
-                    caller_tools=own.get(server.id, server.everyone_tools),
-                    shared_account=accounts.get(server.id),
-                    connected_users=connected.get(server.id),
+                    server, shared_account=accounts.get(server.id), connected_users=connected.get(server.id)
                 )
                 for server in servers
             ],
@@ -1578,8 +1596,11 @@ class WorkspaceMcpServerService:
             sign_in_unavailable=None if self.config is None else McpConnectionService.sign_in_unavailable(self.config),
         )
 
+    async def get_organization_server(self, *, user: User, server_id: uuid.UUID) -> WorkspaceMcpServerPublic:
+        scope = await self._managed(user, None)
+        return await self._public(await self._server_in(scope, server_id))
+
     async def _shared_accounts(self, servers: Sequence[WorkspaceMcpServer]) -> dict[uuid.UUID, McpSharedAccountPublic]:
-        """The shared account of each of these servers that has one, naming who signed in to it."""
         shared = [server.id for server in servers if server.credential_mode == McpCredentialMode.SHARED]
         rows: dict[uuid.UUID, McpSharedConnection] = await McpUserConnectionRepository(self.db).shared_for_servers(
             shared
@@ -1599,15 +1620,18 @@ class WorkspaceMcpServerService:
         return accounts
 
     async def _connected_users(self, servers: Sequence[WorkspaceMcpServer]) -> dict[uuid.UUID, int]:
-        """How many users are connected to each per-user server of these, in one query; 0 where nobody is."""
         per_user = [server.id for server in servers if server.credential_mode == McpCredentialMode.PER_USER]
         counts = await McpUserConnectionRepository(self.db).counts_for_servers(per_user)
         return {server_id: counts.get(server_id, 0) for server_id in per_user}
 
     async def _public(
-        self, server: WorkspaceMcpServer, *, redact_url: bool = False, caller_tools: Sequence[str] | None = None
+        self,
+        server: WorkspaceMcpServer,
+        *,
+        redact_url: bool = False,
+        caller_tools: Sequence[str] | None = None,
+        view: McpServerInWorkspace | None = None,
     ) -> WorkspaceMcpServerPublic:
-        """One server's public shape, with its shared account read, and for a manager's read its connection count."""
         accounts = await self._shared_accounts([server])
         connected = {} if redact_url else await self._connected_users([server])
         return WorkspaceMcpServerPublic.from_model(
@@ -1616,50 +1640,67 @@ class WorkspaceMcpServerService:
             caller_tools=caller_tools,
             shared_account=accounts.get(server.id),
             connected_users=connected.get(server.id),
+            view=view,
         )
 
-    async def _own_rules(self, user: User, server_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[str]]:
-        """The tools the caller's own user grant gives them on each of these servers that has one."""
-        grants = await WorkspaceMcpServerGrantRepository(self.db).for_caller(None, str(user.id), server_ids)
+    async def _own_rules(
+        self, user: User, server_ids: list[uuid.UUID], workspace_id: uuid.UUID | None = None
+    ) -> dict[uuid.UUID, list[str]]:
+        grants = await WorkspaceMcpServerGrantRepository(self.db).for_caller(
+            None, str(user.id), server_ids, workspace_id=workspace_id
+        )
         return {grant.server_id: list(grant.tools) for grant in grants if grant.api_key_id is None}
 
     async def create_server(
         self,
         *,
         user: User,
-        workspace_id: uuid.UUID,
+        workspace_id: uuid.UUID | None,
         request: WorkspaceMcpServerCreate,
         growth: GrowthSignalPort | None = None,
         background_tasks: BackgroundTasks | None = None,
     ) -> WorkspaceMcpServerPublic:
-        """Register a server, encrypting its token before it is stored.
-
-        With ``growth``, the server is reported as ``MCP_SERVER_CREATED`` once it commits.
-        """
-        resolved_workspace_id = await self._require_management(user, workspace_id)
+        scope = await self._managed(user, workspace_id)
         per_user = request.credential_mode == McpCredentialMode.PER_USER
         if per_user:
             self._require_per_user_support()
         # A per-user server is held to https as one with a token is: a user's token travels to it.
         await _validate_url(request.url, has_token=per_user or bool(request.authorization_token))
 
-        # The workspace lock stops a concurrent create from invalidating the count below before this insert.
+        # The workspace lock (or an organization server's settings lock) stops a concurrent create
+        # from invalidating the count; the organization's comes first.
         workspaces = WorkspaceRepository(self.db)
-        await workspaces.lock(resolved_workspace_id)
-        organization_id = await workspaces.get_organization_id(resolved_workspace_id)
-
-        count = (
-            await self.db.execute(
-                select(func.count())
-                .select_from(WorkspaceMcpServer)
-                .where(WorkspaceMcpServer.workspace_id == resolved_workspace_id)
+        organization_id = scope.organization_id
+        await OrganizationRepository(self.db).lock_settings(organization_id)
+        if scope.workspace_id is not None:
+            await workspaces.lock(scope.workspace_id)
+            # Read as stored: a deletion of the workspace commits before this lock is granted, and
+            # `get` would answer from this session's copy.
+            workspace = await workspaces.get_as_stored(scope.workspace_id)
+            if workspace is None:
+                raise WorkspaceNotFoundError(workspace_id)
+            still_manages = await authorization.has_workspace_management_access(
+                self.db, user=user, workspace=workspace, organizations=self.organizations
             )
-        ).scalar_one()
-        if count >= MAX_MCP_SERVERS_PER_WORKSPACE:
-            raise WorkspaceMcpServerLimitReachedError(workspace_id, MAX_MCP_SERVERS_PER_WORKSPACE)
+            reaching = [scope.workspace_id]
+        else:
+            # Every workspace reaches an organization's server, so each is locked before any copy,
+            # the order a grant's write takes workspace then server.
+            reaching = await workspaces.lock_in_organization(organization_id)
+            # Read from the row: the loaded membership is this session's copy and would still hold a
+            # role a demotion committed while the lock was awaited.
+            still_manages = await self.organizations.members.active_role(organization_id, user.id) in MANAGEMENT_ROLES
+        # Asked again under the locks: a removal from the organization that held them has committed
+        # by now.
+        if not still_manages:
+            raise NotAuthorizedError
+        folding = await self._copies_to_fold(scope, request.url, request.fold_server_ids, enabled=request.enabled)
+        await self._refuse_taken_name(scope, request.name, except_ids=[copy.id for copy in folding])
+        await self._refuse_full(scope)
 
         server = WorkspaceMcpServer(
-            workspace_id=resolved_workspace_id,
+            organization_id=organization_id,
+            workspace_id=scope.workspace_id,
             name=request.name,
             url=request.url,
             encrypted_token=_encrypted(request.authorization_token) if request.authorization_token else None,
@@ -1673,56 +1714,65 @@ class WorkspaceMcpServerService:
             attach_by_default=request.attach_by_default,
         )
         self.db.add(server)
-        # The unique index is the arbiter, not a preceding existence check: two
-        # concurrent creates of the same name would both pass such a check and
-        # one would still have to lose here. It is also the only constraint this
-        # table can violate, which is what makes the blanket catch exact: the
-        # schema validated every column before this point.
+        # The unique index is the arbiter, not a preceding existence check which two concurrent
+        # creates would both pass.
         try:
             await self.db.flush()
         except IntegrityError:
             await self.db.rollback()
+            if scope.workspace_id is None:
+                raise McpServerNameTakenError(request.name) from None
             raise WorkspaceMcpServerAlreadyExistsError(workspace_id, request.name) from None
 
-        if self.requests is not None:
-            workspace = await workspaces.get(resolved_workspace_id)
-            await self.requests.server_added(
-                workspace_id=resolved_workspace_id,
-                workspace_name=workspace.name if workspace is not None else "your workspace",
-                server_id=server.id,
-                url=server.url,
-                added_by=user.id,
-            )
+        folded = await self._fold().fold(server, folding) if folding else None
+        # Read before the requests are answered: a failed read of whom to mail rolls the session
+        # back after the answers committed, expiring every loaded row.
+        user_id, email = user.id, user.email
+        await self._answer_requests(server, reaching, added_by=user_id)
         await self.db.commit()
+        # Sent at the commit, before anything that can fail: the rows they were read from are gone.
+        if folded is not None:
+            McpConnectionService.revoke_in_background(folded.revocations, unread=folded.unread)
+        await self.db.refresh(server)
         await AttachedMcpServerIndex.refresh_after_write()
-        # After the commit, so a server that fails its check is still stored:
-        # it may be registered before it is up, and `health` says what failed.
+        # After the commit, so a server that fails its check is still stored: it may be registered
+        # before it is up, and `health` says what failed.
         await self._record_check(server)
-        if growth is not None and background_tasks is not None and organization_id is not None:
+        if growth is not None and background_tasks is not None:
             await growth.record_action(
                 background_tasks=background_tasks,
                 action=GrowthAction.MCP_SERVER_CREATED,
-                user_id=user.id,
-                email=user.email,
+                user_id=user_id,
+                email=email,
                 organization_id=organization_id,
             )
+        if scope.workspace_id is not None and await WorkspaceMcpServerRepository(self.db).find(server.id) is None:
+            # Folded into an organization's server while its check ran: its id names that one in the
+            # workspace now, and the create, which committed, still answers.
+            return await self.get_server(user=user, workspace_id=scope.workspace_id, server_id=server.id)
         return await self._public(server)
 
     async def update_server(
         self,
         *,
         user: User,
-        workspace_id: uuid.UUID,
+        workspace_id: uuid.UUID | None,
         server_id: uuid.UUID,
         request: WorkspaceMcpServerUpdate,
     ) -> WorkspaceMcpServerPublic:
-        """Apply a partial update. See :class:`WorkspaceMcpServerUpdate` for the token's three states."""
-        resolved_workspace_id = await self._require_management(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
-        # Locked and read again: an edit that moved the URL meanwhile must be what this one decides
+        scope = await self._managed(user, workspace_id)
+        server = await self._server_in(scope, server_id)
+        # Locked and re-read: an edit that moved the URL meanwhile must be what this decides
         # against, or a secret saved here would land on a client the move had dropped.
-        await self.db.refresh(server, with_for_update=True)
         fields = request.model_dump(exclude_unset=True)
+        if "name" in fields:
+            # A rename takes the organization's lock before the server's, the order a workspace's
+            # deletion takes the two, which then cascades to the server.
+            await OrganizationRepository(self.db).lock_settings(server.organization_id)
+        await self.db.refresh(server, with_for_update=True)
+        self._require_in(scope, server, server_id)
+        if "name" in fields and fields["name"] != server.name:
+            await self._refuse_taken_name(scope, fields["name"], except_ids=[server.id])
 
         new_token = fields.pop("authorization_token", _UNSET)
         new_client_id = fields.pop("oauth_client_id", _UNSET)
@@ -1742,21 +1792,21 @@ class WorkspaceMcpServerService:
             effective_has_token = False
         elif isinstance(new_token, str):
             effective_has_token = True
-        else:  # omitted, or an explicit null
+        else:
             effective_has_token = server.encrypted_token is not None
 
-        # Re-validated against the *effective* post-update state, and only when
-        # the URL or the token actually moves. A PATCH that sets only a token is
-        # still checked against the stored URL, which is the only place an http
-        # URL newly paired with a bearer token can be caught. A metadata-only
-        # edit (rename, disable, change the tool list) does no DNS lookup at
-        # all, so disabling a server never depends on its host still resolving.
+        # Re-validated against the post-update state only when the URL or token moves, so a token-
+        # only PATCH is checked against the stored URL.
         url_changed = "url" in fields and fields["url"] != server.url
+        # The stored token was entered for this URL, so a new URL (even a new path) does not carry
+        # it: the edit enters it again or clears it.
+        if url_changed and server.encrypted_token is not None and not isinstance(new_token, str):
+            logger.warning("MCP server edit refused reason=stored_token_to_other_url server_id=%s", server.id)
+            raise WorkspaceMcpServerTokenRequiredError
         if url_changed or mode_changed or (isinstance(new_token, str) and not per_user):
             await _validate_url(fields.get("url") or server.url, has_token=per_user or effective_has_token)
-        # What the stored health described. Rechecked after the commit; cleared
-        # here (below, unless only the allow-list moved) so a check that cannot
-        # run leaves no health rather than a stale one.
+        # Health is cleared here (unless only the allow-list moved) and rechecked after the commit,
+        # so a check that cannot run leaves no health rather than a stale one.
         connection_changed = (
             url_changed
             or mode_changed
@@ -1769,9 +1819,9 @@ class WorkspaceMcpServerService:
         elif isinstance(new_token, str):
             server.encrypted_token = _encrypted(new_token)
 
-        moves_host = url_changed and _origin(fields["url"]) != _origin(server.url)
+        stored_client = McpConnectionService.stored_oauth_client(server)
         client, store_client, another_client = _edited_client(
-            McpConnectionService.stored_oauth_client(server), new_client_id, new_client_secret, moves_host=moves_host
+            stored_client, new_client_id, new_client_secret, moves_url=url_changed
         )
         sign_ins_moved = mode_changed or url_changed or another_client
         # A server sends one credential: a token set on a shared server takes its account's place.
@@ -1781,21 +1831,27 @@ class WorkspaceMcpServerService:
         revocations, unread = await self._revocations(server) if ends_connections else ([], 0)
         if store_client:
             server.oauth_client = client
-        # A manager's client, and its secret, were for the old host: a new origin does not inherit them.
-        names_a_client = isinstance(new_client_id, str) and bool(new_client_id)
-        if moves_host and not names_a_client:
+        # A manager's client secret is not inherited by a new URL unless the edit enters the client
+        # again.
+        names_a_client = (isinstance(new_client_id, str) and bool(new_client_id)) or (
+            isinstance(new_client_secret, str) and bool(new_client_secret)
+        )
+        had_a_secret = stored_client is not None and stored_client.encrypted_secret is not None
+        if url_changed and not names_a_client and had_a_secret:
             server.oauth_client = None
         # Saving the client again approves whichever authorization server its next sign-in finds.
-        if store_client or moves_host or isinstance(new_client_id, str) or isinstance(new_client_secret, str):
+        if store_client or url_changed or isinstance(new_client_id, str) or isinstance(new_client_secret, str):
             McpConnectionService.unpin_client(server)
         for field, value in fields.items():
             setattr(server, field, value)
         if url_changed:
-            # Another address is another server: its first listing is the one whose hints '@read' keeps.
+            # Another address is another server: its first listing is the one whose hints '@read'
+            # keeps.
             server.read_tools_hinted = None
         if connection_changed:
-            # An edit of the allow-list alone keeps the server and its credentials: what it last found
-            # still stands, read against the new list, as a per-user server's check cannot list it again.
+            # An allow-list-only edit keeps the server and its credentials; what it last found
+            # stands, read against the new list, since a per-user server's check cannot list it
+            # again.
             list_only = not (url_changed or mode_changed or isinstance(new_token, str) or ends_connections)
             server.health = (
                 WorkspaceMcpServerHealth.model_validate(server.health)
@@ -1805,19 +1861,19 @@ class WorkspaceMcpServerService:
                 else None
             )
 
-        # Read before the flush: the rollback below expires every loaded
-        # instance, so reading ``server.name`` inside the handler would emit a
-        # lazy SELECT from a synchronous context and raise ``MissingGreenlet``
-        # instead of the conflict the caller is owed.
+        # Read before the flush: the rollback expires loaded instances, so reading ``server.name``
+        # in the handler would raise ``MissingGreenlet``.
         attempted_name = server.name
         try:
             await self.db.flush()
         except IntegrityError:
             await self.db.rollback()
+            if scope.workspace_id is None:
+                raise McpServerNameTakenError(attempted_name) from None
             raise WorkspaceMcpServerAlreadyExistsError(workspace_id, attempted_name) from None
 
-        # The users' tokens were issued for the server and the client as they were. After the flush,
-        # which holds the row: a sign-in in flight then either sees this edit or is removed here.
+        # The users' tokens were issued for the server as it was; after the flush, which holds the
+        # row, a sign-in in flight sees this edit or is removed.
         if ends_connections:
             await self._end_connections(server)
 
@@ -1830,6 +1886,173 @@ class WorkspaceMcpServerService:
             await self.db.refresh(server)
         return await self._public(server)
 
+    async def _refuse_taken_name(self, scope: _Scope, name: str, *, except_ids: Collection[uuid.UUID] = ()) -> None:
+        """The tool loop labels tools by server name, so a workspace must never reach two servers of
+        one name; the organization's settings lock holds to commit.
+        """
+        await OrganizationRepository(self.db).lock_settings(scope.organization_id)
+        servers = WorkspaceMcpServerRepository(self.db)
+        of_workspace = scope.workspace_id is not None
+        if await servers.name_in_use(scope.organization_id, name, of_workspace=of_workspace, except_ids=except_ids):
+            raise McpServerNameTakenError(name)
+
+    async def _refuse_full(self, scope: _Scope) -> None:
+        count = await WorkspaceMcpServerRepository(self.db).count_owned(scope.organization_id, scope.workspace_id)
+        if count >= MAX_MCP_SERVERS_PER_WORKSPACE:
+            raise WorkspaceMcpServerLimitReachedError(
+                scope.workspace_id or scope.organization_id, MAX_MCP_SERVERS_PER_WORKSPACE
+            )
+
+    async def _answer_requests(
+        self, server: WorkspaceMcpServer, workspace_ids: Collection[uuid.UUID], *, added_by: uuid.UUID
+    ) -> None:
+        if self.requests is None:
+            return
+        if server.workspace_id is None:
+            overrides = {
+                override.workspace_id: override
+                for override in await WorkspaceMcpServerOverrideRepository(self.db).for_server(server.id)
+            }
+            workspace_ids = [
+                workspace_id
+                for workspace_id in workspace_ids
+                if McpServerInWorkspace(server, overrides.get(workspace_id)).visible
+            ]
+        reaching = await WorkspaceRepository(self.db).get_by_organization_and_ids(server.organization_id, workspace_ids)
+        await self.requests.server_added(
+            workspaces={workspace.id: workspace.name for workspace in reaching},
+            server_id=server.id,
+            url=server.url,
+            added_by=added_by,
+        )
+
+    def _fold(self) -> McpServerFold:
+        if self.fold is None:
+            raise RuntimeError("WorkspaceMcpServerService was built without the fold a server's copies need")
+        return self.fold
+
+    async def _copies_to_fold(
+        self,
+        scope: _Scope,
+        url: str,
+        server_ids: Sequence[uuid.UUID],
+        *,
+        enabled: bool,
+        promoted: WorkspaceMcpServer | None = None,
+    ) -> list[WorkspaceMcpServer]:
+        """A copy that is on is refused while the organization's server is off, since no workspace
+        setting can turn it back on.
+        """
+        if not server_ids:
+            return []
+        if scope.workspace_id is not None:
+            raise McpServerFoldError("Only an organization's server takes the place of workspaces' own copies")
+        folding = await self._fold().copies(
+            scope.organization_id,
+            url,
+            except_id=promoted.id if promoted is not None else None,
+            ids=set(server_ids),
+            lock=True,
+        )
+        found = {copy.id for copy in folding}
+        missing = [server_id for server_id in server_ids if server_id not in found]
+        if missing:
+            raise WorkspaceMcpServerNotFoundError(missing[0])
+        workspace_ids = [copy.workspace_id for copy in folding]
+        if len(set(workspace_ids)) < len(workspace_ids):
+            # A workspace holds one set of settings on the organization's server, so two copies
+            # would collide.
+            raise McpServerFoldError("Fold at most one server of each workspace")
+        if promoted is not None and promoted.workspace_id in workspace_ids:
+            raise McpServerFoldError("A server in the promoted server's own workspace stays that workspace's own")
+        if not enabled and any(copy.enabled for copy in folding):
+            raise McpServerFoldError(
+                "An organization server that is off cannot take the place of a server that is on: turn it on first"
+            )
+        return folding
+
+    async def fold_candidates(
+        self,
+        *,
+        user: User,
+        url: str | None = None,
+        credential_mode: McpCredentialMode = McpCredentialMode.SHARED,
+        with_token: bool = False,
+        server_id: uuid.UUID | None = None,
+    ) -> McpServerFoldCandidates:
+        scope = await self._managed(user, None)
+        target = await self.db.get(WorkspaceMcpServer, server_id) if server_id is not None else None
+        if server_id is not None and (target is None or target.organization_id != scope.organization_id):
+            raise WorkspaceMcpServerNotFoundError(server_id)
+        if target is not None:
+            url = target.url
+        if url is None:
+            raise McpServerFoldError("Name the URL of the server to add, or the server to promote")
+        fold = self._fold()
+        copies = await fold.copies(scope.organization_id, url, except_id=server_id)
+        if target is not None and target.workspace_id is not None:
+            copies = [copy for copy in copies if copy.workspace_id != target.workspace_id]
+        workspaces = await WorkspaceRepository(self.db).get_by_organization_and_ids(
+            scope.organization_id, {copy.workspace_id for copy in copies if copy.workspace_id is not None}
+        )
+        weighed = await fold.weigh(
+            copies,
+            target=target,
+            credential_mode=McpCredentialMode(target.credential_mode) if target is not None else credential_mode,
+            with_token=with_token,
+            workspace_names={workspace.id: workspace.name for workspace in workspaces},
+        )
+        return McpServerFoldCandidates(data=weighed)
+
+    async def promote(
+        self,
+        *,
+        user: User,
+        workspace_id: uuid.UUID,
+        server_id: uuid.UUID,
+        request: McpServerPromote,
+    ) -> WorkspaceMcpServerPublic:
+        """It keeps its id, OAuth client and every sign-in, which then work in every workspace that
+        reaches it; its grants stay its workspace's.
+        """
+        scope = await self._managed(user, None)
+        resolved_workspace_id = await self._visible_workspace_id(user, workspace_id)
+        await OrganizationRepository(self.db).lock_settings(scope.organization_id)
+        # Every workspace gains the server, so each is locked as a new organization server locks
+        # them.
+        reaching = await WorkspaceRepository(self.db).lock_in_organization(scope.organization_id)
+        # Asked again under the locks: a demotion that held them has committed by now.
+        if await self.organizations.members.active_role(scope.organization_id, user.id) not in MANAGEMENT_ROLES:
+            raise NotAuthorizedError
+        server = await self.db.get(WorkspaceMcpServer, server_id, with_for_update=True)
+        if (
+            server is None
+            or server.workspace_id != resolved_workspace_id
+            or server.organization_id != scope.organization_id
+        ):
+            raise WorkspaceMcpServerNotFoundError(server_id)
+        folding = await self._copies_to_fold(
+            scope, server.url, request.fold_server_ids, enabled=server.enabled, promoted=server
+        )
+        await self._refuse_taken_name(scope, server.name, except_ids=[server.id, *(copy.id for copy in folding)])
+        await self._refuse_full(scope)
+        server.workspace_id = None
+        await self.db.flush()
+        # Its id names it in its workspace as a folded copy's old id does, so a request that skipped
+        # it while off still skips it.
+        await McpServerAliasRepository(self.db).add(server.id, workspace_id=resolved_workspace_id, server=server)
+        folded = await self._fold().fold(server, folding) if folding else None
+        # Nothing loaded is read again until the refresh below: a failed read of whom to mail rolls
+        # the session back after the answers committed, expiring every row.
+        await self._answer_requests(server, reaching, added_by=user.id)
+        await self.db.commit()
+        if folded is not None:
+            McpConnectionService.revoke_in_background(folded.revocations, unread=folded.unread)
+        await AttachedMcpServerIndex.refresh_after_write()
+        logger.info("MCP server made its organization's server_id=%s folded=%d", server_id, len(folding))
+        await self.db.refresh(server)
+        return await self._public(server)
+
     def _key_service(self) -> ApiKeyService:
         if self.api_keys is None:
             raise RuntimeError("WorkspaceMcpServerService was built without the key service its access list needs")
@@ -1838,28 +2061,30 @@ class WorkspaceMcpServerService:
     async def get_server(
         self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID
     ) -> WorkspaceMcpServerPublic:
-        """One server, for any member who can see the workspace; its URL's credentials masked for a non-manager."""
         workspace = await authorization.resolve_visible_workspace(
             self.db, user=user, workspace_id=workspace_id, organizations=self.organizations
         )
         manages = await authorization.has_workspace_management_access(
             self.db, user=user, workspace=workspace, organizations=self.organizations
         )
-        server = await self._get_or_404(workspace.id, server_id)
-        own = await self._own_rules(user, [server.id])
+        view = await self._reached(workspace.id, server_id, all_states=manages)
+        server = view.row
+        own = await self._own_rules(user, [server.id], workspace.id)
         return await self._public(
-            server, redact_url=not manages, caller_tools=own.get(server.id, server.everyone_tools)
+            server,
+            redact_url=not manages or view.of_organization,
+            caller_tools=own.get(server.id, view.everyone_tools),
+            view=view,
         )
 
     async def access(self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID) -> WorkspaceMcpServerAccess:
-        """A server's access list: ``everyone_tools`` and every grant, oldest first."""
         resolved_workspace_id = await self._require_management(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
-        return await self._access_of(resolved_workspace_id, server)
+        view = await self._reached(resolved_workspace_id, server_id, all_states=True)
+        return await self._access_of(resolved_workspace_id, view)
 
-    async def _access_of(self, workspace_id: uuid.UUID, server: WorkspaceMcpServer) -> WorkspaceMcpServerAccess:
-        everyone_tools = list(server.everyone_tools)
-        grants = await WorkspaceMcpServerGrantRepository(self.db).for_server(server.id)
+    async def _access_of(self, workspace_id: uuid.UUID, view: McpServerInWorkspace) -> WorkspaceMcpServerAccess:
+        everyone_tools = view.everyone_tools
+        grants = await WorkspaceMcpServerGrantRepository(self.db).for_server(view.id, workspace_id)
         key_ids = [grant.api_key_id for grant in grants if grant.api_key_id is not None]
         keys = (
             {key.id: key for key in await self._key_service().summaries_in_workspace(workspace_id, key_ids)}
@@ -1885,11 +2110,8 @@ class WorkspaceMcpServerService:
         return WorkspaceMcpServerAccess(everyone_tools=everyone_tools, grants=public)
 
     async def _members_by_attribution(self, workspace_id: uuid.UUID, user_ids: list[str]) -> set[str]:
-        """Which of ``user_ids`` name someone the Playground lets into the workspace, minting missing rows.
-
-        That is an active member of the workspace, or an owner or admin of its organization, who needs no workspace
-        row. Their request-plane id is their identity's UUID as a string, as the Playground and member keys write it,
-        so only that canonical spelling is accepted: a rule under another spelling would bind nobody.
+        """A request-plane id is the identity's UUID as a string, so only that canonical spelling is
+        accepted; another spelling would bind nobody.
         """
         identities: dict[uuid.UUID, str] = {}
         for user_id in user_ids:
@@ -1913,26 +2135,30 @@ class WorkspaceMcpServerService:
     async def add_grants(
         self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID, request: WorkspaceMcpServerGrantsCreate
     ) -> WorkspaceMcpServerAccess:
-        """Give keys and users the same tools on a server, replacing what any of them held.
-
-        A key must belong to the server's workspace. A user must own a key in it, or be an active member of it,
-        whom the Playground binds as their user before they hold any key; such a member's request-plane row is
-        minted here if they have none yet.
-
-        Raises:
-            WorkspaceMcpServerGrantSubjectError: a key or user is not of this workspace, or the server
-                would hold more than ``MAX_GRANTS_PER_SERVER`` grants.
+        """A user must own a key in the workspace or be an active member, whose request-plane row is
+        minted here if missing.
         """
         resolved_workspace_id = await self._require_management(user, workspace_id)
-        server_id = (await self._get_or_404(resolved_workspace_id, server_id)).id
+        server_id = (await self._reached(resolved_workspace_id, server_id, all_states=True)).id
         keys = self._key_service()
         if request.api_key_ids:
             found = {key.id for key in await keys.summaries_in_workspace(resolved_workspace_id, request.api_key_ids)}
             unknown = [key_id for key_id in request.api_key_ids if key_id not in found]
             if unknown:
                 raise WorkspaceMcpServerGrantSubjectError(f"Key '{unknown[0]}' is not a key of this workspace")
+        # The workspace is locked after the key reads and before any write, then the server, the
+        # order a workspace's deletion takes them.
+        owners = await keys.owners_in_workspace(resolved_workspace_id, request.user_ids) if request.user_ids else set()
+        workspaces = WorkspaceRepository(self.db)
+        await workspaces.lock(resolved_workspace_id)
+        workspace = await workspaces.get_as_stored(resolved_workspace_id)
+        if workspace is None:
+            raise WorkspaceNotFoundError(workspace_id)
+        if not await authorization.has_workspace_management_access(
+            self.db, user=user, workspace=workspace, organizations=self.organizations
+        ):
+            raise NotAuthorizedError
         if request.user_ids:
-            owners = await keys.owners_in_workspace(resolved_workspace_id, request.user_ids)
             members = await self._members_by_attribution(
                 resolved_workspace_id, [user_id for user_id in request.user_ids if user_id not in owners]
             )
@@ -1942,18 +2168,19 @@ class WorkspaceMcpServerService:
                     f"'{strangers[0]}' is not a member of this workspace and owns no key in it"
                 )
         repository = WorkspaceMcpServerGrantRepository(self.db)
-        # The key reads above end in commits; the server is read again here, locked, so two
-        # concurrent adds cannot both pass the cap.
+        # Read again, locked, so two concurrent adds cannot both pass the cap.
         server = await self.db.get(WorkspaceMcpServer, server_id, with_for_update=True)
         if server is None:
             raise WorkspaceMcpServerNotFoundError(server_id)
-        # Locked as a user's deletion locks it, so a grant and the deletion that removes the user's grants cannot
-        # interleave: whichever commits second sees the other, and a deleted user is refused here.
+        # Locked as a user's deletion locks it, so a grant and the deletion removing the user's
+        # grants cannot interleave, and a deleted user is refused here.
         live = await lock_live_users(self.db, request.user_ids)
         gone = [user_id for user_id in request.user_ids if user_id not in live]
         if gone:
             raise WorkspaceMcpServerGrantSubjectError(f"'{gone[0]}' has been deleted")
-        held = {(grant.api_key_id, grant.user_id) for grant in await repository.for_server(server.id)}
+        held = {
+            (grant.api_key_id, grant.user_id) for grant in await repository.for_server(server.id, resolved_workspace_id)
+        }
         added = sum(1 for key_id in request.api_key_ids if (key_id, None) not in held) + sum(
             1 for user_id in request.user_ids if (None, user_id) not in held
         )
@@ -1961,7 +2188,13 @@ class WorkspaceMcpServerService:
             raise WorkspaceMcpServerGrantSubjectError(
                 f"A server holds at most {MAX_GRANTS_PER_SERVER} grants; grant a user instead of each of their keys"
             )
-        await repository.put(server.id, api_key_ids=request.api_key_ids, user_ids=request.user_ids, tools=request.tools)
+        await repository.put(
+            server,
+            workspace_id=resolved_workspace_id,
+            api_key_ids=request.api_key_ids,
+            user_ids=request.user_ids,
+            tools=request.tools,
+        )
         await self.db.commit()
         logger.info(
             "MCP server grants added server_id=%s keys=%d users=%d",
@@ -1969,7 +2202,9 @@ class WorkspaceMcpServerService:
             len(request.api_key_ids),
             len(request.user_ids),
         )
-        return await self._access_of(resolved_workspace_id, server)
+        return await self._access_of(
+            resolved_workspace_id, await self._reached(resolved_workspace_id, server.id, all_states=True)
+        )
 
     async def update_grant(
         self,
@@ -1980,44 +2215,47 @@ class WorkspaceMcpServerService:
         grant_id: uuid.UUID,
         request: WorkspaceMcpServerGrantUpdate,
     ) -> WorkspaceMcpServerAccess:
-        """Change the tools of one grant."""
         resolved_workspace_id = await self._require_management(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
+        view = await self._reached(resolved_workspace_id, server_id, all_states=True)
         repository = WorkspaceMcpServerGrantRepository(self.db)
-        grant = await _grant_or_404(repository, server.id, grant_id)
+        grant = await _grant_or_404(repository, view.id, grant_id, resolved_workspace_id)
         await repository.set_tools(grant, request.tools)
         await self.db.commit()
-        return await self._access_of(resolved_workspace_id, server)
+        return await self._access_of(resolved_workspace_id, view)
 
     async def delete_grant(
         self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID, grant_id: uuid.UUID
     ) -> WorkspaceMcpServerAccess:
-        """Remove one grant: its key or user falls back to the next rule."""
         resolved_workspace_id = await self._require_management(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
+        view = await self._reached(resolved_workspace_id, server_id, all_states=True)
         repository = WorkspaceMcpServerGrantRepository(self.db)
-        grant = await _grant_or_404(repository, server.id, grant_id)
+        grant = await _grant_or_404(repository, view.id, grant_id, resolved_workspace_id)
         await repository.remove(grant)
         await self.db.commit()
-        return await self._access_of(resolved_workspace_id, server)
+        return await self._access_of(resolved_workspace_id, view)
 
     async def check_access(
         self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID, api_key_id: str, tool: str
     ) -> WorkspaceMcpServerAccessCheck:
-        """Whether a key of the workspace may call ``tool`` on a server, and which rule decides.
-
-        Raises:
-            WorkspaceMcpServerKeyNotFoundError: the key is not of this workspace.
-        """
         resolved_workspace_id = await self._require_management(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
-        decided, grant_id, patterns = await self._decide_for_key(resolved_workspace_id, api_key_id, server)
-        if not server.enabled:
-            return WorkspaceMcpServerAccessCheck(allowed=False, decided_by="server", grant_id=None, tools=[])
+        view = await self._reached(resolved_workspace_id, server_id, all_states=True)
+        server = view.row
+        decided, grant_id, patterns = await self._decide_for_key(resolved_workspace_id, api_key_id, view)
+        if not view.enabled:
+            # Both switches on, so it is the organization's empty limit that turned it off here.
+            by_organization = (
+                server.enabled and view.override is not None and view.override.enabled and view.tool_limit == []
+            )
+            return WorkspaceMcpServerAccessCheck(
+                allowed=False, decided_by="organization" if by_organization else "server", grant_id=None, tools=[]
+            )
         if server.allowed_tools is not None and tool not in server.allowed_tools:
             return WorkspaceMcpServerAccessCheck(
                 allowed=False, decided_by="server", grant_id=None, tools=list(server.allowed_tools)
             )
+        limit = view.tool_limit
+        if limit is not None and not is_mcp_tool_allowed(limit, tool):
+            return WorkspaceMcpServerAccessCheck(allowed=False, decided_by="organization", grant_id=None, tools=limit)
         return WorkspaceMcpServerAccessCheck(
             allowed=is_mcp_tool_allowed(expand_mcp_tool_patterns(patterns, _read_tools(server)), tool),
             decided_by=decided,
@@ -2026,14 +2264,13 @@ class WorkspaceMcpServerService:
         )
 
     async def _decide_for_key(
-        self, workspace_id: uuid.UUID, api_key_id: str, server: WorkspaceMcpServer
+        self, workspace_id: uuid.UUID, api_key_id: str, view: McpServerInWorkspace
     ) -> tuple[Literal["key", "user", "everyone"], uuid.UUID | None, list[str]]:
-        """Which rule decides a key's access to a server: its grant, its owner's, or ``everyone_tools``."""
         key = await self._key_in_workspace(workspace_id, api_key_id)
-        return _decide(key, server, await WorkspaceMcpServerGrantRepository(self.db).for_server(server.id))
+        grants = await WorkspaceMcpServerGrantRepository(self.db).for_server(view.id, workspace_id)
+        return _decide(key, view.everyone_tools, grants)
 
     async def _key_in_workspace(self, workspace_id: uuid.UUID, api_key_id: str) -> KeySummary:
-        """One key of the workspace, or :class:`WorkspaceMcpServerKeyNotFoundError` when it is not one."""
         found = await self._key_service().summaries_in_workspace(workspace_id, [api_key_id])
         if not found:
             raise WorkspaceMcpServerKeyNotFoundError(api_key_id)
@@ -2042,71 +2279,60 @@ class WorkspaceMcpServerService:
     async def key_access(
         self, *, user: User, workspace_id: uuid.UUID, api_key_id: str
     ) -> list[WorkspaceMcpServerKeyAccess]:
-        """What one key of the workspace reaches on each of its stored servers, oldest server first.
-
-        Raises:
-            WorkspaceMcpServerKeyNotFoundError: the key is not of this workspace.
-        """
         resolved_workspace_id = await self._require_management(user, workspace_id)
         key = await self._key_in_workspace(resolved_workspace_id, api_key_id)
-        servers = (
-            (
-                await self.db.execute(
-                    select(WorkspaceMcpServer)
-                    .where(WorkspaceMcpServer.workspace_id == resolved_workspace_id)
-                    .order_by(WorkspaceMcpServer.created_at, WorkspaceMcpServer.id)
-                )
-            )
-            .scalars()
-            .all()
-        )
+        views = await self._views_in(resolved_workspace_id, include_hidden=True)
         by_server: dict[uuid.UUID, list[WorkspaceMcpServerGrant]] = {}
         for grant in await WorkspaceMcpServerGrantRepository(self.db).for_caller(
-            key.id, key.user_id, [server.id for server in servers]
+            key.id, key.user_id, [view.id for view in views], workspace_id=resolved_workspace_id
         ):
             by_server.setdefault(grant.server_id, []).append(grant)
         result: list[WorkspaceMcpServerKeyAccess] = []
-        for server in servers:
-            decided, grant_id, patterns = _decide(key, server, by_server.get(server.id, []))
+        for view in views:
+            decided, grant_id, patterns = _decide(key, view.everyone_tools, by_server.get(view.id, []))
+            override = view.override
             result.append(
                 WorkspaceMcpServerKeyAccess(
-                    server_id=server.id,
-                    name=server.name,
-                    enabled=server.enabled,
+                    server_id=view.id,
+                    name=view.row.name,
+                    enabled=view.enabled,
                     decided_by=decided,
                     grant_id=grant_id,
                     tools=patterns,
-                    allowed_tools=server.allowed_tools,
-                    read_tools=_read_tools(server),
+                    allowed_tools=view.row.allowed_tools,
+                    read_tools=view.read_tools,
+                    organization_tools=None
+                    if override is None or override.organization_tools is None
+                    else list(override.organization_tools),
                 )
             )
         return result
 
+    async def _views_in(self, workspace_id: uuid.UUID, *, include_hidden: bool) -> list[McpServerInWorkspace]:
+        organization_id = await WorkspaceRepository(self.db).get_organization_id(workspace_id)
+        if organization_id is None:
+            raise WorkspaceNotFoundError(workspace_id)
+        return await _mcp_views(self.db).every(workspace_id, organization_id, include_hidden=include_hidden)
+
     async def check_connection(
-        self, *, user: User, workspace_id: uuid.UUID, request: WorkspaceMcpServerCheckRequest
+        self, *, user: User, workspace_id: uuid.UUID | None, request: WorkspaceMcpServerCheckRequest
     ) -> WorkspaceMcpServerHealth:
-        """Check connection details without storing anything, for a form to test before it saves.
-
-        An unsafe URL is refused with the same 400 a create gets, since this is
-        the form that would go on to store it.
-
-        Raises:
-            WorkspaceMcpServerCheckOriginError: the check borrows a stored server's credential for a
-                URL on another origin than that server's.
+        """An unsafe URL is refused with the same 400 a create gets, since this is the form that
+        would go on to store it.
         """
-        resolved_workspace_id = await self._require_management(user, workspace_id)
+        scope = await self._managed(user, workspace_id)
         token: str | None = None
         if request.authorization_token is not None:
             token = request.authorization_token or None
         elif request.server_id is not None:
-            server = await self._get_or_404(resolved_workspace_id, request.server_id)
+            server = await self._server_in(scope, request.server_id)
             if server.credential_mode == McpCredentialMode.PER_USER:
                 raise McpConnectionSetupError(
                     "A per-user server holds no token to test with: connect your account, then check the server"
                 )
-            # The stored token or shared account goes only where the server it was stored for is.
-            if _origin(request.url) != _origin(server.url):
-                logger.warning("MCP connection test refused reason=other_origin server_id=%s", server.id)
+            # The stored token or shared account goes only to the URL it was stored for.
+            if request.url != server.url:
+                logger.warning("MCP connection test refused reason=other_url server_id=%s", server.id)
                 raise WorkspaceMcpServerCheckOriginError
             try:
                 token = _stored_token(server) or await self._tokens.shared_token_for(server)
@@ -2124,35 +2350,27 @@ class WorkspaceMcpServerService:
         return WorkspaceMcpServerHealth.from_check(request.allowed_tools, check)
 
     async def check_server(
-        self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID
+        self, *, user: User, workspace_id: uuid.UUID | None, server_id: uuid.UUID
     ) -> WorkspaceMcpServerPublic:
-        """Check a server's connection now and store the outcome as its health.
-
-        A failing check is a result, not an error: the request succeeded in
-        finding out that the server did not.
-
-        Raises:
-            McpCheckSignInRequiredError: the server is per-user, which is checked through
-                :meth:`start_check_sign_in` instead.
-        """
-        resolved_workspace_id = await self._require_management(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
+        """A failing check is a result, not an error."""
+        scope = await self._managed(user, workspace_id)
+        server = await self._server_in(scope, server_id)
         if not await self._record_check(server, required=True):
             raise WorkspaceMcpServerCheckBusyError
         return await self._public(server)
 
-    async def delete_server(self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID) -> None:
-        """Delete a server, the token stored with it, and every user's connection to it.
-
-        The connections' tokens are deleted here, and their authorization server is asked to end
-        them once the deletion has committed, best effort and without waiting.
+    async def delete_server(self, *, user: User, workspace_id: uuid.UUID | None, server_id: uuid.UUID) -> None:
+        """The connections' tokens are deleted here, and their authorization server is asked to end
+        them after the commit, best effort and without waiting.
         """
-        resolved_workspace_id = await self._require_management(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
-        # The server before its connections, in the order a sign-in's completion takes them.
+        scope = await self._managed(user, workspace_id)
+        server = await self._server_in(scope, server_id)
+        # The server before its connections, the order a sign-in's completion takes them.
         await self.db.refresh(server, with_for_update=True)
+        self._require_in(scope, server, server_id)
         revocations, unread = await self._revocations(server)
-        # Staged here as well as cascaded by the foreign keys, so the tokens go where a database enforces none.
+        # Staged here as well as cascaded by the foreign keys, so the tokens go where a database
+        # enforces none.
         connections = McpUserConnectionRepository(self.db)
         await connections.remove_for_server(server.id)
         await connections.remove_shared_for_server(server.id)
@@ -2162,27 +2380,91 @@ class WorkspaceMcpServerService:
         McpConnectionService.revoke_in_background(revocations, unread=unread)
         await AttachedMcpServerIndex.refresh_after_write()
 
-    async def my_tools(self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID) -> WorkspaceMcpServerMyTools:
-        """The tools the caller may use on a server, for any member who can see the workspace.
-
-        Read from the server's last recorded tool listing. Where none has listed its tools and the server
-        is per-user, they are listed now with the caller's own connection, when they have one, and
-        what the server answered is recorded as its health.
+    async def set_workspace_settings(
+        self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID, request: WorkspaceMcpServerSettingsUpdate
+    ) -> WorkspaceMcpServerPublic:
+        """The organization's limit stays as the organization set it and caps the access set here; a
+        workspace's own server has no such settings.
         """
+        return await self._write_workspace_settings(user, workspace_id, server_id, request.changes())
+
+    async def clear_workspace_settings(
+        self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID
+    ) -> WorkspaceMcpServerPublic:
+        return await self._write_workspace_settings(
+            user, workspace_id, server_id, {"enabled": True, "everyone_tools": None, "attach_by_default": None}
+        )
+
+    async def _write_workspace_settings(
+        self, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID, changes: dict[str, Any]
+    ) -> WorkspaceMcpServerPublic:
+        resolved_workspace_id = await self._require_management(user, workspace_id)
+        # The workspace lock serializes two writes of its settings on PostgreSQL; on SQLite the
+        # repository's save keeps a setting this write leaves alone as stored.
+        workspaces = WorkspaceRepository(self.db)
+        await workspaces.lock(resolved_workspace_id)
+        # Read from the rows: this session's copies predate the lock wait. Suspension leaves the
+        # workspace row active, so an inactive organization membership is refused outright.
+        organization_id = await workspaces.get_organization_id(resolved_workspace_id)
+        if organization_id is None:
+            raise WorkspaceNotFoundError(workspace_id)
+        organization_role = await self.organizations.members.active_role(organization_id, user.id)
+        if organization_role is None:
+            raise NotAuthorizedError
+        if organization_role not in MANAGEMENT_ROLES:
+            workspace_role = await WorkspaceMemberRepository(self.db).active_role(resolved_workspace_id, user.id)
+            if workspace_role not in MANAGEMENT_ROLES:
+                raise NotAuthorizedError
+        view = await self._reached(resolved_workspace_id, server_id, all_states=True)
+        if not view.of_organization:
+            raise WorkspaceMcpServerNotFoundError(server_id)
+        overrides = WorkspaceMcpServerOverrideRepository(self.db)
+        override = await overrides.find(workspace_id=resolved_workspace_id, server_id=view.id)
+        stored = {
+            "enabled": True if override is None else override.enabled,
+            "everyone_tools": None if override is None else override.everyone_tools,
+            "attach_by_default": None if override is None else override.attach_by_default,
+        }
+        saved = await overrides.save(
+            override,
+            workspace_id=resolved_workspace_id,
+            server=view.row,
+            organization_tools=None if override is None else override.organization_tools,
+            **{**stored, **changes},
+        )
+        await self.db.commit()
+        await AttachedMcpServerIndex.refresh_after_write()
+        # Read again past what this session holds, so the answer carries an organization limit
+        # committed since.
+        await overrides.current(resolved_workspace_id, view.id)
+        server = await self._reached(resolved_workspace_id, server_id, all_states=True)
+        logger.info(
+            "MCP organization server settings saved workspace_id=%s server_id=%s stored=%s",
+            resolved_workspace_id,
+            view.id,
+            saved is not None,
+        )
+        return await self._public(server.row, redact_url=True, view=server)
+
+    async def my_tools(self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID) -> WorkspaceMcpServerMyTools:
         resolved_workspace_id = await self._visible_workspace_id(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
+        view = await self._reached(resolved_workspace_id, server_id)
+        server = view.row
         user_id = str(user.id)
-        grants = await WorkspaceMcpServerGrantRepository(self.db).for_server(server.id)
+        grants = await WorkspaceMcpServerGrantRepository(self.db).for_server(server.id, resolved_workspace_id)
         own = next((grant for grant in grants if grant.api_key_id is None and grant.user_id == user_id), None)
         decided_by: Literal["user", "everyone", "server"] = "user" if own is not None else "everyone"
         read_tools = _read_tools(server)
-        patterns = expand_mcp_tool_patterns(
-            list(own.tools) if own is not None else list(server.everyone_tools), read_tools
-        )
+        patterns = expand_mcp_tool_patterns(list(own.tools) if own is not None else view.everyone_tools, read_tools)
+        limit = view.tool_limit
+        if limit is not None:
+            # The organization's limit caps whatever rule decided.
+            patterns = clip_mcp_tool_patterns(patterns, limit)
         ceiling = server.allowed_tools
-        if not server.enabled:
+        if not view.enabled:
             decided_by, patterns = "server", []
-        if not patterns or ceiling == []:
+        within_ceiling = ceiling is None or any(is_mcp_tool_allowed(patterns, name) for name in ceiling)
+        if not patterns or ceiling == [] or not within_ceiling:
             access: Literal["all", "some", "none"] = "none"
         elif "*" in patterns and ceiling is None:
             access = "all"
@@ -2191,7 +2473,7 @@ class WorkspaceMcpServerService:
 
         health = WorkspaceMcpServerHealth.model_validate(server.health) if server.health is not None else None
         listed: tuple[list[str], dict[str, str], str] | None = None
-        if health is not None and health.status == "healthy" and health.tool_count is not None:
+        if health is not None and health.answered and health.tool_count is not None:
             listed = (health.tools, health.tool_descriptions, health.checked_at)
         elif access != "none" and server.credential_mode == McpCredentialMode.PER_USER:
             listed = await self._list_with_own_connection(server, user_id)
@@ -2212,7 +2494,6 @@ class WorkspaceMcpServerService:
     async def _list_with_own_connection(
         self, server: WorkspaceMcpServer, user_id: str
     ) -> tuple[list[str], dict[str, str], str] | None:
-        """A per-user server's tools as the caller's own connection lists them; ``None`` when it cannot."""
         try:
             token = await _check_credential(server, self._tokens, user_id)
         except McpSignInRequiredError:
@@ -2223,7 +2504,7 @@ class WorkspaceMcpServerService:
             check = await _check(server, token)
         except McpCapacityUnavailable:
             return None
-        mcp_server_contacts.observed(server.id, server.url, check)
+        mcp_server_contacts.observed(server.id, server.url, check, credential_mode=McpCredentialMode.PER_USER)
         if check.failure is not None:
             logger.info("MCP server tools not listed server_id=%s outcome=%s", server.id, check.failure)
             return None
@@ -2239,95 +2520,99 @@ class WorkspaceMcpServerService:
     async def start_connection(
         self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID, return_to: str | None
     ) -> McpConnectionStarted:
-        """Start the caller's own sign-in to a per-user server, for any member who can see the workspace.
-
-        The connection belongs to the caller's request-plane user, the one their keys and the
-        Playground bill to, so every key they own in this workspace then reaches the server as them.
-        The sign-in finishes only in the caller's own dashboard session.
-
-        Raises:
-            McpConnectionSetupError: the caller's user was deleted by an operator.
+        """The connection belongs to the caller's request-plane user, so every key they own in the
+        workspace reaches the server as them.
         """
         resolved_workspace_id = await self._visible_workspace_id(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
+        server = (await self._reached(resolved_workspace_id, server_id)).row
         user_id = str(user.id)
         if user_id not in await provision_attribution_users(self.db, [user_id]):
             raise McpConnectionSetupError("Your user was removed from this deployment, so it cannot hold a connection")
-        # The row minted above is committed by the connection service's first block, on this same session.
         url = await self._connection_service().start(
-            server_id=server.id, user_id=user_id, return_to=return_to, identity_id=user.id
+            server_id=server.id,
+            user_id=user_id,
+            return_to=return_to,
+            identity_id=user.id,
+            workspace_id=resolved_workspace_id,
         )
         return McpConnectionStarted(authorization_url=url)
 
     async def start_check_sign_in(
-        self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID, return_to: str | None
+        self, *, user: User, workspace_id: uuid.UUID | None, server_id: uuid.UUID, return_to: str | None
     ) -> McpConnectionStarted:
-        """Start a manager's sign-in made only to check a per-user server.
-
-        The manager signs in with whichever account they choose. Finishing it lists the server's
-        tools once with the token it returns, stores the outcome as the server's health, and drops
-        the token: no connection is stored, and the manager's own connection, if any, is untouched.
+        """No connection is stored and the manager's own connection is untouched: finishing lists
+        the tools once with the returned token, records health, and drops the token.
         """
-        resolved_workspace_id = await self._require_management(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
+        scope = await self._managed(user, workspace_id)
+        server = await self._server_in(scope, server_id)
         user_id = str(user.id)
         if user_id not in await provision_attribution_users(self.db, [user_id]):
             raise McpConnectionSetupError("Your user was removed from this deployment, so it cannot sign in")
         url = await self._connection_service().start(
-            server_id=server.id, user_id=user_id, return_to=return_to, identity_id=user.id, for_check=True
+            server_id=server.id,
+            user_id=user_id,
+            return_to=return_to,
+            identity_id=user.id,
+            for_check=True,
+            workspace_id=scope.workspace_id,
         )
         return McpConnectionStarted(authorization_url=url)
 
     async def start_shared_sign_in(
-        self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID, return_to: str | None
+        self, *, user: User, workspace_id: uuid.UUID | None, server_id: uuid.UUID, return_to: str | None
     ) -> McpConnectionStarted:
-        """Start a manager's sign-in for everyone, to a shared server.
-
-        Finishing it stores the account the manager signed in to as the server's one credential,
-        in place of a token: every caller's call then carries it.
+        """Finishing stores the account the manager signed in to as the server's one credential, in
+        place of a token.
         """
-        resolved_workspace_id = await self._require_management(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
+        scope = await self._managed(user, workspace_id)
+        server = await self._server_in(scope, server_id)
         self._require_per_user_support()
-        # A token travels to the server from here on, so it is held to https as one with a token is.
+        # A token travels to the server from here on, so it is held to https.
         await _validate_url(server.url, has_token=True)
         user_id = str(user.id)
         if user_id not in await provision_attribution_users(self.db, [user_id]):
             raise McpConnectionSetupError("Your user was removed from this deployment, so it cannot sign in")
         url = await self._connection_service().start(
-            server_id=server.id, user_id=user_id, return_to=return_to, identity_id=user.id, for_shared=True
+            server_id=server.id,
+            user_id=user_id,
+            return_to=return_to,
+            identity_id=user.id,
+            for_shared=True,
+            workspace_id=scope.workspace_id,
         )
         return McpConnectionStarted(authorization_url=url)
 
     async def disconnect_shared(
-        self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID
+        self, *, user: User, workspace_id: uuid.UUID | None, server_id: uuid.UUID
     ) -> WorkspaceMcpServerPublic:
-        """End a shared server's account, and check the server again without it. Workspace managers only.
-
-        Raises:
-            McpConnectionNotFoundError: the server has no shared account.
-        """
-        resolved_workspace_id = await self._require_management(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
-        await self._connection_service().disconnect_shared(server_id=server.id)
+        scope = await self._managed(user, workspace_id)
+        server = await self._server_in(scope, server_id)
+        await self._connection_service().disconnect_shared(
+            server_id=server.id, still_managed=lambda row: self._require_in(scope, row, server_id)
+        )
         await self.db.refresh(server)
+        # Made the organization's while the account was revoked upstream or the server was checked:
+        # URL masked, left for its admins to check.
+        if scope.workspace_id is not None and server.workspace_id != scope.workspace_id:
+            return await self.get_server(user=user, workspace_id=scope.workspace_id, server_id=server_id)
         await self._record_check(server)
+        if scope.workspace_id is not None and server.workspace_id != scope.workspace_id:
+            return await self.get_server(user=user, workspace_id=scope.workspace_id, server_id=server_id)
         return await self._public(server)
 
     async def _record_after_sign_in(self, done: CompletedConnection) -> None:
-        """List a server's tools once with a sign-in that just finished, and record what it answered.
-
-        A sign-in that worked is news about the server, so it is recorded as a check is, a
-        failed listing included. Nothing here fails the sign-in, which is already stored.
-        """
         try:
-            server = await self._get_or_404(done.workspace_id, done.server_id)
+            server = await self.db.get(WorkspaceMcpServer, done.server_id)
+            if server is None:
+                raise WorkspaceMcpServerNotFoundError(done.server_id)
             if server.url != done.server_url:
                 # Edited since the sign-in: that edit ended the sign-in and runs its own check.
                 return
             if done.shared:
                 await self._record_check(server)
-            elif done.user_id is not None:
+            # Not on an organization's server, whose health every workspace reads: this lists one
+            # person's account.
+            elif done.user_id is not None and server.workspace_id is not None:
                 token = await _check_credential(server, self._tokens, done.user_id)
                 if isinstance(token, str):
                     await self._record_check(server, check_token=token)
@@ -2345,23 +2630,19 @@ class WorkspaceMcpServerService:
     async def complete_connection(
         self, *, user: User, state: str, code: str, iss: str | None = None
     ) -> McpConnectionCompleted:
-        """Finish a sign-in the caller started, from the code its authorization server returned.
-
-        A sign-in made to check a server ends here in that check, run once with its token, which is
-        then dropped and, where the authorization server allows it, revoked. Any other lists the
-        server's tools once with the sign-in it just stored and records the outcome as its health.
-
-        Raises:
-            WorkspaceMcpServerCheckBusyError: a check sign-in finished, but no check slot was free.
+        """A sign-in made to check a server ends in that check, run once with its token, which is
+        then dropped and, where the authorization server allows it, revoked.
         """
         done = await self._connection_service().complete(state=state, code=code, identity_id=user.id, iss=iss)
         if done.check_token is not None:
             try:
-                # Asked again: the caller may have lost the right to manage the workspace while signing in.
-                resolved_workspace_id = await self._require_management(user, done.workspace_id)
-                server = await self._get_or_404(resolved_workspace_id, done.server_id)
+                # Asked again: the caller may have lost the right to manage the workspace while
+                # signing in.
+                scope = await self._managed(user, done.workspace_id)
+                server = await self._server_in(scope, done.server_id)
                 if server.url != done.server_url:
-                    # The URL was edited after the sign-in was approved: its token goes nowhere else.
+                    # The URL was edited after the sign-in was approved: its token goes nowhere
+                    # else.
                     logger.info("MCP check sign-in dropped server_id=%s reason=url_changed", done.server_id)
                     raise McpConnectionFlowError("The server changed while you were signing in. Start it again.")
                 recorded = await self._record_check(server, required=True, check_token=done.check_token)
@@ -2376,21 +2657,13 @@ class WorkspaceMcpServerService:
             server_id=done.server_id,
             workspace_id=done.workspace_id,
             server_name=done.server_name,
+            server_scope=done.server_scope,
             return_to=done.return_to,
             checked=done.check_token is not None,
             shared=done.shared,
         )
 
     async def sign_in_link_preview(self, *, ticket: str, opened_by: User | None) -> McpSignInLinkPreview:
-        """What a conversation's sign-in link would do, read without starting or storing anything.
-
-        ``opened_by`` is the dashboard identity whose session the link was opened in, when there is one.
-
-        Raises:
-            McpConnectionFlowError: the link is forged, altered or expired.
-            WorkspaceMcpServerNotFoundError: the server is gone.
-            McpConnectionModeError: the server no longer takes each user's own sign-in.
-        """
         target = await self._connection_service().read_link(ticket)
         identity = await self._dashboard_account(target.user_id)
         return McpSignInLinkPreview(
@@ -2404,7 +2677,6 @@ class WorkspaceMcpServerService:
         )
 
     async def _dashboard_account(self, user_id: str) -> User | None:
-        """The dashboard account a request-plane user is, when it is one."""
         try:
             parsed = uuid.UUID(user_id)
         except ValueError:
@@ -2417,7 +2689,9 @@ class WorkspaceMcpServerService:
 
     @staticmethod
     def _sign_in_user_label(target: SignInLinkTarget, identity: User | None) -> str:
-        """A dashboard account's email, which it cannot choose freely; else a chosen name beside the user's ID."""
+        """A dashboard account's email, which it cannot choose freely; else a chosen name beside the
+        user's ID.
+        """
         if identity is not None and identity.email:
             return identity.email
         if identity is not None and identity.full_name:
@@ -2427,17 +2701,8 @@ class WorkspaceMcpServerService:
         return target.user_id
 
     async def start_from_sign_in_link(self, *, ticket: str, opened_by: User | None) -> LinkSignIn:
-        """Start the sign-in a conversation's link names, once the person confirmed it, and return where to send them.
-
-        A link confirmed inside a dashboard session is bound to it: it must be that identity's own, and
-        the sign-in finishes only in that session. A link made for a dashboard account continues only
-        in such a session, so whoever holds the link cannot choose the account behind it. A link for a
-        user with no dashboard login is bound to the browser that confirmed it instead.
-
-        Raises:
-            McpConnectionFlowError: the link is forged, altered or expired.
-            McpSignInLinkOtherUserError: ``opened_by`` is not the user the link was made for.
-            McpSignInLinkNeedsSessionError: the link's user is a dashboard account and ``opened_by`` is None.
+        """A link confirmed in a dashboard session is bound to it, so the holder cannot choose the
+        account behind it; a loginless user's binds to the browser.
         """
         if opened_by is None:
             target = await self._connection_service().read_link(ticket)
@@ -2451,9 +2716,11 @@ class WorkspaceMcpServerService:
     async def my_connections(
         self, *, user: User, workspace_id: uuid.UUID, skip: int = 0, limit: int = 100
     ) -> McpConnectionsPublic:
-        """A page of the caller's own connections to this workspace's servers, oldest first, plus the total."""
         resolved_workspace_id = await self._visible_workspace_id(user, workspace_id)
-        server_ids = await WorkspaceMcpServerRepository(self.db).ids_in_workspace(resolved_workspace_id)
+        organization_id = await WorkspaceRepository(self.db).get_organization_id(resolved_workspace_id)
+        server_ids = await WorkspaceMcpServerRepository(self.db).ids_in_workspace(
+            resolved_workspace_id, organization_id
+        )
         connections = McpUserConnectionRepository(self.db)
         count = await connections.count_for_user(str(user.id), server_ids)
         rows = await connections.for_user(str(user.id), server_ids, skip=skip, limit=min(limit, _MAX_LIST_LIMIT))
@@ -2472,26 +2739,18 @@ class WorkspaceMcpServerService:
         )
 
     async def disconnect(self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID) -> None:
-        """End the caller's own connection to a server.
-
-        Raises:
-            McpConnectionNotFoundError: the caller has no connection to it.
-        """
         resolved_workspace_id = await self._visible_workspace_id(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
+        server = (await self._reached(resolved_workspace_id, server_id, all_states=True)).row
         await self._connection_service().disconnect(server_id=server.id, user_id=str(user.id))
 
     async def server_connections(
-        self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID, skip: int = 0, limit: int = 100
+        self, *, user: User, workspace_id: uuid.UUID | None, server_id: uuid.UUID, skip: int = 0, limit: int = 100
     ) -> McpServerConnectionsPublic:
-        """A page of who is connected to a server, plus the total. Workspace managers only.
-
-        The caller's own connection comes first, then the rest oldest first, so a page the dashboard
-        shows is the one this returns. A connection's user is named by the dashboard account it
-        belongs to, when it is one's.
+        """The caller's own connection comes first so a page the dashboard shows is the one this
+        returns.
         """
-        resolved_workspace_id = await self._require_management(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
+        scope = await self._managed(user, workspace_id)
+        server = await self._server_in(scope, server_id)
         connections = McpUserConnectionRepository(self.db)
         count = await connections.count_for_server(server.id)
         rows = await connections.for_server(
@@ -2503,8 +2762,8 @@ class WorkspaceMcpServerService:
                 parsed = uuid.UUID(row.user_id)
             except ValueError:
                 continue
-            # Only the canonical spelling names a dashboard account, as ``may_connect`` reads it: another
-            # spelling of the same digits is a request-plane user of its own, not that account.
+            # Only the canonical spelling names a dashboard account: another spelling of the same
+            # digits is a request-plane user of its own.
             if str(parsed) == row.user_id:
                 identity_ids[row.user_id] = parsed
         identities = {
@@ -2525,16 +2784,13 @@ class WorkspaceMcpServerService:
         return McpServerConnectionsPublic(data=data, count=count)
 
     async def remove_connection(
-        self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID, user_id: str
+        self, *, user: User, workspace_id: uuid.UUID | None, server_id: uuid.UUID, user_id: str
     ) -> None:
-        """End one user's connection to a server. Workspace managers only.
-
-        Raises:
-            McpConnectionNotFoundError: that user has no connection to it.
-        """
-        resolved_workspace_id = await self._require_management(user, workspace_id)
-        server = await self._get_or_404(resolved_workspace_id, server_id)
-        await self._connection_service().disconnect(server_id=server.id, user_id=user_id)
+        scope = await self._managed(user, workspace_id)
+        server = await self._server_in(scope, server_id)
+        await self._connection_service().disconnect(
+            server_id=server.id, user_id=user_id, still_managed=lambda row: self._require_in(scope, row, server_id)
+        )
 
 
 __all__ = [
@@ -2555,6 +2811,10 @@ __all__ = [
     "McpToolSummary",
     "WorkspaceMcpServerCheckRequest",
     "WorkspaceMcpServerCreate",
+    "WorkspaceMcpServerSettingsUpdate",
+    "McpServerFoldCandidates",
+    "McpServerPromote",
+    "McpServerWorkspaceSettings",
     "WorkspaceMcpServerHealth",
     "WorkspaceMcpServerPublic",
     "WorkspaceMcpServerService",

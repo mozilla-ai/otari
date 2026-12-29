@@ -14,15 +14,16 @@ different one sets it explicitly. Both are plain attributes read through
 after the app has booted is enough.
 """
 
-import logging
 import re
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
+from _mail_support import RecordingTransport, configure_mail, token_in
+from _roster_support import SeedMember, seed_member_with_a_password
 from gateway.core.config import API_ROOT, GatewayConfig
-from gateway.log_config import logger as gateway_logger
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 
 from .webauthn_helpers import SoftwareAuthenticator, challenge_of
@@ -499,8 +500,9 @@ def test_one_identitys_registration_challenge_is_not_another_identitys(
     master_key_header: dict[str, str],
     test_config: GatewayConfig,
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
     passkeys_configured: None,
+    recorded_mail: RecordingTransport,
+    seed_member: SeedMember,
 ) -> None:
     """A registration challenge names its identity, and that is checked on the way back.
 
@@ -508,28 +510,14 @@ def test_one_identitys_registration_challenge_is_not_another_identitys(
     could complete it against their own session and attach an authenticator to
     somebody else's identity.
     """
-    monkeypatch.setattr(test_config, "mail_transport", "console")
+    configure_mail(monkeypatch, test_config)
 
     # A second identity, signed in with its own password.
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": "ada@example.com", "role": "member"},
-        headers=master_key_header,
-    )
-    assert added.status_code == 201, added.text
-    gateway_logger.addHandler(caplog.handler)
-    caplog.set_level(logging.INFO, logger="gateway")
-    try:
-        signed_up = client.post(f"{API_ROOT}/auth/signup", json={"email": "ada@example.com", "password": PASSWORD})
-    finally:
-        gateway_logger.removeHandler(caplog.handler)
+    seed_member(email="ada@example.com")
+    signed_up = client.post(f"{API_ROOT}/auth/signup", json={"email": "ada@example.com", "password": PASSWORD})
     assert signed_up.status_code == 200, signed_up.text
-    token = _TOKEN_IN_LINK.search(caplog.text)
-    assert token, caplog.text
-    assert (
-        client.post(f"{API_ROOT}/auth/verify-email", json={"token": token.group(1), "password": PASSWORD}).status_code
-        == 200
-    )
+    token = token_in(recorded_mail.last)
+    assert client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
 
     # The operator's challenge, taken while they were the caller.
     operators = client.post(f"{API_ROOT}/auth/webauthn/register/options", headers=master_key_header)
@@ -640,23 +628,17 @@ def test_a_passkey_sign_in_after_removal_names_no_organization(
     master_key_header: dict[str, str],
     authenticator: SoftwareAuthenticator,
     passkeys_configured: None,
+    db_session: Session,
+    seed_member: SeedMember,
 ) -> None:
     """The same answer a password sign-in gives, rather than the organization the member was removed from."""
-    invited = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": "eve@example.com", "role": "member"},
-        headers=master_key_header,
-    )
-    assert invited.status_code == 201, invited.text
-    token = invited.json()["accept_link"].split("token=")[1]
-    accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "password": PASSWORD})
-    assert accepted.status_code == 200, accepted.text
+    seeded = seed_member_with_a_password(db_session, seed_member, email="eve@example.com", password=PASSWORD)
     signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "eve@example.com", "password": PASSWORD})
     assert signed_in.status_code == 200, signed_in.text
     _register(client, {}, authenticator)
     client.cookies.clear()
     removed = client.delete(
-        f"{API_ROOT}/organizations/me/members/{invited.json()['organization_member_id']}", headers=master_key_header
+        f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}", headers=master_key_header
     )
     assert removed.status_code == 200, removed.text
 

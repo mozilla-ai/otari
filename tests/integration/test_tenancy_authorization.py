@@ -9,6 +9,7 @@ owns the rules.
 """
 
 import uuid
+from collections.abc import Awaitable, Callable
 
 import pytest
 from sqlalchemy import Select
@@ -16,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.organizations_exceptions import (
-    InvitationAlreadyPendingError,
     MembershipUpdateError,
     NoActiveOrganizationError,
     NotAuthorizedError,
@@ -25,9 +25,7 @@ from gateway.exceptions.organizations_exceptions import (
     WorkspaceNotFoundError,
 )
 from gateway.models.tenancy import (
-    ActiveOrganizationMemberCreateRequest,
     ActiveOrganizationMemberUpdateRequest,
-    InviteOrganizationMemberRequest,
     Organization,
     OrganizationCreateRequest,
     OrganizationMember,
@@ -49,15 +47,10 @@ from gateway.services.tenancy.authorization import WorkspaceAccess, resolve_visi
 from gateway.services.tenancy.provisioning_service import DEFAULT_WORKSPACE_NAME
 
 from .tenancy_helpers import (
-    NO_BLOCKED_ADDRESSES,
-    NO_MAIL_LIMIT,
     NO_SSO_ENFORCEMENT,
-    NO_TERMS,
     membership_writes,
     no_sso_enforcement,
 )
-
-_TEST_CONFIG = GatewayConfig()
 
 pytestmark = pytest.mark.asyncio
 
@@ -214,7 +207,6 @@ async def test_an_admin_cannot_modify_an_owner(async_db: AsyncSession) -> None:
             organization_member_id=target.id,
             request=ActiveOrganizationMemberUpdateRequest(role="member"),
             sso_enforcement=NO_SSO_ENFORCEMENT,
-            open_signup=False,
         )
 
 
@@ -239,7 +231,6 @@ async def test_an_admin_cannot_promote_themselves_to_owner(async_db: AsyncSessio
             organization_member_id=own.id,
             request=ActiveOrganizationMemberUpdateRequest(role="owner"),
             sso_enforcement=NO_SSO_ENFORCEMENT,
-            open_signup=False,
         )
 
 
@@ -259,26 +250,6 @@ async def test_an_admin_cannot_promote_another_member_to_owner(async_db: AsyncSe
             organization_member_id=target.id,
             request=ActiveOrganizationMemberUpdateRequest(role="owner"),
             sso_enforcement=NO_SSO_ENFORCEMENT,
-            open_signup=False,
-        )
-
-
-async def test_an_admin_cannot_add_a_new_owner(async_db: AsyncSession) -> None:
-    """Adding is the third way to write a role, and it takes the same rule.
-
-    Without it the update guard is decorative: an admin who cannot promote
-    anyone can still invite an owner, or their own second address as one.
-    """
-    organization = await _organization(async_db)
-    await _member(async_db, organization, role="owner", full_name="Owner")
-    admin = await _member(async_db, organization, role="admin", full_name="Admin")
-
-    with pytest.raises(MembershipUpdateError, match="grant the owner role"):
-        await OrganizationService(async_db, **membership_writes(async_db)).create_active_organization_member_for_user(
-            user=admin,
-            request=ActiveOrganizationMemberCreateRequest(email="ada@example.com", role="owner"),
-            open_signup=False,
-            blocked_addresses=NO_BLOCKED_ADDRESSES,
         )
 
 
@@ -296,61 +267,9 @@ async def test_an_owner_can_promote_someone_to_owner(async_db: AsyncSession) -> 
         organization_member_id=target.id,
         request=ActiveOrganizationMemberUpdateRequest(role="owner"),
         sso_enforcement=NO_SSO_ENFORCEMENT,
-        open_signup=False,
     )
 
     assert updated.role == "owner"
-
-
-async def test_a_plain_member_cannot_add_members(async_db: AsyncSession) -> None:
-    organization = await _organization(async_db)
-    member = await _member(async_db, organization, role="member", full_name="Member")
-
-    with pytest.raises(NotAuthorizedError):
-        await OrganizationService(async_db, **membership_writes(async_db)).create_active_organization_member_for_user(
-            user=member,
-            request=ActiveOrganizationMemberCreateRequest(email="ada@example.com"),
-            open_signup=False,
-            blocked_addresses=NO_BLOCKED_ADDRESSES,
-        )
-
-
-async def test_an_admin_can_add_members(async_db: AsyncSession) -> None:
-    organization = await _organization(async_db)
-    admin = await _member(async_db, organization, role="admin", full_name="Admin")
-
-    result = await OrganizationService(
-        async_db, **membership_writes(async_db)
-    ).create_active_organization_member_for_user(
-        user=admin,
-        request=ActiveOrganizationMemberCreateRequest(email="ada@example.com", role="member"),
-        open_signup=False,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
-    )
-
-    assert result.status == "active"
-    assert result.user_id is not None
-
-
-async def test_an_added_member_lands_in_the_adding_organization_only(async_db: AsyncSession) -> None:
-    """A new identity's active organization is the one it was added to."""
-    organization = await _organization(async_db, slug="acme")
-    elsewhere = await _organization(async_db, slug="globex")
-    owner = await _member(async_db, organization, role="owner", full_name="Owner")
-    service = OrganizationService(async_db, **membership_writes(async_db))
-
-    result = await service.create_active_organization_member_for_user(
-        user=owner,
-        request=ActiveOrganizationMemberCreateRequest(email="ada@example.com"),
-        open_signup=False,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
-    )
-
-    assert result.user_id is not None
-    added = await UserRepository(async_db).get(result.user_id)
-    assert added is not None
-    assert added.active_organization_id == organization.id
-    assert not await service.user_has_active_membership(organization_id=elsewhere.id, user_id=added.id)
 
 
 async def test_an_owner_can_demote_another_owner(async_db: AsyncSession) -> None:
@@ -366,7 +285,6 @@ async def test_an_owner_can_demote_another_owner(async_db: AsyncSession) -> None
         organization_member_id=target.id,
         request=ActiveOrganizationMemberUpdateRequest(role="admin"),
         sso_enforcement=NO_SSO_ENFORCEMENT,
-        open_signup=False,
     )
 
     assert updated.role == "admin"
@@ -507,12 +425,10 @@ async def test_switching_is_refused_for_an_organization_the_caller_only_created_
     assert user.active_organization_id == organization.id
 
 
-@pytest.mark.parametrize("status", ["invited", "suspended"])
 async def test_switching_is_refused_for_a_membership_that_is_not_active(
     async_db: AsyncSession,
-    status: str,
 ) -> None:
-    """An invited membership is not somewhere the caller may act yet; a suspended one no longer is."""
+    """A suspended membership is no longer somewhere the caller may act."""
     organization = await _organization(async_db, slug="acme")
     elsewhere = await _organization(async_db, slug="globex")
     user = await _member(async_db, organization, role="owner", full_name="Owner")
@@ -520,7 +436,7 @@ async def test_switching_is_refused_for_a_membership_that_is_not_active(
         organization_id=elsewhere.id,
         user_id=user.id,
         role="member",
-        status=status,
+        status="suspended",
     )
 
     with pytest.raises(OrganizationNotFoundError):
@@ -556,19 +472,18 @@ async def test_switching_carries_the_caller_workspaces_of_the_organization_moved
     assert [membership.name for membership in context.workspace_memberships] == ["Mine there"]
 
 
-async def test_accepting_an_invitation_into_a_second_organization_is_no_longer_a_dead_end(
+async def test_a_second_membership_is_no_longer_a_dead_end(
     async_db: AsyncSession,
 ) -> None:
     """The state this slice exists for (mozilla-ai/otari#715).
 
-    Inviting an address that already holds an identity reuses it, and the
-    membership check is scoped to the inviting organization, so accepting lands
-    a second membership. Before switching existed, that identity could reach
-    only whichever organization its pointer happened to hold.
+    An identity can hold memberships in two organizations. Before switching
+    existed, it could reach only whichever organization its pointer happened
+    to hold.
     """
     home = await _organization(async_db, slug="home")
     inviting = await _organization(async_db, slug="inviting")
-    admin = await _member(async_db, inviting, role="owner", full_name="Admin")
+    await _member(async_db, inviting, role="owner", full_name="Admin")
     invitee = await UserRepository(async_db).create_local_identity(
         full_name="Invitee",
         active_organization_id=home.id,
@@ -579,16 +494,8 @@ async def test_accepting_an_invitation_into_a_second_organization_is_no_longer_a
     )
     service = OrganizationService(async_db, **membership_writes(async_db))
 
-    invitation = await service.invite_active_organization_member_for_user(
-        user=admin,
-        request=InviteOrganizationMemberRequest(email="invitee@example.com"),
-        config=_TEST_CONFIG,
-        mail_limit=NO_MAIL_LIMIT,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
-    )
-    assert invitation.accept_link is not None
-    await service.accept_invitation(
-        invitation.accept_link.split("token=")[1], claims=NO_TERMS, blocked_addresses=NO_BLOCKED_ADDRESSES
+    await OrganizationMemberRepository(async_db).create_membership(
+        organization_id=inviting.id, user_id=invitee.id, role="member"
     )
 
     memberships = await service.list_organization_memberships_for_user(user=invitee, blocked=no_sso_enforcement)
@@ -690,6 +597,90 @@ async def test_a_workspace_owner_cannot_delete_their_workspace(async_db: AsyncSe
         await WorkspaceService(async_db, **membership_writes(async_db)).delete_workspace(
             user=member, workspace_id=workspace.id
         )
+
+
+async def _workspace_with_everyone(
+    db: AsyncSession,
+) -> tuple[Workspace, dict[str, User]]:
+    """A workspace run by someone who manages it only through their workspace role, with one person
+    of each organization role in it as a plain workspace member."""
+    organization = await _organization(db)
+    people = {
+        "workspace admin": await _member(db, organization, role="member", full_name="Workspace admin"),
+        "owner": await _member(db, organization, role="owner", full_name="Owner"),
+        "second owner": await _member(db, organization, role="owner", full_name="Second owner"),
+        "admin": await _member(db, organization, role="admin", full_name="Admin"),
+        "second admin": await _member(db, organization, role="admin", full_name="Second admin"),
+        "member": await _member(db, organization, role="member", full_name="Member"),
+    }
+    workspace = await _workspace(db, organization, name="Platform")
+    members = WorkspaceMemberRepository(db)
+    await members.create(workspace_id=workspace.id, user_id=people["workspace admin"].id, role="admin")
+    for name, person in people.items():
+        if name != "workspace admin":
+            await members.create(workspace_id=workspace.id, user_id=person.id, role="member")
+    return workspace, people
+
+
+_Act = Callable[..., Awaitable[None]]
+
+
+async def _change_role(db: AsyncSession, workspace: Workspace, *, actor: User, target: User) -> None:
+    await WorkspaceService(db, **membership_writes(db)).update_member_role(
+        user=actor, workspace_id=workspace.id, user_id=target.id, role="viewer"
+    )
+
+
+async def _remove(db: AsyncSession, workspace: Workspace, *, actor: User, target: User) -> None:
+    await WorkspaceService(db, **membership_writes(db)).remove_member(
+        user=actor, workspace_id=workspace.id, user_id=target.id
+    )
+
+
+@pytest.mark.parametrize("act", [_change_role, _remove], ids=["role change", "removal"])
+@pytest.mark.parametrize("target", ["owner", "admin"])
+async def test_a_workspace_role_alone_never_reaches_an_organization_manager(
+    async_db: AsyncSession, act: _Act, target: str
+) -> None:
+    """Demoting one to Viewer turns off the keys they made here, and removing one turns off every key billed to them."""
+    workspace, people = await _workspace_with_everyone(async_db)
+
+    with pytest.raises(NotAuthorizedError, match="Only an organization owner"):
+        await act(async_db, workspace, actor=people["workspace admin"], target=people[target])
+
+
+@pytest.mark.parametrize("act", [_change_role, _remove], ids=["role change", "removal"])
+async def test_a_workspace_admin_still_manages_a_plain_member(async_db: AsyncSession, act: _Act) -> None:
+    workspace, people = await _workspace_with_everyone(async_db)
+
+    await act(async_db, workspace, actor=people["workspace admin"], target=people["member"])
+
+
+@pytest.mark.parametrize("act", [_change_role, _remove], ids=["role change", "removal"])
+@pytest.mark.parametrize(
+    ("actor", "target"),
+    [
+        ("admin", "second admin"),
+        ("admin", "member"),
+        ("owner", "second owner"),
+        ("owner", "admin"),
+    ],
+)
+async def test_an_organization_manager_reaches_whoever_they_outrank(
+    async_db: AsyncSession, act: _Act, actor: str, target: str
+) -> None:
+    workspace, people = await _workspace_with_everyone(async_db)
+
+    await act(async_db, workspace, actor=people[actor], target=people[target])
+
+
+@pytest.mark.parametrize("act", [_change_role, _remove], ids=["role change", "removal"])
+async def test_an_organization_admin_cannot_reach_an_organization_owner(async_db: AsyncSession, act: _Act) -> None:
+    """The organization's own order, where only an owner acts on an owner, holds for their workspace membership too."""
+    workspace, people = await _workspace_with_everyone(async_db)
+
+    with pytest.raises(NotAuthorizedError, match="Only an organization owner can"):
+        await act(async_db, workspace, actor=people["admin"], target=people["owner"])
 
 
 async def test_a_superuser_with_only_a_member_role_sees_no_more_than_a_member(async_db: AsyncSession) -> None:
@@ -897,10 +888,10 @@ async def test_an_owner_may_read_every_workspace_in_their_organization(async_db:
     second = await _workspace(async_db, organization, name="Second")
     elsewhere = await _workspace(async_db, await _organization(async_db, slug="other"), name="Elsewhere")
 
-    workspaces = await _access(async_db).readable_workspaces(user=owner, workspace_id=None)
+    scope = await _access(async_db).readable_usage(user=owner, workspace_id=None)
 
-    assert isinstance(workspaces, Select)
-    covered = set((await async_db.execute(workspaces)).scalars())
+    assert isinstance(scope.workspaces, Select)
+    covered = set((await async_db.execute(scope.workspaces)).scalars())
     assert {first.id, second.id} <= covered
     assert elsewhere.id not in covered
 
@@ -911,9 +902,10 @@ async def test_a_member_may_read_the_workspaces_they_belong_to(async_db: AsyncSe
     theirs = await _workspace(async_db, organization, name="Theirs", owner=member)
     await _workspace(async_db, organization, name="Not theirs")
 
-    workspaces = await _access(async_db).readable_workspaces(user=member, workspace_id=None)
+    scope = await _access(async_db).readable_usage(user=member, workspace_id=None)
 
-    assert workspaces == [theirs.id]
+    assert scope.workspaces == [theirs.id]
+    assert scope.managed_workspaces == {theirs.id}
 
 
 async def test_a_member_of_no_workspace_may_read_none_rather_than_being_refused(async_db: AsyncSession) -> None:
@@ -921,9 +913,9 @@ async def test_a_member_of_no_workspace_may_read_none_rather_than_being_refused(
     member = await _member(async_db, organization, role="member", full_name="Member")
     await _workspace(async_db, organization, name="Not theirs")
 
-    workspaces = await _access(async_db).readable_workspaces(user=member, workspace_id=None)
+    scope = await _access(async_db).readable_usage(user=member, workspace_id=None)
 
-    assert workspaces == []
+    assert scope.workspaces == []
 
 
 async def test_a_readable_workspace_narrows_what_may_be_read(async_db: AsyncSession) -> None:
@@ -931,9 +923,9 @@ async def test_a_readable_workspace_narrows_what_may_be_read(async_db: AsyncSess
     owner = await _member(async_db, organization, role="owner", full_name="Owner")
     workspace = await _workspace(async_db, organization, name="Narrowed")
 
-    workspaces = await _access(async_db).readable_workspaces(user=owner, workspace_id=workspace.id)
+    scope = await _access(async_db).readable_usage(user=owner, workspace_id=workspace.id)
 
-    assert workspaces == [workspace.id]
+    assert scope.workspaces == [workspace.id]
 
 
 async def test_a_workspace_the_caller_may_not_read_is_not_found(async_db: AsyncSession) -> None:
@@ -944,120 +936,4 @@ async def test_a_workspace_the_caller_may_not_read_is_not_found(async_db: AsyncS
 
     for workspace in (not_theirs, other_organization):
         with pytest.raises(WorkspaceNotFoundError):
-            await _access(async_db).readable_workspaces(user=member, workspace_id=workspace.id)
-
-
-# =============================================================================
-# Invitations
-# =============================================================================
-
-
-async def test_a_plain_member_cannot_invite(async_db: AsyncSession) -> None:
-    organization = await _organization(async_db)
-    member = await _member(async_db, organization, role="member", full_name="Member")
-
-    with pytest.raises(NotAuthorizedError):
-        await OrganizationService(async_db, membership_listener=None).invite_active_organization_member_for_user(
-            user=member,
-            request=InviteOrganizationMemberRequest(email="ada@example.com"),
-            config=_TEST_CONFIG,
-            mail_limit=NO_MAIL_LIMIT,
-            blocked_addresses=NO_BLOCKED_ADDRESSES,
-        )
-
-
-async def test_an_admin_can_invite(async_db: AsyncSession) -> None:
-    organization = await _organization(async_db)
-    admin = await _member(async_db, organization, role="admin", full_name="Admin")
-
-    result = await OrganizationService(
-        async_db, **membership_writes(async_db)
-    ).invite_active_organization_member_for_user(
-        user=admin,
-        request=InviteOrganizationMemberRequest(email="ada@example.com", role="member"),
-        config=_TEST_CONFIG,
-        mail_limit=NO_MAIL_LIMIT,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
-    )
-
-    assert result.status == "invited"
-    assert result.mail_sent is False  # _TEST_CONFIG has no SMTP configured
-
-
-async def test_an_admin_cannot_invite_an_owner(async_db: AsyncSession) -> None:
-    """The same rule ``create_active_organization_member_for_user`` enforces, on its twin."""
-    organization = await _organization(async_db)
-    await _member(async_db, organization, role="owner", full_name="Owner")
-    admin = await _member(async_db, organization, role="admin", full_name="Admin")
-
-    with pytest.raises(MembershipUpdateError, match="grant the owner role"):
-        await OrganizationService(async_db, **membership_writes(async_db)).invite_active_organization_member_for_user(
-            user=admin,
-            request=InviteOrganizationMemberRequest(email="ada@example.com", role="owner"),
-            config=_TEST_CONFIG,
-            mail_limit=NO_MAIL_LIMIT,
-            blocked_addresses=NO_BLOCKED_ADDRESSES,
-        )
-
-
-async def test_a_viewer_cannot_revoke_an_invitation(async_db: AsyncSession) -> None:
-    organization = await _organization(async_db)
-    admin = await _member(async_db, organization, role="admin", full_name="Admin")
-    viewer = await _member(async_db, organization, role="viewer", full_name="Viewer")
-    service = OrganizationService(async_db, **membership_writes(async_db))
-    invitation = await service.invite_active_organization_member_for_user(
-        user=admin,
-        request=InviteOrganizationMemberRequest(email="ada@example.com"),
-        config=_TEST_CONFIG,
-        mail_limit=NO_MAIL_LIMIT,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
-    )
-
-    with pytest.raises(NotAuthorizedError):
-        await service.revoke_organization_member_invitation_for_user(
-            user=viewer,
-            invitation_id=invitation.invitation_id,
-        )
-
-
-async def test_an_admin_cannot_revoke_a_pending_owner_invitation(async_db: AsyncSession) -> None:
-    """Revoke goes through the same "only an owner outranks an owner" guard as every other write."""
-    organization = await _organization(async_db)
-    owner = await _member(async_db, organization, role="owner", full_name="Owner")
-    admin = await _member(async_db, organization, role="admin", full_name="Admin")
-    service = OrganizationService(async_db, **membership_writes(async_db))
-    invitation = await service.invite_active_organization_member_for_user(
-        user=owner,
-        request=InviteOrganizationMemberRequest(email="ada@example.com", role="owner"),
-        config=_TEST_CONFIG,
-        mail_limit=NO_MAIL_LIMIT,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
-    )
-
-    with pytest.raises(MembershipUpdateError, match="owners"):
-        await service.revoke_organization_member_invitation_for_user(
-            user=admin,
-            invitation_id=invitation.invitation_id,
-        )
-
-
-async def test_inviting_an_address_with_a_pending_invitation_conflicts(async_db: AsyncSession) -> None:
-    organization = await _organization(async_db)
-    admin = await _member(async_db, organization, role="admin", full_name="Admin")
-    service = OrganizationService(async_db, **membership_writes(async_db))
-    await service.invite_active_organization_member_for_user(
-        user=admin,
-        request=InviteOrganizationMemberRequest(email="ada@example.com"),
-        config=_TEST_CONFIG,
-        mail_limit=NO_MAIL_LIMIT,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
-    )
-
-    with pytest.raises(InvitationAlreadyPendingError):
-        await service.invite_active_organization_member_for_user(
-            user=admin,
-            request=InviteOrganizationMemberRequest(email="ada@example.com"),
-            config=_TEST_CONFIG,
-            mail_limit=NO_MAIL_LIMIT,
-            blocked_addresses=NO_BLOCKED_ADDRESSES,
-        )
+            await _access(async_db).readable_usage(user=member, workspace_id=workspace.id)

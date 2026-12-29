@@ -16,15 +16,16 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy.exc import IntegrityError, OperationalError
+from starlette.requests import Request
 from starlette.types import Receive, Send
 
-from gateway.api.trace_capture import TRACE_SCOPE_KEY, TraceCaptureMiddleware
+from gateway.api.trace_capture import TRACE_SCOPE_KEY, TraceCaptureMiddleware, mark_answer_delivered
 from gateway.models.usage import UsageLog
 from gateway.services.log_writer import TracingLogWriter, _llm_call
-from gateway.services.traces import RequestTrace, RequestTraces, TraceWriter
+from gateway.services.tools import WEB_FETCH_TOOL_NAME, WebFetchBackend, builtin_fetch_resolved
+from gateway.services.traces import NativeToolObservation, RequestTrace, RequestTraces, TraceWriter
 from gateway.services.traces._writer import SPANS_DROPPED
 from gateway.services.web_fetch_service import WebFetchResult, WebFetchService
-from gateway.services.web_retrieval_backend import WEB_FETCH_TOOL_NAME, WebRetrievalBackend
 from gateway.services.web_retrieval_policy import DomainPolicy, canonicalize_web_url
 from gateway.types.traces import SpanRecord, TraceWrite, WriteResult
 
@@ -90,6 +91,18 @@ def _dropped(reason: str) -> float:
 # ---------------------------------------------------------------------------
 
 
+def test_a_malformed_native_observation_is_dropped_without_logging_content() -> None:
+    trace = _trace()
+    observation = NativeToolObservation("opaque", "anthropic", "web_search", 0, input="private fixture query")
+    with patch("gateway.services.traces._collector.logger.debug") as debug:
+        trace.record_native_tool(attempt_id="invalid/parent", observation=observation)
+    assert trace.dropped == 1
+    assert not trace._native_pending
+    assert "private fixture query" not in repr(debug.call_args_list)
+    assert "invalid/parent" not in repr(debug.call_args_list)
+    debug.assert_called_once_with("Trace span not recorded (%s)", "InvalidSpanError")
+
+
 def test_a_usage_row_becomes_an_llm_span_with_what_billing_recorded() -> None:
     trace = _trace()
 
@@ -100,6 +113,20 @@ def test_a_usage_row_becomes_an_llm_span_with_what_billing_recorded() -> None:
     assert (span.model, span.provider) == ("gpt-5", "openai")
     assert (span.input_tokens, span.output_tokens, span.cost_snapshot) == (100, 20, Decimal("0.0049"))
     assert span.start_time == _T0 + timedelta(milliseconds=100)
+
+
+@pytest.mark.parametrize(("attestation", "private"), [({"host": "inference.tinfoil.sh"}, True), (None, False)])
+def test_an_llm_span_is_marked_private_only_where_its_row_recorded_an_enclave(
+    attestation: dict[str, str] | None, private: bool
+) -> None:
+    trace = _trace()
+
+    trace.record_llm_call(_llm_call(_usage_row(enclave_attestation=attestation)))
+
+    [span] = trace.spans
+    assert ("otari.private_inference" in span.attributes) is private
+    if private:
+        assert span.attributes["otari.private_inference"] is True
 
 
 @pytest.mark.parametrize(
@@ -157,6 +184,63 @@ def test_an_absorbed_attempt_is_a_recovered_error() -> None:
     }
 
 
+def test_a_failed_call_carries_the_code_and_reason_its_row_recorded() -> None:
+    trace = _trace()
+
+    trace.record_llm_call(
+        _llm_call(
+            _usage_row(status="error", status_code=402, error_code="insufficient_funds", error_reason="plan_stopped")
+        )
+    )
+
+    [span] = trace.spans
+    assert (span.outcome, span.error_class, span.error_code, span.error_reason) == (
+        "error",
+        "status_402",
+        "insufficient_funds",
+        "plan_stopped",
+    )
+
+
+def test_a_call_that_answered_carries_no_error_code() -> None:
+    trace = _trace()
+
+    trace.record_llm_call(_llm_call(_usage_row(error_code="rate_limited")))
+
+    [span] = trace.spans
+    assert (span.error_code, span.error_reason) == (None, None)
+
+
+def test_a_stream_the_client_cut_is_cancelled_not_failed() -> None:
+    trace = _trace()
+
+    trace.record_llm_call(_llm_call(_usage_row(status="incomplete", stream_cut_by="client")))
+    write = trace.finish(status_code=200, completed=False)
+
+    call, step = (
+        next(span for span in write.spans if span.kind == "llm"),
+        next(span for span in write.spans if span.kind == "step"),
+    )
+    assert (call.outcome, call.error_class, call.attributes["otari.stream.cut_by"]) == (
+        "cancelled",
+        "client_disconnected",
+        "client",
+    )
+    assert (step.outcome, step.error_class) == ("cancelled", "client_disconnected")
+
+
+def test_a_stream_the_provider_cut_stays_a_failure() -> None:
+    trace = _trace()
+
+    trace.record_llm_call(_llm_call(_usage_row(status="incomplete", stream_cut_by="provider")))
+    write = trace.finish(status_code=200, completed=False)
+
+    call = next(span for span in write.spans if span.kind == "llm")
+    step = next(span for span in write.spans if span.kind == "step")
+    assert (call.outcome, call.attributes["otari.stream.cut_by"]) == ("error", "provider")
+    assert step.outcome == "error"
+
+
 def test_client_text_in_a_routing_field_is_dropped_not_stored() -> None:
     trace = _trace()
 
@@ -195,6 +279,44 @@ def test_an_mcp_tool_call_names_the_server_that_owns_the_tool() -> None:
     trace.record_tool_call(tool_name="web_search", tool_type="web_search", started=_T0, ok=True, arguments=None)
 
     assert [span.attributes.get("otari.mcp.server") for span in trace.spans] == ["github", None, None]
+
+
+def test_a_failed_tool_call_records_why_and_a_working_one_records_nothing() -> None:
+    trace = _trace()
+
+    trace.record_tool_call(
+        tool_name="web_fetch",
+        tool_type="otari_web_fetch",
+        started=_T0,
+        ok=False,
+        arguments=None,
+        error_type="http_status",
+        error_status=403,
+        error_provider="exa",
+    )
+    trace.record_tool_call(
+        tool_name="web_fetch",
+        tool_type="otari_web_fetch",
+        started=_T0,
+        ok=False,
+        arguments=None,
+        error_type="not safe!",
+    )
+    trace.record_tool_call(tool_name="web_fetch", tool_type="otari_web_fetch", started=_T0, ok=False, arguments=None)
+    trace.record_tool_call(
+        tool_name="web_fetch",
+        tool_type="otari_web_fetch",
+        started=_T0,
+        ok=True,
+        arguments=None,
+        error_type="timeout",
+        error_status=504,
+        error_provider="exa",
+    )
+
+    assert [span.error_class for span in trace.spans] == ["http_status", "tool_error", "tool_error", None]
+    assert trace.spans[0].attributes == {"http.response.status_code": 403, "otari.tool.provider": "exa"}
+    assert trace.spans[3].attributes == {}
 
 
 def test_a_guardrail_span_keeps_where_it_ran_and_what_it_withheld() -> None:
@@ -303,6 +425,19 @@ def test_an_llm_call_never_starts_before_its_step() -> None:
 
     assert step.start_time is not None and llm.start_time is not None
     assert llm.start_time >= step.start_time
+
+
+def test_an_llm_call_starts_when_the_gateway_dispatched_it() -> None:
+    """The gateway's time before the provider call shows as a gap between the step and the llm span."""
+    trace = _trace()
+    trace.record_llm_call(_llm_call(_usage_row(timestamp=_T0 + timedelta(seconds=3), latency_ms=3000, dispatch_ms=40)))
+
+    step, llm = trace.finish(status_code=200, completed=True).spans
+
+    assert step.start_time == _T0
+    assert llm.start_time == _T0 + timedelta(milliseconds=40)
+    # The span describes the provider's time only, so its duration matches its endpoints.
+    assert llm.duration_ms == 2960
 
 
 def test_an_llm_call_that_ended_before_its_step_began_never_starts_after_it_ends() -> None:
@@ -651,7 +786,14 @@ class _App:
         self.state = _State(writer)
 
 
-async def _serve(traces: RequestTraces, writer: Any, *, more_body_last: bool, raise_after_start: bool = False) -> None:
+async def _serve(
+    traces: RequestTraces,
+    writer: Any,
+    *,
+    more_body_last: bool,
+    raise_after_start: bool = False,
+    answer_delivered: bool = False,
+) -> None:
     async def downstream(scope: MutableMapping[str, Any], receive: Receive, send: Send) -> None:
         traces.begin(_trace())
         scope[TRACE_SCOPE_KEY] = "req-1"
@@ -659,6 +801,8 @@ async def _serve(traces: RequestTraces, writer: Any, *, more_body_last: bool, ra
         if raise_after_start:
             raise ConnectionResetError
         await send({"type": "http.response.body", "body": b"x", "more_body": more_body_last})
+        if answer_delivered:
+            mark_answer_delivered(Request(scope))
 
     middleware = TraceCaptureMiddleware(downstream, traces=traces)
     scope = {"type": "http", "app": _App(writer)}
@@ -712,8 +856,7 @@ async def test_a_web_fetch_records_a_timed_tool_span() -> None:
         redirect_count=0,
     )
     trace = _trace()
-    # The old backend hands the fetch to the fetch backend, which records the span; it records none itself.
-    backend = WebRetrievalBackend(enable_search=False, enable_fetch=True, fetch_policy=DomainPolicy(), trace=trace)
+    backend = WebFetchBackend(builtin_fetch_resolved(), policy=DomainPolicy(), trace=trace)
     with patch.object(WebFetchService, "fetch", new=AsyncMock(return_value=page)):
         async with backend:
             await backend.call_tool(WEB_FETCH_TOOL_NAME, {"url": "https://example.com"})
@@ -726,3 +869,20 @@ async def test_a_web_fetch_records_a_timed_tool_span() -> None:
         "ok",
     )
     assert span.duration_ms is not None
+
+
+@pytest.mark.parametrize(("answer_delivered", "outcome"), [(False, "error"), (True, "ok")])
+@pytest.mark.asyncio
+async def test_a_response_whose_route_saw_its_whole_answer_delivered_is_complete(
+    answer_delivered: bool, outcome: str
+) -> None:
+    traces = RequestTraces()
+    submitted: list[TraceWrite] = []
+    writer = AsyncMock()
+    writer.submit = lambda trace, truncated=0: submitted.append(trace)
+
+    # The client took the answer and hung up before the response's last, empty message.
+    await _serve(traces, writer, more_body_last=True, answer_delivered=answer_delivered)
+
+    [write] = submitted
+    assert write.spans[0].outcome == outcome

@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from gateway.models.money import as_float
-from gateway.types.trace_views import TraceView, TurnView
+from gateway.types.trace_views import SearchCharge, TraceView, TurnView
 from gateway.types.traces import (
     BREAK_GLASS_REASON_MAX_LENGTH,
     BREAK_GLASS_REASON_MIN_LENGTH,
@@ -19,6 +19,7 @@ from gateway.types.traces import (
     ContentAccess,
     ContentRead,
     ContentShare,
+    SearchChargeLine,
     ShareAudience,
     SpanRecord,
     TraceBucket,
@@ -61,15 +62,91 @@ class TraceSummaryPublic(BaseModel):
     input_tokens: int
     output_tokens: int
     cost: float = Field(description="USD, a snapshot of the usage rows' cost. Usage stays the billing record.")
+    private: bool = Field(
+        default=False,
+        description="Whether any of its model requests was served inside an attested enclave, encrypted by the client.",
+    )
+    fallback_count: int = Field(
+        default=0,
+        description="Requests a later choice served, after the first choice failed, at a higher or uncomparable price.",
+    )
+    pinned_count: int = Field(
+        default=0,
+        description="Requests the session's earlier provider served instead of the first choice, at a higher or "
+        "uncomparable price.",
+    )
+    routed_count: int = Field(
+        default=0,
+        description="Requests the ranker sent past the first choice with no failure, at a higher or "
+        "uncomparable price.",
+    )
+    unpriced_count: int = Field(
+        default=0, description="Served gateway model requests omitted from cost for lack of a price."
+    )
+    routing_extra_cost: float = Field(
+        default=0.0,
+        description="USD those requests cost over the first choice's rates for the same model, where both are priced.",
+    )
+
+
+class SessionModelPublic(BaseModel):
+    """One model a session's requests named."""
+
+    model: str = Field(description="The id its spans named it by; of several spellings, the one with the most tokens.")
+    name: str = Field(
+        description="The catalog's name for the model, or, for a model the catalog does not list, its id without "
+        "the maker's prefix."
+    )
+    maker: str | None = Field(
+        description="The maker's vendor slug, the prefix of a catalog id (`deepseek`, `moonshotai`); null where "
+        "nobody can say who made it."
+    )
+
+
+class SessionErrorsPublic(BaseModel):
+    """The failures of one kind a session holds, those another attempt recovered in groups of their own."""
+
+    kind: str = Field(description="The kind of span that failed, such as `llm`, `guardrail` or `tool`.")
+    error_class: str | None
+    error_code: str | None = Field(description="The `Otari-Error-Code` the failures carried, where recorded.")
+    error_reason: str | None = Field(description="The `Otari-Error-Reason` narrowing `error_code`, where recorded.")
+    count: int = Field(description="How many failures of this kind, each request counted once.")
+    recovered: bool = Field(
+        description="Whether a fallback answered and the gateway recorded successful request completion."
+    )
+
+
+class TraceListItemPublic(TraceSummaryPublic):
+    """One agent session as the session list shows it, with the models it used."""
+
+    models: list[SessionModelPublic] = Field(
+        description="Every model the session's spans name, a failed attempt's included, one per model however "
+        "many ids it was requested as: the most tokens first, then the first used."
+    )
+    errors: list[SessionErrorsPublic] = Field(
+        default_factory=list,
+        description="The session's failures by kind, at most twelve: those that fail the session first, then those "
+        "another attempt recovered, each the most frequent first. A failed request counts once, by the span inside "
+        "it that failed.",
+    )
 
 
 class TraceListPublic(BaseModel):
-    items: list[TraceSummaryPublic]
+    items: list[TraceListItemPublic]
     has_more: bool
 
 
 class TraceCountPublic(BaseModel):
     count: int
+
+
+class TraceUserCountPublic(BaseModel):
+    user_id: str
+    count: int
+
+
+class TraceCountsByUserPublic(BaseModel):
+    items: list[TraceUserCountPublic] = Field(description="One entry per user with a matching session.")
 
 
 class TraceBucketPublic(BaseModel):
@@ -86,6 +163,35 @@ class TraceSeriesPublic(BaseModel):
     points: list[TraceBucketPublic]
 
 
+class SearchChargePublic(BaseModel):
+    """What settlement charged for one search: its charge line's per-search rate, for display only."""
+
+    amount: float = Field(description="USD charged for this one search, at the settled per-search rate.")
+    label: str = Field(description="The charge line's label, which names what ran the search.")
+    basis: Literal["settled_rate"] = Field(
+        description="Always `settled_rate`: the line's per-search rate, never a share of a total."
+    )
+
+
+class SearchChargeLinePublic(BaseModel):
+    """One web search or provider code execution charge line settled on a model request's usage row."""
+
+    label: str
+    units: int = Field(
+        description="Searches, or container sessions, the line bills, which may differ from the nodes observed."
+    )
+    cost: float = Field(description="USD the line charged.")
+    per: Literal["search", "request", "session"] | None = Field(
+        description="Whether the provider bills each search, once per request, or, for code it ran, each container "
+        "session. Null on a row settled before lines said."
+    )
+    rate_priced: bool = Field(description="True when one rate priced every unit, including an explicit zero rate.")
+    estimate: bool = Field(
+        description="True when the provider reports nothing the line could price exactly, as for a container "
+        "session priced at its minimum charge."
+    )
+
+
 class SpanPublic(BaseModel):
     """One span of a session. Its content is empty unless the deployment keeps content."""
 
@@ -99,9 +205,19 @@ class SpanPublic(BaseModel):
     end_time: datetime | None
     duration_ms: int | None
     approximate: bool = Field(description="True when the start was inferred rather than measured.")
-    outcome: Literal["ok", "error", "unknown", "blocked"]
+    outcome: Literal["ok", "error", "unknown", "blocked", "cancelled"] = Field(
+        description="``cancelled`` is a request the client stopped waiting for; it is not counted as an error."
+    )
     recovered: bool
     error_class: str | None
+    error_code: str | None = Field(
+        default=None,
+        description="The ``Otari-Error-Code`` a gateway LLM call failed with, where one was recorded.",
+    )
+    error_reason: str | None = Field(
+        default=None,
+        description="The ``Otari-Error-Reason`` that narrows ``error_code``, such as why funds were insufficient.",
+    )
     opens_turn: bool
     model: str | None
     provider: str | None
@@ -115,6 +231,16 @@ class SpanPublic(BaseModel):
         "not a model request, and for a model the catalog does not list."
     )
     cost: float | None
+    search_charge: SearchChargePublic | None = Field(
+        description="On a search node, what settlement charged for that search, beside and never inside any "
+        "cost total. Null where no per-search figure applies: no charged line, a line whose calls were not all "
+        "priced at one rate, a provider that bills per request, a failed search, or a provider whose search "
+        "nodes do not tell a billed search apart."
+    )
+    search_charge_lines: list[SearchChargeLinePublic] = Field(
+        description="On a model request, the web search and provider code execution lines settlement charged on "
+        "its usage row. Empty otherwise."
+    )
     tool_name: str | None
     tool_type: str | None
     tool_call_id: str | None
@@ -374,11 +500,40 @@ def summary_public(summary: TraceSummary) -> TraceSummaryPublic:
         input_tokens=summary.input_tokens,
         output_tokens=summary.output_tokens,
         cost=as_float(summary.cost_snapshot) or 0.0,
+        private=summary.private,
+        fallback_count=summary.fallback_count,
+        pinned_count=summary.pinned_count,
+        routed_count=summary.routed_count,
+        unpriced_count=summary.unpriced_count,
+        routing_extra_cost=as_float(summary.routing_extra_cost) or 0.0,
     )
 
 
 def list_public(page: TracePage) -> TraceListPublic:
-    return TraceListPublic(items=[summary_public(item) for item in page.items], has_more=page.has_more)
+    return TraceListPublic(
+        items=[
+            TraceListItemPublic(
+                **summary_public(item).model_dump(),
+                models=[
+                    SessionModelPublic(model=model.model, name=model.name, maker=model.maker)
+                    for model in page.models.get((item.workspace_id, item.trace_id), ())
+                ],
+                errors=[
+                    SessionErrorsPublic(
+                        kind=group.kind,
+                        error_class=group.error_class,
+                        error_code=group.error_code,
+                        error_reason=group.error_reason,
+                        count=group.count,
+                        recovered=group.recovered,
+                    )
+                    for group in page.errors.get((item.workspace_id, item.trace_id), ())
+                ],
+            )
+            for item in page.items
+        ],
+        has_more=page.has_more,
+    )
 
 
 def series_public(bucket: TraceBucketGrain, points: tuple[TraceBucket, ...]) -> TraceSeriesPublic:
@@ -388,7 +543,13 @@ def series_public(bucket: TraceBucketGrain, points: tuple[TraceBucket, ...]) -> 
     )
 
 
-def _span_public(span: SpanRecord, approximate: frozenset[str], context_windows: Mapping[str, int]) -> SpanPublic:
+def _span_public(
+    span: SpanRecord,
+    approximate: frozenset[str],
+    context_windows: Mapping[str, int],
+    charge: SearchCharge | None = None,
+    lines: tuple[SearchChargeLine, ...] = (),
+) -> SpanPublic:
     return SpanPublic(
         span_id=span.span_id,
         parent_span_id=span.parent_span_id,
@@ -403,6 +564,8 @@ def _span_public(span: SpanRecord, approximate: frozenset[str], context_windows:
         outcome=span.outcome,  # type: ignore[arg-type]
         recovered=span.recovered,
         error_class=span.error_class,
+        error_code=span.error_code,
+        error_reason=span.error_reason,
         opens_turn=span.opens_turn,
         model=span.model,
         provider=span.provider,
@@ -413,6 +576,20 @@ def _span_public(span: SpanRecord, approximate: frozenset[str], context_windows:
         reasoning_tokens=span.reasoning_tokens,
         context_window=context_windows.get(span.span_id),
         cost=as_float(span.cost_snapshot),
+        search_charge=SearchChargePublic(amount=float(charge.amount), label=charge.label, basis=charge.basis)
+        if charge is not None
+        else None,
+        search_charge_lines=[
+            SearchChargeLinePublic(
+                label=line.label,
+                units=line.units,
+                cost=float(line.cost),
+                per=line.per,
+                rate_priced=line.rate_priced,
+                estimate=line.estimate,
+            )
+            for line in lines
+        ],
         tool_name=span.tool_name,
         tool_type=span.tool_type,
         tool_call_id=span.tool_call_id,
@@ -465,7 +642,16 @@ def detail_public(view: TraceView) -> TraceDetailPublic:
         summary=summary_public(view.summary),
         state=view.state,
         turns=[_turn_public(turn) for turn in view.turns],
-        spans=[_span_public(span, view.approximate, view.context_windows) for span in view.spans],
+        spans=[
+            _span_public(
+                span,
+                view.approximate,
+                view.context_windows,
+                view.search_charges.get(span.span_id),
+                view.search_lines.get(span.span_id, ()),
+            )
+            for span in view.spans
+        ],
         truncated=view.truncated,
         gates=[
             GateSummaryPublic(

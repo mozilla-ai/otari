@@ -65,7 +65,7 @@ export function OrganizationBudgetDialog({
   // The mutations live here, below the caller's key, so a refused save is
   // cleared by the same remount that clears the draft. Held in the card they
   // outlived it: a refusal's banner greeted the next open, and a failed edit of
-  // one row was what the next row's dialog showed. See feedback.md, "The
+  // one row was what the next row's dialog showed. See dialogs.md, "The
   // component that renders the FormDialog owns everything that resets between
   // opens: the draft *and* its mutation".
   const create = useCreateOrganizationBudget()

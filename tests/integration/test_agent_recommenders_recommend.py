@@ -355,3 +355,40 @@ def test_a_decision_that_cannot_be_recorded_is_still_answered(
     (row,) = _usage_rows(client, master_key_header, api_key_obj["user_id"])
     assert row["status"] == "success"
     assert uuid.UUID(row["request_group_id"])
+
+
+@pytest.mark.parametrize(
+    ("level", "filters", "reason"),
+    [
+        ("organization", {"blocked_providers": ["openrouter"]}, "No provider this organization allows"),
+        ("workspace", {"blocked_providers": ["openrouter"]}, "No provider this workspace allows"),
+        ("organization", {"blocked_vendors": ["Google"]}, "This organization's model maker rules"),
+        ("workspace", {"allowed_vendors": ["Mistral AI"]}, "This workspace's model maker rules"),
+    ],
+)
+def test_a_router_the_filters_block_is_not_asked_and_not_named(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    level: str,
+    filters: dict[str, list[str]],
+    reason: str,
+) -> None:
+    _store(client, master_key_header, model="google/gemini-2.5-flash")
+    [workspace] = client.get(f"{API_ROOT}/workspaces", headers=master_key_header).json()["data"]
+    owner = "organizations/me" if level == "organization" else f"workspaces/{workspace['id']}"
+    saved = client.put(
+        f"{API_ROOT}/{owner}/provider-filters",
+        json=filters,
+        headers=master_key_header,
+    )
+    assert saved.status_code == 200, saved.text
+
+    with _mock_decision() as mock:
+        response = client.post(RECOMMEND, json=_spawn(), headers=api_key_header)
+
+    assert response.status_code == 403, response.text
+    assert response.headers["Otari-Error-Code"] == "provider_filtered"
+    assert not any(name in response.text.lower() for name in ("openrouter", "google", "gemini"))
+    assert reason in response.text
+    mock.assert_not_awaited()

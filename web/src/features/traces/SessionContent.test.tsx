@@ -3,7 +3,6 @@ import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-
 import type { TraceContentShare } from "@/client"
 import {
   SessionContent,
@@ -11,6 +10,7 @@ import {
 } from "@/features/traces/SessionContent"
 import { API_ROOT } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
+import { ToastProvider } from "@/shared/hooks/useToast"
 import { bootstrap } from "@/tests/fixtures"
 import { traceDetail, traceSpan, traceSummary } from "@/tests/traceFixtures"
 
@@ -73,7 +73,9 @@ function renderWith(ui: ReactNode) {
   })
   return render(
     <QueryClientProvider client={client}>
-      <DeploymentProvider value={bootstrap()}>{ui}</DeploymentProvider>
+      <DeploymentProvider value={bootstrap()}>
+        <ToastProvider>{ui}</ToastProvider>
+      </DeploymentProvider>
     </QueryClientProvider>,
   )
 }

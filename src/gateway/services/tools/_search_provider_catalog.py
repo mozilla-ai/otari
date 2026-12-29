@@ -1,12 +1,3 @@
-"""The catalog of providers a search or fetch tool may name, read from the libraries.
-
-What a provider is comes from the metadata any-search and any-fetch publish, so
-a provider a library adds is listed with no change to the gateway. What the
-deployment does with it, its tools on each provider and an endpoint a tool
-inherits from its settings, is shown only to a caller who operates the
-deployment.
-"""
-
 from collections.abc import Mapping
 
 import any_fetch
@@ -25,21 +16,12 @@ from gateway.services.tools._web_search import configuration_only_options
 
 
 def search_provider_catalog(config: GatewayConfig, kind: ToolKind, *, operates: bool) -> list[SearchProviderSchema]:
-    """The providers a ``kind`` tool may name, sorted by id.
-
-    Providers that exist only for tests are left out, and so is the fetch
-    provider ``builtin``, which only the implicit ``builtin_fetch`` tool uses.
-    ``operates`` is whether the caller operates the deployment: anyone else
-    gets no tool names, and the library's endpoint where the deployment's
-    settings supply another.
-    """
     if kind == "fetch":
         return _fetch_providers(config, operates=operates)
     return _search_providers(config, operates=operates)
 
 
 def _instance_names(instances: Mapping[str, ToolInstance]) -> dict[str, list[str]]:
-    """The instances' names, sorted, by the provider each runs on."""
     names: dict[str, list[str]] = {}
     for name, instance in sorted(instances.items()):
         names.setdefault(instance.provider, []).append(name)
@@ -49,11 +31,8 @@ def _instance_names(instances: Mapping[str, ToolInstance]) -> dict[str, list[str
 def _option_schemas(
     metadata: any_search.ProviderMetadata | any_fetch.ProviderMetadata,
 ) -> list[SearchProviderOptionSchema]:
-    """A provider's option specs, as the catalog serves them.
-
-    ``operator_only`` is whether only a tool's configuration may set the
-    option, as the call's option check applies it: the library's own mark, or
-    a cost tier the provider reports no cost for.
+    """``operator_only`` is whether only a tool's configuration may set the option: the library's
+    own mark, or a cost tier the provider reports no cost for.
     """
     configuration_only = configuration_only_options(metadata)
     return [
@@ -63,7 +42,6 @@ def _option_schemas(
 
 
 def _search_providers(config: GatewayConfig, *, operates: bool) -> list[SearchProviderSchema]:
-    """any-search's providers, other than the ones that exist only for tests."""
     instances = _instance_names(effective_search_instances(config)) if operates else {}
     served = {
         provider: any_search.AnySearch.get_provider_metadata(provider)
@@ -72,9 +50,8 @@ def _search_providers(config: GatewayConfig, *, operates: bool) -> list[SearchPr
     served = {provider: metadata for provider, metadata in served.items() if metadata.tier != "test"}
     entries = []
     for provider, metadata in sorted(served.items()):
-        # An endpoint other than the library's comes from this deployment's
-        # settings, such as the web_search_url a searxng tool inherits, so only
-        # an operator is shown the one a tool would really use.
+        # An endpoint other than the library's comes from deployment settings (such as a searxng
+        # tool's inherited web_search_url), so only an operator is shown it.
         api_base = default_api_base(config, provider) if operates else metadata.default_api_base
         entries.append(
             SearchProviderSchema(
@@ -97,7 +74,6 @@ def _search_providers(config: GatewayConfig, *, operates: bool) -> list[SearchPr
 
 
 def _fetch_providers(config: GatewayConfig, *, operates: bool) -> list[SearchProviderSchema]:
-    """any-fetch's providers, except ``builtin``, which only the implicit builtin_fetch instance runs on."""
     instances = _instance_names(effective_fetch_instances(config)) if operates else {}
     entries = []
     for provider in supported_fetch_providers():

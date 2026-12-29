@@ -1,5 +1,3 @@
-"""Which ``providers:`` entries of config.yml a hosted provider can hold, and the create that copies one."""
-
 import pytest
 
 from gateway.services.providers._configured_provider_import import plan_import

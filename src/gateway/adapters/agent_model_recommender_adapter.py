@@ -74,6 +74,7 @@ class DecisionProviderRecommender(AgentModelRecommenderPort):
             model=ROUTER_LABEL_MODEL,
             charge=stored.price.hold(),
             served_by=stored.provider,
+            served_model=stored.model,
         )
 
     async def recommend(self, spawn: SubagentSpawn, *, candidates: Mapping[str, str | None]) -> ModelRecommendation:

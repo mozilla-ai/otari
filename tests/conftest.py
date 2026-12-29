@@ -28,6 +28,7 @@ if "gateway" in sys.modules:
     del sys.modules["gateway"]
 
 if TYPE_CHECKING:
+    from _mail_support import RecordingTransport
     from gateway.services.pricing import ModelsDevPriceIndex
 
 MODELS_DEV_MINI = ROOT / "tests" / "fixtures" / "models_dev_mini.json"
@@ -206,6 +207,12 @@ def _no_background_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("gateway.main.run_discovery_refresher", _noop)
     monkeypatch.setattr("gateway.main.run_catalog_refresher", _noop)
+    # The job settlement sweep asks providers about unsettled video jobs and batches, so it dials too. It keeps
+    # running after the test that booted it returns, which let a dial land in whichever test ran next. The
+    # lifespan worker holds the function itself, so the module's own name is what has to be replaced.
+    monkeypatch.setattr("gateway.main.run_job_settlement_sweeper", _noop)
+    # A full collection in a process that has built hundreds of apps takes minutes.
+    monkeypatch.setattr("gateway.main.keep_heap_settled", _noop)
     monkeypatch.setattr("gateway.api.routes.health_checks.run_health_check_worker", _noop)
     monkeypatch.setattr("gateway.services.mcp_catalog.McpCatalogService.poll", _noop)
     monkeypatch.setattr("gateway.services.update_check.UpdateCheckService.poll", _noop)
@@ -332,6 +339,15 @@ def _builtin_fetcher_registered() -> None:
     from gateway.services.tools import register_builtin_fetcher
 
     register_builtin_fetcher()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _lock_tracking_installed() -> None:
+    """Install lock tracking for every test in this worker, refusing rather than reporting."""
+    from gateway.core.lock_tracking import install_lock_tracking, refuse_work_under_a_lock
+
+    install_lock_tracking()
+    refuse_work_under_a_lock()
 
 
 @pytest.fixture(scope="session")
@@ -525,3 +541,28 @@ def seed_workspace_id(db: Any) -> Any:
     db.add(workspace)
     db.flush()
     return workspace.id
+
+
+@pytest.fixture
+def recorded_mail(monkeypatch: pytest.MonkeyPatch) -> "RecordingTransport":
+    """The transport a test reads its deployment's sent mail from.
+
+    Answers for the configuration under test: a deployment that configures no
+    mail still gets none, so a test about that keeps its meaning. Only the
+    delivery is replaced.
+
+    Imports inside the function: this module puts ``src`` on ``sys.path`` at
+    import time, so a top-level ``gateway`` import here would run before that.
+    """
+    from _mail_support import RecordingTransport
+    from gateway.core.config import GatewayConfig
+    from gateway.services.mail import mailer as mailer_module
+    from gateway.services.mail.transports import select_transport
+
+    transport = RecordingTransport()
+
+    def _recording_select(config: GatewayConfig) -> object | None:
+        return transport if select_transport(config) is not None else None
+
+    monkeypatch.setattr(mailer_module, "select_transport", _recording_select)
+    return transport

@@ -638,25 +638,6 @@ async def test_insert_member_ceilings_stages_the_whole_batch_when_nothing_collid
         assert await ceilings.count_for_budget(budget.budget_id) == 2
 
 
-async def test_delete_for_member_removes_only_that_memberships_ceilings(async_db: AsyncSession) -> None:
-    acme = await _organization(async_db, slug="acme")
-    budget = await _budget(async_db, acme, name="acme")
-    leaver = uuid.uuid4()
-    stayer = uuid.uuid4()
-    async_db.add(_member_ceiling(leaver, budget.budget_id))
-    async_db.add(_member_ceiling(leaver, budget.budget_id, provider_key_id="pk-a"))
-    async_db.add(_member_ceiling(stayer, budget.budget_id))
-    await async_db.flush()
-    uow = UnitOfWork(async_db)
-
-    async with uow:
-        ceilings = ScopedBudgetRepository(uow)
-        await ceilings.delete_for_member(leaver)
-        assert await ceilings.members_with_ceiling([leaver, stayer], None) == {stayer}
-        assert await ceilings.member_ceiling(leaver, "pk-a") is None
-        assert await ceilings.count_for_budget(budget.budget_id) == 1
-
-
 async def test_delete_for_workspace_removes_its_own_and_its_memberships_ceilings(async_db: AsyncSession) -> None:
     acme = await _organization(async_db, slug="acme")
     budget = await _budget(async_db, acme, name="acme")

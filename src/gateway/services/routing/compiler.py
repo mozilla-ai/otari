@@ -1,38 +1,21 @@
-"""Compile a routing policy, or a catalog ID's offerings, into an ordered plan of attempts.
-
-Pure and synchronous. Everything it needs about the request arrives as arguments
-(:class:`BudgetState` and the allow-list), so it takes no database session, is
-trivially testable, and adds no queries of its own. The caller decides whether
-the budget numbers are even worth fetching, via :func:`needs_budget_state`: a
-plain failover policy has no conditions, so the common case costs zero extra
-queries.
-
-What it deliberately does **not** do:
-
-* **No pricing lookups.** Pricing is one query per model, so checking every
-  candidate would be an N+1 on the request path. The existing pricing gate keys on
-  the selected head candidate exactly as it does for a plain model name, and the
-  ``explain`` surface is where an operator sees an unpriced fallback before it
-  matters.
-* **No dispatch.** It returns candidates; the walker tries them.
-
-Drops are values, not silence. Every candidate removed from the plan is recorded
-in :attr:`CompiledPlan.dropped` with a reason, so the caller can log it, return it
-from ``explain``, and record it on the usage row. A "failover" policy that
-silently compiled down to one attempt is the failure mode this exists to prevent.
-"""
-
 from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from any_llm.exceptions import AnyLLMError
 
 from gateway.core.config import GatewayConfig, OperationCapabilities
-from gateway.core.error_codes import MODEL_NOT_ALLOWED, MODEL_NOT_FOUND, MODEL_NOT_SERVING
+from gateway.core.error_codes import (
+    IP_CONSENT_REQUIRED,
+    MODEL_NOT_ALLOWED,
+    MODEL_NOT_FOUND,
+    MODEL_NOT_SERVING,
+    PROVIDER_FILTERED,
+)
 from gateway.log_config import logger
 from gateway.models.guardrails import GuardrailConfig
 from gateway.models.routing import (
@@ -43,7 +26,7 @@ from gateway.models.routing import (
     PolicySpec,
     WhenClause,
 )
-from gateway.services.model_access import is_model_allowed, organization_key_refusal
+from gateway.services.model_access import is_model_allowed, organization_key_refusal, provider_filtered_detail
 from gateway.services.model_capabilities import resolve_capabilities
 from gateway.services.provider_kwargs import (
     ResolvedProvider,
@@ -54,6 +37,7 @@ from gateway.services.provider_kwargs import (
 from gateway.services.providers import CountryGate, CountryNotServedError, HostedRegionIndex, ensure_provider_country
 from gateway.types.attempt import Attempt
 from gateway.types.budget_state import BudgetState
+from gateway.types.offering_rates import OfferingRates
 
 __all__ = [
     "BudgetState",
@@ -70,63 +54,47 @@ __all__ = [
 
 
 class NoEligibleCandidatesError(Exception):
-    """Every candidate in a policy was filtered out before dispatch.
-
-    Carries both audiences' text. ``caller_detail`` names the policy and nothing
-    else, because a policy exists partly to keep its targets off the wire.
-    ``operator_detail`` enumerates each candidate and why it went, for the
-    activity log and for ``explain``, which are master-key surfaces.
-
-    The status is derived from *why* the candidates went, because the two cases
-    are not the same fault. Access rules dropping them is the caller being denied
-    something that does exist: a 403 they can act on by asking for access. Nothing
-    resolving is a gateway whose provider configuration no longer matches its
-    policies, which is a 502: the caller did nothing wrong and there is nothing
-    they can do. Sending 403 for both told an operator whose provider instance had
-    been deleted to go audit their allow-lists.
-    """
-
     def __init__(self, policy_name: str, dropped: list[DroppedCandidate]) -> None:
         self.policy_name = policy_name
         self.dropped = dropped
         unresolvable_only = bool(dropped) and all(item.reason == "unresolvable" for item in dropped)
+        consent_would_open = any(item.reason == IP_CONSENT_REQUIRED for item in dropped)
+        filtered_only = bool(dropped) and all(item.reason == PROVIDER_FILTERED for item in dropped)
         self.status_code = 502 if unresolvable_only else 403
+        self.error_code: str | None = (
+            IP_CONSENT_REQUIRED if consent_would_open else PROVIDER_FILTERED if filtered_only else None
+        )
         cause = (
             "None of its candidates resolve to a configured provider"
             if unresolvable_only
             else "Its candidates were all filtered out before dispatch"
         )
-        self.caller_detail = (
-            f"Routing policy '{policy_name}' has no usable candidate for this request, so it cannot be "
-            f"served. {cause}. Ask your operator to check the policy."
-        )
+        if consent_would_open:
+            self.caller_detail = (
+                f"Routing policy '{policy_name}' needs your agreement that this deployment stores your IP "
+                "address. You can agree on your account page."
+            )
+        elif filtered_only:
+            # One rule named only where every candidate fell to it; otherwise none is.
+            rules = {item.provider_filter for item in dropped}
+            levels = {rule.level for rule in rules if rule is not None}
+            self.caller_detail = provider_filtered_detail(
+                policy_name, rules.pop() if len(rules) == 1 else None, through_alias=True, levels=levels
+            )
+        else:
+            self.caller_detail = (
+                f"Routing policy '{policy_name}' has no usable candidate for this request, so it cannot be "
+                f"served. {cause}. Ask your operator to check the policy."
+            )
         reasons = "; ".join(f"'{item.selector}' {item.detail}" for item in dropped) or "no candidates declared"
         self.operator_detail = f"Routing policy '{policy_name}' compiled to 0 usable candidates. Dropped: {reasons}."
         super().__init__(self.operator_detail)
 
 
-def _country_fragment(closed: str) -> str:
-    return f"is on a provider provider_supported_countries closes to {closed}"
-
-
-@dataclass(frozen=True)
-class RouterOrdering:
-    """What a router backend decided for one request.
-
-    Passed *into* the compiler rather than fetched by it. A backend's ``rank`` is
-    asynchronous and the compiler is pure and synchronous on purpose, so that work
-    stays in the request pipeline and the ordering arrives as a value. That also means ``explain`` and the tests can
-    simulate a router without one existing.
-
-    ``selectors`` is the pool in the router's preferred order, best first. Empty
-    means the router declined, which is a normal outcome (no usable candidate, no
-    weights) and compiles to the policy's default target.
-    """
-
-    selectors: list[str]
-    confidence: float = 0.0
-    rationale: str = ""
-    dropped: tuple[DroppedCandidate, ...] = ()
+def _country_fragment(exc: CountryNotServedError) -> str:
+    if exc.ip_consent:
+        return "is on a provider ip_consent_providers closes to a requester without IP consent"
+    return f"is on a provider provider_supported_countries closes to {exc.closed}"
 
 
 @dataclass(frozen=True)
@@ -139,20 +107,48 @@ class RoutingRequirements:
 
 @dataclass(frozen=True)
 class DroppedCandidate:
-    """A candidate that did not make it into the plan."""
-
     selector: str
     reason: str
-    """Machine-readable: ``unresolvable``, ``not_allowed``, ``country_not_supported``, ``duplicate``, ``over_cap``,
-    and for a policy with ``eligibility``: ``unknown_locality``, ``locality_not_allowed``, ``target_unavailable``,
-    ``streaming_not_supported``, ``capability_not_supported``."""
+    """Machine-readable: ``unresolvable``, ``not_allowed``, ``provider_filtered``, ``country_not_supported``,
+    ``ip_consent_required``, ``duplicate``, ``over_cap``, ``cooling``, and for a policy with ``eligibility``:
+    ``unknown_locality``, ``locality_not_allowed``, ``target_unavailable``, ``streaming_not_supported``,
+    ``capability_not_supported``."""
     detail: str
     """Human-readable, for an operator."""
+    provider_filter: ProviderFilterRefusal | None = None
 
 
-# A dropped candidate's detail reads after its selector ("'openai:x' is ..."),
-# so the organization-key refusals are phrased as fragments here rather than
-# reusing the full sentence the request routes answer with.
+@dataclass(frozen=True)
+class PlanRanking:
+    """How the plan's order relates to the caller's first choice, kept for the usage row.
+
+    ``first_choice`` is the head before any health or session reordering: the catalog's own order for a
+    catalog plan, the policy's first target otherwise. ``same_model`` says every offering serves one model,
+    so served tokens can be priced at the first choice's rates.
+    """
+
+    first_choice: str
+    same_model: bool
+    pinned: bool = False
+    """The session pin put the head first, ahead of the first choice."""
+    passed_over: Attempt | None = None
+    """The first choice, when the candidate limit left it out of the plan's attempts."""
+    reasons: Mapping[str, str] = field(default_factory=dict)
+    """Why each attempt sits where it does, by ``instance:model``: ``first_choice``, ``pinned``,
+    ``behind_pin``, ``behind_own_key``, ``cooling``, ``refused``, ``unpriced``, ``own_key``, ``region`` or
+    ``ranked``."""
+    rates: Mapping[str, OfferingRates | None] = field(default_factory=dict)
+    """By ``instance:model``; ``None`` for an offering with no price on file."""
+
+
+@dataclass(frozen=True)
+class RouterOrdering:
+    selectors: list[str]
+    confidence: float = 0.0
+    rationale: str = ""
+    dropped: list[DroppedCandidate] = field(default_factory=list)
+
+
 _ORG_REFUSAL_FRAGMENTS: dict[str, str] = {
     MODEL_NOT_ALLOWED: "is not in this workspace's organization-key model allow-list",
     MODEL_NOT_SERVING: "is offered by the organization's provider key but not serving",
@@ -161,49 +157,49 @@ _ORG_REFUSAL_FRAGMENTS: dict[str, str] = {
 
 
 if TYPE_CHECKING:
+    from gateway.services.providers import ProviderFilterRefusal
     from gateway.services.routing._automatic import AutomaticSelection
 
 
 @dataclass(frozen=True)
 class CompiledPlan:
-    """An ordered plan, plus everything that was left out and why."""
-
     policy_name: str
     attempts: list[Attempt]
     guardrails: list[GuardrailConfig] = field(default_factory=list)
     dropped: list[DroppedCandidate] = field(default_factory=list)
     router_ordering: RouterOrdering | None = None
-    """The router decision this plan used, when a router entry supplied one.
+    """The router decision this plan was built from, when a router was consulted.
 
-    Kept on the plan so the rationale and confidence can be logged and shown in
-    the activity log. A policy with a router that declined has ``None`` here and a
-    ``default`` selection reason, which is how "the router chose the strong model"
-    and "the router did not run" stay distinguishable after the fact.
+    Kept so the decision can reach the usage row. A non-empty ordering is the
+    ranking the plan used, and an empty one is a decline: the router was asked and
+    had nothing to say, and its ``rationale`` is the only record of why the
+    policy's default target served. ``None`` means no router was asked, or one
+    answered and a ``when`` entry ahead of it discarded the answer.
     """
 
     automatic: AutomaticSelection | None = None
+    ranking: PlanRanking | None = None
 
     @property
     def head(self) -> Attempt:
-        """The candidate the request is priced and budgeted against."""
         return self.attempts[0]
 
     @property
+    def rated_candidates(self) -> list[tuple[str, str, bool]]:
+        """Every offering whose rates the plan's record needs, by instance, model and who pays."""
+        passed_over = self.ranking.passed_over if self.ranking is not None else None
+        attempts = self.attempts if passed_over is None else [*self.attempts, passed_over]
+        return [(attempt.instance, attempt.model, attempt.deployment_paid) for attempt in attempts]
+
+    @property
     def selection_reason(self) -> str:
-        """Why the head candidate was selected."""
         return self.attempts[0].selection_reason
 
     def is_fallback(self, served: Attempt) -> bool:
-        """Whether ``served`` is a candidate other than the head, failed or skipped past."""
         return served.position != self.head.position
 
 
 def needs_budget_state(spec: PolicySpec) -> bool:
-    """Whether any condition in ``spec`` reads budget numbers.
-
-    Lets the caller skip the budget query entirely for a policy that only does
-    failover, which is the common case.
-    """
     return any(
         entry.when is not None
         and (entry.when.budget_used_pct is not None or entry.when.budget_remaining_usd is not None)
@@ -212,7 +208,6 @@ def needs_budget_state(spec: PolicySpec) -> bool:
 
 
 def _matches(when: WhenClause, *, user_id: str | None, key_id: str | None, budget: BudgetState) -> bool:
-    """Whether every condition present in ``when`` holds. Undefined never matches."""
     if when.budget_used_pct is not None:
         if budget.used_pct is None or not when.budget_used_pct.matches(budget.used_pct):
             return False
@@ -237,16 +232,6 @@ def selection_consults_router(
     key_id: str | None = None,
     budget: BudgetState | None = None,
 ) -> bool:
-    """Whether this request would actually reach the policy's ``router`` entry.
-
-    Entries are evaluated in order, so a ``when`` entry ahead of the router wins
-    outright and the router's ranking is discarded. Asking first skips a ranking
-    whose result nothing reads, and keeps the router's decision log line off
-    requests it did not decide.
-
-    Pure and synchronous like the rest of this module: it reads the same facts
-    ``_select_head`` does, so the two cannot disagree about which entry wins.
-    """
     budget = budget or BudgetState()
     for entry in spec.select:
         if entry.default is not None:
@@ -266,18 +251,6 @@ def _select_head(
     budget: BudgetState,
     router_ordering: RouterOrdering | None,
 ) -> list[tuple[str, str]]:
-    """The selected candidates, in order, each with the reason it is there.
-
-    Normally one head candidate: entries are evaluated in order and the first whose
-    ``when`` matches wins, with the ``default`` entry (last, enforced by the schema)
-    as the fallthrough.
-
-    A ``router`` entry is the exception, and returns several. The router ranked the
-    whole pool, and the walker can try candidates in order, so the ranking *is* the
-    plan: its pick leads, the rest follow ahead of ``on_failure``. Nothing is
-    discarded, so a routed request that fails over lands on the router's second
-    choice rather than jumping straight to the operator's failure chain.
-    """
     for entry in spec.select:
         if entry.default is not None:
             return [(entry.default, "default")]
@@ -285,19 +258,11 @@ def _select_head(
             if router_ordering is not None and router_ordering.selectors:
                 reason = f"router:{entry.router}"
                 return [(selector, reason) for selector in router_ordering.selectors]
-            # No ordering: the router declined, this build has no such backend, or
-            # this surface (``explain``, the model catalog) has no request to route.
-            # Falling through to the default is the safe reading in all three: a
-            # router is an optimization, and must never be the reason a request
-            # cannot be served.
-            #
-            # Nothing is logged here on purpose. Only the caller knows which of the
-            # three happened, and warning about all of them made ``explain`` (which
-            # has no request by design) report a misconfiguration. The
-            # unknown-backend warning lives in ``services/routing/decide``.
+            # Nothing is logged here: only the caller knows why there was no ordering, and
+            # ``explain`` has no request by design.
             continue
         if entry.when is not None and _matches(entry.when, user_id=user_id, key_id=key_id, budget=budget):
-            assert entry.target is not None  # schema: a `when` entry always carries a target
+            assert entry.target is not None
             return [(entry.target, f"condition:{','.join(entry.when.conditions())}")]
     return [(spec.default_target, "default")]
 
@@ -316,32 +281,6 @@ def compile_policy(
     country_gate: CountryGate | None = None,
     requirements: RoutingRequirements = RoutingRequirements(),
 ) -> CompiledPlan:
-    """Turn ``spec`` into an ordered plan for one request.
-
-    Order: the selected candidate (or the router's whole ranking), then
-    ``on_failure`` in declared order. Each selector is resolved locally (so the
-    attempt carries this gateway's own credentials), then filtered by the caller's
-    allow-list, deduplicated, and capped.
-
-    ``router_ordering`` is the decision a router backend already made for this
-    request; see :class:`RouterOrdering` for why it arrives as an argument. Omit
-    it and a policy with a router compiles to its default target, which is what
-    every synchronous surface (``explain``, the CLI) shows.
-
-    ``workspace_id`` reaches ``resolve_provider_selector`` unchanged: it is a
-    zero-I/O cache read (see that function), not a database call, so passing it
-    here does not compromise this function's own "no DB and no I/O" contract.
-    ``explain`` and the CLI omit it, which only affects a bare candidate
-    selector with no matching ``config.providers`` instance.
-
-    ``country_gate`` applies country restrictions. For a policy with eligibility
-    constraints, ``requirements`` determines which operation and stream support
-    each candidate must declare.
-
-    Raises :class:`NoEligibleCandidatesError` when nothing survives. That error
-    derives its own status from why the candidates went: 403 when access rules
-    filtered them, 502 when none of them resolve to a configured provider.
-    """
     budget = budget or BudgetState()
     selected = _select_head(
         spec,
@@ -365,16 +304,17 @@ def compile_policy(
         requirements=requirements,
     )
     attempts = [attempt for _, attempt in candidates]
-    if (
-        router_ordering is not None
-        and router_ordering.dropped
-        and (routed or selection_consults_router(spec, user_id=user_id, key_id=key_id, budget=budget))
-    ):
-        dropped = list(dict.fromkeys((*router_ordering.dropped, *dropped)))
+    declined = router_ordering is not None and not router_ordering.selectors
+    consulted = routed or (declined and selected[0][1] == "default")
+    kept_ordering = router_ordering if consulted else None
 
     if spec.eligibility is not None:
         # Before the empty-plan refusal, so a policy nothing can serve says why.
-        _warn_eligibility_drops(policy_name, workspace_id, dropped)
+        _warn_eligibility_drops(
+            policy_name,
+            workspace_id,
+            _merged_dropped(kept_ordering.dropped, dropped) if kept_ordering is not None else dropped,
+        )
 
     if not attempts:
         raise NoEligibleCandidatesError(policy_name, dropped)
@@ -400,10 +340,13 @@ def compile_policy(
             "; ".join(f"{item.selector} ({item.reason})" for item in dropped),
         )
 
+    if kept_ordering is not None:
+        dropped = _merged_dropped(kept_ordering.dropped, dropped)
+
     return CompiledPlan(
         policy_name=policy_name,
         attempts=attempts,
-        router_ordering=router_ordering if routed else None,
+        router_ordering=kept_ordering,
         guardrails=[
             GuardrailConfig(
                 profile=guardrail.profile,
@@ -429,13 +372,6 @@ def compile_catalog_plan(
     candidate_limit: int = MAX_CANDIDATES,
     country_gate: CountryGate | None = None,
 ) -> CompiledPlan | None:
-    """Turn a catalog ID into a failover plan over its offerings, best first, or ``None``.
-
-    Each offering is filtered as a policy candidate is.
-    ``None`` leaves the request to resolve as a plain model does: for a name an alias or a static policy claims,
-    for a name with fewer than two offerings, and when the filters leave no offering. An offering with no
-    stored credential stays in the plan, and the walk asks the hosted-credential port for it.
-    """
     offerings = resolve_catalog_fallback(config, model_selector, user_id, workspace_id=workspace_id)
     if len(offerings) < 2:
         return None
@@ -461,10 +397,30 @@ def compile_catalog_plan(
             "; ".join(f"{item.selector} ({item.reason})" for item in dropped),
         )
     if not attempts:
+        levels = {item.provider_filter.level for item in dropped if item.provider_filter is not None}
+        # Falling through would refuse on the first offering alone and name only its level.
+        if len(levels) > 1 and all(item.reason == PROVIDER_FILTERED for item in dropped):
+            raise NoEligibleCandidatesError(model_selector, dropped)
         return None
-    # The first offering that survives the filters is the catalog's choice, and the rest follow it.
     attempts = [attempts[0], *(replace(attempt, selection_reason="on_failure") for attempt in attempts[1:])]
-    return CompiledPlan(policy_name=model_selector, attempts=attempts, dropped=dropped)
+    return CompiledPlan(
+        policy_name=model_selector,
+        attempts=attempts,
+        dropped=dropped,
+        ranking=PlanRanking(first_choice=attempts[0].selector, same_model=True),
+    )
+
+
+def _merged_dropped(first: list[DroppedCandidate], second: list[DroppedCandidate]) -> list[DroppedCandidate]:
+    seen: set[tuple[str, str]] = set()
+    merged: list[DroppedCandidate] = []
+    for item in (*first, *second):
+        key = (item.selector, item.reason)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(item)
+    return merged
 
 
 def eligible_router_pool(
@@ -475,7 +431,7 @@ def eligible_router_pool(
     workspace_id: uuid.UUID | None,
     country_gate: CountryGate | None = None,
     requirements: RoutingRequirements = RoutingRequirements(),
-) -> tuple[list[str], tuple[DroppedCandidate, ...]]:
+) -> tuple[list[str], list[DroppedCandidate]]:
     """Apply the compiler's checks before ranking a constrained policy's pool."""
     candidates, dropped = _resolve_candidates(
         config,
@@ -487,7 +443,7 @@ def eligible_router_pool(
         eligibility=spec.eligibility,
         requirements=requirements,
     )
-    return [selector for selector, _ in candidates], tuple(dropped)
+    return [selector for selector, _ in candidates], dropped
 
 
 def hosted_routing_locality(name: str) -> str | None:
@@ -630,9 +586,10 @@ def _resolve_candidates(
         try:
             resolved = resolve_provider_selector(config, selector, workspace_id=workspace_id)
         except (ValueError, AnyLLMError) as exc:
-            # Startup validation rejects an unresolvable selector, so reaching
-            # this means the provider set changed under a running gateway.
-            dropped.append(DroppedCandidate(selector, "unresolvable", f"could not be resolved to a provider ({exc})"))
+            # The cause is logged, not put in ``detail``: an exception message names provider config
+            # and would reach a tenant-readable field.
+            logger.warning("Routing candidate '%s' does not resolve (%s)", selector, type(exc).__name__)
+            dropped.append(DroppedCandidate(selector, "unresolvable", "could not be resolved to a provider"))
             continue
 
         canonical = f"{resolved.instance}:{resolved.model}"
@@ -642,11 +599,6 @@ def _resolve_candidates(
         if not is_model_allowed(allowlist, canonical):
             dropped.append(DroppedCandidate(selector, "not_allowed", "is not in allowed_models for this caller"))
             continue
-        # Organization-scoped model restriction (otari#643), applied where
-        # `organization_key_refusal` says the candidate can reach an
-        # organization key. Every candidate is checked here, not only the plan's head, so a
-        # `router`/`on_failure` fallover cannot serve a model the workspace's
-        # organization key excludes just because the head candidate passed.
         refusal = organization_key_refusal(
             config,
             workspace_id,
@@ -656,13 +608,24 @@ def _resolve_candidates(
             selector=selector,
             through_alias=resolved.alias is not None,
         )
+        if refusal is not None and refusal.code == PROVIDER_FILTERED:
+            level = refusal.provider_filter.level if refusal.provider_filter else "organization"
+            dropped.append(
+                DroppedCandidate(
+                    selector,
+                    PROVIDER_FILTERED,
+                    f"is excluded by this {level}'s provider filters",
+                    provider_filter=refusal.provider_filter,
+                )
+            )
+            continue
         if refusal is not None:
             dropped.append(DroppedCandidate(selector, "not_allowed", _ORG_REFUSAL_FRAGMENTS[refusal.code]))
             continue
         try:
-            ensure_provider_country(config, country_gate, resolved.instance)
+            ensure_provider_country(config, country_gate, resolved.instance, resolved.provider.value)
         except CountryNotServedError as exc:
-            dropped.append(DroppedCandidate(selector, "country_not_supported", _country_fragment(exc.closed)))
+            dropped.append(DroppedCandidate(selector, exc.error_code, _country_fragment(exc)))
             continue
         if eligibility is not None:
             excluded = _eligibility_refusal(config, selector, resolved, eligibility, requirements)

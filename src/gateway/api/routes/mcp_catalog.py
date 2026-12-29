@@ -1,13 +1,3 @@
-"""The MCP server catalog: remote servers a workspace can add without hunting for a URL.
-
-Listing a server grants nothing. A workspace's stored servers stay its allow
-list, and a catalog server becomes one through the same create a pasted URL does.
-
-Every route admits any signed-in caller. Asking for a sync is the one write, and
-the service decides who may: an operator, or an admin of the workspace named.
-Listed in ``CORE_FEATURES`` as ``FEATURE`` below.
-"""
-
 import uuid
 from typing import Annotated
 
@@ -37,9 +27,7 @@ _WorkspaceId = Annotated[
     Query(description="A workspace the caller can see. The servers it already has are left out."),
 ]
 
-# A workspace holds at most fifty servers, so a caller never has a reason to set more than that many aside.
 _MAX_EXCLUDED = 50
-# The longest name a sync stores.
 _MAX_NAME_LENGTH = 255
 _Exclude = Annotated[
     list[Annotated[str, StringConstraints(max_length=_MAX_NAME_LENGTH)]] | None,

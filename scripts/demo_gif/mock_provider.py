@@ -1,14 +1,3 @@
-"""A stand-in OpenAI-compatible upstream for the README dashboard GIF.
-
-Serves ``GET /v1/models`` and a streamed ``POST /v1/chat/completions`` on
-127.0.0.1:8099 (the ``api_base`` otari.yml gives it), so the Playground stop in
-tour.mjs has a reply to stream. The reply is canned per model and paced like a
-real one, and the final chunk carries usage so the turn readout shows tokens and
-cost.
-
-Standard library only. Run by scripts/demo_gif/record.sh.
-"""
-
 import json
 import re
 import time
@@ -19,8 +8,6 @@ PORT = 8099
 
 MODELS = ["gpt-6.1-sol", "gpt-6-luna", "gpt-6-astra", "deepseek-v4-pro", "deepseek-v4-flash"]
 
-# Two distinct answers to the tour's prompt, so the side-by-side comparison
-# reads as two models rather than one echoed twice.
 REPLIES = {
     "gpt": (
         "Use **exponential backoff with full jitter**, capped, and only on errors that can succeed later.\n\n"
@@ -46,7 +33,6 @@ def reply_for(model: str) -> str:
 
 
 def chunks(text: str) -> list[str]:
-    """Split into word-sized pieces, keeping whitespace, like a token stream."""
     return re.findall(r"\S+\s*|\s+", text)
 
 
@@ -108,8 +94,6 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"data: {data}\n\n".encode())
             self.wfile.flush()
 
-        # The two comparison models stream at different speeds, which is the point
-        # of comparing them.
         pause = 0.022 if model.startswith("deepseek") else 0.034
         time.sleep(0.35 if model.startswith("deepseek") else 0.5)
         send({"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]})

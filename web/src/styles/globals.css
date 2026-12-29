@@ -36,10 +36,11 @@
 );
 
 /* =============================================================
- * Brand fonts — self-hosted woff2 (no runtime CDN request).
- *   Mozilla Text — UI / body (variable)
- *   Mozilla Headline — display / headings (variable)
- *   Fira Code    — mono / keys / IDs / code (variable)
+ * Brand fonts. Self-hosted woff2 (no runtime CDN request).
+ *   Inter:            UI / body (variable)
+ *   Mozilla Text:     fallback for body (variable)
+ *   Mozilla Headline: display / headings (variable)
+ *   Fira Code:        mono / keys / IDs / code (variable)
  *
  * The faces and their SIL OFL 1.1 license texts live in
  * web/public/fonts/; see the README there before adding one.
@@ -60,6 +61,20 @@
   font-display: swap;
 }
 @font-face {
+  font-family: "Inter";
+  src: url("/fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/InterVariable-Italic.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
   font-family: "Mozilla Headline";
   src: url("/fonts/MozillaHeadline-Variable.woff2") format("woff2");
   font-weight: 200 700;
@@ -75,8 +90,32 @@
   font-display: swap;
 }
 
+/* Local Arial scaled to Inter's and Mozilla Headline's advance widths and
+ * vertical metrics, so text painted before a face arrives takes the same room
+ * as after it. `swap` alone re-wraps every line and moves every right-aligned
+ * control when the face lands, which on a slow connection is seconds into the
+ * page. Measured from the woff2 files against Arial (fontTools, weighted over
+ * UI copy); recompute if a face is replaced. Fira Code needs none: every
+ * monospace fallback already advances 0.6em. */
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial"), local("ArialMT");
+  size-adjust: 106.97%;
+  ascent-override: 90.56%;
+  descent-override: 22.55%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Mozilla Headline Fallback";
+  src: local("Arial"), local("ArialMT");
+  size-adjust: 106.04%;
+  ascent-override: 89.12%;
+  descent-override: 24.05%;
+  line-gap-override: 0%;
+}
+
 /* =============================================================
- * DESIGN TOKENS — single source of truth for the entire UI.
+ * DESIGN TOKENS. Single source of truth for the entire UI.
  *
  * Rehomed from otari-ai/frontend/src/index.css, which the
  * architecture charter settles as the canonical design
@@ -87,7 +126,7 @@
  *
  * Components consume these via Tailwind utilities (bg-background,
  * text-foreground, text-muted, border-border, bg-surface, etc.)
- * — those utilities resolve through HeroUI variables that we
+ * Those utilities resolve through HeroUI variables that we
  * alias to the --color-* tokens below.
  *
  * To redesign the theme, change values in this file ONLY.
@@ -117,7 +156,7 @@
   --color-trace-bar-ink: #08090a;
   --trace-switch-track: var(--color-surface-subtle);
   --trace-switch-thumb: var(--color-surface);
-  /* ── Surfaces — four levels, two families, staggered ──────────────────
+  /* ── Surfaces. Four levels, two families, staggered ──────────────────
      Four neutral levels, with the surface family sitting one rung ABOVE
      the background family rather than sharing rungs with it. Two pairs
      therefore hold the same value, which is the stagger working and not a
@@ -143,14 +182,14 @@
   --color-surface-muted: #f0f1f2; /* nested cards, hovered rows */
   --color-surface-subtle: #e8e9eb; /* dividers, subtle fills */
 
-  /* ── Text — three tiers on a neutral ramp ────────────────────────────── */
+  /* ── Text. Three tiers on a neutral ramp ────────────────────────────── */
   --color-text: #08090a; /* primary body and headings */
   --color-text-muted: #2c2e33; /* secondary text, labels, captions */
   --color-text-subtle: #5a5f6b; /* tertiary, timestamps, helper text */
   --color-text-on-primary: #ffffff; /* text on primary-colored bg */
   --color-text-on-inverse: #ffffff; /* text on inverse/dark surface */
 
-  /* ── Borders — translucent overlays, three tiers ─────────────────────
+  /* ── Borders. Translucent overlays, three tiers ─────────────────────
      Alpha rather than opaque hexes, so a border composites correctly on
      whichever of the four levels it lands on instead of being tuned to one
      of them. Measured: 0.06 black on white is dL* 2.77.                */
@@ -160,7 +199,7 @@
   ); /* form-field outlines, prominent borders */
   --color-border-subtle: rgb(0 0 0 / 0.03); /* faint internal dividers */
 
-  /* ── Controls — the outline and knob of a toggle or checkbox, which the
+  /* ── Controls. The outline and knob of a toggle or checkbox, which the
      border ramp above cannot supply. `--color-border` is a 0.06 alpha meant
      to divide two surfaces of nearly the same value; a control has to read as
      an object on the page ground, so it needs an opaque edge with real
@@ -293,7 +332,7 @@
      rehomed at, for the reason success is already where it is: a status
      word is normally set in its own color on its own `-subtle` fill, and
      `#B07D00` on `#FAF1DA` was 3.2:1 while `#CF2E3E` on `#FBE9EB` was
-     4.4:1 — both under WCAG AA for the small text these banners and pills
+     4.4:1, both under WCAG AA for the small text these banners and pills
      use. `#8A6200` and `#C22836` land at 4.9:1 on those fills and read the
      same hue, and both improve their solid-fill pairing too (white on
      either clears 5.4:1), which is why warning's foreground moves to white
@@ -311,7 +350,7 @@
   --color-info-subtle: #e8f3ff;
   --color-info-foreground: #ffffff;
 
-  /* ── Attention (warm accent) — see the @theme block for intent. Warm
+  /* ── Attention (warm accent). See the @theme block for intent. Warm
    *    amber-orange that pops against the cool UI; reserved for
    *    action-required banners + new/unread indicators. ─────────────── */
   /* One step darker than the rehomed swatch, for the same reason as warning
@@ -323,11 +362,11 @@
   --color-attention-foreground: #ffffff;
   --color-attention-border: #d76e26;
 
-  /* ── Backdrop — modal/popover dimming. Dark in both themes so a fixed
+  /* ── Backdrop. Modal/popover dimming. Dark in both themes so a fixed
    *   bg-backdrop/50 darkens the page rather than inverting in dark mode. */
   --color-backdrop: #000000;
 
-  /* ── Elevation — none. The surface is one plane, divided by hairlines
+  /* ── Elevation. None. The surface is one plane, divided by hairlines
    *   rather than stacked, so nothing casts. Kept as declared keys rather
    *   than deleted: `--shadow-elevation-sm|md|lg` and `--shadow-modal` are
    *   registered utilities with call sites, `--surface-shadow` and
@@ -340,7 +379,7 @@
   --shadow-lg: none;
   --shadow-modal: none;
 
-  /* ── Inverse code surface — dark in both themes, because a code block
+  /* ── Inverse code surface. Dark in both themes, because a code block
    *    reads as a terminal rather than as another card. The bundled user
    *    guide's fenced blocks and any copyable snippet use these. ────── */
   --color-code-surface: #20282d;
@@ -348,7 +387,7 @@
   --color-code-control: #2c363c; /* a control (copy button) on that surface */
   --color-code-foreground: #e8edf0;
 
-  /* ── Data visualization — otari's own family, with no counterpart in
+  /* ── Data visualization. otari's own family, with no counterpart in
    *    otari-ai/frontend yet; it is the one place this file deliberately
    *    grows past its source, because the dashboard charts and that repo
    *    has none. A series fill is read against a plot rather than against
@@ -360,7 +399,7 @@
    *    checked result, not a shade someone liked.
    *
    *    `cat-1` … `cat-8` are the categorical slots for grouped series.
-   *    Assign them in this fixed order and never cycle — the CVD margins
+   *    Assign them in this fixed order and never cycle. The CVD margins
    *    are computed on adjacent pairs in exactly this order, so re-ordering
    *    or wrapping around invalidates them. A ninth group folds into
    *    `cat-other`, the deliberately neutral slot, which is the one
@@ -394,8 +433,8 @@
   /* ── HeroUI variable mapping ───────────────────────────────
    * Internal plumbing, and the reason a HeroUI component picks
    * up this palette without a single className. Do NOT consume
-   * --background/--foreground from component code directly —
-   * use Tailwind utilities (bg-background, text-foreground,
+   * --background/--foreground from component code directly.
+   * Use Tailwind utilities (bg-background, text-foreground,
    * text-muted, border-border, bg-surface, bg-surface-alt,
    * bg-default, bg-accent, text-success, etc.).
    *
@@ -443,7 +482,7 @@
   /* The `@theme` block below declares `--color-background-alt` and
    * `--color-surface-alt` at `:root` so Tailwind v4 generates the
    * `bg-background-alt` / `bg-surface-alt` utilities. Re-declare them
-   * here as well so every theme block stays self-contained — each
+   * here as well so every theme block stays self-contained. Each
    * theme owns the complete set of variables it needs rather than
    * relying on inheritance from a sibling theme block. */
   --color-background-alt: var(--color-background-muted);
@@ -503,7 +542,7 @@
     var(--color-foreground) 20%,
     var(--color-surface)
   );
-  /* ── Surfaces — the light block's stagger, mirrored ─────────────────────
+  /* ── Surfaces. The light block's stagger, mirrored ─────────────────────
      The same four levels and the same one-rung offset between the two
      families, read the other way up:
        #08090a   background       (canvas, the deepest ground)
@@ -537,7 +576,7 @@
   --color-border-strong: rgb(255 255 255 / 0.14);
   --color-border-subtle: rgb(255 255 255 / 0.05);
 
-  /* ── Controls — see the light block. Same rung on this theme, which is why
+  /* ── Controls. See the light block. Same rung on this theme, which is why
      the edge and the off-state knob are one value here: the tertiary text step
      is light enough on this ground that a knob at it reads as an object rather
      than as a thickening of its own outline. ───────────────────────────── */
@@ -587,7 +626,7 @@
      Same hue, same ceiling fraction. */
   --color-primary-subtle-foreground: #00b3c1;
 
-  /* ── Link & focus — mirrors the light block's restraint ──────────────── */
+  /* ── Link & focus. Mirrors the light block's restraint ──────────────── */
   --color-link: #00a5b2;
   --color-link-hover: #00bac9;
   --color-focus: #00a5b2;
@@ -606,17 +645,17 @@
   --color-info-subtle: #151e2d;
   --color-info-foreground: #08090a;
 
-  /* ── Attention (warm accent) — brighter honey for dark surfaces.
+  /* ── Attention (warm accent). Brighter honey for dark surfaces.
    *    See the @theme block for what this token is for. ────────────── */
   --color-attention: #d16a25;
   --color-attention-subtle: #281910;
   --color-attention-foreground: #08090a;
   --color-attention-border: #a2511a;
 
-  /* ── Backdrop — dark in both themes (see light block comment) ────── */
+  /* ── Backdrop. Dark in both themes (see light block comment) ────── */
   --color-backdrop: #000000;
 
-  /* ── Elevation — none, mirroring the light block. Worth knowing what
+  /* ── Elevation. None, mirroring the light block. Worth knowing what
    *   this removes: on dark these were never drop shadows but 1px white
    *   rings, which is how a raised surface got an edge here. With them at
    *   `none` a dark surface is separated by `--color-border` alone, which
@@ -633,7 +672,7 @@
   --color-code-control: #2c363c;
   --color-code-foreground: #e8edf0;
 
-  /* Data visualization — the light block's slots re-derived for this
+  /* Data visualization. The light block's slots re-derived for this
      surface rather than reused: hue and slot order are held fixed (so a
      series keeps its identity across a theme switch) while chroma is lifted
      and lightness re-targeted into the dark band, then the whole set is put
@@ -686,13 +725,13 @@
   --overlay-foreground: var(--color-text);
   --overlay-shadow: var(--shadow-lg);
 
-  /* Form fields — lifted pill in dark mode rather than sunken. A
+  /* Form fields. Lifted pill in dark mode rather than sunken. A
      sunken value (darker than body) reads great on a card surface
      but disappears when the field is rendered directly on the page
      body. Pin a value clearly lighter than both body and surface so
      the field reads as a raised pill regardless of the surface it
      sits on. Field border softened for the same reason as light
-     mode — the lift comes from the `--field-background` step above
+     mode. The lift comes from the `--field-background` step above
      body/surface, not from the border weight. A 1px border (matching
      the light block; HeroUI defaults `--field-border-width` to 0)
      firms up the field edge for consistency across themes. */
@@ -722,7 +761,7 @@
 }
 
 /* =============================================================
- * Tailwind v4 utility extensions — expose semantic tokens that
+ * Tailwind v4 utility extensions, which expose semantic tokens that
  * HeroUI doesn't already provide as utilities. Generates
  * bg-background-alt / bg-surface-alt, text-link / text-link-hover,
  * bg-attention & friends, bg-code-surface & friends, and
@@ -732,11 +771,13 @@
  * the @theme block here is non-overlapping with HeroUI's tokens.
  * ============================================================= */
 @theme {
-  /* Brand font stacks — generate font-sans / font-mono / font-display
+  /* Brand font stacks, which generate font-sans / font-mono / font-display
    * utilities and back the typography roles + base resets below. */
-  --font-sans: "Mozilla Text", Arial, sans-serif;
+  --font-sans: "Inter", "Inter Fallback", "Mozilla Text", Arial, sans-serif;
   --font-mono: "Fira Code", "SF Mono", Menlo, Consolas, monospace;
-  --font-display: "Mozilla Headline", "Mozilla Text", Arial, sans-serif;
+  --font-display:
+    "Mozilla Headline", "Mozilla Headline Fallback", "Mozilla Text", Arial,
+    sans-serif;
   --color-background-alt: var(--color-background-muted);
   --color-surface-alt: var(--color-surface-muted);
   /* The deepest surface step, which HeroUI only exposes under its own
@@ -749,7 +790,7 @@
    * exist; a `--color-*` generates no utility until it is registered here. */
   --color-accent-glyph: var(--color-accent-glyph);
   --color-control-indicator: var(--color-control-indicator);
-  /* Attention — warm high-attention accent that pops against the cool UI.
+  /* Attention. Warm high-attention accent that pops against the cool UI.
    * Reserved for action-required banners and new/unread indicators; use it
    * sparingly so it keeps its pull. Distinct from --color-warning (caution):
    * attention means "look here / noteworthy", not "be careful". Generates
@@ -814,8 +855,7 @@
   --color-border-strong: var(--color-border-strong);
   /* The chart slots, and the fourth instance of the shape above found in one
      pass. `colors.md` documents `bg-chart-cat-1` on a `<Dot>` as its worked
-     example, `src/styles/dotRamp.test.ts` polices which of these a status dot
-     may take, and all thirteen were declared in both theme blocks and
+     example, and all thirteen were declared in both theme blocks and
      registered in neither, so every one of those classes produced no rule.
      Charts themselves never noticed: `metrics/charts` hands recharts a
      `var(--color-chart-*)` as a fill prop, which reads the declaration
@@ -916,15 +956,8 @@
  * sides so the next reader finds a rule rather than an accident.
  * ============================================================= */
 :root {
-  /* Size / line-height per step, in rem so the scale follows the reader's own
-   * default rather than a number we picked (otari#1368). Each step is a whole
-   * pixel at the usual 16px root, which is what the earlier pixel scale was
-   * tuned for and tested at 100%, 125% and 150% zoom: a fractional size reflows
-   * every dense table for no legible gain. A reader who raises their default
-   * gets fractional sizes, and that is the trade, because the alternative is
-   * refusing them the setting. Tracking lives in the @theme registration above,
-   * positive on the small steps where tight setting goes muddy and negative on
-   * the large ones where it goes loose. */
+  /* In rem so the scale follows the reader's default; each step is a whole
+     pixel at a 16px root, since fractional sizes reflow dense tables. */
   --text-xs: 0.75rem;
   --text-xs--line-height: 1.125rem;
   /* The seventh step, between 12 and 14, which Tailwind does not ship. Named
@@ -1018,13 +1051,23 @@
  * floats over the corner. Nothing in this dashboard floats there for long, so
  * it is zero here; a superset that pins a support launcher or a call to action
  * to the corner sets it on the root for as long as that control is mounted.
+ *
+ * `--star-prompt-clearance` is the shell's own, for the phone's floating star
+ * prompt, which is core and must not take over a superset's value. The content
+ * area's bottom padding takes the larger of the two, and so does the toast
+ * stack, which floats over the same corner.
  * ============================================================= */
 :root {
   --shell-corner-clearance: 0px;
+  --star-prompt-clearance: 0px;
+  --toaster-offset: max(
+    var(--shell-corner-clearance),
+    var(--star-prompt-clearance)
+  );
 }
 
 /* =============================================================
- * Typography scale — semantic, opinionated, role-named.
+ * Typography scale. Semantic, opinionated, role-named.
  *
  * Use these utilities for any text whose purpose maps to one of
  * the roles below. They enforce a small, deliberate hierarchy so
@@ -1038,13 +1081,13 @@
  * → caption → overline scale. Pick the one whose role matches the
  * meaning of the text, not its size:
  *
- *   text-display    — single biggest, page-defining text. One per route.
- *   text-heading    — major section heading.
- *   text-title      — card/widget/dialog title.
- *   text-body       — default readable body text (matches <body>).
- *   text-emphasis   — emphasized body text. Use rarely.
- *   text-caption    — supporting metadata (timestamps, helper text).
- *   text-overline   — small uppercase label above a group.
+ *   text-display:  single biggest, page-defining text. One per route.
+ *   text-heading:  major section heading.
+ *   text-title:    card/widget/dialog title.
+ *   text-body:     default readable body text (matches <body>).
+ *   text-emphasis: emphasized body text. Use rarely.
+ *   text-caption:  supporting metadata (timestamps, helper text).
+ *   text-overline: small uppercase label above a group.
  *
  * The shell chrome (the rails, the account menu, the top bar) reads a step
  * below the content scale, because it is furniture around a page rather than
@@ -1052,9 +1095,9 @@
  * size repeated inline in a component is a scale nobody can see the whole of,
  * and these were six arbitrary values across four nav files before.
  *
- *   text-shell-label     — a row label in the rail, the menu, or the top bar.
- *   text-shell-secondary — the second line under one of those labels.
- *   text-shell-monogram  — the initials in an avatar.
+ *   text-shell-label:     a row label in the rail, the menu, or the top bar.
+ *   text-shell-secondary: the second line under one of those labels.
+ *   text-shell-monogram:  the initials in an avatar.
  *
  * These three carry metrics only, no color and no weight: one menu row is
  * `text-foreground` resting and `text-muted` disabled, and an identity line is
@@ -1300,11 +1343,8 @@
   font-family: var(--font-sans);
   line-height: 1.5;
   font-weight: 400;
-  /* No font-size here on purpose. The root resolves from the reader's own
-     default, which a device or a platform may set as well as a browser
-     preference, and naming a value replaces their choice with ours. Every
-     length in this file is rem, so the whole product follows whatever they
-     picked. otari#1368. */
+  /* No font-size: the root follows the reader's default, and every length
+     here is rem. */
   color-scheme: light dark;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -1438,6 +1478,22 @@ body {
   height: var(--field-height);
   padding-block: var(--field-padding-block);
 }
+/* HeroUI's search box is a group around the icon, the input and the clear
+   button, and it declares a height of its own (2.25rem) instead of reading
+   this family's. The group takes the height, and the edge its siblings draw;
+   an invalid group keeps HeroUI's. Its focus ring is the text field's, below.
+
+   The inline padding the family applies above is left off here: the group
+   places its own icon and clear button, so the family's inset would double it.
+   The input inside keeps its own rule below. */
+.search-field__group {
+  min-height: var(--field-height);
+  height: var(--field-height);
+  box-shadow: none;
+}
+.search-field__group:not([data-invalid="true"]) {
+  border-color: var(--color-control-border);
+}
 /* A textarea keeps the floor and takes no height, since it is the one field
    that should grow with what somebody typed.
    
@@ -1454,13 +1510,9 @@ textarea.input {
   padding-block: var(--field-padding-block);
 }
 
-/* The container a full-bleed section measures itself against.
- *
- * `.otari-bleed` spans `100cqw` rather than `100vw`, because `<main>` sits
- * beside the rail and a viewport-width band would run underneath the sidebar.
- * This is what makes that unit resolve to the width of `<main>` itself. It
- * constrains inline size only, so the scroll container still scrolls.
- * `design-system/design-system.css` has the band. */
+/* What `cqw` is a share of in the page's gutter, so a page measures itself
+ * against `<main>` and not against a window that also holds the rail.
+ * Inline size only, so the pane still scrolls. */
 main {
   container-type: inline-size;
 }
@@ -1472,6 +1524,8 @@ main {
  * arrow, so every hand-rolled control in this product (tabs, nav rows, row
  * actions, disclosure triggers, pagination) looked inert under the pointer while
  * HeroUI's own components looked clickable. That is a difference nobody chose.
+ * Checkboxes and radio options are a `<label>` wrapping a visually hidden
+ * `<input>` (react-aria's markup), so the label is what the pointer lands on.
  *
  * In `@layer base` so a component's own rule still wins, and keyed on what the
  * element *is* rather than on a class a call site has to remember. A disabled
@@ -1483,11 +1537,13 @@ main {
   summary,
   [role="button"]:not([aria-disabled="true"]),
   [role="switch"]:not(:disabled),
-  [role="tab"]:not([aria-disabled="true"]) {
+  [role="tab"]:not([aria-disabled="true"]),
+  label:has(input:is([type="checkbox"], [type="radio"]):not(:disabled)) {
     cursor: pointer;
   }
   button:disabled,
-  [aria-disabled="true"] {
+  [aria-disabled="true"],
+  label:has(input:is([type="checkbox"], [type="radio"]):disabled) {
     cursor: not-allowed;
   }
 }
@@ -1511,6 +1567,8 @@ main {
  * document's vertical overscroll (Android's pull-to-refresh, iOS's rubber band
  * on the whole frame) only ever reloads the page or moves the header. The
  * horizontal axis is left alone: it is a desktop trackpad's back and forward.
+ * An inner horizontal scroller carries `overscroll-x-contain` so its own
+ * end does not trigger that.
  * ============================================================= */
 html,
 body {
@@ -1556,7 +1614,8 @@ body {
    a click should not ring the field. */
 @layer utilities {
   .input[data-focus-visible="true"],
-  .textarea[data-focus-visible="true"] {
+  .textarea[data-focus-visible="true"],
+  .search-field__group:has(.search-field__input[data-focus-visible="true"]) {
     outline: 2px solid var(--focus-ring-ink, var(--color-focus));
     outline-offset: 2px;
   }
@@ -1835,7 +1894,7 @@ body {
 /* Where an edge is too loud, named as a place rather than remembered per
    button. `.otari-toolbar`, `.otari-pagination`, `.otari-table` and the
    per-page table classes already work this way for inputs and pagination
-   controls; `.otari-bulk-bar` and `.otari-breakdown` already exist too.
+   controls; `.otari-breakdown` already exists too.
    `.otari-rail` is a new class name, for the place the approved prototype
    declared as `place-nav` and this stylesheet had no word for. Its `place-row`
    is deliberately NOT here: measured page by page, every candidate for it was
@@ -1952,7 +2011,6 @@ body {
 .otari-actions .button--ghost,
 .otari-pagination .button--ghost,
 .otari-table .button--ghost,
-.otari-bulk-bar .button--ghost,
 .otari-breakdown .button--ghost,
 .otari-rail .button--ghost,
 .otari-setup-actions .button--ghost,
@@ -2254,10 +2312,6 @@ body {
 }
 
 @media (max-width: 767px) {
-  /* A select inside a table cell is the third place the dense height outlives
-     the floor. Not the same as #927: a row's Edit and Delete cannot reach 44
-     without widening the lane, while a cell's select is one control with the
-     row's height to grow into. */
   .table__cell .select__trigger {
     height: 2.75rem;
     min-height: 2.75rem;
@@ -2281,13 +2335,15 @@ body {
  *
  * A floor rather than a size, so it raises what is under it and leaves the
  * larger sizes alone, and it is `min-*` so an explicit `h-8` on a button still
- * decides the desktop height. `[data-slot="button"]` is only ever HeroUI's
- * Button, which is why the hook is narrow enough to be safe.
+ * decides the desktop height. `[data-slot="button"]` is HeroUI's Button, and
+ * `.button` is the class `buttonVariants()` gives a link or trigger drawn as
+ * one, so both are reached and nothing else is.
  *
  * 767px is the shell's own MOBILE_QUERY boundary (`AppShell`), so the rule
  * applies exactly where the sidebar has already become a drawer. */
 @media (max-width: 767px) {
-  [data-slot="button"] {
+  [data-slot="button"],
+  .button {
     min-height: 2.75rem;
     min-width: 2.75rem;
   }
@@ -2314,7 +2370,7 @@ body {
   }
 }
 
-/* Backdrop dimming — HeroUI's default backdrop variant is `opaque`, and that
+/* Backdrop dimming. HeroUI's default backdrop variant is `opaque`, and that
  * modifier applies `bg-backdrop` at full strength. `--color-backdrop` is pure
  * black in both themes on purpose (see its comment above: a fixed alpha then
  * dims rather than inverting), so the default renders a solid black sheet that
@@ -2333,9 +2389,9 @@ body {
   background-color: color-mix(in srgb, var(--color-backdrop) 50%, transparent);
 }
 
-/* Card outlines — HeroUI v3 ships with shadow-only Cards. On a white
+/* Card outlines. HeroUI v3 ships with shadow-only Cards. On a white
  * body + white card surface the shadow alone reads as a faint blur,
- * not a clear section edge — reviewers flagged the dashboard widgets
+ * not a clear section edge. Reviewers flagged the dashboard widgets
  * as "merged and invisible". Add a 1px border-stroked outline by
  * default so every Card has a hard edge regardless of elevation. The
  * `--transparent` modifier (`<Card className="card--transparent">`)
@@ -2466,11 +2522,9 @@ body {
  * because a hidden column is a number somebody came to read and cannot.
  *
  * The scroller is the row area only. HeroUI puts `overflow-x-auto` on
- * `.table__scroll-container`, *inside* `.table-root`, and the bounding rules
- * were on `.table__header`, also inside it, so they were as wide as the table
- * rather than as wide as the section and they moved when it scrolled. The rules
- * move to the root, outside the scroller, where they span the section and stay
- * put.
+ * `.table__scroll-container`, *inside* `.table-root`, so the lines above and
+ * below the table are on the frame outside it, where they span the page and
+ * stay put.
  *
  * The identity lane freezes. A row is unreadable the moment the thing it names
  * has scrolled away, so the first column pins to the left with the control edge
@@ -2487,21 +2541,6 @@ body {
  * in by adding its own hook to these selectors rather than by this reaching
  * pages whose design does not exist yet.
  * ============================================================= */
-.otari-breakdown .otari-table.table-root {
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
-}
-/* The header's own edges, declared here and nowhere else. `border-top: 0` is
-   load-bearing: the rule above draws the table's top edge on `.table-root`, and
-   the header is its first child, so a top border here would sit directly under
-   that one and read as a 2px rule. This block used to carry only the zero,
-   while `background-color` and `border-bottom` were set again per page some 680
-   lines below at equal specificity, where the later source position won and put
-   the doubled border back. Keeping all three together is what stops the next
-   edit from reintroducing it: there is one place to look. */
-.otari-breakdown .otari-table .table__header {
-  border-top: 0;
-}
 /* Only the breakdown tables freeze a lane. Where a table does scroll and its
    identity is not the first lane, the frozen region runs from the first lane
    through the row header inclusive; if that exceeds about a third of the
@@ -2536,6 +2575,19 @@ body {
 .otari-breakdown .table__column:first-child {
   min-width: 11.25rem;
 }
+/* A task's tables by model and by session sit side by side at the same width.
+   Their shared lanes are fixed, so the first lane takes the rest in both and
+   the columns line up. */
+.otari-receipt-detail .table__column[data-key="requests"],
+.otari-receipt-detail .table__column[data-key="cost"] {
+  width: calc(7.5rem + var(--outer));
+}
+/* Not pinned: they scroll with the row they open under. */
+.otari-receipt-detail .table__column:first-child,
+.otari-receipt-detail .table__cell:first-child {
+  position: static;
+  background-color: transparent;
+}
 
 /* Models and Providers, on the same terms as the tables before them. Models'
    `policy` lane is the one place the separation rule bites so far: it is a
@@ -2543,14 +2595,6 @@ body {
    numeric lanes. A right-aligned number and a left-aligned label put their
    content on the same pixel, so the lane is given explicit room on its left
    rather than relying on the cell padding both sides already spend. */
-.otari-models-table .otari-table.table-root,
-.otari-offerings-table .otari-table.table-root,
-.otari-domains-table .otari-table.table-root,
-.otari-providers-table .otari-table.table-root,
-.otari-routing-table .otari-table.table-root {
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
-}
 .otari-models-table .table__column[data-key="name"] {
   min-width: 12.5rem;
 }
@@ -2562,8 +2606,8 @@ body {
    to one line rather than doubling the header row. */
 @media (max-width: 767px) {
   .otari-offerings-table .table__column[data-key="provider"] {
-    min-width: 10rem;
-    width: 10rem;
+    min-width: calc(10rem + var(--outer));
+    width: calc(10rem + var(--outer));
   }
   .otari-offerings-table .table__column {
     white-space: nowrap;
@@ -2622,10 +2666,6 @@ body {
    and Status each sized to their longest value, and Model, Routing and API key
    share what is left, cut short with their full text as a title. Below 60rem
    the table holds that width and scrolls, which is what the pins are for. */
-.otari-activity-table .otari-table.table-root {
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
-}
 .otari-activity-table .table__content {
   table-layout: fixed;
   width: 100%;
@@ -2644,23 +2684,27 @@ body {
   white-space: nowrap;
 }
 .otari-activity-table .table__column[data-key="time"] {
-  width: 5.25rem;
+  width: calc(5.25rem + var(--gutter) - 0.75rem);
 }
 .otari-activity-table .table__column[data-key="user"] {
-  width: 8rem;
+  width: calc(8rem + var(--outer));
 }
 .otari-activity-table .table__column[data-key="input_tokens"] {
-  width: 6rem;
+  width: calc(6rem + var(--outer));
 }
 .otari-activity-table .table__column[data-key="output_tokens"] {
-  width: 5.5rem;
+  width: calc(5.5rem + var(--outer));
 }
-.otari-activity-table .table__column[data-key="cost"],
+/* Cost also holds "+$0.0090", what a request that left its first choice paid
+   over that choice's rates, beside "$0.0167". */
+.otari-activity-table .table__column[data-key="cost"] {
+  width: calc(9rem + var(--outer));
+}
 .otari-activity-table .table__column[data-key="latency"] {
-  width: 5.75rem;
+  width: calc(5.75rem + var(--outer));
 }
 .otari-activity-table .table__column[data-key="status"] {
-  width: 6.5rem;
+  width: calc(6.5rem + var(--gutter) - 0.75rem);
 }
 
 /* Each pin is offset by the width of everything pinned before it. */
@@ -2669,21 +2713,25 @@ body {
   position: sticky;
   left: 0;
   z-index: 1;
-  background-color: var(--color-background);
+  background-color: var(--row-ground, var(--color-background));
 }
 .otari-activity-table .table__column[data-key="user"],
 .otari-activity-table .table__cell[data-column="user"] {
   position: sticky;
-  left: 5.25rem;
+  left: calc(5.25rem + var(--gutter) - 0.75rem);
   z-index: 1;
-  background-color: var(--color-background);
+  background-color: var(--row-ground, var(--color-background));
 }
 .otari-activity-table .table__column[data-key="model"],
 .otari-activity-table .table__cell[data-column="model"] {
   position: sticky;
-  left: 13.25rem;
+  left: calc(13.25rem + var(--gutter) - 0.75rem);
   z-index: 1;
-  background-color: var(--color-background);
+  background-color: var(--row-ground, var(--color-background));
+}
+.otari-activity-table--no-user .table__column[data-key="model"],
+.otari-activity-table--no-user .table__cell[data-column="model"] {
+  left: calc(5.25rem + var(--gutter) - 0.75rem);
 }
 /* One boundary, at the edge of the held region, and only while it is holding
    something back. */
@@ -2693,10 +2741,6 @@ body {
 }
 /* Sessions: one row per agent session, dense on a desk. Last activity and Name
    are held while the measures scroll, from md up; below md the table is cards. */
-.otari-sessions-table .otari-table.table-root {
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
-}
 .otari-sessions-table .table__row .table__cell {
   height: 2.75rem;
   padding-block: 0;
@@ -2709,31 +2753,45 @@ body {
   white-space: nowrap;
 }
 .otari-sessions-table .table__column[data-key="last_activity"] {
-  width: 11.375rem;
-  min-width: 11.375rem;
+  width: calc(11.375rem + var(--gutter) - 1rem);
+  min-width: calc(11.375rem + var(--gutter) - 1rem);
 }
 .otari-sessions-table .table__column[data-key="name"] {
   min-width: 10rem;
 }
+/* A fixed lane, like Tokens, so the table is as wide before its rows land as
+   after. The name in it truncates; the marks and the count never shrink. */
+.otari-sessions-table .table__column[data-key="model"] {
+  width: calc(18rem + var(--outer));
+  min-width: calc(18rem + var(--outer));
+}
+.otari-sessions-table .table__column[data-key="user"] {
+  width: calc(4.5rem + var(--outer));
+  min-width: calc(4.5rem + var(--outer));
+}
 .otari-sessions-table .table__column[data-key="levels"] {
-  width: 6rem;
-  min-width: 6rem;
+  width: calc(6rem + var(--outer));
+  min-width: calc(6rem + var(--outer));
 }
 .otari-sessions-table .table__column[data-key="latency"] {
-  width: 6rem;
-  min-width: 6rem;
+  width: calc(6rem + var(--outer));
+  min-width: calc(6rem + var(--outer));
 }
+/* Wide enough for a session in the hundreds of thousands of tokens on one
+   line, so the lane is the same width before its rows arrive as after. */
 .otari-sessions-table .table__column[data-key="tokens"] {
-  width: 11rem;
-  min-width: 11rem;
+  width: calc(17.75rem + var(--outer));
+  min-width: calc(17.75rem + var(--outer));
 }
+/* Before Levels, so a desk shows the total and what leaving the first choice
+   added without scrolling sideways. */
 .otari-sessions-table .table__column[data-key="cost"] {
-  width: 6.5rem;
-  min-width: 6.5rem;
+  width: calc(9rem + var(--outer));
+  min-width: calc(9rem + var(--outer));
 }
 .otari-sessions-table .table__column[data-key="tags"] {
-  width: 6rem;
-  min-width: 6rem;
+  width: calc(6rem + var(--outer));
+  min-width: calc(6rem + var(--outer));
 }
 @media (min-width: 48rem) {
   .otari-sessions-table .table__row .table__cell {
@@ -2749,7 +2807,7 @@ body {
   .otari-sessions-table .table__column[data-key="name"],
   .otari-sessions-table .table__cell[data-column="name"] {
     position: sticky;
-    left: 11.375rem;
+    left: calc(11.375rem + var(--gutter) - 1rem);
     z-index: 1;
     background-color: var(--color-background);
   }
@@ -2762,6 +2820,7 @@ body {
    paints its own background over the row's. */
 .otari-sessions-table .table__row.is-peeked .table__cell {
   background-color: var(--color-surface-subtle);
+  --row-ground: var(--color-surface-subtle);
 }
 /* The request open in the panel. A translucent wash on the cells, so a failed or
    absorbed row keeps its tint and a pinned cell keeps its own background. */
@@ -2771,9 +2830,9 @@ body {
     color-mix(in oklab, var(--color-text) 6%, transparent)
   );
 }
-/* The session panel's rows and resize handles sit flush with a scrolling
-   pane, which would clip the base ring's outward 2px, so theirs is drawn
-   inside. */
+/* A ring drawn inside. The session panel's rows and resize handles sit flush
+   with a scrolling pane, which would clip the base ring's outward 2px, and a
+   Tools row sits between two rules, which the outward ring would cross. */
 .otari-trace-ring:focus-visible {
   outline: 2px solid var(--focus-ring-ink, var(--color-focus));
   outline-offset: -2px;
@@ -2837,44 +2896,44 @@ body {
   min-width: 10rem;
 }
 .otari-mcp-table .table__column[data-key="mode"] {
-  width: 6.5rem;
-  min-width: 6.5rem;
+  width: calc(6.5rem + var(--outer));
+  min-width: calc(6.5rem + var(--outer));
 }
 .otari-mcp-table .table__column[data-key="connections"] {
-  width: 8rem;
-  min-width: 8rem;
+  width: calc(8rem + var(--outer));
+  min-width: calc(8rem + var(--outer));
 }
 /* Wide enough for the longest value, EVERY REQUEST, on one line. */
 .otari-mcp-table .table__column[data-key="availability"] {
-  width: 10.5rem;
-  min-width: 10.5rem;
+  width: calc(10.5rem + var(--outer));
+  min-width: calc(10.5rem + var(--outer));
 }
 /* Three 24px actions 16px apart, plus the cell's padding. */
 .otari-mcp-table .table__column[data-key="actions"] {
-  width: 8.5rem;
-  min-width: 8.5rem;
+  width: calc(8.5rem + var(--outer));
+  min-width: calc(8.5rem + var(--outer));
 }
 /* A server's exceptions: two 24px actions keep a fixed lane while who and
    what share the rest. */
 .otari-mcp-grants-table .table__column[data-key="actions"] {
-  width: 6rem;
-  min-width: 6rem;
+  width: calc(6rem + var(--outer));
+  min-width: calc(6rem + var(--outer));
 }
 .otari-budgets-table .table__row .table__cell {
   height: 3.625rem;
   padding-block: 0;
 }
 .otari-budgets-table .table__column[data-key="usage"] {
-  width: 12.5rem;
-  min-width: 12.5rem;
+  width: calc(12.5rem + var(--outer));
+  min-width: calc(12.5rem + var(--outer));
 }
 .otari-budgets-table .table__column[data-key="users"] {
-  width: 5.625rem;
-  min-width: 5.625rem;
+  width: calc(5.625rem + var(--outer));
+  min-width: calc(5.625rem + var(--outer));
 }
 .otari-budgets-table .table__column[data-key="actions"] {
-  width: 9rem;
-  min-width: 9rem;
+  width: calc(9rem + var(--outer));
+  min-width: calc(9rem + var(--outer));
 }
 /* The slack absorber, so the lanes after the identity stay next to it. */
 .otari-budgets-table .table__column[data-key="default-for"] {
@@ -2897,20 +2956,20 @@ body {
   border-right: 1px solid var(--color-control-border);
 }
 .otari-budgets-table .table__column[data-key="owner"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-budgets-table .table__column[data-key="id"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-budgets-table .table__column[data-key="limit"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-budgets-table .table__column[data-key="reset"] {
-  width: 6.25rem;
-  min-width: 6.25rem;
+  width: calc(6.25rem + var(--outer));
+  min-width: calc(6.25rem + var(--outer));
 }
 .otari-budgets-table .table__cell {
   white-space: nowrap;
@@ -2920,20 +2979,20 @@ body {
   padding-block: 0;
 }
 .otari-accounts-table .table__column[data-key="last-sign-in"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-accounts-table .table__column[data-key="status"] {
-  width: 10rem;
-  min-width: 10rem;
+  width: calc(10rem + var(--outer));
+  min-width: calc(10rem + var(--outer));
 }
 .otari-accounts-table .table__column[data-key="access"] {
-  width: 11.875rem;
-  min-width: 11.875rem;
+  width: calc(11.875rem + var(--outer));
+  min-width: calc(11.875rem + var(--outer));
 }
 .otari-accounts-table .table__column[data-key="actions"] {
-  width: 6rem;
-  min-width: 6rem;
+  width: calc(6rem + var(--outer));
+  min-width: calc(6rem + var(--outer));
 }
 /* The slack absorber, so the lanes after the identity stay adjacent to it. */
 .otari-accounts-table .table__column[data-key="organizations"] {
@@ -2945,8 +3004,8 @@ body {
   left: 0;
   z-index: 1;
   background-color: var(--color-background);
-  width: 18.75rem;
-  min-width: 18.75rem;
+  width: calc(18.75rem + var(--outer));
+  min-width: calc(18.75rem + var(--outer));
 }
 .otari-accounts-table[data-scrolled="true"] .table__column[data-key="account"],
 .otari-accounts-table[data-scrolled="true"]
@@ -2959,12 +3018,12 @@ body {
   padding-block: 0;
 }
 .otari-blocked-emails-table .table__column[data-key="added"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-blocked-emails-table .table__column[data-key="actions"] {
-  width: 10rem;
-  min-width: 10rem;
+  width: calc(10rem + var(--outer));
+  min-width: calc(10rem + var(--outer));
 }
 .otari-blocked-emails-table .table__column[data-key="entry"] {
   min-width: 18.75rem;
@@ -2974,8 +3033,8 @@ body {
   padding-block: 0;
 }
 .otari-workspaces-table .table__column[data-key="created"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 /* The slack absorber, for the reason the pricing tables' trailing lane is one:
    without it the identity lane takes every unused pixel and throws the three
@@ -2984,8 +3043,8 @@ body {
   min-width: 13.75rem;
 }
 .otari-workspaces-table .table__column[data-key="actions"] {
-  width: 6rem;
-  min-width: 6rem;
+  width: calc(6rem + var(--outer));
+  min-width: calc(6rem + var(--outer));
 }
 .otari-workspaces-table .table__column[data-key="name"],
 .otari-workspaces-table .table__cell[data-column="name"] {
@@ -2993,8 +3052,8 @@ body {
   left: 0;
   z-index: 1;
   background-color: var(--color-background);
-  width: 27.5rem;
-  min-width: 27.5rem;
+  width: calc(27.5rem + var(--outer));
+  min-width: calc(27.5rem + var(--outer));
 }
 .otari-workspaces-table[data-scrolled="true"] .table__column[data-key="name"],
 .otari-workspaces-table[data-scrolled="true"] .table__cell[data-column="name"] {
@@ -3008,19 +3067,19 @@ body {
   min-width: 15rem;
 }
 .otari-provider-keys-table .table__column[data-key="provider"] {
-  width: 9.375rem;
-  min-width: 9.375rem;
+  width: calc(9.375rem + var(--outer));
+  min-width: calc(9.375rem + var(--outer));
 }
 .otari-provider-keys-table .table__column[data-key="api_key"] {
-  width: 8.125rem;
-  min-width: 8.125rem;
+  width: calc(8.125rem + var(--outer));
+  min-width: calc(8.125rem + var(--outer));
 }
 .otari-provider-keys-table .table__column[data-key="api_base"] {
   min-width: 12.5rem;
 }
 .otari-provider-keys-table .table__column[data-key="created"] {
-  width: 7.5rem;
-  min-width: 7.5rem;
+  width: calc(7.5rem + var(--outer));
+  min-width: calc(7.5rem + var(--outer));
 }
 /* The one lane whose armed state is wider than its resting one: the archive
    confirm swaps a glyph for the word "Archive" and a Cancel beside it, and the
@@ -3030,8 +3089,8 @@ body {
    Cancel in the row, it is the smallest width at which arming one moves no
    column, and 17.5rem still shifts the name and api_base lanes. */
 .otari-provider-keys-table .table__column[data-key="actions"] {
-  width: 18rem;
-  min-width: 18rem;
+  width: calc(18rem + var(--outer));
+  min-width: calc(18rem + var(--outer));
 }
 .otari-provider-keys-table .table__column[data-key="name"],
 .otari-provider-keys-table .table__cell[data-column="name"] {
@@ -3061,16 +3120,16 @@ body {
   min-width: 14rem;
 }
 .otari-guardrail-definitions-table .table__column[data-key="credentials"] {
-  width: 9rem;
-  min-width: 9rem;
+  width: calc(9rem + var(--outer));
+  min-width: calc(9rem + var(--outer));
 }
 .otari-guardrail-definitions-table .table__column[data-key="status"] {
-  width: 11rem;
-  min-width: 11rem;
+  width: calc(11rem + var(--outer));
+  min-width: calc(11rem + var(--outer));
 }
 .otari-guardrail-definitions-table .table__column[data-key="actions"] {
-  width: 9rem;
-  min-width: 9rem;
+  width: calc(9rem + var(--outer));
+  min-width: calc(9rem + var(--outer));
 }
 /* Where each one runs. No status lane: the switch in the actions is the
    status. The profile lane is the widest, because under a broken guardrail it
@@ -3087,22 +3146,22 @@ body {
   min-width: 11rem;
 }
 .otari-guardrail-mandates-table .table__column[data-key="mode"] {
-  width: 6.5rem;
-  min-width: 6.5rem;
+  width: calc(6.5rem + var(--outer));
+  min-width: calc(6.5rem + var(--outer));
 }
 /* Sized to "Serve it unchecked" on one line, since a wrapped answer reads as
    two. The cell does not wrap either, so a longer phrasing grows the lane
    rather than breaking it. */
 .otari-guardrail-mandates-table .table__column[data-key="on_unavailable"] {
-  width: 12rem;
-  min-width: 12rem;
+  width: calc(12rem + var(--outer));
+  min-width: calc(12rem + var(--outer));
 }
 .otari-guardrail-mandates-table .table__cell[data-column="on_unavailable"] {
   white-space: nowrap;
 }
 .otari-guardrail-mandates-table .table__column[data-key="actions"] {
-  width: 9rem;
-  min-width: 9rem;
+  width: calc(9rem + var(--outer));
+  min-width: calc(9rem + var(--outer));
 }
 /* The models offered on one organization provider key, inside that key's row
    detail. Five rate lanes and two controls, so the name lane is the one that
@@ -3123,20 +3182,20 @@ body {
 .otari-offered-models-table .table__column[data-key="output"],
 .otari-offered-models-table .table__column[data-key="cache_read"],
 .otari-offered-models-table .table__column[data-key="cache_write"] {
-  width: 7.5rem;
-  min-width: 7.5rem;
+  width: calc(7.5rem + var(--outer));
+  min-width: calc(7.5rem + var(--outer));
 }
 .otari-offered-models-table .table__column[data-key="source"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-offered-models-table .table__column[data-key="enabled"] {
-  width: 6.25rem;
-  min-width: 6.25rem;
+  width: calc(6.25rem + var(--outer));
+  min-width: calc(6.25rem + var(--outer));
 }
 .otari-offered-models-table .table__column[data-key="actions"] {
-  width: 6.25rem;
-  min-width: 6.25rem;
+  width: calc(6.25rem + var(--outer));
+  min-width: calc(6.25rem + var(--outer));
 }
 /* A column per region beside the provider's price. Narrow, with its header
    free to wrap (a region is named "Southeast Asia"), and a narrower model
@@ -3145,8 +3204,8 @@ body {
   min-width: 12rem;
 }
 .otari-offered-models-table .table__column[data-key^="region:"] {
-  width: 6.5rem;
-  min-width: 6.5rem;
+  width: calc(6.5rem + var(--outer));
+  min-width: calc(6.5rem + var(--outer));
   white-space: normal;
   text-align: end;
 }
@@ -3155,27 +3214,27 @@ body {
   padding-block: 0;
 }
 .otari-members-table .table__column[data-key="member"] {
-  width: 16.25rem;
-  min-width: 16.25rem;
+  width: calc(16.25rem + var(--outer));
+  min-width: calc(16.25rem + var(--outer));
 }
 .otari-members-table .table__column[data-key="role"] {
-  width: 8.75rem;
-  min-width: 8.75rem;
+  width: calc(8.75rem + var(--outer));
+  min-width: calc(8.75rem + var(--outer));
 }
 .otari-members-table .table__column[data-key="status"] {
-  width: 8.125rem;
-  min-width: 8.125rem;
+  width: calc(8.125rem + var(--outer));
+  min-width: calc(8.125rem + var(--outer));
 }
 .otari-members-table .table__column[data-key="workspaces"] {
   min-width: 13.75rem;
 }
 .otari-members-table .table__column[data-key="spend"] {
-  width: 7.5rem;
-  min-width: 7.5rem;
+  width: calc(7.5rem + var(--outer));
+  min-width: calc(7.5rem + var(--outer));
 }
 .otari-members-table .table__column[data-key="actions"] {
-  width: 9rem;
-  min-width: 9rem;
+  width: calc(9rem + var(--outer));
+  min-width: calc(9rem + var(--outer));
 }
 .otari-members-table .table__column[data-key="member"],
 .otari-members-table .table__cell[data-column="member"] {
@@ -3194,10 +3253,6 @@ body {
    above and below, no side rules, cells that never wrap). Rows are 44px at
    every width rather than Sessions' 28px on a desk, because each carries a
    pressable menu trigger. Key takes the width the fixed lanes leave. */
-.otari-keys-table .otari-table.table-root {
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
-}
 .otari-keys-table .table__row .table__cell {
   height: 2.75rem;
   padding-block: 0;
@@ -3219,38 +3274,38 @@ body {
   max-width: 0;
 }
 .otari-keys-table .table__column[data-key="state"] {
-  width: 7rem;
-  min-width: 7rem;
+  width: calc(7rem + var(--outer));
+  min-width: calc(7rem + var(--outer));
 }
 .otari-keys-table .table__column[data-key="owner"] {
-  width: 10.5rem;
-  min-width: 10.5rem;
+  width: calc(10.5rem + var(--outer));
+  min-width: calc(10.5rem + var(--outer));
 }
 .otari-keys-table .table__cell[data-column="owner"] {
   max-width: 10.5rem;
 }
 .otari-keys-table .table__column[data-key="used"],
 .otari-keys-table .table__column[data-key="expires"] {
-  width: 6.5rem;
-  min-width: 6.5rem;
+  width: calc(6.5rem + var(--outer));
+  min-width: calc(6.5rem + var(--outer));
 }
 /* A budget is "$15.00 a day" at most. */
 .otari-keys-table .table__column[data-key="budget"] {
-  width: 10rem;
-  min-width: 10rem;
+  width: calc(10rem + var(--outer));
+  min-width: calc(10rem + var(--outer));
 }
 .otari-keys-table .table__column[data-key="spend"] {
-  width: 10rem;
-  min-width: 10rem;
+  width: calc(10rem + var(--outer));
+  min-width: calc(10rem + var(--outer));
 }
 .otari-keys-table .table__column[data-key="tokens"] {
-  width: 5.5rem;
-  min-width: 5.5rem;
+  width: calc(5.5rem + var(--outer));
+  min-width: calc(5.5rem + var(--outer));
 }
 /* 56px: the 32px trigger, the row's 16px end padding, and 8px before it. */
 .otari-keys-table .table__column[data-key="actions"] {
-  width: 3.5rem;
-  min-width: 3.5rem;
+  width: calc(3.5rem + var(--outer));
+  min-width: calc(3.5rem + var(--outer));
 }
 .otari-keys-table .table__column[data-key="actions"],
 .otari-keys-table .table__cell[data-column="actions"] {
@@ -3284,35 +3339,14 @@ body {
 }
 .otari-breakdown .table__column[data-key="requests"],
 .otari-breakdown .table__column[data-key="tokens"] {
-  width: 6.875rem;
+  width: calc(6.875rem + var(--outer));
 }
 .otari-breakdown .table__column[data-key="spend"],
 .otari-breakdown .table__column[data-key="calls"],
 .otari-breakdown .table__column[data-key="failed"] {
-  width: 6.25rem;
+  width: calc(6.25rem + var(--outer));
 } /* Header background and edges: see the divided-surface table block above, which
    is now the only place they are declared. */
-
-/* The rail's footprint, published by the shell (`data-rail`) so a fixed overlay
- * can center on the content beside the rail instead of on the viewport. Zero by
- * default, which is what every surface without the shell gets and what the
- * off-canvas drawer costs the content below `md`.
- *
- * The media query is belt and braces rather than the thing that makes this
- * correct: the shell says `drawer` below `md`, so the zero above already
- * answers that case. It is kept so a viewport change is right during the frame
- * before the shell's own media listener has re-rendered. */
-[data-rail] {
-  --rail-width: 0px;
-}
-@media (min-width: 48rem) {
-  [data-rail="expanded"] {
-    --rail-width: 16.5rem;
-  }
-  [data-rail="collapsed"] {
-    --rail-width: 4.5rem;
-  }
-}
 
 /* Rendered Markdown for the bundled user guide lives in
    `design-system/content/Markdown`, not here.
@@ -3365,31 +3399,24 @@ body {
  * takes what is left, so a long name ends in an ellipsis instead of pushing
  * the figures off the row.
  */
-.otari-rules-table .otari-table.table-root {
-  border-top: 1px solid var(--color-border);
-  border-bottom: 1px solid var(--color-border);
-}
-/* Each view's lanes plus 14rem for the name, which a narrower table would
-   squeeze to nothing: the frame scrolls instead. */
+/* Each band's lanes plus room for its first column, which a narrower table
+   would squeeze to nothing: the frame scrolls instead. */
 .otari-rules-table .table__content {
   table-layout: fixed;
   width: 100%;
-  min-width: 69.5rem; /* All: 55.5rem of lanes */
+  min-width: 69.25rem; /* Budget: 55rem of lanes */
 }
-.otari-rules-table:is(.is-spend, .is-access, .is-data) .table__content {
-  min-width: 64.5rem; /* 50.5rem */
+.otari-rules-table.is-access .table__content {
+  min-width: 60rem; /* 47.5rem, the tools taking the rest */
+}
+.otari-rules-table.is-data .table__content {
+  min-width: 68rem; /* 51.25rem */
+}
+.otari-rules-table.is-member.is-spend .table__content {
+  min-width: 61.5rem; /* 31.25rem, the name and the limit sharing the rest */
 }
 .otari-rules-table.is-people .table__content {
   min-width: 36rem;
-}
-.otari-rules-table.is-member .table__content {
-  min-width: 67.5rem; /* All: 53.5rem */
-}
-.otari-rules-table.is-member.is-spend .table__content {
-  min-width: 62.5rem; /* 48.5rem */
-}
-.otari-rules-table.is-member.is-access .table__content {
-  min-width: 70.5rem; /* 56.5rem */
 }
 .otari-rules-table .table__row .table__cell {
   height: 2.75rem;
@@ -3401,68 +3428,83 @@ body {
   overflow: hidden;
 }
 /* Each lane is its widest content plus the cell's padding: "$40.00 each,
-   a month" is 166px, the Enforce chip 59px. */
-.otari-rules-table .table__column[data-key="type"] {
-  width: 5rem;
-}
-.otari-rules-table .table__column[data-key="mode"] {
-  width: 6rem;
-}
+   a month" is 166px. */
 .otari-rules-table .table__column[data-key="scope"] {
-  width: 15rem;
+  width: calc(16.25rem + var(--outer));
 }
 .otari-rules-table .table__column[data-key="limit"] {
-  width: 12.5rem;
+  width: calc(15rem + var(--outer));
 }
 .otari-rules-table .table__column[data-key="spent"] {
-  width: 5.5rem;
+  width: calc(7rem + var(--outer));
 }
 .otari-rules-table .table__column[data-key="used"] {
-  width: 8.5rem;
-}
-.otari-rules-table .table__column[data-key="models"] {
-  width: 14rem;
-}
-.otari-rules-table .table__column[data-key="tools"] {
-  width: 11rem;
+  width: calc(13rem + var(--outer));
 }
 .otari-rules-table .table__column[data-key="actions"] {
-  width: 3rem;
+  width: calc(3.75rem + var(--outer));
 }
+/* A key's name, then its lists, the tools taking what is left. */
+.otari-rules-table.is-access .table__column[data-key="name"] {
+  width: calc(16.25rem + var(--outer));
+}
+.otari-rules-table.is-access .table__column[data-key="models"] {
+  width: calc(31.25rem + var(--outer));
+}
+/* The profile takes what is left, since under a broken guardrail it also
+   carries "Requests served unchecked". */
 .otari-rules-table.is-data .table__column[data-key="scope"] {
-  width: 40rem;
+  width: calc(15.25rem + var(--outer));
+}
+.otari-rules-table.is-data .table__column[data-key="runs_on"] {
+  width: calc(8.5rem + var(--outer));
+}
+.otari-rules-table.is-data .table__column[data-key="checks"] {
+  width: calc(11.875rem + var(--outer));
+}
+.otari-rules-table.is-data .table__column[data-key="mode"] {
+  width: calc(5.5rem + var(--outer));
+}
+/* "Serve it unchecked" on one line, since a wrapped answer reads as two. */
+.otari-rules-table.is-data .table__column[data-key="on_unavailable"] {
+  width: calc(10.125rem + var(--outer));
 }
 /* A member's list has no spend lanes, so its words get the room. */
 .otari-rules-table.is-member .table__column[data-key="scope"] {
-  width: 22.5rem;
+  width: calc(31.25rem + var(--outer));
 }
 .otari-rules-table.is-member .table__column[data-key="limit"] {
-  width: 17rem;
+  width: auto;
 }
 /* The people under one rule: a name, then two or three figures. */
 .otari-rules-table.is-people .table__column[data-key="spent"],
 .otari-rules-table.is-people .table__column[data-key="limit"] {
-  width: 11rem;
+  width: calc(11rem + var(--outer));
 }
 .otari-rules-table.is-people .table__column[data-key="used"] {
-  width: 12.5rem;
+  width: calc(12.5rem + var(--outer));
 }
 .otari-rules-table.is-people .table__column[data-key="team"] {
-  width: 12.5rem;
+  width: calc(12.5rem + var(--outer));
 }
 @media (min-width: 48rem) {
   .otari-rules-table .table__row .table__cell {
     height: 1.75rem;
   }
-  .otari-rules-table .table__column[data-key="name"],
-  .otari-rules-table .table__cell[data-column="name"] {
+  /* Each table's first column, whatever it is keyed: a guardrail's name or a
+     profile. */
+  .otari-rules-table .table__column:is([data-key="name"], [data-key="profile"]),
+  .otari-rules-table
+    .table__cell:is([data-column="name"], [data-column="profile"]) {
     position: sticky;
     left: 0;
     z-index: 1;
     background-color: var(--color-background);
   }
-  .otari-rules-table[data-scrolled="true"] .table__column[data-key="name"],
-  .otari-rules-table[data-scrolled="true"] .table__cell[data-column="name"] {
+  .otari-rules-table[data-scrolled="true"]
+    .table__column:is([data-key="name"], [data-key="profile"]),
+  .otari-rules-table[data-scrolled="true"]
+    .table__cell:is([data-column="name"], [data-column="profile"]) {
     border-right: 1px solid var(--color-control-border);
   }
 }
@@ -3492,9 +3534,9 @@ body {
     grid-column: 2;
   }
 }
-/* One rule's action can be long ("Change the limit for everyone in
-   Platform"), so below md it goes under the title, as PageIntro places an
-   action on a phone, rather than squeezing the title beside it. */
+/* One rule's action is a phrase ("Change default limit"), so below md it goes
+   under the title, as PageIntro places an action on a phone, rather than
+   squeezing the title beside it. */
 @media (max-width: 47.99rem) {
   .otari-rules-intro.is-stacked > header {
     display: flex;
@@ -3548,4 +3590,175 @@ body {
 }
 .otari-spend-table .table__column[data-key="model"] {
   min-width: 10.375rem;
+}
+
+/* =============================================================
+ * The full-page first run (`features/firstRun/`): its motion. Transform and
+ * opacity only. Under prefers-reduced-motion nothing moves, which is the
+ * dashboard's rule (design/motion-and-access.md).
+ * ============================================================= */
+.first-run {
+  --first-run-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --first-run-enter: 260ms;
+  /* The full page's listening mark: one slow breath, then a slower one once
+     nothing has arrived for a minute. */
+  --first-run-listen-in: 240ms;
+  --first-run-listen-period: 2400ms;
+  --first-run-listen-period-slow: 3600ms;
+  --first-run-listen-ease: cubic-bezier(0.45, 0, 0.55, 1);
+  /* The landing, after the wave has carried the send step away (its own
+     timings are production's). The win is alone on screen for this long once
+     the page takes input: long enough to read "It worked" and to watch the
+     figures land, short enough that nobody reaches for a button that is not
+     there. It is the count's delay plus its length, so the figures land as
+     the next steps start up. */
+  --first-run-win-hold: 920ms;
+  /* The wave's picture of the page goes on fading over the live page for
+     about this long after the handover (measured in Chrome: digits ghost
+     until about 320ms), so the count waits for it rather than tick under it. */
+  --first-run-count-delay: 320ms;
+  /* The receipt's figures counting up from zero (`countUp.ts`,
+     exponential ease-out): most of the distance in its first fifth, then a
+     long soft landing, so the last digits settle rather than stop. */
+  --first-run-count: 600ms;
+  /* The tint leaving and the next steps rising: one page-level change. */
+  --first-run-settle: 320ms;
+  /* Between the three next steps and the button, so they read as a group
+     arriving, not four events: the last starts 120ms after the first. */
+  --first-run-settle-stagger: 40ms;
+  /* How far the next steps rise: enough to read as arriving, not travelling. */
+  --first-run-settle-rise: 8px;
+}
+
+/* "It worked" starts higher by how much taller its head is than the send
+   step's (the check and the page-title size), so the receipt sits exactly
+   where the command panel was: one object changing, not two swapping.
+   Measured at 1440 and 390, both 58px. Layout, not motion. */
+.first-run-landed {
+  margin-top: -3.625rem;
+}
+
+/* "It worked": the receipt arrives tinted, the figures in teal ink, and the
+   next steps hold their space unseen. Settling crossfades the tint and the ink
+   away and brings the next steps up. Opacity and transform only. */
+.first-run-tint,
+.first-run-ink-teal {
+  transition: opacity var(--first-run-settle) var(--first-run-ease);
+}
+.first-run-ink-base {
+  transition: opacity var(--first-run-settle) var(--first-run-ease);
+}
+[data-phase="arrival"] .first-run-ink-base,
+[data-phase="settled"] .first-run-tint,
+[data-phase="settled"] .first-run-ink-teal {
+  opacity: 0;
+}
+[data-phase="arrival"] .first-run-next {
+  opacity: 0;
+}
+@keyframes first-run-settle-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--first-run-settle-rise));
+  }
+}
+[data-phase="settled"][data-settles] .first-run-next {
+  animation: first-run-settle-rise var(--first-run-settle) var(--first-run-ease)
+    backwards;
+  animation-delay: calc(var(--i, 0) * var(--first-run-settle-stagger));
+}
+
+@keyframes first-run-enter {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+/* The full page's steps: forward arrives from the right, back from the left.
+   The first step of a visit does not animate. */
+@keyframes first-run-step-back {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+}
+.first-run-step[data-direction="forward"] {
+  animation: first-run-enter var(--first-run-enter) var(--first-run-ease) both;
+}
+.first-run-step[data-direction="back"] {
+  animation: first-run-step-back var(--first-run-enter) var(--first-run-ease)
+    both;
+}
+
+/* The listening mark: a tinted square behind the accent one, breathing while
+   the page waits for a request. Transform and opacity only, inside a box that
+   never changes size, so the line beside it never moves. */
+@keyframes first-run-listen-in {
+  from {
+    opacity: 0;
+    transform: scale(0.43);
+  }
+}
+@keyframes first-run-listen {
+  50% {
+    opacity: 0.45;
+    transform: scale(0.72);
+  }
+}
+.first-run-listen {
+  opacity: 0;
+  transform: scale(0.43);
+}
+.first-run-listen[data-state="listening"],
+.first-run-listen[data-state="waiting"] {
+  opacity: 1;
+  transform: none;
+  animation:
+    first-run-listen-in var(--first-run-listen-in) var(--first-run-ease),
+    first-run-listen var(--first-run-listen-period) var(--first-run-listen-ease)
+    var(--first-run-listen-in) infinite;
+}
+.first-run-listen[data-state="waiting"] {
+  animation-duration:
+    var(--first-run-listen-in), var(--first-run-listen-period-slow);
+}
+
+/* The agent prompt's fold: the receipt and the prompt's button arrive with a
+   short drop, so the change reads as the same panel moving on. */
+@keyframes first-run-fold-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.first-run-fold {
+  animation: first-run-fold-in var(--first-run-enter) var(--first-run-ease)
+    backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .first-run .first-run-listen,
+  .first-run .first-run-fold,
+  .first-run [data-phase] .first-run-next {
+    animation: none;
+  }
+  .first-run .first-run-tint,
+  .first-run .first-run-ink-teal,
+  .first-run .first-run-ink-base {
+    transition: none;
+  }
+  /* A step still says it changed, by fading only. */
+  @keyframes first-run-step-fade {
+    from {
+      opacity: 0;
+    }
+  }
+  .first-run .first-run-step[data-direction] {
+    animation-name: first-run-step-fade;
+    animation-duration: 200ms;
+  }
+  /* The tint holds still and full while the page listens. */
+  .first-run .first-run-listen {
+    transform: none;
+  }
 }

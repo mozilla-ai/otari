@@ -1,10 +1,3 @@
-"""Workspaces and workspace membership.
-
-Thin composition over `gateway.services.tenancy.workspace_service`. Every path
-resolves its workspace inside the caller's active organization, so a workspace id
-from another tenant answers 404 rather than reaching the service's logic.
-"""
-
 import uuid
 from typing import Annotated
 
@@ -29,9 +22,8 @@ from gateway.models.tenancy import (
 )
 from gateway.schemas.organizations import OrganizationRefusal
 
-# Auth is declared on the router, not left to arrive through `CurrentIdentity`:
-# every handler here happens to take one today, and a future handler that did
-# not would be unauthenticated with nothing to notice.
+# Auth is declared on the router so a future handler taking no CurrentIdentity is not left
+# unauthenticated.
 router = APIRouter(
     prefix="/workspaces",
     tags=["workspaces"],
@@ -167,7 +159,18 @@ async def add_workspace_member(
     )
 
 
-@router.patch("/{workspace_id}/members/{user_id}")
+@router.patch(
+    "/{workspace_id}/members/{user_id}",
+    responses={
+        status.HTTP_403_FORBIDDEN: {
+            "model": OrganizationRefusal,
+            "description": (
+                "The caller does not manage the workspace, or the member is an organization owner or admin"
+                " the caller does not outrank in the organization."
+            ),
+        },
+    },
+)
 async def update_workspace_member_role(
     service: WorkspaceServiceDep,
     current_identity: CurrentIdentity,
@@ -175,7 +178,12 @@ async def update_workspace_member_role(
     user_id: uuid.UUID,
     role: Annotated[WorkspaceMemberRole, Query(description=WORKSPACE_ROLE_DESCRIPTION)],
 ) -> WorkspaceMemberPublic:
-    """Change a workspace member's role."""
+    """Change a workspace member's role.
+
+    An organization owner's or admin's workspace role is changed only by someone who outranks them in
+    the organization: an organization owner for an owner, an organization owner or admin for an admin.
+    A workspace owner or admin who is neither is refused.
+    """
     return await service.update_member_role(
         user=current_identity,
         workspace_id=workspace_id,
@@ -184,13 +192,29 @@ async def update_workspace_member_role(
     )
 
 
-@router.delete("/{workspace_id}/members/{user_id}")
+@router.delete(
+    "/{workspace_id}/members/{user_id}",
+    responses={
+        status.HTTP_403_FORBIDDEN: {
+            "model": OrganizationRefusal,
+            "description": (
+                "The caller does not manage the workspace, or the member is an organization owner or admin"
+                " the caller does not outrank in the organization."
+            ),
+        },
+    },
+)
 async def remove_workspace_member(
     service: WorkspaceServiceDep,
     current_identity: CurrentIdentity,
     workspace_id: uuid.UUID,
     user_id: uuid.UUID,
 ) -> Message:
-    """Remove a member from a workspace. Idempotent."""
+    """Remove a member from a workspace. Idempotent.
+
+    An organization owner or admin is removed only by someone who outranks them in the organization:
+    an organization owner for an owner, an organization owner or admin for an admin. A workspace
+    owner or admin who is neither is refused.
+    """
     await service.remove_member(user=current_identity, workspace_id=workspace_id, user_id=user_id)
     return Message(message="Workspace member removed")

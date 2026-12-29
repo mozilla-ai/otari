@@ -1,8 +1,11 @@
 import {
+  type APIRequestContext,
   type APIResponse,
+  type Browser,
   expect,
   type Locator,
   type Page,
+  test,
 } from "@playwright/test"
 import { API_ROOT } from "@/shared/api/client"
 
@@ -25,8 +28,8 @@ export function expectedKeyFingerprint(key: string): string {
 // page has tile-links whose names substring-collide with sidebar items
 // ("Providers healthy", "No budgets configured"), so an unscoped
 // getByRole("link", { name }) is ambiguous there.
-// The sidebar specifically: the header's breadcrumb is a navigation landmark
-// too, so an unnamed query now matches both.
+// The sidebar specifically: a page's tab row is a navigation landmark too, so
+// an unnamed query matches both.
 export const nav = (page: Page): Locator =>
   page.getByRole("navigation", { name: "Sidebar" })
 
@@ -61,9 +64,14 @@ export async function login(page: Page): Promise<void> {
   if (await useMasterKey.isVisible()) await useMasterKey.click()
   await field.fill(MASTER_KEY)
   await field.press("Enter")
-  // The sidebar appears once authenticated, regardless of the index landing
-  // page.
-  await expect(nav(page).getByRole("link", { name: "Home" })).toBeVisible()
+  // Signed in is the sidebar or, where the first-run page is offered, that page:
+  // it replaces the whole shell once its reads settle, so the sidebar may be
+  // gone before the first poll sees it.
+  await expect(
+    nav(page)
+      .getByRole("link", { name: "Activity" })
+      .or(page.locator(".first-run")),
+  ).toBeVisible()
 }
 
 // The dashboard authenticates with a session cookie, but the seeding and
@@ -74,22 +82,32 @@ export async function login(page: Page): Promise<void> {
  * Cross from the workspace rail onto the organization one.
  *
  * The two sidebars never render together, so a spec about an organization
- * destination has to enter that context first; the footer entry is the only way
- * in, matching the navigation prototype.
+ * destination has to enter that context first; the account menu's Organization
+ * settings row is the only way in.
  */
 export async function openOrganization(page: Page): Promise<void> {
-  await page.getByRole("link", { name: "Organization", exact: true }).click()
+  const menu = await openAccountMenu(page)
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
   await expect(
     nav(page).getByRole("link", { name: "Members & roles" }),
   ).toBeVisible()
 }
 
 /**
- * Enter the deployment's own rail, from the account menu as an operator does.
+ * Enter Settings and open its Deployment group, as an operator does.
  */
 export async function openDeployment(page: Page): Promise<void> {
   const menu = await openAccountMenu(page)
-  await menu.getByRole("link", { name: "Deployment" }).click()
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  const toggle = nav(page).getByRole("button", {
+    name: "Deployment",
+    exact: true,
+  })
+  // Already open when Settings lands on one of its pages.
+  await expect(toggle).toBeVisible()
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+    await toggle.click()
+  }
   await expect(
     nav(page).getByRole("link", { name: "Deployment budgets" }),
   ).toBeVisible()
@@ -98,9 +116,8 @@ export async function openDeployment(page: Page): Promise<void> {
 /**
  * Open the account menu at the foot of the sidebar.
  *
- * The one way to the deployment's own pages: they are registry entries like any
- * other, but the shell draws them here rather than as rail rows, so a spec that
- * only walks the rails never reaches them.
+ * The one way into Settings, whose pages a spec that only walks the workspace
+ * rail never reaches.
  *
  * The trigger's accessible name carries whoever is signed in, so it is matched
  * on the prefix it always starts with rather than in full.
@@ -115,7 +132,7 @@ export async function openAccountMenu(page: Page): Promise<Locator> {
 /**
  * Expand a sidebar group and open one of the destinations nested under it.
  *
- * The organization rail's Providers nests its pages, so its row expands rather
+ * Settings' Providers nests its pages, so its row expands rather
  * than navigating; a spec reaching a child has to open the group first.
  * Idempotent on an already-open group, which is what arriving from a child
  * route leaves.
@@ -132,23 +149,28 @@ export async function openNested(
   await nav(page).getByRole("link", { name: child, exact: true }).click()
 }
 
+/** Open a rail row. The name is spelled at the call site so the docs check sees it. */
+export async function openRow(page: Page, row: string): Promise<void> {
+  await nav(page).getByRole("link", { name: row, exact: true }).click()
+}
+
 /**
- * Open a rail row, then one of the tabs its page draws under its title: a
- * tool under Tools, Routing under Rules. The tab is current once it has
- * opened. The names are spelled at the call site so the docs check sees them.
+ * Open a rail row, then one of the entries its page lists: a tool under Tools.
+ * The entry opens a page titled by its name, which is what is waited on. The
+ * names are spelled at the call site so the docs check sees them.
  */
-export async function openTab(
+export async function openListed(
   page: Page,
   row: string,
-  tab: string,
+  entry: string,
 ): Promise<void> {
-  await nav(page).getByRole("link", { name: row, exact: true }).click()
-  const link = page
+  await openRow(page, row)
+  await page
     .getByRole("main")
-    .getByRole("navigation")
-    .getByRole("link", { name: tab, exact: true })
-  await link.click()
-  await expect(link).toHaveAttribute("aria-current", "page")
+    .getByRole("link", { name: new RegExp(`^${escapeRegExp(entry)}`) })
+    .first()
+    .click()
+  await expect(pageHeading(page, entry)).toBeVisible()
 }
 
 /**
@@ -202,7 +224,7 @@ export const authHeaders = {
  *
  * A fixture step, not a flow: the guide is offered until a *gateway* request in
  * the workspace succeeds, and the suite's usage is imported rather than served,
- * so without this it sits at the top of the Overview every later spec reads.
+ * so without this it opens in place of the Overview every later spec reads.
  * Permanent and idempotent server-side, so calling it on a warm database is
  * fine.
  */
@@ -252,6 +274,161 @@ export async function expectOk(
     response.ok(),
     `${what}: ${response.status()} ${await response.text()}`,
   ).toBe(true)
+}
+
+// ---------- invitations ----------
+
+// Mailpit's API, on the port docker-compose.yml's `mail` profile maps unless the
+// environment says where it is.
+const INBOX = `${process.env.E2E_MAILPIT_URL ?? "http://127.0.0.1:8025"}/api/v1`
+
+// The send is a background poll every 30 seconds that sleeps before its first
+// step (POLL_SECONDS in src/gateway/services/organizations/_delivery.py), so a
+// message is owed well after the invite answers.
+const INBOX_WAIT = 45_000
+
+interface InboxMessage {
+  ID: string
+  To: { Address: string }[]
+  Created: string
+}
+
+async function tokenInInbox(
+  request: APIRequestContext,
+  email: string,
+  since: number,
+): Promise<string> {
+  const listed = await request.get(`${INBOX}/messages?limit=200`)
+  if (!listed.ok()) {
+    return ""
+  }
+  const { messages } = (await listed.json()) as { messages: InboxMessage[] }
+  // Newest first, as Mailpit lists them, so a resend's token is found before the
+  // one it replaced.
+  for (const one of messages) {
+    const addressed = one.To.some(
+      (to) => to.Address.toLowerCase() === email.toLowerCase(),
+    )
+    if (!addressed || Date.parse(one.Created) < since) {
+      continue
+    }
+    const body = await request.get(`${INBOX}/message/${one.ID}`)
+    if (!body.ok()) {
+      continue
+    }
+    const { Text } = (await body.json()) as { Text: string }
+    const found = /accept-invitation#token=([\w.-]+)/.exec(Text)
+    if (found) {
+      return found[1]
+    }
+  }
+  return ""
+}
+
+/**
+ * The token from the invitation sent to `email`, waiting for it to arrive.
+ *
+ * The invitation row keeps only the token's hash, so its inbox is the only place
+ * the token itself exists. `since` is read before the invite is issued, because
+ * the sink outlives a run and an earlier token for the same address names an
+ * invitation this run's database does not hold.
+ */
+export async function invitationTokenFor(
+  request: APIRequestContext,
+  email: string,
+  since: number,
+): Promise<string> {
+  // One wait can outlast the default budget on its own, and a test may wait
+  // twice, so the cost is declared here rather than at each call site.
+  test.slow()
+  let token = ""
+  await expect
+    .poll(
+      async () => {
+        token = await tokenInInbox(request, email, since)
+        return token
+      },
+      {
+        message: `no invitation reached ${email}`,
+        timeout: INBOX_WAIT,
+        intervals: [500, 1000],
+      },
+    )
+    .not.toBe("")
+  return token
+}
+
+/**
+ * Put the account that holds `email` in the organization that invited it.
+ *
+ * Signing up against the invitation verifies the address, because the link
+ * reached that mailbox, so the account can sign in at once. Accepting is bound
+ * to a session holding the invited address, so this takes one in a context of
+ * its own and leaves the caller's session alone.
+ */
+export async function joinFromInvitation(
+  browser: Browser,
+  {
+    email,
+    password,
+    token,
+  }: { email: string; password: string; token: string },
+): Promise<void> {
+  const joining = await browser.newContext()
+  try {
+    // An account outlives the membership a run removed, so PLAYWRIGHT_REUSE_SERVER
+    // keeps one that signs in already. Signing up again would be refused.
+    const existing = await joining.request.post(`${API_ROOT}/auth/session`, {
+      data: { email, password },
+    })
+    if (!existing.ok()) {
+      await expectOk(
+        await joining.request.post(`${API_ROOT}/auth/signup`, {
+          data: { email, password, invite: token, terms_accepted: true },
+        }),
+        `sign ${email} up`,
+      )
+      await expectOk(
+        await joining.request.post(`${API_ROOT}/auth/session`, {
+          data: { email, password },
+        }),
+        `sign ${email} in`,
+      )
+    }
+    await expectOk(
+      await joining.request.post(`${API_ROOT}/invitations/accept`, {
+        data: { token },
+      }),
+      `accept the invitation for ${email}`,
+    )
+  } finally {
+    await joining.close()
+  }
+}
+
+/**
+ * What `DELETE /organizations/me/members/{id}` addresses this member by.
+ *
+ * Read from the members list because an invitation writes no membership, so
+ * issuing one hands back no id to clean up by.
+ */
+export async function organizationMemberId(
+  request: APIRequestContext,
+  email: string,
+): Promise<string> {
+  const listed = await request.get(
+    `${API_ROOT}/organizations/me/members?search=${encodeURIComponent(email)}`,
+    { headers: authHeaders },
+  )
+  await expectOk(listed, `find ${email} in the organization`)
+  const { data } = (await listed.json()) as {
+    data: { email: string; organization_member_id: string }[]
+  }
+  const member = data.find((one) => one.email === email)
+  if (member === undefined) {
+    throw new Error(`${email} is not a member of this organization`)
+  }
+  return member.organization_member_id
 }
 
 // ---------- filters ----------
@@ -372,7 +549,7 @@ export function tableRows(page: Page, ariaLabel: string): Locator {
 
 // ---------- stat tiles ----------
 
-// A StatCard renders its label and its value as sibling spans with no
+// A stat tile renders its label and its value as sibling spans with no
 // programmatic association between them, so the value is reached through the
 // label. Scoped to `within` where a bare label would also match a table column
 // header of the same name (Usage has both a "Requests" tile and a "Requests"

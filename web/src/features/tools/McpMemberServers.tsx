@@ -11,6 +11,7 @@ import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Chip, type ChipTone } from "@/design-system/indicators/Chip"
 import { Dot } from "@/design-system/indicators/Dot"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { McpConnectDialog } from "@/features/tools/McpConnectDialog"
 import { McpNotice } from "@/features/tools/McpNotice"
 import { McpRequestAnswers } from "@/features/tools/McpRequestAnswers"
@@ -18,11 +19,12 @@ import { McpRequestServerDialog } from "@/features/tools/McpRequestServerDialog"
 import { McpServerLogo } from "@/features/tools/McpServerLogo"
 import { availabilityOf } from "@/features/tools/mcpAvailability"
 import { useMcpSignIn } from "@/features/tools/useMcpSignIn"
+import { workspaceMcpScope } from "@/shared/api/mcpServerScope"
 import { useDisconnectMcp, useMyMcpConnections } from "@/shared/api/tools"
 import { formatDate } from "@/shared/helpers/format"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
 
-const LIST = "/tools/mcp-servers"
+const LIST = "/mcp-servers"
 
 /** What the access rules give the member on a server, in a chip's two words. */
 const ACCESS: Record<
@@ -69,7 +71,7 @@ export function McpMemberServers({
   const mine = useMyMcpConnections(workspaceId)
   const disconnect = useDisconnectMcp()
   const signIn = useMcpSignIn({
-    workspaceId,
+    scope: workspaceMcpScope(workspaceId),
     returnTo: LIST,
     onLeave,
     openWindow,
@@ -117,7 +119,7 @@ export function McpMemberServers({
   )
 
   return (
-    <div className="flex flex-col gap-4">
+    <PageStack>
       <ErrorBanner error={mine.error} />
       {signIn.error ? (
         <McpNotice message={signIn.error} onDismiss={signIn.clearError} />
@@ -247,7 +249,7 @@ export function McpMemberServers({
           )
         }}
       />
-    </div>
+    </PageStack>
   )
 }
 
@@ -280,7 +282,7 @@ function ServerCard({
         />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <Link
-            to="/tools/mcp-servers/$serverId"
+            to="/mcp-servers/$serverId"
             params={{ serverId: server.id }}
             className="line-clamp-2 font-medium break-words after:absolute after:inset-0 after:content-['']"
           >

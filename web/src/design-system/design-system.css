@@ -73,24 +73,274 @@
   padding-block: var(--field-padding-block);
 }
 
-/* A full-bleed band inside a centered column.
+/* =============================================================
+ * Lines. The rules are in web/design/lines.md; `pnpm run e2e:lines`
+ * measures them on every page.
  *
- * `<main>`'s content sits in a centered `max-width` column, which is right for
- * the reading measure and wrong for the rules: a section divider that stops at
- * the column's edge reads as a card's border rather than as a division of the
- * page, which is the whole distinction this redesign is built on. So a section
- * spans the scroll area edge to edge while the content inside it stays in the
- * column.
+ * Two inherited lengths decide where anything starts. `--gutter` is the space
+ * between a wall and the text beside it. `--bleed` is how much of that gutter
+ * the containers above have already spent, so `.otari-bleed` gives it back and
+ * reaches the wall, and `.otari-gutter` pads only what is still owed.
  *
- * Container query units rather than `100vw`, and this is the reason: `<main>`
- * sits beside the rail, so a viewport-width section would run underneath the
- * sidebar. `100cqw` is the width of `<main>` itself, which is the region a
- * section belongs to. The consuming app owes the container that unit resolves
- * against; here it is `main { container-type: inline-size }` in `globals.css`.
- */
+ * Registered, so `cqw` resolves where the page sets it and not in whichever
+ * container happens to read it.
+ * ============================================================= */
+@property --gutter {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 16px;
+}
+@property --bleed {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+/* The space between a line and the text beside it. */
+@property --air {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 16px;
+}
+
+/* The page column. Past 112.5rem the gutter grows and the walls stay put.
+   `cqw` is a share of `<main>`, which the consuming app makes a container. */
+@media (min-width: 48rem) {
+  .otari-page {
+    --gutter: max(1.5rem, 50cqw - 54.75rem);
+    --air: 1.25rem;
+  }
+}
+.otari-dialog,
+.otari-form-dialog {
+  --gutter: 1.5rem;
+  --bleed: 0px;
+  --air: 1.25rem;
+}
+.otari-panel,
+.otari-frame,
+.otari-column {
+  --gutter: 1rem;
+  --bleed: 0px;
+  --air: 1rem;
+}
+@media (min-width: 48rem) {
+  .otari-column {
+    --gutter: 1.5rem;
+    --air: 1.25rem;
+  }
+}
+.otari-frame {
+  border: 1px solid var(--color-border);
+}
+
 .otari-bleed {
-  width: 100cqw;
-  margin-inline: calc((100cqw - 100%) / -2);
+  width: auto;
+  margin-inline: calc(var(--bleed) * -1);
+}
+.otari-bleed > * {
+  --bleed: 0px;
+}
+.otari-gutter {
+  padding-inline: calc(var(--gutter) - var(--bleed));
+}
+.otari-gutter > * {
+  --bleed: var(--gutter);
+}
+
+/* Who draws. A section draws the line above it. A collection (a table, a list,
+   a KPI strip) draws a faint line above its records and a strong one that
+   closes it. A banner is a note between two lines. */
+.otari-section {
+  border-top: 1px solid var(--color-border);
+}
+.otari-collection {
+  border-top: 1px solid var(--color-border-subtle);
+  border-bottom: 1px solid var(--color-border);
+}
+.otari-banner {
+  border-block: 1px solid var(--color-border);
+}
+.otari-tabs {
+  border-bottom: 1px solid var(--color-border);
+}
+
+/* Still waiting for its first content, it has nothing to close. */
+.otari-collection:empty {
+  border-block-width: 0;
+}
+/* Under the page title or another section, the line above a collection parts
+   the two. */
+.otari-page-intro + .otari-collection,
+.otari-page-intro + .otari-stack > .otari-collection:first-child,
+.otari-section + .otari-collection {
+  border-top-color: var(--color-border);
+}
+
+/* One boundary, one line. What closes itself takes the line of what follows. */
+:is(
+    .otari-collection:not(:empty),
+    .otari-banner,
+    .otari-tabs,
+    .otari-section:has(> .otari-section__body > .otari-collection:last-child),
+    .otari-section:has(
+      > .otari-section__body > :last-child > .otari-collection:last-child
+    ),
+    .otari-stack:has(> :is(.otari-collection, .otari-banner):last-child)
+  )
+  + :is(.otari-section, .otari-collection, .otari-banner),
+:is(.otari-collection, .otari-banner, .otari-tabs)
+  + .otari-stack
+  > :is(.otari-section, .otari-collection, .otari-banner):first-child,
+.otari-section__body > .otari-collection:first-child,
+.otari-frame > .otari-collection:first-child {
+  border-top-width: 0;
+}
+.otari-frame > .otari-collection:last-child {
+  border-bottom-width: 0;
+}
+/* A collection inside another is one of its records: faint above what follows
+   it, and closed by the outer one when nothing does. */
+.otari-collection .otari-collection {
+  border-bottom-color: var(--color-border-subtle);
+}
+.otari-collection .otari-collection:last-child {
+  border-bottom-width: 0;
+}
+.otari-collection > .otari-collection {
+  margin-inline: 0;
+  border-top-width: 0;
+}
+/* Notices above the shell start at the window's edge, so each only closes. */
+.otari-shell-bands .otari-banner {
+  border-top-width: 0;
+}
+/* Inside anything but the page itself a note gets space, not lines. */
+:is(
+    .otari-section,
+    .otari-frame,
+    .otari-dialog,
+    .otari-form-dialog,
+    .otari-gutter:not(.otari-page)
+  )
+  .otari-banner {
+  border-block-width: 0;
+}
+:is(.otari-section__body, .otari-gutter:not(.otari-page))
+  > .otari-banner
+  > .otari-gutter {
+  padding-block: 0;
+}
+
+/* A strip's cells: a line on the right of every one but the last of its row,
+   and one above every row but the first. The last takes the rest of its row.
+   Two to a row on a phone, three up to 80rem, then as many as the strip has. */
+.otari-kpis > * {
+  min-width: 0;
+  padding: 1.125rem 1rem;
+}
+.otari-kpis > :not(:last-child) {
+  border-right: 1px solid var(--color-border);
+}
+@media (width < 40rem) {
+  .otari-kpis > :nth-child(even) {
+    border-right-width: 0;
+  }
+  .otari-kpis > :nth-child(n + 3) {
+    border-top: 1px solid var(--color-border);
+  }
+  .otari-kpis > :last-child:nth-child(odd) {
+    grid-column: span 2;
+  }
+}
+@media (40rem <= width < 80rem) {
+  .otari-kpis > :nth-child(3n) {
+    border-right-width: 0;
+  }
+  .otari-kpis > :nth-child(n + 4) {
+    border-top: 1px solid var(--color-border);
+  }
+  .otari-kpis > :last-child:nth-child(3n + 1) {
+    grid-column: span 3;
+  }
+  .otari-kpis > :last-child:nth-child(3n + 2) {
+    grid-column: span 2;
+  }
+}
+/* The first figure starts on the gutter, however far the gutter has grown. */
+@media (min-width: 48rem) {
+  .otari-kpis {
+    padding-inline: calc(var(--gutter) - 1.5rem);
+  }
+  .otari-kpis > * {
+    padding-inline: 1.5rem;
+  }
+}
+
+/* Air. A page stacks its parts with no gap, because a gap would sit between a
+   line and what it belongs to; loose content brings its own. */
+.otari-stack {
+  display: flex;
+  flex-direction: column;
+}
+.otari-stack > * + * {
+  margin-top: var(--air);
+}
+.otari-stack > .otari-page-intro + *,
+.otari-stack > .otari-tabs + *,
+.otari-stack
+  > :is(.otari-section, .otari-collection, .otari-banner)
+  + :is(.otari-section, .otari-collection, .otari-banner) {
+  margin-top: 0;
+}
+.otari-stack > :is(.otari-toolbar, .otari-pagination) + *,
+.otari-stack > * + .otari-pagination {
+  margin-top: 0.75rem;
+}
+.otari-stack
+  > .otari-tabs
+  + :not(
+    .otari-section,
+    .otari-collection,
+    .otari-banner,
+    .otari-stack:has(
+      > :is(.otari-section, .otari-collection, .otari-banner):first-child
+    )
+  ) {
+  margin-top: var(--air);
+}
+/* A framed group is parted from its neighbors by space, never by a line. */
+.otari-stack > .otari-framed + * {
+  margin-top: 2.5rem;
+}
+.otari-stack > .otari-framed + .otari-section {
+  margin-top: calc(2.5rem - var(--air));
+  border-top-width: 0;
+}
+
+.otari-section__body {
+  --section-gap: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--section-gap);
+  padding-block: var(--air);
+}
+.otari-section__body:has(> .otari-toolbar:first-child) {
+  padding-top: 0.75rem;
+}
+.otari-section__body:has(> :is(.otari-toolbar, .otari-pagination):last-child) {
+  padding-bottom: 0.75rem;
+}
+.otari-section__body:has(> .otari-collection:first-child) {
+  padding-top: 0;
+}
+.otari-section__body:has(> .otari-collection:last-child),
+.otari-section__body:has(> :last-child > .otari-collection:last-child) {
+  padding-bottom: 0;
+}
+.otari-section__body
+  > :not(.otari-toolbar, :has(> .otari-toolbar:last-child))
+  + .otari-collection {
+  margin-top: calc(var(--air) - var(--section-gap));
 }
 
 /* The product's focus ring, at utility strength, for the places that draw one
@@ -454,11 +704,11 @@
      `--color-primary-subtle`, a teal tint, which is the accent spent as
      decoration: colors.md gives it five jobs and a table header is none of
      them. Every converted table already overrode it back to transparent; the
-     three cards that render a bare DataTable (OrganizationBudgetsCard,
-     SpendCeilingsCard, OrganizationRosterCard) are the ones that were still
+     cards that render a bare DataTable (OrganizationBudgetsCard,
+     SpendCeilingsCard) are the ones that were still
      showing the tint, and this is what converts them. */
   background-color: transparent;
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: 0;
 }
 .otari-table .table__column,
 .otari-table
@@ -485,6 +735,27 @@
      table DOM, and that is the only reason this rule exists. */
   @apply text-overline;
   border-radius: 0;
+  /* On the cell: with separate borders a row group's own is never painted. */
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+/* The outer lanes start and end on the gutter; `--outer` is what that adds to a
+   lane. `--gutter-end` is the far wall's gutter in a split column. */
+.otari-table :is(.table__column, .table__cell) {
+  --outer: 0rem;
+}
+.otari-table :is(.table__column, .table__cell):first-child {
+  --outer: calc(var(--gutter) - var(--bleed) - 1rem);
+}
+.otari-table :is(.table__column, .table__cell):last-child {
+  --outer: calc(var(--gutter-end, var(--gutter)) - var(--bleed) - 1rem);
+}
+.otari-table .table__column:first-child,
+.otari-table .table__row .table__cell:first-child {
+  padding-inline-start: calc(var(--gutter) - var(--bleed));
+}
+.otari-table .table__column:last-child,
+.otari-table .table__row .table__cell:last-child {
+  padding-inline-end: calc(var(--gutter-end, var(--gutter)) - var(--bleed));
 }
 .otari-table .table__column::after {
   content: none;
@@ -518,6 +789,8 @@
 @media (hover: hover) {
   .otari-table .table__row:hover .table__cell {
     background-color: var(--color-surface-muted);
+    /* The fill, for what inside a cell paints the row's ground over a neighbor. */
+    --row-ground: var(--color-surface-muted);
   }
 }
 
@@ -532,21 +805,10 @@
   );
 }
 
-/* Let the text in a row be highlighted with the mouse (issue #478). Two things
-   block it out of the box: the row carries `user-select: none` (HeroUI's styling
-   for a selectable row), and react-aria's usePress sets the same inline on the row
-   for the duration of a press, since useSelectableItem never passes
-   `allowTextSelectionOnPress`. Because `user-select: auto` on a cell resolves to
-   its parent's behavior, the value inside inherits "not selectable" and a drag
-   across an id selects nothing at all. `!important` is what outranks the inline
-   style, so it is deliberate here. Scoped to the body rows and their cells, so the
-   header (its sort buttons and resize handles) is untouched. The selection cell is
-   matched too, but a checkbox has no text to select.
-
-   CSS alone is not enough: the press also toggles the row's selection on pointer
-   down, and that re-render discards the browser's nascent selection. See
-   CopyableValue (which keeps the press off the value) and DataTable (which owns
-   pointer events on data cells where rows have a drill-in action). */
+/* HeroUI gives a selectable row `user-select: none` and react-aria's usePress
+   sets it inline during a press, hence `!important`. Body rows only, so the
+   header's controls are untouched. The press also discards the selection on
+   pointer down; CopyableValue and DataTable handle that. */
 .otari-table .table__row,
 .otari-table .table__row .table__cell {
   /* biome-ignore lint/complexity/noImportantStyles: HeroUI sets user-select on the row; this has to win */
@@ -562,8 +824,13 @@
    popping in and shoving the rows below. */
 .otari-table .otari-detail-row > td {
   padding: 0;
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border-subtle);
   background-color: var(--color-surface-muted);
+}
+.otari-table .table__row:last-child .table__cell,
+.otari-table .otari-detail-row:last-child > td,
+.otari-table .table__row:has(+ .otari-detail-row) .table__cell {
+  border-bottom-width: 0;
 }
 /* Same-frame acknowledgment of a row click while react-aria's interaction
    render (linear in page size) catches up and the panel slides in.
@@ -595,56 +862,12 @@
   }
 }
 
-/* The floating bulk bar slides up from the viewport edge; fixed positioning
-   means it never reflows the table it acts on. `--rail-width` is the one
-   variable here that is not a token: the shell publishes it from `data-rail`
-   in `globals.css`, and the fallback below is what a host without a rail gets. */
-.otari-bulk-bar {
-  animation: otari-bulk-bar-in 160ms ease-out;
-  /* Centered on the content, not the viewport: `left-1/2` alone put the bar
-     132px left of the table it belongs to and over the last visible rows.
-     The width goes with it, because a fixed element's `100%` is the viewport
-     too: centered but still viewport-wide, the bar reached back over the rail
-     on a narrow desktop (at 768px with the rail expanded it is 736px wide in a
-     504px pane). The call site's `max-w-3xl` still caps it. */
-  left: calc(50% + var(--rail-width, 0px) / 2);
-  width: calc(100% - var(--rail-width, 0px) - 2rem);
-}
 /* A KPI figure that would overrun its cell shrinks to fit it, and one that
  * fits keeps the role's 30px. Fira Code's figures advance 0.6em, so
- * `--figure-chars` of them fill the cell's content width (the cell is the
- * container) at the size below; `KpiCell` sets the count from the value. */
+ * `--figure-chars` of them fill the cell's content width (the figure's
+ * wrapper is the container) at the size below; `KpiCell` sets the count from the value. */
 .otari-kpi-figure {
   font-size: min(1.875rem, calc(100cqi / (var(--figure-chars, 1) * 0.6)));
-}
-
-/* While the bar is up, the end of the page scrolls clear of it: the bar is
- * fixed to the viewport, so nothing in flow makes room for it. The space goes
- * after the content rather than before it, so no row moves when a selection
- * starts, and is sized to the bar and its 16px offset at each width. */
-main:has(.otari-bulk-bar)::after {
-  content: "";
-  display: block;
-  height: 4.5rem;
-}
-@media (max-width: 639px) {
-  main:has(.otari-bulk-bar)::after {
-    height: 8.5rem;
-  }
-}
-/* Animates `translate`, not `transform`: the bar centers itself with Tailwind's
- * `-translate-x-1/2`, which under Tailwind v4 sets the `translate` property, and
- * a `transform` here would compose with it into a -100% offset for the length of
- * the animation, so the bar slid in from half its width to the left. */
-@keyframes otari-bulk-bar-in {
-  from {
-    opacity: 0;
-    translate: -50% 0.5rem;
-  }
-  to {
-    opacity: 1;
-    translate: -50% 0;
-  }
 }
 
 /* The scanning border, for a panel that is waiting on something to arrive.
@@ -708,17 +931,241 @@ main:has(.otari-bulk-bar)::after {
   }
 }
 
+/* Toast (`feedback/Toast`) and the stack it lives in (`feedback/Toaster`).
+ *
+ * A floating surface like every other one here: square, `--overlay` ground, the
+ * opaque control-edge hairline that replaced the shadow (see "Floating
+ * surfaces" in `globals.css`), and no elevation. The close is square too, and
+ * its countdown traces that square's edge.
+ *
+ * Not HeroUI's `Toast`: its close sits inside the surface, it owns its own
+ * queue, and neither the detached close with its countdown nor a full-height
+ * action behind a rule is reachable from its variables. */
+.otari-toast {
+  position: relative;
+  height: 100%;
+  color: var(--color-text);
+}
+.otari-toast-surface {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  min-height: 3.5rem;
+  overflow: hidden;
+  border: 1px solid var(--color-control-border);
+  background: var(--overlay);
+}
+.otari-toast-body {
+  justify-content: center;
+  padding: 0.75rem 1rem;
+  transition: opacity 150ms ease-out;
+}
+/* The action is the toast's right edge, full height, behind one rule. No
+   button frame: the rule is the separation and the whole lane is the target. */
+.otari-toast-action {
+  flex-shrink: 0;
+  min-width: 5rem;
+  padding: 0 1rem;
+  border-left: 1px solid var(--color-border);
+  color: var(--color-text);
+  transition:
+    background-color 100ms ease-out,
+    opacity 150ms ease-out;
+}
+.otari-toast-action[data-hovered] {
+  background: var(--color-surface-muted);
+}
+.otari-toast-action[data-pressed] {
+  background: var(--color-surface-subtle);
+}
+/* Inside, because the surface clips its overflow and an outward ring on the
+   right edge would sit on the toast's own border. */
+.otari-toast-action:focus-visible {
+  outline-offset: -4px;
+}
+/* The close sits off the top-right corner, outside the surface, so it never
+   takes room from the text or the action. Drawn 28px; a coarse pointer gets the
+   44px floor from the `before:` bleed the component sets. */
+.otari-toast-close {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.25rem);
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 1px solid var(--color-control-border);
+  background: var(--overlay);
+  color: var(--color-text-subtle);
+  transition:
+    color 100ms ease-out,
+    opacity 150ms ease-out,
+    transform 100ms ease-out;
+}
+.otari-toast-close[data-hovered] {
+  color: var(--color-text);
+}
+.otari-toast-close[data-pressed] {
+  transform: scale(0.98);
+}
+/* The countdown: a stroke over the close's own edge, drawn clockwise from the
+ * middle of its top side over `--toast-duration`. A dash offset is a repaint
+ * per frame rather than a compositor transform, and that is the price of a
+ * stroke that grows along a path; it is one 28px square, and only while a toast
+ * is up. Paused on the same `data-paused` that holds the JS countdown, so the
+ * two cannot drift apart. The SVG overhangs the button by its 1px border so the
+ * stroke lands on that border rather than inside it. */
+.otari-toast-ring {
+  position: absolute;
+  inset: -1px;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
+  pointer-events: none;
+}
+.otari-toast-ring-progress {
+  fill: none;
+  stroke: var(--color-text);
+  stroke-width: 2;
+  stroke-linecap: butt;
+  stroke-linejoin: miter;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: otari-toast-ring var(--toast-duration, 5000ms) linear forwards;
+}
+.otari-toast[data-paused] .otari-toast-ring-progress {
+  animation-play-state: paused;
+}
+@keyframes otari-toast-ring {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* The stack. Fixed to the bottom of the viewport, right-aligned from 640px,
+   full width less the gutter below it. Above a dialog's backdrop, so a toast
+   raised while one stays open is drawn over it; `Toaster` also keeps it out of
+   the dialog's `inert`, so it can still be used. */
+.otari-toaster {
+  position: fixed;
+  z-index: calc(var(--z-index-overlay, 100000) + 1);
+  right: 1rem;
+  /* `--toaster-offset` lifts the stack over whatever the app pins to the
+     bottom edge; the design system names it and the app sets it. */
+  bottom: calc(
+    max(1rem, env(safe-area-inset-bottom)) +
+    var(--toaster-offset, 0px)
+  );
+  left: 1rem;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+@media (min-width: 640px) {
+  .otari-toaster {
+    right: 1.5rem;
+    bottom: calc(
+      max(1.5rem, env(safe-area-inset-bottom)) +
+      var(--toaster-offset, 0px)
+    );
+    left: auto;
+  }
+}
+.otari-toaster-list {
+  position: relative;
+  width: min(24rem, calc(100vw - 2rem));
+  pointer-events: auto;
+}
+.otari-toaster-list:empty {
+  display: none;
+}
+/* The front toast sits in flow and sizes the stack; the older ones are pinned
+ * to its box, lifted 14px a step from the top edge and narrowed 6% a step, so
+ * each one peeks above the last. Expanded, every step is a whole toast plus the
+ * close button's room above it, as a percentage of the toast's own height,
+ * which is what lets the fan-out need no measuring. */
+.otari-toaster-item {
+  /* One curve for everything that arrives or moves in the stack, so a new
+     toast landing and the ones it pushes back read as one motion. Leaving is
+     shorter (180ms, `TOAST_EXIT_MS`): the reader has already moved on. */
+  --toast-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  position: absolute;
+  inset: 0;
+  transform-origin: top center;
+  transform: translateY(calc(var(--toast-index, 0) * -0.875rem))
+    scale(calc(1 - var(--toast-index, 0) * 0.06));
+  transition:
+    transform 250ms var(--toast-ease),
+    opacity 250ms var(--toast-ease);
+  animation: otari-toast-in 250ms var(--toast-ease);
+}
+.otari-toaster-item[data-anchor] {
+  position: relative;
+}
+.otari-toaster-list[data-expanded] .otari-toaster-item {
+  transform: translateY(calc(var(--toast-index, 0) * -1 * (100% + 2.25rem)));
+}
+/* The gap under each fanned-out toast still belongs to the stack, or crossing
+   it from one toast to the next leaves the list and collapses it. */
+.otari-toaster-list[data-expanded]
+  .otari-toaster-item:not([data-front])::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: 2.25rem;
+}
+.otari-toaster-item[data-hidden] {
+  opacity: 0;
+}
+.otari-toaster-item[data-leaving] {
+  opacity: 0;
+  translate: 0 0.5rem;
+  transition:
+    transform 250ms var(--toast-ease),
+    opacity 180ms ease-out,
+    translate 180ms ease-out;
+}
+/* Collapsed, a toast behind the front one is a surface and nothing more: its
+   words and controls would only be half-read through the one in front. */
+.otari-toaster-list:not([data-expanded])
+  .otari-toaster-item:not([data-front])
+  :is(.otari-toast-body, .otari-toast-action, .otari-toast-close) {
+  opacity: 0;
+}
+/* A short rise from the bottom edge, not a full height: the toast arrives
+   rather than travels. */
+@keyframes otari-toast-in {
+  from {
+    opacity: 0;
+    translate: 0 1rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .otari-detail-reveal {
     animation: none;
     grid-template-rows: 1fr;
   }
-  .otari-bulk-bar {
-    animation: none;
-  }
   /* The arc stops where it stands rather than the ring disappearing: the panel
      still reads as the one thing on the sheet that is watching. */
   .otari-scan-border::after {
+    animation: none;
+  }
+  /* The stack still peeks and fans out, it just arrives there at once. The
+     ring holds at its start, leaving the close's own edge, and the toast still
+     dismisses on time: the countdown is JS, not this animation. */
+  .otari-toaster-item,
+  .otari-toaster-item[data-leaving] {
+    animation: none;
+    transition: none;
+  }
+  .otari-toast-body,
+  .otari-toast-action,
+  .otari-toast-close {
+    transition: none;
+  }
+  .otari-toast-ring-progress {
     animation: none;
   }
 }

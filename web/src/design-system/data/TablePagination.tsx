@@ -12,9 +12,21 @@ import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 // Capped at 100: react-aria's Table re-renders every mounted row on each
 // selection change, so click-to-select latency grows linearly with page size
 // (~35 ms at 50 rows, ~320 ms at 500, beyond a second on a slower machine).
-// Bulk actions over more rows than a page go through "select all N matching
-// this filter" instead of a bigger page.
 export const PAGE_SIZE_OPTIONS = [25, 50, 100]
+
+/**
+ * How many rows a page will hold, from a total that is known before the rows
+ * are: what a table draws as placeholders (`DataTable`'s `loadingRows`) and
+ * the pager counts while they load. Undefined while the total is unknown.
+ */
+export function rowsOnPageOf(
+  total: number | null | undefined,
+  page: number,
+  pageSize: number,
+): number | undefined {
+  if (total == null) return undefined
+  return Math.max(0, Math.min(pageSize, total - page * pageSize))
+}
 
 export interface TablePaginationProps {
   /** 0-based current page. */

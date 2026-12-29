@@ -20,7 +20,7 @@ from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.tools import OrgWebSearchKey, WorkspaceWebSearchConfig
 from gateway.services.secret_box import generate_secret_key
 
-from .conftest import ALL_KEY_SCOPES
+from .conftest import ALL_KEY_SCOPES, serve_search_tools
 
 _SEARCH_URL = "http://127.0.0.1:9998/search"
 _SANDBOX_URL = "http://127.0.0.1:9999/sandbox"
@@ -30,7 +30,7 @@ _SANDBOX_URL = "http://127.0.0.1:9999/sandbox"
 def _tools_configured(test_config: GatewayConfig, monkeypatch: pytest.MonkeyPatch) -> None:
     """A deployment that runs all three tools, so only the workspace decides."""
     monkeypatch.setattr(test_config, "web_fetch_enabled", True)
-    monkeypatch.setenv("OTARI_WEB_SEARCH_URL", _SEARCH_URL)
+    serve_search_tools(monkeypatch, test_config, {"searxng": {"provider": "searxng", "api_base": _SEARCH_URL}})
     monkeypatch.setenv("OTARI_SANDBOX_URL", _SANDBOX_URL)
 
 
@@ -61,11 +61,14 @@ _ALL_AVAILABLE = {
     "otari_web_fetch": (True, None),
     "otari_web_search": (True, None),
     "otari_code_execution": (True, None),
+    "otari_file_search": (True, None),
 }
+# No workspace switch governs file search.
 _ALL_WORKSPACE_DISABLED = {
     "otari_web_fetch": (False, "workspace_disabled"),
     "otari_web_search": (False, "workspace_disabled"),
     "otari_code_execution": (False, "workspace_disabled"),
+    "otari_file_search": (True, None),
 }
 
 
@@ -145,9 +148,10 @@ def test_an_organization_search_key_serves_where_the_deployment_has_no_search(
     api_key_header: dict[str, str],
     master_key_header: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
+    test_config: GatewayConfig,
 ) -> None:
     """The request path searches on the organization's key, so the key's answer counts it; the master key's does not."""
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL")
+    serve_search_tools(monkeypatch, test_config, {})
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
     assert _status(_tools(client, api_key_header))["otari_web_search"] == (False, "not_configured")
 
@@ -162,8 +166,9 @@ def test_an_organization_search_key_does_not_override_the_workspace_switch(
     api_key_header: dict[str, str],
     master_key_header: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
+    test_config: GatewayConfig,
 ) -> None:
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL")
+    serve_search_tools(monkeypatch, test_config, {})
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
     _add_org_search_key(client, master_key_header)
     _put(client, master_key_header, "web-search", {"enabled": False})
@@ -190,8 +195,9 @@ def test_an_invalid_stored_row_reads_as_the_workspace_refusing_not_as_nothing_to
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
     monkeypatch: pytest.MonkeyPatch,
+    test_config: GatewayConfig,
 ) -> None:
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL")
+    serve_search_tools(monkeypatch, test_config, {})
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
     _add_org_search_key(client, master_key_header)
     _put(client, master_key_header, "web-search", {"enabled": True, "allowed_domains": ["example.com"]})
@@ -210,9 +216,10 @@ def test_a_key_whose_provider_this_gateway_cannot_call_serves_no_search(
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
     monkeypatch: pytest.MonkeyPatch,
+    test_config: GatewayConfig,
 ) -> None:
     """The request path skips such a key, so with no search of the deployment's there is nothing to run on."""
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL")
+    serve_search_tools(monkeypatch, test_config, {})
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
     _add_org_search_key(client, master_key_header)
     with db_session_factory() as db:
@@ -246,7 +253,7 @@ def test_a_key_served_search_advertises_only_the_canonical_type(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Interception claims a provider's own keywords only for a deployment that searches itself."""
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL")
+    serve_search_tools(monkeypatch, test_config, {})
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
     monkeypatch.setattr(test_config, "web_search_intercept", True)
     _add_org_search_key(client, master_key_header)
@@ -302,8 +309,18 @@ def _key(client: TestClient, master_key_header: dict[str, str], **fields: Any) -
     return {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
 
 
-_DIRECT_BOTH = {"otari_web_fetch": True, "otari_web_search": True, "otari_code_execution": None}
-_DIRECT_NEITHER = {"otari_web_fetch": False, "otari_web_search": False, "otari_code_execution": None}
+_DIRECT_BOTH = {
+    "otari_web_fetch": True,
+    "otari_web_search": True,
+    "otari_code_execution": None,
+    "otari_file_search": None,
+}
+_DIRECT_NEITHER = {
+    "otari_web_fetch": False,
+    "otari_web_search": False,
+    "otari_code_execution": None,
+    "otari_file_search": None,
+}
 
 
 def test_a_key_holding_the_web_scopes_may_search_and_fetch_directly(
@@ -327,7 +344,7 @@ def test_a_key_with_one_web_scope_may_call_that_tool_alone(
 ) -> None:
     tools = _tools(client, _key(client, master_key_header, scopes=["inference:run", "web:search"]))
 
-    assert _direct(tools) == {"otari_web_fetch": False, "otari_web_search": True, "otari_code_execution": None}
+    assert _direct(tools) == {**_DIRECT_NEITHER, "otari_web_search": True}
 
 
 def test_a_workspace_that_turned_web_access_off_refuses_direct_calls_too(
@@ -355,9 +372,10 @@ def test_an_organization_search_key_serves_direct_search_where_the_deployment_ha
     api_key_header: dict[str, str],
     master_key_header: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
+    test_config: GatewayConfig,
 ) -> None:
     """An unnamed direct search falls back to the organization's key, as the search endpoint does."""
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL")
+    serve_search_tools(monkeypatch, test_config, {})
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
     assert _direct(_tools(client, api_key_header))["otari_web_search"] is False
 

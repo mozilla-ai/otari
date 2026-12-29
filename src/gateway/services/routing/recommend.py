@@ -1,24 +1,15 @@
-"""Recommending which model a coding agent's subagent should run on, by asking a decision model.
-
-A subagent starts with a prompt cache of its own, so the moment it is spawned is
-the one place a cheaper model costs nothing in cache misses: switching the model
-of a running conversation would cold-start its cache, but a new subagent has
-none to lose. The harness asks before it starts the subagent and runs the whole
-subagent on the answer.
-
-The recommendation is one choice question to a decision model such as
-TypeSafe's Jev. The state is what the harness knows at spawn time, the options
-are the candidate models with what each is for, and the option the model picks
-is the recommendation. This module builds that question and reads the answer
-into the recommender port's own terms; the call in between is the adapter's.
+"""A new subagent has no prompt cache to lose, so spawn time is the one moment a cheaper model costs
+nothing in cache misses.
 """
 
+import uuid
 from collections.abc import Mapping
 
 from gateway.exceptions.routing_exceptions import CandidatesNotAllowedError, UnreadableRecommendationError
 from gateway.ports.agent_model_recommender_port import ModelRecommendation, RecommendationUsage, SubagentSpawn
 from gateway.schemas.inference import ChoiceQuestion, DecisionRequest, DecisionResponse
 from gateway.schemas.routing import Harness
+from gateway.services.catalog import resolve_catalog_offerings
 from gateway.services.inference import reported_charge
 
 ROUTER_LABEL_PROVIDER = "otari"
@@ -53,19 +44,19 @@ def candidates_for(
     *,
     sent: Mapping[str, str | None] | None,
     claude_code: Mapping[str, str | None],
+    workspace_id: uuid.UUID | None,
 ) -> Mapping[str, str | None]:
-    """The models a subagent of ``harness`` may be sent to, each with what it is for.
-
-    Claude Code's Agent tool takes only its own aliases, so it chooses among
-    ``claude_code`` and may not send a list. pi-otari decides its candidates on
-    the laptop, as Otari model ids, so pi must send them.
-
-    Raises :class:`CandidatesNotAllowedError` when the sent list does not fit the harness.
+    """Claude Code's Agent tool takes only its own aliases, so it may not send a candidate list; pi-
+    otari must send Otari model ids.
     """
     if harness == "pi":
         if sent is None:
             msg = "pi must send the candidates its subagent may be sent to."
             raise CandidatesNotAllowedError(msg)
+        for name in sent:
+            if ":" not in name and "/" not in name and not resolve_catalog_offerings(name, workspace_id=workspace_id):
+                msg = f"`{name}` is not a model id, nor a name this deployment's catalog resolves."
+                raise CandidatesNotAllowedError(msg)
         return sent
     if sent is not None:
         msg = "claude-code chooses among agent_recommender_candidates and may not send candidates."
@@ -79,11 +70,8 @@ def build_decision_request(
     decision_model: str,
     candidates: Mapping[str, str | None],
 ) -> DecisionRequest:
-    """Turn a spawn into the one choice question the decision model answers.
-
-    The model the harness asked for is left out of the state on purpose: the
-    recommendation is the gateway's, and the orchestrator's guess would only
-    pull the answer toward itself.
+    """The harness's requested model is left out of the state so the orchestrator's guess does not
+    pull the recommendation toward itself.
     """
     question = ChoiceQuestion(type="choice", instructions=_INSTRUCTIONS, criteria=dict(candidates))
     return DecisionRequest(
@@ -98,11 +86,6 @@ def recommendation_from_decision(
     *,
     candidates: Mapping[str, str | None],
 ) -> ModelRecommendation:
-    """Read the chosen candidate, and what choosing it consumed, out of the decision model's answer.
-
-    Raises :class:`UnreadableRecommendationError` when the answer has no choice
-    for the question or chooses something that is not a candidate.
-    """
     answer = response.answers.get(RECOMMENDATION_QUESTION)
     if answer is None or answer.choice is None:
         msg = "the decision model answered no model question"

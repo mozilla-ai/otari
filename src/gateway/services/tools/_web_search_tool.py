@@ -1,5 +1,3 @@
-"""Web search, as the tool registry lists it."""
-
 from gateway.services.tools import _web_search_chat, _web_search_messages, _web_search_responses
 from gateway.services.tools._builtin_tool import BuiltinTool
 from gateway.services.tools._native import Dialect

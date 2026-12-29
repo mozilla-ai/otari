@@ -75,12 +75,16 @@ export function ModelSelect({
           aria-label={label}
           className={`min-h-11 md:min-h-0 justify-between ${className}`}
         >
-          <span className="truncate">{selectedLabel || "Choose a model"}</span>
+          {/* The title lives on the span rather than the trigger: HeroUI's
+              Button drops it before it reaches the button element. */}
+          <span className="truncate" title={selectedLabel || undefined}>
+            {selectedLabel || "Choose a model"}
+          </span>
           <FiChevronDown aria-hidden className="size-4 shrink-0 text-muted" />
         </Button>
       }
     >
-      <div className="flex w-72 max-w-[calc(100vw-2rem)] flex-col gap-2 p-2">
+      <div className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2 p-2">
         <SearchField
           label={`Search ${label}`}
           value={search}
@@ -115,9 +119,11 @@ export function ModelSelect({
                         type="button"
                         disabled={unavailable.has(model.key)}
                         onClick={() => select(model.key)}
-                        className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 px-2 text-left text-sm text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                        className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 px-2 py-2 text-left text-sm text-foreground disabled:cursor-not-allowed disabled:opacity-40"
                       >
-                        <span className="truncate">{model.label}</span>
+                        {/* Wrapped rather than truncated: a suffix is often the
+                            only part of an id that tells two models apart. */}
+                        <span className="wrap-anywhere">{model.label}</span>
                         {isSelected ? (
                           <span className="shrink-0 text-caption text-link">
                             Selected

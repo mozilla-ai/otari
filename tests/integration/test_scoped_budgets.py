@@ -996,7 +996,8 @@ def test_a_ceiling_on_a_scope_that_does_not_exist_is_refused(
     )
 
     assert missing.status_code == 404, missing.text
-    assert "not found" in missing.json()["detail"]
+    # One answer for a typo and for another organization's id, so neither is an oracle.
+    assert "in this organization" in missing.json()["detail"]
 
     # Not a UUID at all is the same answer, not a 500 and not a stored row.
     malformed = client.post(
@@ -2178,6 +2179,28 @@ async def test_a_zero_user_budget_reads_as_exhausted_to_routing(async_db: AsyncS
 
     assert state.used_pct == 100.0
     assert state.remaining_usd == 0.0
+
+
+@pytest.mark.asyncio
+async def test_an_ended_user_period_reads_as_unspent_to_routing(async_db: AsyncSession, tenancy: Fixture) -> None:
+    budget = Budget(max_budget=Decimal(10), budget_duration_sec=86400)
+    async_db.add(budget)
+    await async_db.flush()
+    user = await async_db.get(User, tenancy.user_id)
+    assert user is not None
+    now = datetime.now(UTC)
+    user.budget_id = budget.budget_id
+    user.spend = Decimal("9.80")
+    user.reserved = Decimal("1.00")
+    user.budget_started_at = now - timedelta(days=1, minutes=1)
+    user.next_budget_reset_at = now - timedelta(minutes=1)
+    await async_db.commit()
+
+    state = await get_budget_state(async_db, tenancy.user_id)
+
+    # The gate zeroes recorded spend before it reserves and keeps the holds.
+    assert state.used_pct == 10.0
+    assert state.remaining_usd == 9.0
 
 
 @pytest.mark.asyncio

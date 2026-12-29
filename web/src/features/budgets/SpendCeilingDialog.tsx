@@ -42,12 +42,7 @@ export interface SpendCeilingDialogProps {
   /** The organization's own budgets, which are the only ones a ceiling may name. */
   budgets: readonly OrganizationBudget[]
   workspaces: readonly Workspace[]
-  /**
-   * The organization's own id, which is the `scope_id` an organization-wide
-   * ceiling is created with. The endpoint resolves every scope id as a uuid, so
-   * a word standing in for "the organization" resolves to nothing and is
-   * refused (otari-ai#2147); the target control carries real ids only.
-   */
+  /** The endpoint resolves scope ids as uuids, so this must be a real id. */
   organizationId: string
   organizationName: string
   /** Called once a save has landed, so the caller can close this. */
@@ -65,7 +60,7 @@ export function SpendCeilingDialog({
   onSaved,
 }: SpendCeilingDialogProps) {
   // Below the caller's key with the draft, so a refused save cannot greet the
-  // next open (feedback.md: the component that renders the FormDialog owns the
+  // next open (dialogs.md: the component that renders the FormDialog owns the
   // draft *and* its mutation).
   const create = useCreateOrganizationSpendCeiling()
   const update = useUpdateOrganizationSpendCeiling()
@@ -144,7 +139,7 @@ export function SpendCeilingDialog({
     ? [
         {
           value: editing.budget_id,
-          label: `Set at the deployment level — ${limitLabel(editing)}`,
+          label: `Set at the deployment level: ${limitLabel(editing)}`,
         },
         ...ownOptions,
       ]

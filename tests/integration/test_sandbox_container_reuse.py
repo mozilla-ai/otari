@@ -14,14 +14,17 @@ import uuid
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
 from any_llm.types.messages import MessageResponse, MessageUsage, TextBlock
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gateway.api.routes._pipeline_tools import _release_unused_claims, _ToolRefusal
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.ports.code_execution_port import SandboxFileEntry, SandboxSessionGoneError
@@ -31,7 +34,7 @@ from gateway.repositories.code_execution import (
     get_container_row,
     upsert_container_row,
 )
-from gateway.services.code_execution import CONTAINER_ID_PREFIX
+from gateway.services.code_execution import CONTAINER_ID_PREFIX, ContainerLease, SandboxContainerRegistry
 from gateway.services.code_execution.container_sweeper import sweep_expired_containers
 from gateway.services.tools import CODE_EXECUTION_HEADER
 
@@ -249,6 +252,56 @@ async def test_a_second_request_cannot_run_in_a_sandbox_a_first_is_still_using(
     error = response.json()["error"]
     assert "in use by another request" in error["message"]
     assert len(port.opened) == 1, "a refused request leases nothing"
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_gives_back_only_the_claim_it_took(
+    async_db: AsyncSession, client: TestClient, api_key_header: dict[str, str], sandbox_env: None
+) -> None:
+    """A refusal that lands after its claim lapsed must not free the container while the request
+    that took it over is still running.
+    """
+    port = _FakePort()
+    first = _post(client, api_key_header, _body(), port)
+    assert first.status_code == 200, first.text
+    container_id = first.json()["container"]["id"]
+    uow = UnitOfWork(async_db)
+    async with uow:
+        row = await get_container_row(uow, container_id)
+    assert row is not None
+    registry = SandboxContainerRegistry(
+        uow=uow,
+        user_id=row.user_id,
+        workspace_id=row.workspace_id,
+        may_read_stored_files=True,
+        provider=row.provider,
+        idle_ttl_s=600,
+        max_lifetime_s=3600,
+    )
+
+    def refused(lease: ContainerLease) -> _ToolRefusal:
+        admitted: Any = SimpleNamespace(container_lease=lease, containers=registry)
+        return _ToolRefusal(HTTPException(status_code=403), admitted=admitted)
+
+    prompt = await registry.resolve(container_id)
+    await _release_unused_claims([refused(prompt)])
+    async with uow:
+        released = await get_container_row(uow, container_id)
+    assert released is not None
+    assert released.in_use_until is None
+
+    late = await registry.resolve(container_id)
+    assert late.claimed_until is not None
+    successor_until = late.claimed_until + timedelta(hours=1)
+    async with uow:
+        assert await claim_container_row(uow, container_id, now=late.claimed_until, until=successor_until)
+
+    await _release_unused_claims([refused(late)])
+
+    async with uow:
+        held = await get_container_row(uow, container_id)
+    assert held is not None
+    assert held.in_use_until == successor_until
 
 
 def test_a_key_that_may_not_read_files_cannot_resume_a_container(

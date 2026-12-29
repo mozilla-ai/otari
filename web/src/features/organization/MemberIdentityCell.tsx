@@ -1,4 +1,5 @@
 import type { OrganizationMember } from "@/client"
+import { Skeleton } from "@/design-system/feedback/Skeleton"
 import { Dot } from "@/design-system/indicators/Dot"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
 import { memberLabel } from "./roles"
@@ -83,6 +84,29 @@ export function MemberIdentityCell({
             ) : null}
           </span>
         ) : null}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The cell while the roster is read, in the loaded cell's shape: the avatar's
+ * box and the name and address lines, each a zero-width space in its own type
+ * so the lines are as tall as the loaded ones.
+ */
+export function MemberIdentityPlaceholder() {
+  return (
+    <div className="flex items-center gap-3">
+      <Skeleton className="size-[1.625rem] shrink-0" />
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="flex items-center text-body">
+          {"\u200b"}
+          <Skeleton className="h-2.5 w-28" />
+        </span>
+        <span className="flex items-center text-caption">
+          {"\u200b"}
+          <Skeleton className="h-2.5 w-40" />
+        </span>
       </div>
     </div>
   )

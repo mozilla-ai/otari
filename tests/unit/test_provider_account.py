@@ -1,5 +1,3 @@
-"""The provider account a dispatch reaches, as the providers domain names it."""
-
 import uuid
 
 import pytest
@@ -92,7 +90,6 @@ def test_a_changed_endpoint_credential_names_another_account() -> None:
 
 
 def test_a_credential_with_no_endpoint_header_keeps_the_name_it_had() -> None:
-    """Pinned because a moved digest orphans every provider file copy already recorded under it."""
     assert _account(ResolvedCredential(api_key="sk-one")) == (
         "f9c0bdd9e11daa0385c2a181461a6f8b3db20c7fd146e33f64a72f0c1ba146f5"
     )

@@ -21,5 +21,14 @@ export OTARI_PROVIDER_ACCOUNT_PEPPER="${OTARI_PROVIDER_ACCOUNT_PEPPER:-e2e-provi
 # deterministic.
 rm -f web/e2e/e2e.db web/e2e/e2e.db-wal web/e2e/e2e.db-shm
 
+# In memory where Linux offers it. Migrating an empty SQLite file waits on over
+# 3,000 disk syncs, which on a slow disk outlast Playwright's wait for the server.
+if [[ -z "${OTARI_DATABASE_URL:-}" && -w /dev/shm ]]; then
+  dir="/dev/shm/otari-e2e-$(id -u)-$(pwd -P | cksum | cut -d' ' -f1)"
+  rm -rf "$dir"
+  mkdir -m 700 "$dir"
+  export OTARI_DATABASE_URL="sqlite:///$dir/e2e.db"
+fi
+
 uv run otari migrate --config "$config"
 exec uv run otari serve --config "$config"

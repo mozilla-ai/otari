@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react"
+import { screen, waitFor } from "@testing-library/react"
 import type { ReactElement, ReactNode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -7,6 +7,7 @@ import { Provider } from "@/app/provider"
 import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { useEntitlements } from "@/shared/hooks/useEntitlements"
+import { mockGateway, renderWithGateway } from "@/tests/firstRun"
 import { bootstrap, organizationContext } from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
 
@@ -62,16 +63,23 @@ const { PostSignInGate } = await vi.importActual<
 >("@/app/overlayPostSignInGate")
 
 describe("the base post-sign-in gate", () => {
-  it("renders its children unchanged", () => {
-    // Off, so the welcome it also mounts stays away and asks nothing.
-    render(
-      <DeploymentProvider value={bootstrap({ platform_connect: false })}>
-        <PostSignInGate>
-          <p>CHILD</p>
-        </PostSignInGate>
-      </DeploymentProvider>,
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it("renders its children unchanged for someone it has no step for", async () => {
+    // The usage count is the last read the first run is decided on.
+    const gateway = mockGateway({ operator: false, role: "owner", requests: 1 })
+    const { queryClient } = await renderWithGateway(
+      <PostSignInGate>
+        <p>CHILD</p>
+      </PostSignInGate>,
     )
 
+    await waitFor(() => {
+      expect(gateway.calls).toContain("GET /organizations/me/usage/count")
+      expect(queryClient.isFetching()).toBe(0)
+    })
     expect(screen.getByText("CHILD")).toBeInTheDocument()
   })
 })
@@ -110,7 +118,7 @@ describe("the shell's mount point", () => {
     await renderShell(<p>PAGE</p>)
 
     expect(await screen.findByText("PAGE")).toBeInTheDocument()
-    expect(screen.getByRole("link", { name: "Home" })).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Activity" })).toBeInTheDocument()
   })
 
   it("is above the chrome, so a step replaces the rails rather than covering them", async () => {
@@ -121,7 +129,9 @@ describe("the shell's mount point", () => {
     await renderShell(<p>PAGE</p>)
 
     expect(await screen.findByText("STEP")).toBeInTheDocument()
-    expect(screen.queryByRole("link", { name: "Home" })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole("link", { name: "Activity" }),
+    ).not.toBeInTheDocument()
     expect(screen.queryByText("PAGE")).not.toBeInTheDocument()
   })
 
@@ -158,6 +168,6 @@ describe("the shell's mount point", () => {
 
     expect(await screen.findByText("ASKING")).toBeInTheDocument()
     expect(screen.getByText("PAGE")).toBeInTheDocument()
-    expect(screen.getByRole("link", { name: "Home" })).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Activity" })).toBeInTheDocument()
   })
 })

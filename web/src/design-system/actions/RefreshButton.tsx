@@ -58,10 +58,18 @@ export function RefreshButton({
     : null
   return (
     <span className="inline-flex items-center gap-2">
-      {freshness ? (
-        // One line; in a narrow row the label beside it gives the width.
-        <span className="text-caption whitespace-nowrap">
-          Updated {freshness}
+      {updatedAt !== undefined ? (
+        // One line, as wide as its widest wording (generated, so never read).
+        <span className="grid text-caption whitespace-nowrap tabular-nums">
+          <span
+            aria-hidden
+            className="invisible col-start-1 row-start-1 before:content-['Updated_just_now']"
+          />
+          {freshness ? (
+            <span className="col-start-1 row-start-1 text-right">
+              Updated {freshness}
+            </span>
+          ) : null}
         </span>
       ) : null}
       <IconButton

@@ -62,7 +62,7 @@ export function GuardrailTestDialog({
   extraJsonDescription: string
   onRun: (body: {
     text: string
-    validate_kwargs: Record<string, unknown>
+    validate_kwargs?: Record<string, unknown>
   }) => void
   verdict: TestVerdict | undefined
   isPending: boolean
@@ -74,6 +74,13 @@ export function GuardrailTestDialog({
 
   const submit = () => {
     if (!parameters.check()) return
+    // Untouched stored arguments are not sent, so the check runs with exactly
+    // what is stored: the form's own reading of them could differ beside a
+    // secret, which the gateway would refuse.
+    if (stored !== undefined && !parameters.isChanged) {
+      onRun({ text })
+      return
+    }
     onRun({ text, validate_kwargs: parameters.build() ?? {} })
   }
 
@@ -131,10 +138,7 @@ function VerdictOutput({ verdict }: { verdict: TestVerdict }) {
       verdict.valid === null ? "none" : verdict.valid ? "passed" : "flagged"
     ]
   return (
-    <output
-      aria-label="Test result"
-      className="flex flex-col gap-1 border-t border-border pt-3"
-    >
+    <output aria-label="Test result" className="flex flex-col gap-1">
       {/* The score beside the verdict it qualifies, quieter than it. */}
       <span className="flex flex-wrap items-center gap-2">
         <span className={`flex items-center gap-2 text-emphasis ${look.text}`}>

@@ -9,8 +9,12 @@ import {
 import { FiMaximize, FiMinus, FiPlus } from "react-icons/fi"
 
 import { IconButton } from "@/design-system/actions/IconButton"
-import { Tooltip } from "@/design-system/overlays/Tooltip"
-import { formatCost, formatSpend } from "@/shared/helpers/format"
+import { Chip } from "@/design-system/indicators/Chip"
+import {
+  Tooltip,
+  type TooltipTriggerProps,
+} from "@/design-system/overlays/Tooltip"
+import { formatMoney } from "@/shared/helpers/format"
 
 import { formatDuration } from "./format"
 import { OBSERVATION_TYPES, type TypeKey, TypeMark } from "./observationTypes"
@@ -18,7 +22,7 @@ import { moveRowFocus } from "./rowFocus"
 import { matchesSearch } from "./search"
 import { pickTickStep } from "./timelineAxis"
 import { buildTree, flattenTreeOrder, rolledUpCosts } from "./tree"
-import type { Trace } from "./types"
+import type { Observation, ObservationTiming, Trace } from "./types"
 
 // Structure after Langfuse's dense trace timeline (see LANGFUSE-LICENSE.md): a
 // name gutter with connectors, a lane of bars on a shared time axis with
@@ -49,8 +53,9 @@ function idleGaps(
   observations: Trace["observations"],
   totalMs: number,
 ): { start: number; end: number }[] {
-  const parents = new Set(observations.map((o) => o.parentObservationId))
-  const leaves = observations
+  const measured = observations.filter((o) => o.timing !== "unavailable")
+  const parents = new Set(measured.map((o) => o.parentObservationId))
+  const leaves = measured
     .filter((o) => !parents.has(o.id) && o.endMs > o.startMs)
     .sort((a, b) => a.startMs - b.startMs)
   const gaps: { start: number; end: number }[] = []
@@ -92,6 +97,26 @@ function ZoomButton({
   )
 }
 
+// A sub-second call on an hour's axis still draws wide enough to see and to pick.
+const MIN_BAR_PX = 6
+
+function barGeometry(
+  timing: { startMs: number; endMs: number },
+  totalMs: number,
+  lanePx: number,
+) {
+  const duration = timing.endMs - timing.startMs
+  const width = Math.max(MIN_BAR_PX, (duration / totalMs) * lanePx)
+  return {
+    left: Math.max(
+      0,
+      Math.min((timing.startMs / totalMs) * lanePx, lanePx - width),
+    ),
+    width,
+    durationText: formatDuration(duration),
+  }
+}
+
 const NO_LINES: boolean[] = []
 
 // A row of its own, so picking a span re-renders the two rows whose highlight
@@ -103,8 +128,8 @@ function TimelineRow({
   depth,
   treeLines,
   isLast,
-  startMs,
-  endMs,
+  timing,
+  executor,
   cost,
   dimmed,
   selected,
@@ -114,15 +139,19 @@ function TimelineRow({
   lanePx,
   gutter,
   hasNames,
+  chip,
+  chipLanePx = 0,
 }: {
+  chip?: Observation["chip"]
+  chipLanePx?: number
   id: string | null
   type: TypeKey
   name: string
+  executor?: string
   depth: number
   treeLines: boolean[]
   isLast: boolean
-  startMs: number
-  endMs: number
+  timing: ObservationTiming
   cost: number
   dimmed: boolean
   selected: boolean
@@ -133,25 +162,25 @@ function TimelineRow({
   gutter: number
   hasNames: boolean
 }) {
-  const x = (ms: number) => (ms / totalMs) * lanePx
   const vocab = OBSERVATION_TYPES[type]
-  const duration = endMs - startMs
-  const left = x(startMs)
-  const width = Math.max(2, x(duration))
-  const durationText = formatDuration(duration)
-  // The session's own total reads in cents, as its header says it.
-  const costText = !cost
-    ? ""
-    : id === null
-      ? formatSpend(cost)
-      : formatCost(cost)
+  const measured =
+    timing.timing === "unavailable"
+      ? undefined
+      : barGeometry(timing, totalMs, lanePx)
+  const durationText = measured?.durationText ?? "Timing unavailable"
+  const left = measured?.left
+  const width = measured?.width
+  const costText = cost ? formatMoney(cost) : ""
   const labelPx =
     (durationText.length + costText.length) * MICRO_GLYPH_PX +
     (costText ? LABEL_ITEM_GAP : 0)
-  const spaceAfter = lanePx - (left + width + LABEL_GAP)
-  const spaceBefore = left - LABEL_GAP
-  const placement: "inside" | "after" | "before" | null =
-    labelPx + LABEL_ITEM_GAP <= width
+  const spaceAfter = measured
+    ? lanePx - (measured.left + measured.width + LABEL_GAP)
+    : 0
+  const spaceBefore = measured ? measured.left - LABEL_GAP : 0
+  const placement: "inside" | "after" | "before" | null = !measured
+    ? null
+    : labelPx + LABEL_ITEM_GAP <= measured.width
       ? "inside"
       : labelPx <= spaceAfter
         ? "after"
@@ -159,94 +188,108 @@ function TimelineRow({
           ? "before"
           : null
   const indent = depth * INDENT
-  return (
-    <li>
-      <button
-        type="button"
-        data-trace-row
-        tabIndex={isTabStop ? 0 : -1}
-        aria-current={selected ? "true" : undefined}
-        aria-label={`${vocab.label}, ${name}, ${durationText}`}
-        onClick={() => onSelect(id)}
-        onKeyDown={moveRowFocus}
-        className={`otari-trace-ring group relative flex h-11 w-full cursor-pointer text-left md:h-[1.625rem] ${dimmed ? "opacity-30" : ""}`}
+  const isNative = executor === "provider"
+  // The row itself is the tooltip's trigger, so an untimed row stays one
+  // control rather than a button holding a second focusable one.
+  const row = (trigger: TooltipTriggerProps = {}) => (
+    <button
+      {...trigger}
+      type="button"
+      data-trace-row
+      tabIndex={isTabStop ? 0 : -1}
+      aria-current={selected ? "true" : undefined}
+      aria-label={`${vocab.label}, ${name}${isNative ? ", provider-run" : ""}${chip ? `, ${chip.label}` : ""}, ${durationText}`}
+      onClick={(event) => {
+        trigger.onClick?.(event)
+        onSelect(id)
+      }}
+      onKeyDown={(event) => {
+        trigger.onKeyDown?.(event)
+        moveRowFocus(event)
+      }}
+      className={`otari-trace-ring group relative flex h-11 w-full cursor-pointer text-left md:h-[1.625rem] ${dimmed ? "opacity-30" : ""}`}
+    >
+      {selected ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 bg-primary-subtle"
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 hidden group-hover:block group-hover:bg-surface-alt"
+        />
+      )}
+      <span
+        style={{ width: gutter }}
+        className="sticky left-0 z-10 shrink-0 overflow-hidden bg-surface"
       >
         {selected ? (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-0 bg-primary-subtle"
+            className="absolute inset-0 bg-primary-subtle"
           />
-        ) : (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-0 hidden group-hover:block group-hover:bg-surface-alt"
-          />
-        )}
-        <span
-          style={{ width: gutter }}
-          className="sticky left-0 z-10 shrink-0 overflow-hidden bg-surface"
-        >
-          {selected ? (
-            <span
-              aria-hidden="true"
-              className="absolute inset-0 bg-primary-subtle"
-            />
-          ) : null}
-          {hasNames ? (
-            <>
-              {treeLines.map((continues, a) =>
-                a >= 1 && continues ? (
-                  <span
-                    key={a}
-                    aria-hidden="true"
-                    style={{
-                      left: (a - 1) * INDENT + CONNECTOR_OFFSET,
-                    }}
-                    className="absolute inset-y-0 w-px bg-border-strong"
-                  />
-                ) : null,
-              )}
-              {depth >= 1 ? (
-                <>
+        ) : null}
+        {hasNames ? (
+          <>
+            {treeLines.map((continues, a) =>
+              a >= 1 && continues ? (
+                <span
+                  key={a}
+                  aria-hidden="true"
+                  style={{
+                    left: (a - 1) * INDENT + CONNECTOR_OFFSET,
+                  }}
+                  className="absolute inset-y-0 w-px bg-border-strong"
+                />
+              ) : null,
+            )}
+            {depth >= 1 ? (
+              <>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    left: (depth - 1) * INDENT + CONNECTOR_OFFSET,
+                    width: INDENT - CONNECTOR_OFFSET,
+                  }}
+                  className="absolute top-0 h-1/2 border-b border-l border-border-strong"
+                />
+                {!isLast ? (
                   <span
                     aria-hidden="true"
                     style={{
                       left: (depth - 1) * INDENT + CONNECTOR_OFFSET,
-                      width: INDENT - CONNECTOR_OFFSET,
                     }}
-                    className="absolute top-0 h-1/2 border-b border-l border-border-strong"
+                    className="absolute top-1/2 bottom-0 w-px bg-border-strong"
                   />
-                  {!isLast ? (
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        left: (depth - 1) * INDENT + CONNECTOR_OFFSET,
-                      }}
-                      className="absolute top-1/2 bottom-0 w-px bg-border-strong"
-                    />
-                  ) : null}
-                </>
-              ) : null}
+                ) : null}
+              </>
+            ) : null}
+            <span
+              style={{ paddingLeft: indent + 2 }}
+              className="relative flex h-full items-center gap-1 pr-1"
+            >
+              <TypeMark type={type} className="size-3 shrink-0" />
               <span
-                style={{ paddingLeft: indent + 2 }}
-                className="relative flex h-full items-center gap-1 pr-1"
+                title={name}
+                className="truncate text-shell-secondary text-foreground"
               >
-                <TypeMark type={type} className="size-3 shrink-0" />
-                <span
-                  title={name}
-                  className="truncate text-shell-secondary text-foreground"
-                >
-                  {name}
-                </span>
+                {name}
               </span>
-            </>
-          ) : (
-            <span className="grid h-full place-items-center">
-              <TypeMark type={type} className="size-3" />
             </span>
-          )}
-        </span>
-        <span className="relative block" style={{ width: lanePx }}>
+          </>
+        ) : (
+          <span className="grid h-full place-items-center">
+            <TypeMark type={type} className="size-3" />
+          </span>
+        )}
+      </span>
+      <span className="relative block" style={{ width: lanePx }}>
+        {!measured ? (
+          <span className="flex h-full items-center px-2 text-caption">
+            Timing unavailable
+          </span>
+        ) : (
           <span
             style={{
               left,
@@ -255,26 +298,55 @@ function TimelineRow({
             }}
             className={`absolute top-1/2 -translate-y-1/2 ${vocab.barClass} ${selected ? "otari-trace-mark--selected" : ""}`}
           />
-          {placement ? (
-            <span
-              style={
-                placement === "inside"
-                  ? {
-                      left: left + BAR_INSET,
-                      maxWidth: width - BAR_INSET,
-                    }
-                  : placement === "after"
-                    ? { left: left + width + LABEL_GAP }
-                    : { right: lanePx - left + LABEL_GAP }
-              }
-              className={`absolute top-1/2 z-[1] flex -translate-y-1/2 items-center gap-2 overflow-hidden text-mono-micro whitespace-nowrap ${placement === "inside" ? "text-trace-bar-ink" : "text-muted"}`}
-            >
-              <span>{durationText}</span>
-              {costText ? <span>{costText}</span> : null}
-            </span>
+        )}
+        {placement && measured ? (
+          <span
+            style={
+              placement === "inside"
+                ? {
+                    left: measured.left + BAR_INSET,
+                    maxWidth: measured.width - BAR_INSET,
+                  }
+                : placement === "after"
+                  ? { left: measured.left + measured.width + LABEL_GAP }
+                  : { right: lanePx - measured.left + LABEL_GAP }
+            }
+            className={`absolute top-1/2 z-[1] flex -translate-y-1/2 items-center gap-2 overflow-hidden text-mono-micro whitespace-nowrap ${placement === "inside" ? "text-trace-bar-ink" : "text-muted"}`}
+          >
+            <span>{durationText}</span>
+            {costText ? <span>{costText}</span> : null}
+          </span>
+        ) : null}
+      </span>
+      {chipLanePx ? (
+        <span
+          style={{ width: chipLanePx }}
+          className="sticky right-0 z-10 flex shrink-0 items-center bg-surface px-1.5"
+        >
+          {chip ? (
+            <Chip tone={chip.tone} className="shrink-0 whitespace-nowrap">
+              {chip.label}
+            </Chip>
           ) : null}
         </span>
-      </button>
+      ) : null}
+    </button>
+  )
+  return (
+    <li>
+      {measured ? (
+        row()
+      ) : (
+        <Tooltip
+          content={
+            isNative
+              ? "The provider reported this tool call without execution timestamps."
+              : "This span was recorded without timestamps."
+          }
+        >
+          {(trigger) => row(trigger)}
+        </Tooltip>
+      )}
     </li>
   )
 }
@@ -312,7 +384,12 @@ export function TraceTimelineView({
     [roots, collapsed],
   )
   const costs = useMemo(() => rolledUpCosts(roots), [roots])
-  const totalMs = Math.max(1, ...trace.observations.map((o) => o.endMs))
+  const totalMs = Math.max(
+    1,
+    ...trace.observations.flatMap((o) =>
+      o.timing === "unavailable" ? [] : [o.endMs],
+    ),
+  )
 
   // The gutter gives way to the icon rail when the lane would drop under its
   // minimum.
@@ -323,7 +400,13 @@ export function TraceTimelineView({
   )
   const hasNames = content - wanted >= LANE_MIN
   const gutter = hasNames ? Math.round(wanted) : RAIL_WIDTH
-  const baseLane = Math.max(viewWidth - gutter, 60)
+  // Sized to the longest class a row names, so no chip is cut.
+  const longestChip = Math.max(
+    0,
+    ...trace.observations.map((o) => o.chip?.label.length ?? 0),
+  )
+  const chipLanePx = longestChip ? Math.ceil(longestChip * 6.5) + 28 : 0
+  const baseLane = Math.max(viewWidth - gutter - chipLanePx, 60)
   const lanePx = baseLane * zoom
 
   const gaps = useMemo(
@@ -339,7 +422,7 @@ export function TraceTimelineView({
     const el = scrollRef.current
     if (el) {
       centerRatio.current =
-        (el.scrollLeft + (el.clientWidth - gutter) / 2) / lanePx
+        (el.scrollLeft + (el.clientWidth - gutter - chipLanePx) / 2) / lanePx
     }
     setZoom((z) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z * factor)))
   }
@@ -350,10 +433,10 @@ export function TraceTimelineView({
     if (!el || centerRatio.current === null) return
     el.scrollLeft = Math.max(
       0,
-      centerRatio.current * lanePx - (el.clientWidth - gutter) / 2,
+      centerRatio.current * lanePx - (el.clientWidth - gutter - chipLanePx) / 2,
     )
     centerRatio.current = null
-  }, [lanePx, gutter])
+  }, [lanePx, gutter, chipLanePx])
 
   // The idle stretches wide enough to hold their own label. The labels take a
   // line of their own under the ticks, which would otherwise run through them.
@@ -378,7 +461,7 @@ export function TraceTimelineView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="otari-toolbar flex h-11 shrink-0 items-center gap-1 border-b border-border px-1">
+      <div className="otari-toolbar flex h-11 shrink-0 items-center gap-1 border-b border-border-subtle px-2">
         <ZoomButton
           label="Zoom out"
           isDisabled={fitted}
@@ -405,10 +488,16 @@ export function TraceTimelineView({
         </ZoomButton>
       </div>
 
-      <div ref={measure} className="min-h-0 flex-1 overflow-auto">
-        <div style={{ width: gutter + lanePx }} className="relative min-h-full">
+      <div
+        ref={measure}
+        className="min-h-0 flex-1 overflow-auto overscroll-x-contain"
+      >
+        <div
+          style={{ width: gutter + lanePx + chipLanePx }}
+          className="relative min-h-full"
+        >
           <div
-            className={`sticky top-0 z-20 flex border-b border-border bg-surface ${hasIdleLine ? "h-9" : "h-[1.125rem]"}`}
+            className={`sticky top-0 z-20 flex border-b border-border-subtle bg-surface ${hasIdleLine ? "h-9" : "h-[1.125rem]"}`}
           >
             <div
               style={{ width: gutter }}
@@ -479,8 +568,7 @@ export function TraceTimelineView({
               depth={0}
               treeLines={NO_LINES}
               isLast
-              startMs={0}
-              endMs={totalMs}
+              timing={{ startMs: 0, endMs: totalMs }}
               cost={trace.gateway?.cost ?? 0}
               dimmed={false}
               selected={selectedId === null}
@@ -500,8 +588,10 @@ export function TraceTimelineView({
                 depth={node.depth}
                 treeLines={treeLines}
                 isLast={isLast}
-                startMs={node.obs.startMs}
-                endMs={node.obs.endMs}
+                timing={node.obs}
+                executor={node.obs.executor}
+                chip={node.obs.chip}
+                chipLanePx={chipLanePx}
                 cost={costs.get(node.obs.id) ?? 0}
                 dimmed={hasQuery && !matchesSearch(node.obs, query)}
                 selected={selectedId === node.obs.id}

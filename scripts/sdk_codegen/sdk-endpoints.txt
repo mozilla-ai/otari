@@ -74,6 +74,7 @@ GET /api/v1/oauth/apps/workspaces # Browser app consent workspace selection
 GET /api/v1/oauth/apps/authorize # Browser authorization entry point
 POST /api/v1/oauth/apps/authorize # Browser session consent
 POST /api/v1/oauth/apps/token # Public PKCE credential delivery
+POST /api/v1/oauth/apps/register # Self-registration for MCP clients (RFC 7591)
 POST /api/v1/oauth/apps/revoke # OAuth public-client token revocation; browser and native app integration.
 # The RFC 7523 token exchange the Anthropic SDKs and Claude Code already speak
 # when ANTHROPIC_BASE_URL points at Otari. A client that wants workload identity
@@ -104,11 +105,29 @@ GET /api/v1/files                        # not yet wrapped
 GET /api/v1/files/{file_id}              # not yet wrapped
 GET /api/v1/files/{file_id}/content      # not yet wrapped
 DELETE /api/v1/files/{file_id}           # not yet wrapped
+# Vector stores: OpenAI's shapes, added to the gateway spec, not yet wrapped by any SDK shell.
+POST /api/v1/vector_stores                                       # not yet wrapped
+GET /api/v1/vector_stores                                        # not yet wrapped
+GET /api/v1/vector_stores/{vector_store_id}                      # not yet wrapped
+POST /api/v1/vector_stores/{vector_store_id}                     # not yet wrapped
+DELETE /api/v1/vector_stores/{vector_store_id}                   # not yet wrapped
+POST /api/v1/vector_stores/{vector_store_id}/files               # not yet wrapped
+GET /api/v1/vector_stores/{vector_store_id}/files                # not yet wrapped
+GET /api/v1/vector_stores/{vector_store_id}/files/{file_id}      # not yet wrapped
+POST /api/v1/vector_stores/{vector_store_id}/files/{file_id}     # not yet wrapped
+DELETE /api/v1/vector_stores/{vector_store_id}/files/{file_id}   # not yet wrapped
+POST /api/v1/vector_stores/{vector_store_id}/search              # not yet wrapped
 # Decisions: added to the gateway spec, not yet wrapped by any SDK shell. The
 # alias exists so TypeSafe's SDK and llama-server clients work unchanged, so an
 # otari SDK wrapping decisions would wrap the canonical path only.
 POST /api/v1/decisions                   # not yet wrapped
 POST /api/v1/systemone                   # alias of /api/v1/decisions for TypeSafe-compatible clients
+# Tinfoil's relay: its callers are Tinfoil's own SDKs and any-llm's tinfoil
+# provider, which attest the enclave and encrypt each body, so an otari SDK
+# could not wrap it without doing the same.
+GET /api/v1/tinfoil/attestation          # Tinfoil SDKs fetch the attestation bundle here
+POST /api/v1/tinfoil/attestation         # Tinfoil SDKs ask for one enclave's bundle here
+POST /api/v1/tinfoil/{path}              # encrypted bodies; called by Tinfoil clients, not an otari SDK
 
 # The Playground, which is the dashboard's own chat page and is excluded on a
 # stronger ground than "not yet wrapped": its completion endpoint is authorized
@@ -167,6 +186,7 @@ POST /api/v1/hosted-providers/{provider}/models     # dashboard-only
 POST /api/v1/hosted-providers/{provider}/models/refresh                  # dashboard-only
 POST /api/v1/hosted-providers/{provider}/models/switch                   # dashboard-only
 POST /api/v1/hosted-providers/{provider}/models/reset-prices             # dashboard-only
+POST /api/v1/hosted-providers/{provider}/models/remove-delisted          # dashboard-only
 PATCH /api/v1/hosted-providers/{provider}/vendors                        # dashboard-only
 GET /api/v1/hosted-providers/{provider}/available-models                 # dashboard-only
 PATCH /api/v1/hosted-providers/{provider}/models/{model_id}              # dashboard-only
@@ -180,6 +200,10 @@ POST /api/v1/routing/recommenders                   # dashboard-only
 PATCH /api/v1/routing/recommenders/{recommender_id}  # dashboard-only
 DELETE /api/v1/routing/recommenders/{recommender_id} # dashboard-only
 GET /api/v1/organizations/me/subagent-savings       # dashboard-only
+GET /api/v1/organizations/me/receipts               # dashboard-only
+GET /api/v1/organizations/me/receipts/detail        # dashboard-only
+PUT /api/v1/organizations/me/receipts/budget        # dashboard-only
+PUT /api/v1/organizations/me/private-inference     # dashboard-only
 # Provider credentials (runtime provider management)
 # Providers catalog
 GET /api/v1/providers                               # not yet wrapped
@@ -212,6 +236,7 @@ GET /api/v1/models/metadata                         # not yet wrapped
 # Agent traces (the dashboard's trace explorer reads these)
 GET /api/v1/traces                                  # not yet wrapped
 GET /api/v1/traces/count                            # not yet wrapped
+GET /api/v1/traces/count/by-user                    # dashboard-only
 GET /api/v1/traces/series                           # not yet wrapped
 GET /api/v1/traces/requests/{request_id}            # not yet wrapped
 GET /api/v1/traces/{trace_id}                       # not yet wrapped
@@ -219,6 +244,7 @@ POST /api/v1/traces/{trace_id}/break-glass          # dashboard-only
 GET /api/v1/traces/audit/break-glass                # dashboard-only
 GET /api/v1/organizations/me/traces                 # not yet wrapped
 GET /api/v1/organizations/me/traces/count           # not yet wrapped
+GET /api/v1/organizations/me/traces/count/by-user   # dashboard-only
 GET /api/v1/organizations/me/traces/series          # not yet wrapped
 GET /api/v1/organizations/me/traces/requests/{request_id}  # not yet wrapped
 GET /api/v1/organizations/me/traces/{trace_id}      # not yet wrapped
@@ -233,6 +259,7 @@ GET /api/v1/trace-content/policy                    # dashboard-only
 GET /api/v1/usage/count                             # not yet wrapped
 GET /api/v1/usage/requests/{request_id}            # not yet wrapped
 GET /api/v1/key/budget                              # not yet wrapped
+PUT /api/v1/key/budget/limit                        # not yet wrapped
 GET /api/v1/key/usage/summary                       # not yet wrapped
 GET /api/v1/key/usage/series                        # not yet wrapped
 POST /api/v1/keys/{key_id}/rotate                   # not yet wrapped
@@ -277,6 +304,7 @@ PUT /api/v1/auth/password                           # dashboard-only
 GET /api/v1/auth/profile                            # dashboard-only
 PATCH /api/v1/auth/profile                          # dashboard-only
 PUT /api/v1/auth/profile/avatar                     # dashboard-only
+PUT /api/v1/auth/profile/ip-consent                 # dashboard-only
 # Deleting the signed-in account: the account page's Danger Zone. It confirms with
 # the person's own address and password, which no SDK caller holds.
 DELETE /api/v1/auth/account                         # dashboard-only
@@ -308,6 +336,9 @@ POST /api/v1/auth/webauthn/register/options         # dashboard-only
 POST /api/v1/auth/webauthn/register                 # dashboard-only
 POST /api/v1/auth/webauthn/authenticate/options     # dashboard-only
 POST /api/v1/auth/webauthn/authenticate             # dashboard-only
+GET /api/v1/auth/access-tokens                      # dashboard-only
+POST /api/v1/auth/access-tokens                     # dashboard-only
+DELETE /api/v1/auth/access-tokens/{token_id}        # dashboard-only
 GET /api/v1/auth/webauthn/credentials               # dashboard-only
 PATCH /api/v1/auth/webauthn/credentials/{credential_id}    # dashboard-only
 DELETE /api/v1/auth/webauthn/credentials/{credential_id}   # dashboard-only
@@ -343,6 +374,10 @@ DELETE /api/v1/agent-telemetry                      # not yet wrapped
 # Agent Gates' Hook Server: a hook-protocol endpoint for agent tooling, not an SDK surface
 POST /api/v1/hooks/check                            # not yet wrapped
 POST /api/v1/hooks/guardrails                       # not yet wrapped
+# Receipts: `otari hook` reports the branch a session works in; a hook-protocol endpoint, not an SDK surface
+POST /api/v1/agent-tasks                            # not yet wrapped
+GET /api/v1/agent-tasks/budget                      # not yet wrapped
+PUT /api/v1/agent-tasks/budget                      # not yet wrapped
 # Routing policies
 GET /api/v1/routing/policies                        # not yet wrapped
 POST /api/v1/routing/policies                       # not yet wrapped
@@ -362,6 +397,7 @@ GET /api/v1/catalog/models/{model_id}               # not yet wrapped
 GET /api/v1/catalog/providers                       # not yet wrapped
 GET /api/v1/catalog/providers/{name}                # not yet wrapped
 POST /api/v1/catalog/selectors/refresh              # not yet wrapped
+POST /api/v1/catalog/provider-filters/preview       # dashboard-only
 # Providers
 GET /api/v1/providers/catalog/{provider_id}         # not yet wrapped
 GET /api/v1/providers/health                        # not yet wrapped
@@ -405,6 +441,8 @@ DELETE /api/v1/scoped-budgets/{budget_id}                       # not yet wrappe
 # and an SDK caller holds a workspace key rather than an operator identity, so
 # there is nothing here for a shell to wrap.
 GET /api/v1/admin/access                                        # dashboard-only
+GET /api/v1/admin/audit-events                                  # dashboard-only
+GET /api/v1/admin/audit-events/export                           # dashboard-only
 DELETE /api/v1/admin/blocked-emails/{entry_id}                  # dashboard-only
 GET /api/v1/admin/blocked-emails                                # dashboard-only
 POST /api/v1/admin/blocked-emails                               # dashboard-only
@@ -423,9 +461,9 @@ DELETE /api/v1/organizations/me                                 # dashboard-only
 GET /api/v1/organizations/me/memberships                        # dashboard-only
 POST /api/v1/organizations/me/switch                            # dashboard-only
 GET /api/v1/organizations/me/members                            # dashboard-only
-POST /api/v1/organizations/me/members                           # dashboard-only
 PATCH /api/v1/organizations/me/members/{organization_member_id} # dashboard-only
 DELETE /api/v1/organizations/me/members/{organization_member_id} # dashboard-only
+POST /api/v1/organizations/me/members/{organization_member_id}/restore # dashboard-only
 GET /api/v1/organizations/me/domains                            # dashboard-only
 POST /api/v1/organizations/me/domains                           # dashboard-only
 PATCH /api/v1/organizations/me/domains/{organization_domain_id} # dashboard-only
@@ -450,6 +488,7 @@ DELETE /api/v1/organizations/me/pricing/{pricing_id}            # dashboard-only
 # are: it is scoped by the caller's dashboard session, and an SDK caller holds an
 # API key, which names a workspace rather than a person with memberships.
 GET /api/v1/organizations/me/usage                              # dashboard-only
+GET /api/v1/organizations/me/usage/cost                         # dashboard-only
 GET /api/v1/organizations/me/usage/count                        # dashboard-only
 GET /api/v1/organizations/me/usage/summary                      # dashboard-only
 GET /api/v1/organizations/me/usage/series                       # dashboard-only
@@ -487,13 +526,18 @@ PATCH /api/v1/organizations/me/budgets/{budget_id}              # dashboard-only
 DELETE /api/v1/organizations/me/budgets/{budget_id}             # dashboard-only
 GET /api/v1/organizations/me/spend-ceilings                     # dashboard-only
 POST /api/v1/organizations/me/spend-ceilings                    # dashboard-only
+GET /api/v1/organizations/me/spend-ceilings/mine                # dashboard-only
 PATCH /api/v1/organizations/me/spend-ceilings/{ceiling_id}      # dashboard-only
 DELETE /api/v1/organizations/me/spend-ceilings/{ceiling_id}     # dashboard-only
+GET /api/v1/organizations/me/audit-events                       # dashboard-only
+GET /api/v1/organizations/me/audit-events/export                # dashboard-only
 GET /api/v1/organizations/me/guardrails                         # operator surface
 POST /api/v1/organizations/me/guardrails                        # operator surface
 PATCH /api/v1/organizations/me/guardrails/{guardrail_id}        # operator surface
 DELETE /api/v1/organizations/me/guardrails/{guardrail_id}       # operator surface
 POST /api/v1/organizations/me/guardrails/{guardrail_id}/test    # operator surface
+GET /api/v1/organizations/me/provider-filters                   # dashboard-only
+PUT /api/v1/organizations/me/provider-filters                   # dashboard-only
 # The definitions those mandates will point at: what a guardrail *is*, where the
 # mandate says where it runs. Excluded on the `/organizations/me` ground rather
 # than the operator one above, which is the same ground the provider-key form
@@ -515,20 +559,18 @@ POST /api/v1/organizations/me/sso/test                           # dashboard-onl
 DELETE /api/v1/organizations/me/sso                              # dashboard-only
 GET /api/v1/organizations/me/sso/preflight                       # dashboard-only
 PUT /api/v1/organizations/me/sso/enforcement                     # dashboard-only
+GET /api/v1/organizations/me/member-invitations                 # dashboard-only
 POST /api/v1/organizations/me/member-invitations                # dashboard-only
 POST /api/v1/organizations/me/member-invitations/bulk           # dashboard-only
 DELETE /api/v1/organizations/me/member-invitations/{invitation_id} # dashboard-only
-POST /api/v1/organizations/me/member-invitations/{invitation_id}/reissue # dashboard-only
-# The invitee's side of the same flow, and dashboard-only for the same reason
-# the admin's side above is: it acts as a signed-in person deciding about their
-# own membership, not as a key-holder calling the gateway.
-GET /api/v1/organizations/me/pending-memberships                # dashboard-only
-POST /api/v1/organizations/me/pending-memberships/{organization_member_id}/accept # dashboard-only
-POST /api/v1/organizations/me/pending-memberships/{organization_member_id}/decline # dashboard-only
-# The invitation accept flow is reached by a browser following an emailed
-# link, not by an SDK caller acting as a key-holder inside a workspace.
+POST /api/v1/organizations/me/member-invitations/{invitation_id}/resend # dashboard-only
+# Answering an invitation link is done by a browser following a link sent to the
+# invitee, not by an SDK caller acting as a key-holder inside a workspace. Only
+# accepting takes a session, and it acts as a person deciding about their own
+# membership rather than as a key-holder.
 POST /api/v1/invitations/validate                               # accept-flow, not an SDK surface
 POST /api/v1/invitations/accept                                 # accept-flow, not an SDK surface
+POST /api/v1/invitations/decline                                # accept-flow, not an SDK surface
 GET /api/v1/workspaces/{workspace_id}/member-budget-policies                 # dashboard-only
 POST /api/v1/workspaces/{workspace_id}/member-budget-policies                # dashboard-only
 PATCH /api/v1/workspaces/{workspace_id}/member-budget-policies/{default_id}  # dashboard-only
@@ -587,6 +629,8 @@ PUT /api/v1/workspaces/{workspace_id}/hosted-providers/{provider}            # d
 DELETE /api/v1/workspaces/{workspace_id}/hosted-providers/{provider}         # dashboard-only
 GET /api/v1/workspaces/{workspace_id}/provider-policy                        # dashboard-only
 PUT /api/v1/workspaces/{workspace_id}/provider-policy                        # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/provider-filters                       # dashboard-only
+PUT /api/v1/workspaces/{workspace_id}/provider-filters                       # dashboard-only
 # The workspace's web-search configuration (otari#656) is the same shape of
 # surface for the same reason: whoever administers the workspace decides whether
 # it may search and how far, not the key-holder searching inside it. An SDK
@@ -642,6 +686,16 @@ DELETE /api/v1/organizations/me/web-search-keys/{key_id}/default              # 
 GET /api/v1/workspaces/{workspace_id}/web-search-keys                         # dashboard-only
 PATCH /api/v1/workspaces/{workspace_id}/web-search-keys/{key_id}              # dashboard-only
 DELETE /api/v1/workspaces/{workspace_id}/web-search-keys/{key_id}             # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/vector-database                         # dashboard-only
+PUT /api/v1/workspaces/{workspace_id}/vector-database                         # dashboard-only
+PATCH /api/v1/workspaces/{workspace_id}/vector-database                       # dashboard-only
+DELETE /api/v1/workspaces/{workspace_id}/vector-database                      # dashboard-only
+POST /api/v1/workspaces/{workspace_id}/vector-database/test                   # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/vector-stores                           # dashboard-only
+DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}      # dashboard-only
+POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten                # dashboard-only
+GET /api/v1/forgotten-vector-stores                                          # dashboard-only
 # Workspace-scoped MCP servers (otari#658): a master-key operator surface for
 # registering the endpoints a workspace's requests may reach, alongside the
 # tenancy admin rows above. An SDK caller does not manage these; it names them
@@ -668,6 +722,27 @@ DELETE /api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/connections/{us
 GET /api/v1/workspaces/{workspace_id}/mcp-servers/logos                       # dashboard-only
 PUT /api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/logo            # dashboard-only
 DELETE /api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/logo         # dashboard-only
+PATCH /api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/override      # operator surface
+DELETE /api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/override     # operator surface
+# An organization's own MCP servers (otari#3342), which every workspace reaches: the
+# same operator surface as a workspace's, held by the organization's owners and admins.
+GET /api/v1/organizations/me/mcp-servers                                      # operator surface
+POST /api/v1/organizations/me/mcp-servers                                     # operator surface
+POST /api/v1/organizations/me/mcp-servers/check                               # operator surface
+GET /api/v1/organizations/me/mcp-servers/{server_id}                          # operator surface
+PATCH /api/v1/organizations/me/mcp-servers/{server_id}                        # operator surface
+DELETE /api/v1/organizations/me/mcp-servers/{server_id}                       # operator surface
+POST /api/v1/organizations/me/mcp-servers/{server_id}/check                   # operator surface
+POST /api/v1/organizations/me/mcp-servers/{server_id}/check/sign-in           # operator surface
+POST /api/v1/organizations/me/mcp-servers/{server_id}/shared-account          # dashboard surface: starts a browser sign-in
+DELETE /api/v1/organizations/me/mcp-servers/{server_id}/shared-account        # operator surface
+GET /api/v1/organizations/me/mcp-servers/{server_id}/connections              # operator surface
+DELETE /api/v1/organizations/me/mcp-servers/{server_id}/connections/{user_id} # operator surface
+GET /api/v1/organizations/me/mcp-servers/{server_id}/workspaces               # operator surface
+PUT /api/v1/organizations/me/mcp-servers/{server_id}/workspaces/{workspace_id}  # operator surface
+DELETE /api/v1/organizations/me/mcp-servers/{server_id}/workspaces/{workspace_id}  # operator surface
+POST /api/v1/organizations/me/mcp-servers/same-url                            # operator surface
+POST /api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/promote        # operator surface
 GET /api/v1/workspaces/{workspace_id}/mcp-server-requests                     # dashboard surface: members ask admins for a catalog server
 POST /api/v1/workspaces/{workspace_id}/mcp-server-requests                    # dashboard surface: members ask admins for a catalog server
 GET /api/v1/workspaces/{workspace_id}/mcp-server-requests/mine                # dashboard surface: members ask admins for a catalog server

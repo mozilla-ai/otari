@@ -10,6 +10,7 @@ import type {
   HostedCatalogUpdatePreview,
   HostedCatalogUpdateRequest,
   HostedCatalogUpdateResult,
+  HostedDelistedRemove,
   HostedModel,
   HostedModels,
   HostedModelsRefresh,
@@ -332,14 +333,26 @@ export function useHostedModels(
   search = "",
   /** Only served models, or only withheld ones; undefined for both. */
   served?: boolean,
+  /** Only models the provider no longer lists. */
+  isDelistedOnly = false,
+  enabled = true,
 ) {
   return useQuery({
-    queryKey: [HOSTED_PROVIDERS, "models", provider, type, search, served],
+    queryKey: [
+      HOSTED_PROVIDERS,
+      "models",
+      provider,
+      type,
+      search,
+      served,
+      isDelistedOnly,
+    ],
     queryFn: () =>
       apiFetch<HostedModels>(
-        `${providerPath(provider)}/models?limit=${MODEL_LIST_LIMIT}${type ? `&type=${encodeURIComponent(type)}` : ""}${search ? `&search=${encodeURIComponent(search)}` : ""}${served === undefined ? "" : `&enabled=${served}`}`,
+        `${providerPath(provider)}/models?limit=${MODEL_LIST_LIMIT}${type ? `&type=${encodeURIComponent(type)}` : ""}${search ? `&search=${encodeURIComponent(search)}` : ""}${served === undefined ? "" : `&enabled=${served}`}${isDelistedOnly ? "&delisted=true" : ""}`,
       ),
     staleTime: 30_000,
+    enabled,
     placeholderData: (previous, previousQuery) =>
       previousQuery?.queryKey[2] === provider ? previous : undefined,
   })
@@ -366,6 +379,20 @@ export function useSwitchHostedVendorModels(provider: string) {
       apiFetch<HostedVendorModelsSwitch>(
         `${providerPath(provider)}/models/switch`,
         { method: "POST", body: JSON.stringify(body) },
+      ),
+    onSuccess: invalidate,
+  })
+}
+
+/** Stop offering every model the provider no longer lists, of one vendor or of all. */
+export function useRemoveDelistedHostedModels(provider: string) {
+  const invalidate = useInvalidateHosted()
+  return useMutation({
+    /** One vendor's models; empty for every vendor. */
+    mutationFn: (vendor: string) =>
+      apiFetch<HostedDelistedRemove>(
+        `${providerPath(provider)}/models/remove-delisted`,
+        { method: "POST", body: JSON.stringify({ vendor: vendor || null }) },
       ),
     onSuccess: invalidate,
   })

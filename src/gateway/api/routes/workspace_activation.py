@@ -1,22 +1,3 @@
-"""The dashboard's first-request setup guide.
-
-Thin composition over
-`gateway.services.tenancy.workspace_activation_service`, following
-`routes/workspaces.py`'s shape (master key or a dashboard session on the router,
-plus the caller's tenancy identity for the per-workspace role checks). Its own
-module rather than three more handlers on `routes/workspaces.py`, matching
-`routes/workspace_member_budget_policies.py`: a sub-resource of a workspace with
-its own service gets its own file.
-
-The platform's equivalent lives on the same paths
-(`otari-ai` `backend/app/api/routes/workspaces.py`), with one rename. Minting
-the key is ``POST .../activation/key`` here and ``.../activation/presentation``
-there, because the platform stores the key's plaintext (encrypted) and re-shows
-the *same* key for one browser session, which is what the presentation id in its
-body identifies. Nothing here stores a plaintext, so there is no presentation to
-identify: the call issues a key and rotates the previous one.
-"""
-
 import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, status
@@ -68,10 +49,13 @@ async def create_workspace_activation_key(
     """Issue the setup API key, rotating the one the guide already issued.
 
     The workspace's for its owners and admins, the caller's own for a member who
-    does not manage it; a viewer is refused. The plaintext is returned once and
-    never stored, so a reopened guide rotates the same key row rather than
-    collecting a second one, and answers 409 once the guide is finished or was
-    dismissed.
+    does not manage it; a viewer of the workspace or of its organization is
+    refused. The plaintext is returned once and never stored, so a second press
+    rotates the caller's own working key rather than collecting a second one;
+    another manager's key, or one switched off or expired, is left as it is and
+    a new one issued. Answers 409 once the guide is finished or was dismissed,
+    and to a caller whose user an operator deleted. The key is the caller's own,
+    so a demotion to viewer or a deactivation switches it off.
     """
     return await service.issue_api_key(
         user=current_identity, workspace_id=workspace_id, growth=growth, background_tasks=background_tasks

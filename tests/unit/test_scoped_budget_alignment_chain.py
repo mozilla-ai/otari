@@ -1,16 +1,7 @@
-"""The ``reset_alignment`` revision's Alembic chain, exercised on SQLite.
-
-The OSS base ships SQLite by default, and this revision adds a CHECK constraint
-to an existing table, which SQLite has no ``ALTER TABLE ... ADD CONSTRAINT`` for:
-Alembic's batch mode rebuilds the table instead, and a rebuild is what silently
-drops what reflection could not see. ``scoped_budgets`` carries two *partial*
-unique indexes, which is exactly that, so ``copy_from`` in the revision is what
-has to carry them across.
-
-Every integration run migrates PostgreSQL and nothing migrates SQLite, so this is
-the only coverage of that path. Driven against a real file database rather than
-in-memory because the rebuild is what is under test. Modeled on
-``test_tenancy_schema_chain.py``.
+"""SQLite has no ``ALTER TABLE ... ADD CONSTRAINT``, so Alembic batch mode rebuilds the table and
+drops partial unique indexes unless ``copy_from`` carries them.
+Integration runs migrate only PostgreSQL; this uses a file database because the rebuild is under
+test.
 """
 
 from collections.abc import Iterator
@@ -50,7 +41,6 @@ def _alembic_config(database_url: str) -> Config:
 
 @pytest.fixture
 def sqlite_at_head(tmp_path: Path) -> Iterator[tuple[Config, Engine]]:
-    """A SQLite database migrated to the alignment revision, with its config."""
     database_url = f"sqlite:///{tmp_path / 'alignment.db'}"
     config = _alembic_config(database_url)
     # This revision, not ``head``: a later revision moves the cadence onto
@@ -89,9 +79,9 @@ def test_upgrade_adds_the_column_and_its_check(sqlite_at_head: tuple[Config, Eng
 
 
 def test_the_partial_unique_indexes_survive_the_batch_rebuild(sqlite_at_head: tuple[Config, Engine]) -> None:
-    """``copy_from`` is what guarantees this: SQLite reflection cannot recover a
-    partial index's WHERE clause, so a rebuild without it would silently widen
-    both uniqueness rules."""
+    """SQLite reflection cannot recover a partial index's WHERE clause, so a rebuild without
+    ``copy_from`` would silently widen both uniqueness rules.
+    """
     _, engine = sqlite_at_head
     assert _INDEXES <= {index["name"] for index in inspect(engine).get_indexes("scoped_budgets")}
 
@@ -105,8 +95,6 @@ def test_the_partial_unique_indexes_survive_the_batch_rebuild(sqlite_at_head: tu
 
 
 def test_each_of_the_three_legal_states_is_storable(sqlite_at_head: tuple[Config, Engine]) -> None:
-    """Never resets, rolling, and calendar aligned. Existing rows are the first
-    two, and the CHECK must not have made either unwritable."""
     _, engine = sqlite_at_head
 
     _insert(engine, "never", duration=None, alignment=None)
@@ -119,7 +107,6 @@ def test_each_of_the_three_legal_states_is_storable(sqlite_at_head: tuple[Config
 
 
 def test_the_check_rejects_a_row_carrying_both_periods(sqlite_at_head: tuple[Config, Engine]) -> None:
-    """The fourth state has no meaning, so it must not be storable at all."""
     _, engine = sqlite_at_head
     with pytest.raises(IntegrityError):
         _insert(engine, "both", duration=86400, alignment="calendar_month")

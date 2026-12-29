@@ -33,11 +33,13 @@ from gateway.adapters.api_key_format_adapter import DefaultApiKeyFormatAdapter
 from gateway.auth.models import hash_key
 from gateway.core.config import API_KEY_HEADER, API_ROOT
 from gateway.models.api_keys import SERVICE_KEY_OWNER_ID_PREFIX, APIKey, DisabledReason
+from gateway.models.provider_keys import OrgProviderKey
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace, WorkspaceMember
 from gateway.models.users import User as BillingUser
 from gateway.services.api_keys import DEFAULT_ORGANIZATION_MAX_END_USERS
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.tenancy import OrganizationService
+from gateway.types.key_scope import KeyScopeSet
 
 from .conftest import MODEL_NAME
 
@@ -321,11 +323,8 @@ def test_an_omitted_workspace_refuses_a_caller_outside_the_default_one(client: T
 def test_a_revoked_spend_identity_cannot_mint_its_way_back(client: TestClient, world: _World) -> None:
     """``DELETE /api/v1/users`` is the operator's revocation, and this surface must not undo it.
 
-    That route soft-deletes the spend identity and deactivates every key it
-    holds, and the data plane refuses a request whose owner is deleted.
-    ``get_or_create_attribution_user`` revives a soft-deleted row, which is what
-    the membership paths want and what a member must not be able to trigger for
-    themselves: the revival makes the identity live again and a fresh key spends.
+    Deletion deactivates every key the identity holds. Creating a personal key must not restore
+    the identity and allow a fresh key to spend.
     """
     owner_id = str(world.users["alpha_member"])
     workspace = str(world.workspaces["alpha_one"])
@@ -555,6 +554,48 @@ def test_a_catalog_id_on_a_member_key_stands_for_the_offerings_they_may_use(
     )
     assert code == status.HTTP_400_BAD_REQUEST, refused
     assert "exceeds its user's default" in refused["detail"]
+
+
+def test_a_member_key_may_name_their_organizations_key_by_its_slug(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """On create and on edit; another organization's slug is refused."""
+    session = db_session_factory()
+    try:
+        session.add(
+            OrgProviderKey(
+                organization_id=world.alpha,
+                provider="openai",
+                name="OpenAI proxy",
+                slug="alpha-openai",
+                api_base="https://api.openai.com/v1",
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    code, created = _create(
+        client, world, "alpha_member", {"key_name": "slugged", "allowed_models": ["alpha-openai:gpt-4o"]}
+    )
+    assert code == status.HTTP_200_OK, created
+    assert created["allowed_models"] == ["alpha-openai:gpt-4o"]
+
+    code, edited = _request(
+        client,
+        world,
+        "alpha_member",
+        "PATCH",
+        f"{_PREFIX}/{created['id']}",
+        json={"allowed_models": ["alpha-openai:*"]},
+    )
+    assert code == status.HTTP_200_OK, edited
+    assert edited["allowed_models"] == ["alpha-openai:*"]
+
+    code, refused = _create(
+        client, world, "beta_owner", {"key_name": "foreign", "allowed_models": ["alpha-openai:gpt-4o"]}
+    )
+    assert code == status.HTTP_400_BAD_REQUEST, refused
 
 
 def test_a_member_key_cannot_exceed_their_own_tool_default(
@@ -803,6 +844,56 @@ def test_an_update_cannot_exempt_the_key_from_budget(client: TestClient, world: 
     assert [key["exclude_from_budget"] for key in listed if key["id"] == created["id"]] == [False]
 
 
+def test_a_member_cannot_grant_the_deployment_metrics_scope(client: TestClient, world: _World) -> None:
+    """``/metrics`` counts every tenant's traffic, so only an operator may hand out a key that reads it."""
+    code, body = _create(client, world, "alpha_owner", {"key_name": "scraper", "scopes": ["metrics:read"]})
+    assert code == status.HTTP_400_BAD_REQUEST, body
+    assert "metrics:read" in body["detail"]
+
+    code, created = _create(client, world, "alpha_owner", {"key_name": "plain"})
+    assert code == status.HTTP_200_OK
+    code, body = _request(
+        client,
+        world,
+        "alpha_owner",
+        "PATCH",
+        f"{_PREFIX}/{created['id']}",
+        json={"scopes": ["inference:run", "metrics:read"]},
+    )
+    assert code == status.HTTP_400_BAD_REQUEST, body
+    code, listed = _request(client, world, "alpha_owner", "GET", _PREFIX)
+    assert code == status.HTTP_200_OK
+    held = [key["scopes"] for key in listed if key["id"] == created["id"]]
+    assert len(held) == 1
+    assert "metrics:read" not in held[0]
+
+
+def test_a_member_keeps_the_metrics_scope_an_operator_granted(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """The edit form sends every scope back, so keeping one an operator granted is not granting it."""
+    key_id = _issue_directly(db_session_factory, world, "alpha_member", self_service=False)
+    session = db_session_factory()
+    try:
+        row = session.get(APIKey, key_id)
+        assert row is not None
+        row.scopes = KeyScopeSet.read(["inference:run", "metrics:read"])
+        session.commit()
+    finally:
+        session.close()
+
+    code, body = _request(
+        client,
+        world,
+        "alpha_member",
+        "PATCH",
+        f"{_PREFIX}/{key_id}",
+        json={"key_name": "renamed", "scopes": ["inference:run", "metrics:read"]},
+    )
+    assert code == status.HTTP_200_OK, body
+    assert body["scopes"] == ["inference:run", "metrics:read"]
+
+
 @pytest.mark.parametrize("field", [{"user_id": "somebody-else"}, {"exclude_from_budget": True}])
 def test_a_create_cannot_name_an_owner_or_exempt_itself(
     client: TestClient, world: _World, field: dict[str, Any]
@@ -982,6 +1073,28 @@ def test_removing_someone_from_the_organization_switches_off_every_key_billed_to
         assert row.is_active is False
         assert row.disabled_reason is DisabledReason.OPERATOR
     assert _key_row(db_session_factory, theirs["id"]).is_active is True
+
+
+def test_removing_someone_records_who_switched_each_of_their_keys_off(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    code, minted = _create(client, world, "alpha_member", {"key_name": "mine"})
+    assert code == status.HTTP_200_OK, minted
+    member_id = _organization_member_id(db_session_factory, world, "alpha_member")
+
+    code, body = _request(client, world, "alpha_owner", "DELETE", f"{API_ROOT}/organizations/me/members/{member_id}")
+    assert code in {status.HTTP_200_OK, status.HTTP_204_NO_CONTENT}, body
+
+    code, page = _request(
+        client, world, "alpha_owner", "GET", f"{API_ROOT}/organizations/me/audit-events?resource_id={minted['id']}"
+    )
+    assert code == status.HTTP_200_OK, page
+    switched_off = next(event for event in page["data"] if "is_active" in event["changes"])
+    assert switched_off["changes"]["is_active"] == {"old": True, "new": False}
+    assert switched_off["changes"]["disabled_reason"] == {"old": None, "new": DisabledReason.OPERATOR.value}
+    assert switched_off["actor"]["kind"] == "session"
+    assert switched_off["actor"]["user_id"] == str(world.users["alpha_owner"])
+    assert switched_off["organization_id"] == str(world.alpha)
 
 
 def test_a_key_an_operator_switched_off_stays_off_for_its_owner(client: TestClient, world: _World) -> None:
@@ -1175,6 +1288,41 @@ def test_an_operator_narrowing_landing_mid_update_survives_an_unrelated_edit(
     assert code == status.HTTP_200_OK, body
     row = _key_row(db_session_factory, minted["id"])
     assert (row.key_name, row.allowed_models, row.allowed_tools) == ("x", ["openai:gpt-4o-mini"], [])
+
+
+def test_an_operator_revoking_the_metrics_scope_mid_update_is_not_undone(
+    client: TestClient,
+    world: _World,
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A member's edit sending back a scope an operator revoked after the load does not restore it."""
+    key_id = _issue_directly(db_session_factory, world, "alpha_member", self_service=False)
+    session = db_session_factory()
+    try:
+        row = session.get(APIKey, key_id)
+        assert row is not None
+        row.scopes = KeyScopeSet.read(["inference:run", "metrics:read"])
+        session.commit()
+    finally:
+        session.close()
+
+    def revoke(row: APIKey) -> None:
+        row.scopes = KeyScopeSet.read(["inference:run"])
+
+    calls = _operator_edit_after_the_load(monkeypatch, db_session_factory, key_id, revoke)
+    code, body = _request(
+        client,
+        world,
+        "alpha_member",
+        "PATCH",
+        f"{_PREFIX}/{key_id}",
+        json={"scopes": ["inference:run", "metrics:read"]},
+    )
+
+    assert calls == [1]
+    assert code == status.HTTP_400_BAD_REQUEST, body
+    assert list(_key_row(db_session_factory, key_id).scopes) == ["inference:run"]
 
 
 def test_a_member_minted_key_records_its_origin(
@@ -1466,3 +1614,226 @@ def test_a_member_cannot_give_a_plain_key_an_end_user_scope(client: TestClient, 
         client, world, "alpha_member", "PATCH", f"{_PREFIX}/{created['id']}", json={"scopes": ["end-users:read"]}
     )
     assert code == status.HTTP_400_BAD_REQUEST, refused
+
+
+# =============================================================================
+# The setup guide's key: one its holder made for themselves
+# =============================================================================
+# The first-request guide hands a workspace owner or admin a key of their own. A
+# role change or a deactivation must take it as it takes any key they made, and
+# the guide must not hand a key to a spend identity an operator revoked.
+
+
+def _make_workspace_admin(client: TestClient, world: _World, who: str) -> str:
+    workspace = str(world.workspaces["alpha_one"])
+    path = f"{API_ROOT}/workspaces/{workspace}/members/{world.users[who]}"
+    code, body = _request(client, world, "alpha_owner", "PATCH", f"{path}?role=admin")
+    assert code == status.HTTP_200_OK, body
+    return workspace
+
+
+def _take_setup_key(client: TestClient, world: _World, who: str, workspace: str) -> tuple[int, Any]:
+    return _request(client, world, who, "POST", f"{API_ROOT}/workspaces/{workspace}/activation/key")
+
+
+def _authenticates(client: TestClient, key: str) -> bool:
+    """Whether the data plane serves ``key``: an unknown model answers 400 once it would.
+
+    Refused, it answers 401 for a key that is off and 404 for one whose owner was deleted.
+    """
+    response = client.post(
+        f"{API_ROOT}/chat/completions",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"model": "does-not-exist:nope", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    if response.status_code == status.HTTP_404_NOT_FOUND:
+        assert response.json().get("code") == "user_not_found", response.text
+        return False
+    assert response.status_code in {status.HTTP_400_BAD_REQUEST, status.HTTP_401_UNAUTHORIZED}, response.text
+    return response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+@pytest.mark.parametrize("made_viewer_of", ["workspace", "organization"])
+def test_an_admin_made_a_viewer_loses_the_setup_key_they_took(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session], made_viewer_of: str
+) -> None:
+    """Switched off as any key they made is, so promoting them again lets them switch it back on."""
+    workspace = _make_workspace_admin(client, world, "alpha_member")
+    code, setup = _take_setup_key(client, world, "alpha_member", workspace)
+    assert code == status.HTTP_201_CREATED, setup
+    assert _authenticates(client, setup["key"])
+
+    if made_viewer_of == "workspace":
+        path = f"{API_ROOT}/workspaces/{workspace}/members/{world.users['alpha_member']}"
+        code, body = _request(client, world, "alpha_owner", "PATCH", f"{path}?role=viewer")
+    else:
+        member_id = _organization_member_id(db_session_factory, world, "alpha_member")
+        code, body = _request(
+            client,
+            world,
+            "alpha_owner",
+            "PATCH",
+            f"{API_ROOT}/organizations/me/members/{member_id}",
+            json={"role": "viewer"},
+        )
+    assert code == status.HTTP_200_OK, body
+
+    row = _key_row(db_session_factory, setup["key_id"])
+    assert row.is_active is False
+    assert row.disabled_reason is None
+    assert not _authenticates(client, setup["key"])
+
+    # Nor can they press the guide again to switch it back on, still an admin of the workspace or not.
+    code, body = _take_setup_key(client, world, "alpha_member", workspace)
+    assert code == status.HTTP_403_FORBIDDEN, body
+    assert _key_row(db_session_factory, setup["key_id"]).is_active is False
+
+
+def test_an_organization_admin_made_a_member_loses_the_keys_they_made_where_only_that_role_reached(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """Losing the role loses those workspaces, so their keys there go off as a removal takes them."""
+    member_id = _organization_member_id(db_session_factory, world, "alpha_member")
+    member_path = f"{API_ROOT}/organizations/me/members/{member_id}"
+    code, body = _request(client, world, "alpha_owner", "PATCH", member_path, json={"role": "admin"})
+    assert code == status.HTTP_200_OK, body
+    # Alpha two is reached through the role alone; alpha one through a membership too.
+    unreached = str(world.workspaces["alpha_two"])
+    code, setup = _take_setup_key(client, world, "alpha_member", unreached)
+    assert code == status.HTTP_201_CREATED, setup
+    code, there = _create(client, world, "alpha_member", {"key_name": "there", "workspace_id": unreached})
+    assert code == status.HTTP_200_OK, there
+    code, kept = _create(
+        client, world, "alpha_member", {"key_name": "kept", "workspace_id": str(world.workspaces["alpha_one"])}
+    )
+    assert code == status.HTTP_200_OK, kept
+
+    code, body = _request(client, world, "alpha_owner", "PATCH", member_path, json={"role": "member"})
+    assert code == status.HTTP_200_OK, body
+
+    for key_id in (setup["key_id"], there["id"]):
+        row = _key_row(db_session_factory, key_id)
+        assert (row.is_active, row.disabled_reason) == (False, DisabledReason.OPERATOR)
+    assert not _authenticates(client, setup["key"])
+    assert _key_row(db_session_factory, kept["id"]).is_active is True
+    code, body = _take_setup_key(client, world, "alpha_member", unreached)
+    assert code in {status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND}, body
+
+
+def test_an_organization_admin_made_a_member_loses_the_keys_they_made_where_they_are_a_viewer(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """The role let them write where their own membership is a viewer's; without it they only read there."""
+    member_id = _organization_member_id(db_session_factory, world, "alpha_workspace_viewer")
+    member_path = f"{API_ROOT}/organizations/me/members/{member_id}"
+    code, body = _request(client, world, "alpha_owner", "PATCH", member_path, json={"role": "admin"})
+    assert code == status.HTTP_200_OK, body
+    workspace = str(world.workspaces["alpha_one"])
+    code, setup = _take_setup_key(client, world, "alpha_workspace_viewer", workspace)
+    assert code == status.HTTP_201_CREATED, setup
+    code, mine = _create(client, world, "alpha_workspace_viewer", {"key_name": "mine", "workspace_id": workspace})
+    assert code == status.HTTP_200_OK, mine
+
+    code, body = _request(client, world, "alpha_owner", "PATCH", member_path, json={"role": "member"})
+    assert code == status.HTTP_200_OK, body
+
+    for key_id in (setup["key_id"], mine["id"]):
+        row = _key_row(db_session_factory, key_id)
+        assert (row.is_active, row.disabled_reason) == (False, None)
+    assert not _authenticates(client, setup["key"])
+
+
+def test_deactivating_an_account_switches_off_the_setup_key_it_took(
+    client: TestClient,
+    world: _World,
+    db_session_factory: Callable[[], Session],
+    master_key_header: dict[str, str],
+) -> None:
+    workspace = _make_workspace_admin(client, world, "alpha_member")
+    code, setup = _take_setup_key(client, world, "alpha_member", workspace)
+    assert code == status.HTTP_201_CREATED, setup
+
+    response = client.patch(
+        f"{API_ROOT}/admin/users/{world.users['alpha_member']}", headers=master_key_header, json={"is_active": False}
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+
+    assert _key_row(db_session_factory, setup["key_id"]).is_active is False
+    assert not _authenticates(client, setup["key"])
+
+
+def _spend_identity_deleted_at(db_session_factory: Callable[[], Session], world: _World, who: str) -> datetime | None:
+    session = db_session_factory()
+    try:
+        row = session.get(BillingUser, str(world.users[who]))
+        assert row is not None
+        return row.deleted_at
+    finally:
+        session.close()
+
+
+def test_a_revoked_spend_identity_cannot_take_the_setup_key_back(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """The guide answers as the member key route does, and the revocation still stands afterwards."""
+    workspace = _make_workspace_admin(client, world, "alpha_member")
+    code, setup = _take_setup_key(client, world, "alpha_member", workspace)
+    assert code == status.HTTP_201_CREATED, setup
+
+    owner_id = str(world.users["alpha_member"])
+    code, body = _request(client, world, "alpha_operator", "DELETE", f"{API_ROOT}/users/{owner_id}")
+    assert code == status.HTTP_204_NO_CONTENT, body
+
+    code, body = _take_setup_key(client, world, "alpha_member", workspace)
+    assert code == status.HTTP_409_CONFLICT, body
+    assert "spend identity" in body["detail"]
+
+    assert _spend_identity_deleted_at(db_session_factory, world, "alpha_member") is not None
+    assert _key_row(db_session_factory, setup["key_id"]).is_active is False
+    assert not _authenticates(client, setup["key"])
+
+
+def test_a_revoked_spend_identity_cannot_found_an_organization_to_take_a_setup_key_in(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """A new organization's workspace has served nothing, so the guide is on offer there: that is no way back either."""
+    code, mine = _create(client, world, "alpha_member", {"key_name": "mine"})
+    assert code == status.HTTP_200_OK, mine
+    owner_id = str(world.users["alpha_member"])
+    code, body = _request(client, world, "alpha_operator", "DELETE", f"{API_ROOT}/users/{owner_id}")
+    assert code == status.HTTP_204_NO_CONTENT, body
+
+    code, founded = _request(client, world, "alpha_member", "POST", f"{API_ROOT}/organizations", json={"name": "Mine"})
+    assert code in {status.HTTP_200_OK, status.HTTP_201_CREATED}, founded
+    code, body = _request(
+        client,
+        world,
+        "alpha_member",
+        "POST",
+        f"{API_ROOT}/organizations/me/switch",
+        json={"organization_id": founded["id"]},
+    )
+    assert code == status.HTTP_200_OK, body
+    session = db_session_factory()
+    try:
+        workspace = session.query(Workspace).filter(col(Workspace.organization_id) == uuid.UUID(founded["id"])).one()
+        workspace_id = str(workspace.id)
+    finally:
+        session.close()
+
+    code, body = _take_setup_key(client, world, "alpha_member", workspace_id)
+    assert code == status.HTTP_409_CONFLICT, body
+
+    assert _spend_identity_deleted_at(db_session_factory, world, "alpha_member") is not None
+    # Back in alpha, switching their old key on again spends nothing while the revocation stands.
+    code, body = _request(
+        client,
+        world,
+        "alpha_member",
+        "POST",
+        f"{API_ROOT}/organizations/me/switch",
+        json={"organization_id": str(world.alpha)},
+    )
+    assert code == status.HTTP_200_OK, body
+    _request(client, world, "alpha_member", "PATCH", f"{_PREFIX}/{mine['id']}", json={"is_active": True})
+    assert not _authenticates(client, mine["key"])

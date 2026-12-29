@@ -201,9 +201,6 @@ describe("UnpricedUsageWarning", () => {
   })
 
   it("still warns when the context read fails, as every operator gate does", async () => {
-    // A failed read cannot say who is asking, and withholding the banner would
-    // hide unbilled traffic from the operator it is for (otari#876). The server
-    // refuses the read to anyone else.
     vi.spyOn(apiClient, "apiFetch").mockImplementation(async (path: string) => {
       if (path === "/organizations/me") throw new Error("context exploded")
       if (path.startsWith("/usage/summary?"))

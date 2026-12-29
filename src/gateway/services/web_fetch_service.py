@@ -1,5 +1,3 @@
-"""Shared bounded retrieval and extraction for gateway web tools."""
-
 from __future__ import annotations
 
 import codecs
@@ -9,8 +7,6 @@ from typing import TYPE_CHECKING, Literal
 import httpx
 from opentelemetry import trace
 
-from gateway.core.config import parse_bool_env
-from gateway.core.env import otari_env
 from gateway.services.web_extraction import ExtractionError, ExtractionSupervisor, get_extraction_supervisor
 from gateway.services.web_retrieval_network import (
     PINNED_TARGET_EXTENSION,
@@ -60,17 +56,13 @@ _GENERIC_MIME_TYPES = frozenset({"", "application/octet-stream", "binary/octet-s
 tracer = trace.get_tracer(__name__)
 
 
-class WebFetchError(RuntimeError):
-    """A retrieval failed without exposing destination or parser details."""
+class WebFetchError(RuntimeError): ...
 
 
-class UnsupportedContentTypeError(WebFetchError):
-    """The response body is not one of the supported textual formats."""
+class UnsupportedContentTypeError(WebFetchError): ...
 
 
 class WebFetchHTTPStatusError(WebFetchError):
-    """The destination returned a non-success HTTP response."""
-
     def __init__(self, status_code: int) -> None:
         super().__init__("destination returned a non-success status")
         self.status_code = status_code
@@ -78,8 +70,6 @@ class WebFetchHTTPStatusError(WebFetchError):
 
 @dataclass(frozen=True, slots=True)
 class WebFetchResult:
-    """Bounded extracted content and privacy-safe retrieval metadata."""
-
     text: str
     content_type: str
     content_kind: ContentKind
@@ -88,10 +78,6 @@ class WebFetchResult:
     redirect_count: int
     source_truncated: bool = False
     extraction_truncated: bool = False
-
-
-def _search_allows_private_hosts() -> bool:
-    return parse_bool_env(otari_env("WEB_SEARCH_ALLOW_PRIVATE_HOSTS", "false"))
 
 
 def _normalized_content_type(response: httpx.Response) -> str:
@@ -109,7 +95,6 @@ def _sniff_content_kind(content: bytes) -> ContentKind | None:
 
 
 def classify_content(response: httpx.Response, content: bytes) -> tuple[ContentKind, str]:
-    """Classify a bounded response without treating arbitrary binary as text."""
     mime_type = _normalized_content_type(response)
     sniffed = _sniff_content_kind(content)
     if sniffed == "pdf":
@@ -141,8 +126,6 @@ def _decode_text(response: httpx.Response, content: bytes) -> str:
 
 
 class WebFetchService:
-    """Retrieve one URL through a policy-enforcing client and return bounded text."""
-
     def __init__(
         self,
         client: httpx.AsyncClient,
@@ -154,15 +137,6 @@ class WebFetchService:
         self._resolver = resolver
         self._extraction_supervisor = extraction_supervisor
 
-    async def fetch_for_search(
-        self,
-        url: str,
-        *,
-        policy: DomainPolicy | None = None,
-    ) -> WebFetchResult:
-        """Retrieve a Search result, honoring its private-host compatibility flag."""
-        return await self.fetch(url, policy=policy, allow_private=_search_allows_private_hosts())
-
     async def fetch(
         self,
         url: str,
@@ -170,7 +144,6 @@ class WebFetchService:
         policy: DomainPolicy | None = None,
         allow_private: bool = False,
     ) -> WebFetchResult:
-        """Retrieve, classify, and extract one URL under fixed network bounds."""
         deadline = NetworkDeadline()
         with tracer.start_as_current_span(
             "web_retrieval",

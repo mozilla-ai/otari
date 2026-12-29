@@ -26,6 +26,7 @@ from gateway.adapters.growth_signal_adapter import NullGrowthSignalAdapter
 from gateway.adapters.identity_provider_adapter import DeploymentIdentityProviderAdapter
 from gateway.adapters.model_provider_adapter import HostedProviderModelProviderAdapter
 from gateway.adapters.provider_file_adapter import AnyLlmProviderFiles
+from gateway.adapters.signup_invite_adapter import NullSignupInviteAdapter
 from gateway.adapters.telemetry_storage_adapter import DatabaseTelemetryStorageAdapter
 from gateway.container import (
     BootstrapError,
@@ -48,6 +49,7 @@ from gateway.ports.growth_signal_port import GrowthSignalPort
 from gateway.ports.identity_provider_port import IdentityProviderPort
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.ports.provider_file_port import ProviderFilePort
+from gateway.ports.signup_invite_port import SignupInvitePort
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
 from gateway.services.organizations import MembershipListener
 
@@ -383,7 +385,7 @@ def register(container):
         build_container("stale_growth_bootstrap:register")
 
 
-def test_a_signup_invite_adapter_written_before_proof_for_fails_at_build(
+def test_a_signup_invite_adapter_written_before_allows_an_account_fails_at_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Without the check, a signup carrying an invitation fails as a 500 with no startup signal."""
@@ -408,14 +410,14 @@ def register(container):
 """,
     )
 
-    with pytest.raises(PortShapeError, match="StaleSignupInvite, bound to SignupInvitePort, lacks proof_for"):
+    with pytest.raises(PortShapeError, match="StaleSignupInvite, bound to SignupInvitePort, lacks allows_an_account"):
         build_container("stale_invite_bootstrap:register")
 
 
 def test_a_signup_invite_adapter_that_inherits_the_port_stub_fails_at_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The port's own stub answers None for every token, so an adapter carrying it proves no address."""
+    """The port's own stub answers for no token, so an adapter carrying it entitles nothing."""
     _write_bootstrap(
         tmp_path,
         monkeypatch,
@@ -437,11 +439,11 @@ def register(container):
 """,
     )
 
-    with pytest.raises(PortShapeError, match="InheritedStubInvite, bound to SignupInvitePort, lacks proof_for"):
+    with pytest.raises(PortShapeError, match="InheritedStubInvite, bound to SignupInvitePort, lacks allows_an_account"):
         build_container("inherited_stub_bootstrap:register")
 
 
-def test_a_signup_invite_adapter_that_delegates_proof_for_builds(
+def test_a_signup_invite_adapter_that_delegates_allows_an_account_builds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An adapter may carry the method on the instance, which is an implementation like any other."""
@@ -457,7 +459,7 @@ from gateway.ports.signup_invite_port import SignupInvitePort
 class DelegatingInvite(SignupInvitePort):
     def __init__(self, session):
         del session
-        self.proof_for = NullSignupInviteAdapter().proof_for
+        self.allows_an_account = NullSignupInviteAdapter().allows_an_account
 
 
 def register(container):
@@ -599,3 +601,121 @@ def test_router_contributions_keep_their_order() -> None:
     container.contribute_router(second)
 
     assert container.router_contributions() == (first, second)
+
+
+def test_build_container_verifies_all_session_optional_ports_including_billing() -> None:
+    container = build_container()
+    assert container.resolve(BillingPort, NO_SESSION) is not None
+
+
+def test_an_adapter_subclassing_a_protocol_without_implementing_a_stub_raises_port_shape_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_bootstrap(
+        tmp_path,
+        monkeypatch,
+        "subclassed_stub_bootstrap",
+        """
+from gateway.ports.entitlement_port import EntitlementPort
+
+
+class SubclassedEntitlements(EntitlementPort):
+    def __init__(self, session):
+        self.session = session
+
+
+def register(container):
+    container.bind(EntitlementPort, SubclassedEntitlements)
+""",
+    )
+
+    with pytest.raises(PortShapeError, match="SubclassedEntitlements, bound to EntitlementPort, lacks entitlements"):
+        build_container("subclassed_stub_bootstrap:register")
+
+
+def test_an_adapter_subclassing_billing_port_inherits_default_sponsorship_methods(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_bootstrap(
+        tmp_path,
+        monkeypatch,
+        "billing_subclass_bootstrap",
+        """
+from gateway.ports.billing_port import BillingPort
+
+
+class SubclassedBilling(BillingPort):
+    def __init__(self, session):
+        self.session = session
+
+    async def balance(self, organization_id):
+        return None
+
+    async def charge(self, **kwargs):
+        return None
+
+    async def hold(self, **kwargs):
+        return None
+
+    async def settle(self, **kwargs):
+        return None
+
+    async def release(self, **kwargs):
+        return None
+
+    async def record_usage(self, **kwargs):
+        return None
+
+    async def apply_due_credit(self, **kwargs):
+        return None
+
+    async def concurrency_limit(self, **kwargs):
+        return None
+
+    async def release_hold(self, **kwargs):
+        return None
+
+    async def require_funds_on_deposit(self, **kwargs):
+        return None
+
+
+def register(container):
+    container.bind(BillingPort, SubclassedBilling)
+""",
+    )
+
+    container = build_container("billing_subclass_bootstrap:register")
+    assert type(container.resolve(BillingPort, NO_SESSION)).__name__ == "SubclassedBilling"
+
+
+def test_the_signup_invite_port_knows_no_token_without_a_unit_of_work() -> None:
+    """The boot-time shape check passes no Unit of Work."""
+    container = build_container(membership_listener=_no_membership_listener)
+
+    adapter = container.resolve(SignupInvitePort, NO_SESSION)
+
+    assert isinstance(adapter, NullSignupInviteAdapter)
+    assert asyncio.run(adapter.allows_an_account("a-token", claimed_address="ada@example.com")) is False
+
+
+def test_the_signup_invite_port_refuses_to_build_on_a_unit_of_work_without_a_reader_builder() -> None:
+    container = build_container(membership_listener=_no_membership_listener)
+
+    with pytest.raises(ContainerError, match="signup-invite builder"):
+        container.resolve(SignupInvitePort, A_SESSION, uow=UnitOfWork(A_SESSION))
+
+
+def test_the_signup_invite_port_reads_through_the_requests_unit_of_work() -> None:
+    """The reader locks rows the signup keeps, so it must hold the caller's own block."""
+    seen: list[UnitOfWork] = []
+
+    def build(uow: UnitOfWork) -> Any:
+        seen.append(uow)
+        return NullSignupInviteAdapter()
+
+    container = build_container(membership_listener=_no_membership_listener, signup_invite=build)
+    uow = UnitOfWork(A_SESSION)
+
+    container.resolve(SignupInvitePort, A_SESSION, uow=uow)
+
+    assert seen == [uow]

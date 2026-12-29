@@ -52,6 +52,7 @@ _ROO_CODE = {
 }
 _MISTRAL_VIBE = {"user-agent": "Mistral-Vibe/2.14.0", "x-affinity": "a8f3c2d1-5e6b-4c7d"}
 _OPENCLAW = {"user-agent": "openclaw/2026.11.3", "session_id": "7d2e9b10", "x-session-affinity": "7d2e9b10"}
+_OH_MY_PI = {"user-agent": "omp/19.4.3", "x-session-id": "019a7c1e-3b2d"}
 _MARKED = {
     "kilo-code": (_KILO_CODE, "x-session-id"),
     "crush": (_CRUSH, "x-session-id"),
@@ -59,6 +60,7 @@ _MARKED = {
     "roo-code": (_ROO_CODE, "session_id"),
     "mistral-vibe": (_MISTRAL_VIBE, "x-affinity"),
     "openclaw": (_OPENCLAW, "session_id"),
+    "oh-my-pi": (_OH_MY_PI, "x-session-id"),
 }
 
 
@@ -112,7 +114,10 @@ def test_a_session_id_header_from_another_client_names_no_session() -> None:
     assert harness_of(headers) == "python-httpx"
 
 
-@pytest.mark.parametrize(("header", "harness"), [("x-amp-thread-id", "amp"), ("agent-session-id", "goose")])
+@pytest.mark.parametrize(
+    ("header", "harness"),
+    [("x-amp-thread-id", "amp"), ("agent-session-id", "goose"), ("x-deepseek-harness-session-id", "deepseek-harness")],
+)
 def test_a_harnesss_own_session_header_names_the_session_from_any_client(header: str, harness: str) -> None:
     headers = {header: "T-7f3e"}
 
@@ -583,3 +588,14 @@ def test_client_tool_spans_count_against_the_span_budget() -> None:
 
     assert len([span for span in write.spans if span.kind == "tool"]) == 2
     assert trace.dropped == 18
+
+
+@pytest.mark.parametrize("agent", ["otari-playground/1.0", "Otari-Playground/2.0 (browser)", "otari-playground"])
+def test_a_client_cannot_name_itself_the_playground(agent: str) -> None:
+    assert harness_of({"user-agent": agent}) is None
+    assert RequestClient.of({"user-agent": agent}).harness is None
+
+
+def test_only_the_playground_route_names_the_playground() -> None:
+    assert RequestClient.playground() == RequestClient("otari-playground", None, None)
+    assert RequestClient.of({"user-agent": "Mozilla/5.0 (Macintosh)"}).harness == "mozilla"

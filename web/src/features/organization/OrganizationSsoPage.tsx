@@ -20,7 +20,9 @@ import { Select } from "@/design-system/forms/Select"
 import { Toggle } from "@/design-system/forms/Toggle"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import { Chip } from "@/design-system/indicators/Chip"
+import { Collection } from "@/design-system/layout/Collection"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { Section } from "@/design-system/layout/Section"
 import {
   useDeleteOrganizationSso,
@@ -203,7 +205,7 @@ function ConnectionDomains({
   domains: readonly OidcConnectionDomain[]
 }) {
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-3 pt-(--air)">
       <h3 className="text-title">Domains that admit sign-in</h3>
       <p className="text-caption">
         This connection admits an address at one of these domains, and no other.
@@ -221,17 +223,17 @@ function ConnectionDomains({
           domains page before anyone can sign in through this connection.
         </p>
       ) : (
-        <ul className="flex flex-col gap-2">
+        <Collection as="ul">
           {domains.map((domain) => (
             <li
               key={domain.domain}
-              className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2 last:border-b-0 last:pb-0"
+              className="otari-gutter flex flex-wrap items-center justify-between gap-2 py-3"
             >
               <span className="font-medium">{domain.domain}</span>
               <span className="text-caption">{domainStatusLabel(domain)}</span>
             </li>
           ))}
-        </ul>
+        </Collection>
       )}
     </div>
   )
@@ -250,10 +252,7 @@ function ConnectionSummary({
   const pause = useSetOrganizationSsoEnabled()
 
   return (
-    <Section
-      className="border-y border-border py-5"
-      contentClassName="flex flex-col gap-4"
-    >
+    <Section>
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <h2 className="text-title">{connection.display_name}</h2>
@@ -262,7 +261,7 @@ function ConnectionSummary({
           </Chip>
           <div className="flex items-center gap-2 sm:ml-auto">
             {/* The switch already carries this as its accessible name, so the words beside it
-                are for the eye alone and would otherwise be announced twice. */}
+              are for the eye alone and would otherwise be announced twice. */}
             <span className="text-caption" aria-hidden="true">
               {ALLOW_SIGN_IN_LABEL}
             </span>
@@ -306,7 +305,7 @@ function ConnectionSummary({
         publishes. It does not check the client ID or secret, which are only
         used when somebody signs in.
       </p>
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <Button
           variant="ghost"
           isPending={test.isPending}
@@ -472,10 +471,7 @@ function EnforcementSection({
   }
 
   return (
-    <Section
-      className="border-b border-border py-5"
-      contentClassName="flex flex-col gap-4"
-    >
+    <Section>
       <div className="flex flex-col gap-1">
         <h2 className="text-title">Require sign-in</h2>
         <p className="text-caption">
@@ -566,7 +562,7 @@ function EnforcementSection({
           from what they left.
         </p>
       ) : null}
-      <div className="flex justify-end gap-2 border-t border-border pt-4">
+      <div className="flex justify-end gap-2">
         {servedMoved && !untouched ? (
           <Button variant="ghost" onPress={takeServedPolicy}>
             Take their change
@@ -605,7 +601,7 @@ export function OrganizationSsoPage() {
   }
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro title="Single sign-on" />
 
       <ErrorBanner error={context.error ?? sso.error} />
@@ -618,10 +614,7 @@ export function OrganizationSsoPage() {
 
       {canEdit && sso.data ? (
         <>
-          <Section
-            className="border-y border-border py-5"
-            contentClassName="flex flex-col gap-3"
-          >
+          <Section>
             <div className="flex flex-col gap-1">
               <h2 className="text-title">Provider setup</h2>
               <p className="text-caption">
@@ -645,20 +638,23 @@ export function OrganizationSsoPage() {
               }}
             />
           ) : (
-            <Section
-              className="border-b border-border py-5"
-              contentClassName="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"
-            >
-              <div className="flex min-w-0 flex-col gap-1">
-                <h2 className="text-title">No connection yet</h2>
-                <p className="text-muted">
-                  Add one once the redirect URI above is registered at your
-                  provider.
-                </p>
+            <Section>
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex min-w-0 flex-col gap-1">
+                  <h2 className="text-title">No connection yet</h2>
+                  <p className="text-muted">
+                    Add one once the redirect URI above is registered at your
+                    provider.
+                  </p>
+                </div>
+                <Button
+                  variant="primary"
+                  className="shrink-0"
+                  onPress={openForm}
+                >
+                  Add connection
+                </Button>
               </div>
-              <Button variant="primary" className="shrink-0" onPress={openForm}>
-                Add connection
-              </Button>
             </Section>
           )}
 
@@ -704,6 +700,6 @@ export function OrganizationSsoPage() {
           remove.mutate(undefined, { onSuccess: () => setIsRemoving(false) })
         }
       />
-    </div>
+    </PageStack>
   )
 }

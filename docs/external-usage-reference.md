@@ -32,7 +32,7 @@ event takes:
 | --- | --- |
 | `source_event_id` | Required. The upstream id; with `source`, it makes the event unique. |
 | `timestamp` | Required. Picks the price in effect at that time. |
-| `provider`, `model` | Required. Pick the price. |
+| `provider`, `model` | Required. Pick the price. `model` takes the id the provider publishes, `@` included (`claude-sonnet-4-5@20250929`). |
 | `status` | `success` (default) or `error`. |
 | token fields | Input, output, cache read, cache write, and one-hour cache write. |
 | `cache_tokens_in_prompt` | Marks cache tokens as part of the input, as OpenAI counts them. |
@@ -130,7 +130,7 @@ charge, and cache pricing is only as accurate as the source's token counts.
 
 ## Reading imported usage
 
-Imported rows show in **Sessions**, where the **Requests** view marks them. The
+Imported rows show in **Traces**, where the **Requests** view marks them. The
 usage APIs filter on `source`, `api_key_id`, user, model and session label.
 
 Budget gauges do not include imported usage.

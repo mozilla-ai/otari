@@ -209,7 +209,16 @@ class InFlightMiddleware:
         try:
             await self.app(scope, receive, send)
         finally:
-            mapping: MutableMapping[str, Any] = scope
-            self.registry.finish(mapping.get(INFLIGHT_SCOPE_KEY))
-            for cleanup in mapping.pop(_CLEANUP_SCOPE_KEY, ()):
-                cleanup()
+            release_scope(self.registry, scope)
+
+
+def release_scope(registry: InFlightRegistry | None, scope: MutableMapping[str, Any]) -> None:
+    """Drop a request's registry entry and run its cleanup callbacks, as its response ending would.
+
+    For work that runs a provider-calling scaffold on a request no response ends,
+    such as a background worker's.
+    """
+    if registry is not None:
+        registry.finish(scope.get(INFLIGHT_SCOPE_KEY))
+    for cleanup in scope.pop(_CLEANUP_SCOPE_KEY, ()):
+        cleanup()

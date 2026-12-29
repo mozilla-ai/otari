@@ -1,19 +1,5 @@
-"""The token and request ceiling revision's Alembic chain, exercised on SQLite.
-
-Sibling of ``test_exact_budget_schema_chain.py``. Two things are worth a test
-rather than a reading of the migration:
-
-**A live deployment upgrades into zeroed counters, not into a refusal.** The new
-columns are NOT NULL, so every existing row needs a value the moment the column
-appears, and every INSERT written before they existed needs one too. A
-``server_default`` is what supplies both, and the failure it prevents is not
-subtle: without it the upgrade itself fails on any non-empty table, and with the
-default declared only in the ORM the first insert from an older code path does.
-
-**The rule that survives a rebuild.** SQLite has no ALTER for much of this, so
-the whole point of checking after the upgrade is that ``budgets`` still refuses
-a row naming two period sources, which is the constraint a table rebuild is
-most likely to drop.
+"""The new columns are NOT NULL, so upgrading a non-empty table and inserts from older code paths
+need a ``server_default``; an ORM-only default is not enough.
 """
 
 from collections.abc import Iterator
@@ -31,8 +17,6 @@ _ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
 _REVISION = "c9f2a6b4e8d7"
 _BEFORE = "b7e1c4a9d2f5"
 
-# Every counter the revision adds, as ``table -> columns``, mirroring the
-# migration's own map so a column added to one and not the other is a failure.
 _COUNTERS = {
     "users": ("current_tokens", "reserved_tokens", "current_requests", "reserved_requests"),
     "scoped_budgets": ("current_tokens", "reserved_tokens", "current_requests", "reserved_requests"),
@@ -53,7 +37,6 @@ def _alembic_config(database_url: str) -> Config:
 
 @pytest.fixture
 def sqlite_before_limits(tmp_path: Path) -> Iterator[tuple[Config, Engine]]:
-    """A SQLite database migrated to the revision before the two new ceilings."""
     database_url = f"sqlite:///{tmp_path / 'limits.db'}"
     config = _alembic_config(database_url)
     command.upgrade(config, _BEFORE)
@@ -69,7 +52,6 @@ def _columns(engine: Engine, table: str) -> dict[str, dict[str, object]]:
 
 
 def _seed_pre_upgrade_rows(engine: Engine) -> None:
-    """A budget, a user holding it, and a ceiling naming it, as they exist today."""
     with engine.begin() as connection:
         connection.execute(
             text(
@@ -104,8 +86,7 @@ def test_the_new_limits_are_nullable_and_the_counters_are_not(
 
     limits = _columns(engine, "budgets")
     for column in ("token_limit", "request_limit"):
-        # Nullable is the contract, not an oversight: NULL is how a budget says
-        # it caps nothing on that axis, which is what every existing row means.
+        # NULL means a budget caps nothing on that axis, which is what every existing row means.
         assert limits[column]["nullable"] is True, column
     for table, columns in _COUNTERS.items():
         present = _columns(engine, table)
@@ -126,17 +107,13 @@ def test_rows_that_predate_the_columns_upgrade_to_zero(sqlite_before_limits: tup
         assert connection.execute(
             text("SELECT current_tokens, reserved_tokens, current_requests, reserved_requests FROM scoped_budgets")
         ).one() == (0, 0, 0, 0)
-        # The dollar counters are untouched: this revision adds axes, it does not
-        # restate the one that was already being enforced.
         assert connection.execute(text("SELECT spend, reserved FROM users")).one() == (1.5, 0.25)
-        # And the limits read as "capped nothing", which is what they were.
         assert connection.execute(text("SELECT token_limit, request_limit FROM budgets")).one() == (None, None)
 
 
 def test_an_insert_written_before_these_columns_still_works(
     sqlite_before_limits: tuple[Config, Engine],
 ) -> None:
-    """The server-side default, not the ORM one: this INSERT names no counter."""
     config, engine = sqlite_before_limits
     command.upgrade(config, _REVISION)
 

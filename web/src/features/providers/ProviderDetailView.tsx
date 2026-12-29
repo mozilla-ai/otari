@@ -5,6 +5,8 @@ import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { formatPricedRate } from "@/features/models/pricingUnit"
 import { publicCatalogHref } from "@/features/models/publicCatalog"
@@ -18,6 +20,7 @@ import {
 import { publicProvidersHref } from "@/features/providers/publicProviders"
 import { ApiError } from "@/shared/api/client"
 import { useCatalogProvider } from "@/shared/api/models"
+import { BackAnchor } from "@/shared/components/BackLink"
 import { ProviderMark } from "@/shared/components/marks/BrandMark"
 import { followInAppLink } from "@/shared/helpers/appLocation"
 import { formatContext } from "@/shared/helpers/format"
@@ -97,17 +100,13 @@ function modelColumns(): DataTableColumn<CatalogProviderModel>[] {
 
 const rowKey = (row: CatalogProviderModel) => row.id
 
-function BackLink() {
+function ListBackLink() {
   return (
-    <nav aria-label="Breadcrumb" className="text-caption">
-      <a
-        href={publicProvidersHref()}
-        onClick={followInAppLink}
-        className="text-link hover:text-link-hover"
-      >
-        ← Providers
-      </a>
-    </nav>
+    <BackAnchor
+      href={publicProvidersHref()}
+      onClick={followInAppLink}
+      label="Providers"
+    />
   )
 }
 
@@ -138,15 +137,15 @@ export function ProviderDetailView({
       selected.error.status === 404
     ) {
       return (
-        <div className="flex flex-col gap-6">
-          <BackLink />
+        <PageStack>
+          <ListBackLink />
           <PageIntro
             title="Provider not found"
             detail={
               <>No provider named {name} serves models on this deployment.</>
             }
           />
-        </div>
+        </PageStack>
       )
     }
     if (selected.isError) return <ErrorBanner error={selected.error} />
@@ -154,26 +153,21 @@ export function ProviderDetailView({
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      <BackLink />
+    <PageStack>
+      <ListBackLink />
       {selected.isError ? <ErrorBanner error={selected.error} /> : null}
-      <div className="flex flex-col gap-2">
-        <PageIntro
-          title={provider.display_name}
-          leading={
-            <ProviderMark
-              providerId={provider.provider}
-              label={provider.display_name}
-            />
-          }
-        />
-        <ProviderPolicyLinks provider={provider} />
-      </div>
-      <section
-        aria-labelledby="provider-models-title"
-        className="flex flex-col gap-3"
-      >
-        <h2 id="provider-models-title" className="text-heading">
+      <PageIntro
+        title={provider.display_name}
+        leading={
+          <ProviderMark
+            providerId={provider.provider}
+            label={provider.display_name}
+          />
+        }
+      />
+      <ProviderPolicyLinks provider={provider} />
+      <Section aria-labelledby="provider-models-title">
+        <h2 id="provider-models-title" className="text-title">
           Models
         </h2>
         <TableScrollFrame className="otari-provider-models-table">
@@ -184,7 +178,9 @@ export function ProviderDetailView({
             getRowKey={rowKey}
             mobileLayout="cards"
             emptyContent={
-              <EmptyMessage>This provider offers no models yet.</EmptyMessage>
+              <EmptyMessage>
+                No models are visible in this catalog.
+              </EmptyMessage>
             }
           />
         </TableScrollFrame>
@@ -199,7 +195,7 @@ export function ProviderDetailView({
             onPageSizeChange={(pageSize) => onListChange({ page: 0, pageSize })}
           />
         ) : null}
-      </section>
-    </div>
+      </Section>
+    </PageStack>
   )
 }

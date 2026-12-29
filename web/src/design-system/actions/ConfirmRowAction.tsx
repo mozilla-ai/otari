@@ -28,25 +28,8 @@ export type ConfirmRowActionProps = {
 )
 
 /**
- * A row action that asks twice. In a row's menu, which is where a table's
- * actions go, there is no row to arm, so its item opens a dialog that asks
- * instead; the rest of this describes it alone on a row.
- *
- * Alone, it asks in text rather than in buttons.
- *
- * Armed, the label becomes the confirmation in danger ink with a plain Cancel
- * beside it. It replaces `ConfirmButton` on a table row for the same reason the
- * other actions lost their boxes; `ConfirmButton` stays for the forms and cards
- * where a destructive control is the only control and a button is right.
- *
- * The trigger takes a glyph like any other row action, so a lane does not go
- * half words and half icons; the armed half stays text, because naming the
- * consequence is the whole reason the second step exists and no glyph names it.
- *
- * Neither is for a delete: a record's deletion goes through `ConfirmDialog`,
- * because a confirmation armed inside the row reads as part of the table rather
- * than as a decision, and has nowhere to say what the deletion costs
- * (otari-ai#2110).
+ * Not for a delete, which goes through `ConfirmDialog`. The armed Cancel is
+ * load-bearing, as on `ConfirmButton`.
  */
 export function ConfirmRowAction({
   confirmLabel,

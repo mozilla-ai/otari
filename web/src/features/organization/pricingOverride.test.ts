@@ -7,7 +7,6 @@ import {
   deploymentManagedSelectors,
   findOverlapping,
   managedModelReason,
-  overrideStatus,
   parseRate,
   periodBlockedReason,
   periodsOverlap,
@@ -86,10 +85,6 @@ describe("periodBlockedReason", () => {
     ).toBeUndefined()
   })
 
-  // Copilot caught this on #674: a present-but-unparseable value used to fall
-  // through the blank check, which let Save enable, sent `null` to the server
-  // (read as "starts now" / "no end"), and skipped the overlap check on the way,
-  // because every comparison against NaN is false.
   it("refuses a start that is present but not a date", () => {
     expect(periodBlockedReason("not-a-date", "")).toMatch(
       /start is not a date/i,
@@ -106,9 +101,6 @@ describe("periodBlockedReason", () => {
     expect(periodBlockedReason("", "")).toBeUndefined()
   })
 
-  // CodeRabbit caught this on #674, the other half of the blank-field gap: the
-  // dialog submits a blank start as "now", so skipping the check left Save
-  // enabled for an end already in the past and earned a 400 from the server.
   it("refuses a blank start with an end in the past", () => {
     const now = Date.parse("2026-08-20T12:00:00.000Z")
     expect(periodBlockedReason("", "2026-08-19T12:00", now)).toMatch(
@@ -211,34 +203,6 @@ describe("findOverlapping", () => {
   })
 })
 
-describe("overrideStatus", () => {
-  it("is active inside an open-ended period", () => {
-    expect(overrideStatus(override(), NOW)).toBe("active")
-  })
-
-  it("is scheduled before it starts", () => {
-    const future = override({
-      effective_from: new Date(NOW + HOUR).toISOString(),
-    })
-    expect(overrideStatus(future, NOW)).toBe("scheduled")
-  })
-
-  it("is expired once the end has passed", () => {
-    const past = override({
-      effective_from: new Date(NOW - 2 * HOUR).toISOString(),
-      effective_to: new Date(NOW - HOUR).toISOString(),
-    })
-    expect(overrideStatus(past, NOW)).toBe("expired")
-  })
-
-  // The end is exclusive, so an override is already expired at the instant its
-  // period ends rather than one tick later.
-  it("is expired at the exact instant its period ends", () => {
-    const ending = override({ effective_to: new Date(NOW).toISOString() })
-    expect(overrideStatus(ending, NOW)).toBe("expired")
-  })
-})
-
 describe("deploymentManagedSelectors", () => {
   function model(id: string, deployment_managed: boolean): ModelObject {
     return {
@@ -262,8 +226,6 @@ describe("deploymentManagedSelectors", () => {
   })
 
   it("keeps only the deployment's own keys of a provider the organization also serves", () => {
-    // #2899: the deployment serving openai:gpt-4o said nothing about a model
-    // only the organization's own openai key serves.
     const managed = deploymentManagedSelectors([
       model("openai:gpt-4o", true),
       model("openai:hf:Qwen/Qwen3.8-27B", false),

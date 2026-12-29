@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from gateway.models.pricing import ModelPricing, rates_of
+from gateway.services.pricing import DeploymentPricingService
 from gateway.services.providers._org_provider_model_service import _apply_default, _same_rates, _seeded_row
 
 _AT = datetime(2026, 6, 1, tzinfo=UTC)
@@ -71,3 +72,44 @@ def test_the_same_number_in_another_unit_is_another_price() -> None:
 
     assert _same_rates(row, _default(unit="token"))
     assert not _same_rates(row, _default(unit="image"))
+
+
+def test_a_price_only_the_block_carries_is_not_the_same_rate() -> None:
+    """A search price sits nowhere in the columns, so two rows that differ only there charge differently."""
+    row = _seeded_row(uuid.uuid4(), "openai:gpt-4o", _default(rates=_BLOCK), _AT)
+    cheaper_search = {**_BLOCK, "web_search": {"price": 4}}
+
+    assert _same_rates(row, _default(rates=_BLOCK))
+    assert not _same_rates(row, _default(rates=cheaper_search))
+
+
+def test_a_block_of_decimals_matches_the_default_s_floats() -> None:
+    """A stored block reads back as ``Decimal``; a default from a listing holds floats. Same price."""
+    row = _seeded_row(uuid.uuid4(), "openai:gpt-4o", _default(rates=_BLOCK), _AT)
+    as_read_back = {
+        "text": {
+            "input": {"price": Decimal("2.5"), "cache": {"read": Decimal("1.25")}},
+            "output": {"price": Decimal(10)},
+        },
+        "web_search": {"price": Decimal(10)},
+    }
+
+    assert DeploymentPricingService.rates_match(row, _default(rates=as_read_back))
+    assert _same_rates(row, _default(rates=as_read_back))
+
+
+def test_a_price_whose_unit_is_left_out_matches_the_same_price_per_token() -> None:
+    """A unit left out means per token, and an absent cache is the same as one set to nothing."""
+    row = _seeded_row(uuid.uuid4(), "openai:gpt-4o", _default(rates=_BLOCK), _AT)
+    with_units = {
+        "text": {
+            "input": {"price": 2.5, "unit": "token", "cache": {"read": 1.25}},
+            "output": {"price": 10, "unit": "token", "cache": None},
+        },
+        "web_search": {"price": 10, "unit": "token"},
+    }
+
+    assert DeploymentPricingService.rates_match(row, _default(rates=with_units))
+    assert not DeploymentPricingService.rates_match(
+        row, _default(rates={**with_units, "web_search": {"price": 10, "unit": "request"}})
+    )

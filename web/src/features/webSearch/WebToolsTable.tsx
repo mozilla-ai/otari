@@ -11,11 +11,15 @@ import type { SearchProviderInfo } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
+import {
+  TablePagination,
+  type TablePaginationProps,
+} from "@/design-system/data/TablePagination"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { errorMessage } from "@/design-system/feedback/errorMessage"
 import { Badge } from "@/design-system/indicators/Badge"
 import { Dot } from "@/design-system/indicators/Dot"
-import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
+import { Section } from "@/design-system/layout/Section"
 import { useTestSearchTool } from "@/shared/api/tools"
 import { formatUnitRate } from "@/shared/helpers/format"
 
@@ -23,8 +27,9 @@ import {
   BUILTIN_FETCH,
   describeOptions,
   type ListedWebTool,
+  NO_PAGES,
+  NO_PAGES_LABEL,
   ORGANIZATION_KEY_ROW,
-  servesTheModel,
   TEST_INPUT,
   type ToolPrice,
   testOutcome,
@@ -88,9 +93,6 @@ function toolMarks(
 ): string[] {
   const marks: string[] = []
   if (!tool.isKeyReadable) marks.push("Key unreadable: check OTARI_SECRET_KEY")
-  if (tool.kind === "search" && !servesTheModel(provider)) {
-    marks.push("Search API only: the model cannot search with it yet")
-  }
   if (tool.kind === "fetch" && provider?.reports_final_url === false) {
     marks.push("Redirects unchecked against a workspace's domain lists")
   }
@@ -122,7 +124,7 @@ export function PriceCell({ price }: { price: ToolPrice }) {
 
 /** What the row's star does: make the tool the default, stop using it, or nothing. */
 type DefaultAction =
-  | { type: "make"; refusal: string; onPress: () => void }
+  | { type: "make"; onPress: () => void }
   | { type: "stop"; onPress: () => void }
   | { type: "none" }
 
@@ -154,12 +156,8 @@ function ToolActions({
           <RowAction
             icon={FiStar}
             label="Make default"
-            ariaLabel={
-              defaultAction.refusal
-                ? `Make ${tool.name} the default. Unavailable: ${defaultAction.refusal}`
-                : `Make ${tool.name} the default`
-            }
-            isDisabled={isSettingDefault || defaultAction.refusal !== ""}
+            ariaLabel={`Make ${tool.name} the default`}
+            isDisabled={isSettingDefault}
             onPress={defaultAction.onPress}
           />
         ) : defaultAction.type === "stop" ? (
@@ -254,7 +252,10 @@ function ToolDetail({
       ? [
           {
             label: "Enriched by",
-            value: tool.fetchTool || `The fetch tool (${fetchDefault})`,
+            value:
+              tool.fetchTool === NO_PAGES
+                ? NO_PAGES_LABEL
+                : tool.fetchTool || `The fetch tool (${fetchDefault})`,
           },
         ]
       : []),
@@ -280,7 +281,7 @@ function ToolDetail({
         ]),
   ]
   return (
-    <div className="flex flex-col gap-3 px-4 py-3">
+    <div className="otari-gutter flex flex-col gap-3 py-3">
       <dl className="grid gap-3 sm:grid-cols-3">
         {facts.map((fact) => (
           <div key={fact.label} className="flex min-w-0 flex-col gap-1">
@@ -303,6 +304,7 @@ function ToolDetail({
 export function WebToolsTable({
   kind,
   rows,
+  pagination,
   providers,
   defaultName,
   fetchDefault,
@@ -318,6 +320,7 @@ export function WebToolsTable({
 }: {
   kind: WebToolKind
   rows: readonly WebToolTableRow[]
+  pagination: TablePaginationProps
   /** This kind's catalog, for the marks a provider earns its tools. */
   providers: readonly SearchProviderInfo[]
   /** The tool a default names, or `""`. */
@@ -339,7 +342,13 @@ export function WebToolsTable({
   const copy = COPY[kind]
   const providerOf = (tool: WebToolRow) =>
     providers.find((entry) => entry.id === tool.provider)
-  const toolCount = rows.filter((row) => row.type === "tool").length
+  const configCount = rows.filter(
+    (row) =>
+      row.type === "tool" &&
+      (row.tool.source === "config" || row.tool.source === "builtin"),
+  ).length
+  const toolCount =
+    pagination.total === null ? undefined : pagination.total + configCount
 
   // Fetch names builtin_fetch outright, since a cleared setting falls back to
   // the configuration file's, which may name another tool; builtin_fetch is
@@ -349,11 +358,7 @@ export function WebToolsTable({
     if (kind === "fetch" && tool.name === BUILTIN_FETCH) {
       return defaultName === BUILTIN_FETCH
         ? { type: "none" }
-        : {
-            type: "make",
-            refusal: "",
-            onPress: () => onSetDefault(BUILTIN_FETCH),
-          }
+        : { type: "make", onPress: () => onSetDefault(BUILTIN_FETCH) }
     }
     if (tool.name === defaultName) {
       return {
@@ -361,11 +366,7 @@ export function WebToolsTable({
         onPress: () => onSetDefault(kind === "fetch" ? BUILTIN_FETCH : null),
       }
     }
-    const refusal =
-      kind === "search" && !servesTheModel(providerOf(tool))
-        ? `the model cannot search with ${tool.provider} yet`
-        : ""
-    return { type: "make", refusal, onPress: () => onSetDefault(tool.name) }
+    return { type: "make", onPress: () => onSetDefault(tool.name) }
   }
 
   const columns: DataTableColumn<WebToolTableRow>[] = [
@@ -470,25 +471,26 @@ export function WebToolsTable({
   ]
 
   return (
-    <SettingsGroup
-      title={copy.title}
-      count={isLoading ? undefined : toolCount}
-      description={copy.description}
-      action={
+    <Section>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-title">
+            {copy.title}
+            {isLoading || toolCount === undefined ? null : (
+              <span className="font-normal text-subtle"> ({toolCount})</span>
+            )}
+          </h2>
+          <p className="max-w-prose text-sm text-muted">{copy.description}</p>
+        </div>
         <Button
           variant="primary"
-          className="min-h-11 md:min-h-9"
+          className="min-h-11 shrink-0 md:min-h-9"
           onPress={onAdd}
         >
           {copy.add}
         </Button>
-      }
-    >
-      {error ? (
-        <div className="py-3">
-          <ErrorBanner error={error} />
-        </div>
-      ) : null}
+      </div>
+      {error ? <ErrorBanner error={error} /> : null}
       <DataTable
         ariaLabel={copy.title}
         columns={columns}
@@ -513,6 +515,7 @@ export function WebToolsTable({
           ) : null
         }
       />
-    </SettingsGroup>
+      <TablePagination {...pagination} />
+    </Section>
   )
 }

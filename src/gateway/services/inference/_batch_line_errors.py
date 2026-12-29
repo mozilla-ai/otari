@@ -1,5 +1,3 @@
-"""What the caller and the usage log see of one failed batch line."""
-
 from dataclasses import dataclass
 from typing import Self
 
@@ -9,9 +7,6 @@ from gateway.core.error_details import ProviderDetail
 from gateway.services.inference._provider_errors import UpstreamFailure
 from gateway.services.upstream_redaction import redact_upstream_message
 
-# A batch line reports its failure as a provider error code rather than an HTTP
-# status. These are the codes whose status is known, so the line is classified
-# by the same rules as a synchronous failure with that status.
 _STATUS_BY_CODE = {
     "invalid_argument": 400,
     "invalid_parameter": 400,
@@ -39,8 +34,6 @@ _STATUS_BY_CODE = {
 
 
 class _BatchLineFailure(Exception):
-    """A failed batch line, shaped like the upstream exception a synchronous call would raise."""
-
     def __init__(self, status_code: int | None, message: str) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -48,7 +41,6 @@ class _BatchLineFailure(Exception):
 
 
 def _status_of(code: str) -> int | None:
-    """The HTTP status a batch error code stands for, or ``None`` when it names none."""
     normalized = code.strip().casefold()
     if normalized.isdigit() and 400 <= int(normalized) <= 599:
         return int(normalized)
@@ -57,17 +49,13 @@ def _status_of(code: str) -> int | None:
 
 @dataclass(frozen=True)
 class BatchLineError:
-    """One failed batch line, classified with the synchronous routes' taxonomy."""
-
     public: dict[str, str]
     logged_status: int
 
     @classmethod
     def of(cls, error: BatchResultError) -> Self:
-        """Classify ``error``.
-
-        Provider adapters fill ``BatchResultError`` without validation, so a
-        numeric code (Bedrock) or a missing message is coerced to text first.
+        """Provider adapters fill BatchResultError unvalidated, so a numeric code (Bedrock) or
+        missing message is coerced to text.
         """
         raw_code = "" if error.code is None else str(error.code)
         message = "" if error.message is None else str(error.message)

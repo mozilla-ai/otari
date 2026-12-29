@@ -32,7 +32,7 @@ from gateway.core.config import (
 from gateway.core.error_codes import ERROR_CODE_HEADER, INSUFFICIENT_FUNDS
 from gateway.ports.billing_port import InsufficientFundsError
 from gateway.ports.code_execution_port import SandboxFileEntry, SandboxNotReachableError, SandboxSessionGoneError
-from gateway.services.code_execution import CONTAINER_ID_PREFIX
+from gateway.services.code_execution import CONTAINER_ID_PREFIX, SandboxContainerRegistry
 from gateway.services.tools._code_execution_admission import SANDBOX_NOT_ENABLED_DETAIL
 from gateway.types.code_execution import CodeExecutionResult, ResultBlock
 
@@ -258,6 +258,7 @@ def test_staging_an_upload_needs_files_read(
     assert resp.status_code == 403, resp.text
     assert "'files:read'" in resp.json()["detail"]
     assert resp.headers["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="files:read"'
+    assert resp.headers["Otari-Error-Code"] == "key_scope_missing"
     assert port.opened == []
 
 
@@ -294,6 +295,7 @@ def test_resuming_a_container_needs_files_read(
     assert resumed.status_code == 403, resumed.text
     assert "'files:read'" in resumed.json()["detail"]
     assert resumed.headers["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="files:read"'
+    assert resumed.headers["Otari-Error-Code"] == "key_scope_missing"
 
 
 def test_an_upload_the_caller_cannot_reach_is_a_400(
@@ -359,6 +361,38 @@ def test_auto_holds_the_sandbox_and_its_id_runs_there_again(
     assert second.status_code == 200, second.text
     assert second.headers["Otari-Container-Id"] == container_id
     assert port.opened[1]["resume"] == "sbx-1", "the second run resumed the first one's sandbox"
+
+
+def test_failed_container_record_keeps_the_result_without_resume_headers(
+    client: TestClient, port: _FakePort, api_key_header: dict[str, str]
+) -> None:
+    with patch.object(SandboxContainerRegistry, "record", side_effect=RuntimeError("registry unavailable")) as record:
+        response = client.post(_ENDPOINT, json={"code": "print(2)", "container": "auto"}, headers=api_key_header)
+
+    record.assert_awaited_once()
+    assert len(port.executed) == 1
+    assert response.status_code == 200, response.text
+    assert response.json()["stdout"] == "2\n"
+    assert "Otari-Container-Id" not in response.headers
+    assert "Otari-Container-Expires-At" not in response.headers
+
+
+def test_failed_container_refresh_releases_the_previous_claim(
+    client: TestClient, port: _FakePort, api_key_header: dict[str, str]
+) -> None:
+    first = client.post(_ENDPOINT, json={"code": "x = 2", "container": "auto"}, headers=api_key_header)
+    container_id = first.headers["Otari-Container-Id"]
+    body = {"code": "print(x)", "container": container_id}
+    with patch.object(SandboxContainerRegistry, "record", side_effect=RuntimeError("registry unavailable")):
+        response = client.post(_ENDPOINT, json=body, headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert "Otari-Container-Id" not in response.headers
+    assert "Otari-Container-Expires-At" not in response.headers
+    resumed = client.post(_ENDPOINT, json=body, headers=api_key_header)
+    assert resumed.status_code == 200, resumed.text
+    assert resumed.headers["Otari-Container-Id"] == container_id
+    assert port.opened[-1]["resume"] == "sbx-1"
 
 
 def test_an_unknown_container_is_refused_before_any_sandbox_is_leased(
@@ -456,12 +490,16 @@ def test_a_sandbox_that_runs_no_python_is_refused_before_anything_is_reserved(
 
 
 def test_a_run_without_funds_is_refused_before_the_sandbox_with_no_cost(
-    client: TestClient, port: _FakePort, api_key_header: dict[str, str], master_key_header: dict[str, str]
+    client: TestClient,
+    port: _FakePort,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
 ) -> None:
     _price(client, master_key_header, 5000.0)
     with patch(
         "gateway.api.routes.code_execution.admit_deployment_paid",
-        new=AsyncMock(side_effect=InsufficientFundsError(Decimal(0))),
+        new=AsyncMock(side_effect=InsufficientFundsError(Decimal(0), reason="plan_stopped")),
     ):
         resp = client.post(_ENDPOINT, json={"code": "print(1)"}, headers=api_key_header)
 
@@ -470,6 +508,9 @@ def test_a_run_without_funds_is_refused_before_the_sandbox_with_no_cost(
     assert COST_USD_HEADER not in resp.headers
     assert PRICING_SOURCE_HEADER not in resp.headers
     assert port.opened == []
+    (row,) = _rows(client, master_key_header, api_key_obj["user_id"])
+    assert row["error_code"] == INSUFFICIENT_FUNDS
+    assert row["error_reason"] == resp.headers["Otari-Error-Reason"] == "plan_stopped"
 
 
 def test_an_unreachable_sandbox_is_a_502_and_refunds_the_hold(

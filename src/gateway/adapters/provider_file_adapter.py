@@ -214,7 +214,10 @@ class _AnyLlmFileSession(ProviderFileSession):
                 files API, or could not be reached.
         """
         try:
-            metadata = await self._llm.aupload_file(data, filename=filename, mime_type=mime_type, expires_in=expires_in)
+            options = {"purpose": "user_data"} if self._provider is LLMProvider.OPENAI else {}
+            metadata = await self._llm.aupload_file(
+                data, filename=filename, mime_type=mime_type, expires_in=expires_in, **options
+            )
         except (*_FILE_CALL_ERRORS, NotImplementedError) as exc:
             # The class and status only: a provider's error body can echo what it was sent.
             logger.warning(

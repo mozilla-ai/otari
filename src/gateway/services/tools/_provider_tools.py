@@ -1,13 +1,5 @@
-"""Who runs the built-in tools on one provider, for a caller that leaves the choice to the deployment.
-
-A request's answer depends on how it declares each tool and who it asks to run
-it (``decide_candidate_tools``). This answers the question a page listing
-providers asks before any request exists, under two assumptions: the caller
-declares each tool in the provider's own words, in the dialect they are native
-to, and sends no ``Otari-*`` executor header, so the deployment's settings
-decide. Code execution then follows the deployment's executor, web search is
-claimed where interception is on, and every other choice is ``auto``.
-A workspace's code execution pin is not consulted.
+"""Assumes the caller declares each tool in the provider's own words and sends no ``Otari-*``
+executor header; a workspace's code execution pin is not consulted.
 """
 
 from typing import Any
@@ -21,9 +13,6 @@ from gateway.services.tools._native import Dialect
 from gateway.services.tools._registry import BUILTIN_TOOLS
 from gateway.services.tools._web_declarations import web_search_intercept_enabled
 
-# One declaration of a built-in tool in each provider vocabulary the gateway
-# recognizes, with the dialect it is native to. Which provider runs which is
-# each tool's own ``runs_natively`` answer, not this list's.
 _PROVIDER_WORDS: tuple[tuple[Dialect, dict[str, Any]], ...] = (
     (Dialect.MESSAGES, {"type": "web_search_20250305"}),
     (Dialect.MESSAGES, {"type": "web_fetch_20250910"}),
@@ -33,9 +22,8 @@ _PROVIDER_WORDS: tuple[tuple[Dialect, dict[str, Any]], ...] = (
 )
 
 
-# Providers whose callers declare tools in the provider's own format, which the
-# gateway forwards untouched (Gemini's ``google_search``, ``url_context`` and
-# ``code_execution``): the provider runs every one of them itself.
+# Tools in the provider's own format (Gemini's ``google_search``, ``url_context``,
+# ``code_execution``) are forwarded untouched; the provider runs them.
 _OWN_TOOL_FORMATS = frozenset({"gemini", "vertexai"})
 
 
@@ -48,14 +36,7 @@ def _deployment_preference(config: GatewayConfig, tool: BuiltinTool) -> CodeExec
 
 
 def provider_tools(config: GatewayConfig, provider: str) -> CandidateTools:
-    """Which built-in tools ``provider`` runs itself (``native``) and which Otari runs for it (``claimed``).
-
-    ``provider`` is the any-llm provider an instance dispatches to. A tool it runs
-    under none of the declarations above is decided in a dialect where nothing is
-    native, so Otari runs it wherever its preference and a backend allow.
-    """
     if provider in _OWN_TOOL_FORMATS:
-        # Native everywhere, so only a deployment that always runs a tool here claims it.
         claimed = frozenset(
             tool.name
             for tool in BUILTIN_TOOLS

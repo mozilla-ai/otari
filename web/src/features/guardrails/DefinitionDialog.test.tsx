@@ -56,6 +56,20 @@ const CATALOG: BuiltInGuardrailCatalog = {
           secret: false,
           storable: true,
         },
+        {
+          name: "project_id",
+          type: "string",
+          required: false,
+          secret: false,
+          storable: true,
+        },
+        {
+          name: "timeout",
+          type: "number",
+          required: false,
+          secret: false,
+          storable: true,
+        },
       ],
     }),
     guardrail({
@@ -403,15 +417,20 @@ describe("DefinitionDialog, editing one", () => {
     })
   })
 
-  it("keeps the stored key when another argument changes", async () => {
+  it("keeps the stored key when a number beside it changes", async () => {
     // Leaving the key out would clear it: `create_kwargs` replaces the
-    // arguments whole.
+    // arguments whole. A number names no destination, so the mask keeps it.
     const calls = mockApi()
-    renderDialog({ definition: stored() })
+    renderDialog({
+      definition: stored({
+        create_kwargs: { endpoint: "https://api.lakera.ai", timeout: 10 },
+      }),
+    })
     const user = userEvent.setup()
 
-    await user.clear(dialog().getByLabelText("Endpoint"))
-    await user.type(dialog().getByLabelText("Endpoint"), "https://eu.lakera.ai")
+    await user.clear(dialog().getByLabelText("Timeout"))
+    await user.type(dialog().getByLabelText("Timeout"), "30")
+    expect(dialog().queryByText(/are not kept/)).toBeNull()
     await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
 
     await waitFor(() =>
@@ -420,8 +439,58 @@ describe("DefinitionDialog, editing one", () => {
     expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({
       create_kwargs: {
         api_key: REDACTED_SECRET,
-        endpoint: "https://eu.lakera.ai",
+        endpoint: "https://api.lakera.ai",
+        timeout: 30,
       },
+    })
+  })
+
+  it("asks for the key again when any text beside it changes", async () => {
+    const calls = mockApi()
+    renderDialog({ definition: stored() })
+    const user = userEvent.setup()
+    const save = dialog().getByRole("button", { name: "Save guardrail" })
+
+    await user.type(dialog().getByLabelText("Project id"), "proj-1")
+    expect(dialog().getByText(/are not kept/)).toBeVisible()
+    expect(save).toBeDisabled()
+
+    await user.type(dialog().getByLabelText("Api key"), "typed-again")
+    await user.click(save)
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "PATCH")).toBe(true),
+    )
+    expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({
+      create_kwargs: {
+        api_key: "typed-again",
+        endpoint: "https://api.lakera.ai",
+        project_id: "proj-1",
+      },
+    })
+  })
+
+  it("asks for the key again when the endpoint changes", async () => {
+    // The stored key was entered for the address the definition had, and the
+    // gateway does not send it to another one, a new path included.
+    const calls = mockApi()
+    renderDialog({ definition: stored() })
+    const user = userEvent.setup()
+    const save = dialog().getByRole("button", { name: "Save guardrail" })
+
+    await user.clear(dialog().getByLabelText("Endpoint"))
+    await user.type(dialog().getByLabelText("Endpoint"), "https://eu.lakera.ai")
+    expect(dialog().getByText(/are not kept/)).toBeVisible()
+    expect(save).toBeDisabled()
+
+    await user.type(dialog().getByLabelText("Api key"), "eu-key")
+    expect(dialog().queryByText(/are not kept/)).toBeNull()
+    await user.click(save)
+
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "PATCH")).toBe(true),
+    )
+    expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({
+      create_kwargs: { api_key: "eu-key", endpoint: "https://eu.lakera.ai" },
     })
   })
 

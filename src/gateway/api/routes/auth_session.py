@@ -1,42 +1,5 @@
-"""Dashboard sign-in sessions.
-
-``POST /api/v1/auth/session`` exchanges a credential for a server-issued session
-held in an HttpOnly cookie, so the dashboard never persists that credential in
-the browser and a sign-in survives tab closes and restarts. ``DELETE`` is
-sign-out. The cookie is honored by the master-key auth dependencies in
-``gateway.api.deps`` when a request carries no header credentials, and it names
-the identity it was minted for, so those dependencies resolve a caller from it.
-
-**Two credentials, one at a time, and which one depends on the deployment.**
-mozilla-ai/otari-ai#1716 settled that the master key bootstraps a
-deployment and then retires as its dashboard login, staying the deployment-wide
-API credential. So:
-
-- Until the bootstrap operator has a password, the master key signs in here,
-  provisioning the default organization and its workspace and binding the
-  session to that operator. This is first boot, and it is unchanged.
-- Once that identity has a password (an operator claimed the deployment through
-  ``PUT /api/v1/auth/password``), the master key is refused *for sign-in*, and email
-  and password is the login. It is the operator's own password that decides
-  this and no other identity's (#702): a member who signs up or resets theirs
-  claims their account, not the deployment. The master key still authenticates
-  ``/api/v1/keys``, ``/api/v1/users`` and the rest of the management surface through the
-  header, which is what every self-hoster's automation and the OSS smoke gate
-  use.
-
-``GET /api/v1/bootstrap`` publishes which of the two a deployment is currently
-accepting, so the login page asks for the credential that will work rather than
-discovering it from a 403.
-
-**Maintenance mode freezes this endpoint and nothing else.** While it is on,
-every credential here is refused with 503 so nobody starts a session during a
-redeploy, but a session already minted keeps working and the management API and
-the data plane are untouched. See ``services/maintenance_mode_service.py``.
-
-#651 and #652 add further credentials (OAuth, WebAuthn). Both are redirect or
-ceremony flows with more than one round trip, so they get their own endpoints
-rather than another field here; what they share with this one is the session
-those flows end by minting, not the request that starts them.
+"""Once the bootstrap operator has a password the master key is refused for sign-in, and only that
+operator's password decides this.
 """
 
 import uuid
@@ -108,20 +71,10 @@ class CreateSessionRequest(BaseModel):
 
     model_config = {"json_schema_extra": {"example": {"email": "operator@example.com", "password": "a-real-password"}}}
 
-    # Every field is bounded, because this endpoint is unauthenticated and the
-    # validator below settles which credential arrived rather than how large it
-    # is. Each bound is the widest value that could ever succeed, so nothing
-    # legitimate is refused, and an oversized credential is answered before it
-    # costs a bcrypt verification or a lookup.
-    #
-    # It does not bound what the process allocates: ASGI has already read the
-    # whole body by the time a field is validated, so an 8MB sign-in body is
-    # still buffered in full and only the answer changes. Capping the request
-    # itself belongs to the proxy in front of the gateway.
+    # ASGI buffers the whole body before validation, so these bounds only cap credential cost;
+    # capping the body belongs to the proxy.
     master_key: str | None = Field(
         default=None,
-        # A generated key is ~52 characters; an operator-set one is arbitrary, so
-        # this is a sanity ceiling rather than a format.
         max_length=512,
         description=(
             "The gateway master key; verified once and never stored by the browser. Accepted only "
@@ -136,21 +89,13 @@ class CreateSessionRequest(BaseModel):
     )
     password: str | None = Field(
         default=None,
-        # A stored password is at most MAX_PASSWORD_BYTES *bytes*, so it can
-        # never be more than that many characters. Anything longer cannot match
-        # any hash this gateway wrote, which makes refusing it early free.
+        # Anything longer than MAX_PASSWORD_BYTES cannot match a hash this gateway wrote.
         max_length=MAX_PASSWORD_BYTES,
         description="The identity's password.",
     )
 
     @model_validator(mode="after")
     def _exactly_one_credential(self) -> Self:
-        """Refuse a body that presents neither credential, or both.
-
-        Both is refused rather than resolved by precedence: a caller that sent
-        two credentials does not know which one it is signing in with, and
-        silently picking one would decide that for them.
-        """
         by_master_key = self.master_key is not None
         by_password = self.email is not None or self.password is not None
         if by_master_key and by_password:
@@ -179,25 +124,8 @@ class SessionResponse(BaseModel):
 
 
 def _check_login_rate_limit(request: Request) -> None:
-    """Throttle repeated failed sign-in attempts per client IP.
-
-    Only called on a *failed* verification, so a correct credential is never
-    throttled, even from an IP that has already used up its failure quota:
-    the issue this implements explicitly requires that a legitimate operator
-    is never locked out. That requirement is why this can't run *before*
-    verification (see the note on create_session for why that was tried and
-    reverted). Separate limiter from the general per-user ``rate_limit_rpm``
-    (that one is keyed to authenticated users and never sees this pre-auth
-    path). Raises 429 with Retry-After via RateLimiter.check when the calling
-    IP is already over the configured limit.
-
-    Client IP comes from ``request.client.host``, not a hand-parsed
-    X-Forwarded-For: uvicorn's ProxyHeadersMiddleware already rewrites it from
-    that header, but only when the immediate peer is in ``forwarded_allow_ips``
-    (loopback by default, the same trust boundary ``request_is_https`` relies
-    on for X-Forwarded-Proto). Parsing the header directly here, instead of
-    through that trust boundary, would let anyone bypass the throttle by
-    sending their own X-Forwarded-For.
+    """Client IP comes from request.client.host, which uvicorn rewrites only for trusted peers;
+    parsing X-Forwarded-For would bypass the throttle.
     """
     login_rate_limiter: RateLimiter | None = getattr(request.app.state, "login_rate_limiter", None)
     if login_rate_limiter is None:
@@ -208,7 +136,7 @@ def _check_login_rate_limit(request: Request) -> None:
     try:
         login_rate_limiter.check(client_ip)
     except HTTPException:
-        logger.warning("Dashboard sign-in rate limit exceeded for %s", client_ip)
+        logger.warning("Dashboard sign-in rate limit exceeded")
         raise
 
 
@@ -221,19 +149,8 @@ async def _sign_in_with_master_key(
     uow: UnitOfWork,
     membership_listener: MembershipListener,
 ) -> TenancyUser:
-    """Bootstrap sign-in: verify the master key and resolve the operator identity.
-
-    Refused once the operator identity holds a password, which is what retires
-    this as a login. Scoped to that identity and not to any identity (#702):
-    this credential resolves to the operator and to nobody else, so a password
-    somebody else set is not a reason to stop accepting it.
-
-    The refusal is a 403 and not a 401, and it comes after verification:
-    the key is a valid credential, it is this *use* of it that is over, and
-    saying so is what lets a stale client show the right message instead of
-    prompting for the key again. It leaks nothing that ``GET /api/v1/bootstrap``
-    does not already publish unauthenticated, by design, so that the login page
-    can render the right form.
+    """The refusal is a 403 after verification: the key is valid but this use is over, so stale
+    clients show the right message.
     """
     if not await is_valid_master_key(master_key, config, db):
         record_auth_failure("invalid_key")
@@ -242,9 +159,7 @@ async def _sign_in_with_master_key(
     if await operator_has_password(db):
         record_auth_failure("master_key_sign_in_retired")
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=MASTER_KEY_SIGN_IN_RETIRED)
-    # Provisions the tenancy root on a first-ever sign-in, and resolves the same
-    # operator every time after that. It commits its own work, which is why it
-    # runs before the session row is staged rather than beside it.
+    # It commits its own work, so it runs before the session row is staged.
     return await ensure_bootstrap_identity(
         db,
         uow=uow,
@@ -253,17 +168,8 @@ async def _sign_in_with_master_key(
 
 
 async def _sign_in_with_password(email: str, password: str, request: Request, db: AsyncSession) -> TenancyUser:
-    """Steady-state sign-in: verify an identity's own email and password.
-
-    Both failures ``authenticate`` raises are converted here rather than left
-    to the tenancy error handler, because a failed sign-in has to be counted
-    and throttled, and the handler knows about neither. ``EmailNotVerifiedError``
-    is still a failed sign-in attempt by every measure that matters here: it
-    costs a bcrypt verification the same as a wrong password, and a caller who
-    already knows a valid (email, password) pair for an unverified account
-    would otherwise be able to hammer this endpoint with it, uncounted and
-    unthrottled, unlike every other way this call can fail. Its own status and
-    message survive the conversion, unlike ``InvalidCredentialsError``'s.
+    """EmailNotVerifiedError is converted here so a failed sign-in is counted and throttled; the
+    tenancy handler does neither.
     """
     try:
         return await authenticate(db, email=email, password=password)
@@ -321,11 +227,8 @@ async def create_session(
     unauthenticated, so the sign-in screen can render the right page.
     """
     if await is_maintenance_mode(db):
-        # Deliberately not counted in ``AUTH_FAILURES``: nobody failed to
-        # authenticate here, because the check runs before either credential is
-        # verified and the gateway declined to try. Counting it would also put a
-        # maintenance window's worth of refusals into the metric an operator
-        # alerts on for credential attacks, and page them for their own redeploy.
+        # Not counted in AUTH_FAILURES: nobody failed to authenticate, and counting would alert
+        # operators during their own redeploy.
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MAINTENANCE_MODE_REFUSAL,
@@ -340,14 +243,13 @@ async def create_session(
             membership_listener=membership_listener,
         )
     else:
-        assert body.email is not None and body.password is not None  # guaranteed by the model validator
+        assert body.email is not None and body.password is not None
         identity = await _sign_in_with_password(body.email, body.password, request, db)
     try:
         signed_in = await identities.sign_in(identity, asserted_email=None)
     except DATABASE_ERRORS as exc:
         raise database_error("persist a dashboard session on sign-in", exc) from None
     if body.master_key is None:
-        # The master key is the deployment's credential, not a person's, even once its operator holds an address.
         await report_sign_in(growth, identity, background_tasks=background_tasks)
     apply_session_cookie(
         response, signed_in.session_token, signed_in.session_expires_at, secure=request_is_https(request)
@@ -381,9 +283,7 @@ async def delete_session(
             await db.commit()
         except SQLAlchemyError:
             await db.rollback()
-            # Raising here would skip the cookie clear below (FastAPI discards
-            # the injected response on an exception), leaving the browser with
-            # a live cookie the operator believes is gone. Clear it and return
-            # 204 anyway; the unrevoked row dies on its TTL.
+            # Raising would skip the cookie clear, since FastAPI discards the injected response on
+            # an exception.
             logger.warning("Failed to revoke the dashboard session on sign-out", exc_info=True)
     clear_session_cookie(response, secure=request_is_https(request))

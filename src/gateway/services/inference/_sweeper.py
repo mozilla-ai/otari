@@ -1,5 +1,3 @@
-"""Schedule the deletion of expired idempotency records."""
-
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +9,6 @@ from gateway.services.inference._idempotency import InferenceService
 
 
 async def run_idempotency_sweeper(interval: float, build_service: Callable[[UnitOfWork], InferenceService]) -> None:
-    """Delete expired idempotency records until shutdown, retrying failures on the next tick."""
     while True:
         await asyncio.sleep(interval)
         try:

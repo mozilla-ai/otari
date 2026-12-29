@@ -1,6 +1,5 @@
 """The built-in tool registry, and the hand-kept tool lists that must agree with it."""
 
-import ast
 from pathlib import Path
 from typing import Any
 
@@ -21,9 +20,13 @@ from gateway.services.tools import (
     NativeCall,
     Refusal,
     Tool,
+    WebFetchBackend,
+    WebSearchBackend,
+    WebToolCallCap,
+    builtin_fetch_resolved,
     native_rendering,
+    resolve_in_loop_search,
 )
-from gateway.services.web_retrieval_backend import WebRetrievalBackend
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = REPO_ROOT / "src" / "gateway" / "services" / "tools" / "_registry.py"
@@ -40,22 +43,6 @@ TOOL_ENV = (
 def _no_tool_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in TOOL_ENV:
         monkeypatch.delenv(name, raising=False)
-
-
-def test_the_registry_is_a_literal_tuple() -> None:
-    """Nothing scans and nothing computes: the line in the repo is the whole answer."""
-    tree = ast.parse(REGISTRY_PATH.read_text(encoding="utf-8"))
-    assignments = [
-        node
-        for node in tree.body
-        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "BUILTIN_TOOLS"
-    ]
-    assert len(assignments) == 1, "BUILTIN_TOOLS is assigned once, with its annotation"
-    value = assignments[0].value
-    assert isinstance(value, ast.Tuple), "BUILTIN_TOOLS is a tuple literal, not a computed value"
-    assert all(isinstance(element, ast.Attribute | ast.Name) for element in value.elts), (
-        "each entry names the BuiltinTool its own module declares; none is constructed in the registry"
-    )
 
 
 def test_listed_tools_have_distinct_names() -> None:
@@ -80,9 +67,12 @@ def test_a_listed_tool_can_be_put_in_a_set() -> None:
 def _backend_for(tool: BuiltinTool) -> ToolBackend:
     """The backend that runs ``tool``, built without opening a connection."""
     if tool.name == WEB_SEARCH_TOOL_NAME:
-        return WebRetrievalBackend(base_url="http://search.invalid")
+        config = GatewayConfig(search_tools={"searxng": {"provider": "searxng", "api_base": "http://search.invalid"}})
+        search = resolve_in_loop_search(config, None)
+        assert search is not None
+        return WebSearchBackend(search, cap=WebToolCallCap(10), max_results=5)
     if tool.name == WEB_FETCH_TOOL_NAME:
-        return WebRetrievalBackend(enable_search=False, enable_fetch=True)
+        return WebFetchBackend(builtin_fetch_resolved())
     if tool.name == CODE_EXECUTION_TOOL_NAME:
         return SandboxBackend(port=ProtocolCodeExecutionAdapter("http://sandbox.invalid"))
     raise AssertionError(f"no backend case for listed tool {tool.name!r}")
@@ -194,6 +184,7 @@ def test_a_name_the_registry_does_not_list_has_no_rendering() -> None:
         ({}, {}),
         ({"web_fetch_enabled": True}, {}),
         ({"web_fetch_enabled": False}, {}),
+        ({"search_tools": {"searxng": {"provider": "searxng", "api_base": "http://search.invalid"}}}, {}),
         ({"web_search_url": "http://search.invalid"}, {}),
         ({"web_search_provider": "brave", "web_search_provider_api_key": "key"}, {}),
         ({"web_search_provider": "brave"}, {}),
@@ -208,6 +199,7 @@ def test_a_name_the_registry_does_not_list_has_no_rendering() -> None:
         "nothing",
         "fetch-enabled",
         "fetch-disabled",
+        "search-tool",
         "search-url",
         "search-provider",
         "search-provider-without-key",
@@ -226,9 +218,11 @@ def test_configured_agrees_with_what_the_tools_endpoint_reports(
         monkeypatch.setenv(name, value)
 
     listed = _managed_tools(config, _WorkspaceSwitches(), _DirectAvailability(), ())
-    reported = {tool.id: tool.available for tool in listed}
+    expected = {f"otari_{tool.name}": tool.configured(config) for tool in BUILTIN_TOOLS}
+    # File search is listed too but is not a built-in tool: the Files API setting decides it.
+    reported = {tool.id: tool.available for tool in listed if tool.id in expected}
 
-    assert reported == {f"otari_{tool.name}": tool.configured(config) for tool in BUILTIN_TOOLS}
+    assert reported == expected
 
 
 # The vocabularies a request reaches the scope gate in, and the one it cannot.

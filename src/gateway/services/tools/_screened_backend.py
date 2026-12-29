@@ -1,5 +1,3 @@
-"""A tool backend whose calls and results pass the request's guardrails."""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -12,32 +10,20 @@ if TYPE_CHECKING:
 
 
 class ToolCallGuard(Protocol):
-    """What a request's guardrails do around one call to a tool the gateway runs."""
+    async def before_tool_call(self, tool: str, arguments: dict[str, Any]) -> str | None: ...
 
-    async def before_tool_call(self, tool: str, arguments: dict[str, Any]) -> str | None:
-        """The text the model reads instead when the call is refused, or ``None`` to run it."""
-        ...
-
-    async def after_tool_call(self, tool: str, text: str) -> str:
-        """What the model reads of the tool's result: the same text, or what replaces it when withheld."""
-        ...
+    async def after_tool_call(self, tool: str, text: str) -> str: ...
 
 
 def screened_backend(backend: ToolBackend, guard: ToolCallGuard) -> ScreenedToolBackend:
-    """``backend`` with each call passed through ``guard``, keeping an MCP pool recognizable as one."""
     if callable(getattr(backend, "call_tool_outcome", None)):
         return _ScreenedMcpBackend(backend, guard)
     return ScreenedToolBackend(backend, guard)
 
 
 class ScreenedToolBackend:
-    """``backend``, with each call and the result it returns passed through ``guard``.
-
-    Every tool loop runs a call through ``call_tool`` (or, for an MCP pool,
-    ``call_tool_outcome``), so wrapping the backend covers each loop and each
-    call site in one place. Everything else is the wrapped backend's own: the
-    loops and the native renderings read its tally, trace and result buffers.
-    What the client is shown of a call is left as the backend reported it.
+    """Every tool loop calls through ``call_tool`` or ``call_tool_outcome``, so wrapping the backend
+    covers all of them.
     """
 
     def __init__(self, backend: ToolBackend, guard: ToolCallGuard) -> None:
@@ -64,11 +50,8 @@ class ScreenedToolBackend:
 
 
 class _ScreenedMcpBackend(ScreenedToolBackend):
-    """An MCP pool's wrapper, which declares the pool's own members.
-
-    A runtime protocol check (``MCPToolBackend``) reads a class's attributes
-    statically and never reaches ``__getattr__``, so the members it looks for
-    are spelled out here, and only on the wrapper of a backend that has them.
+    """A runtime protocol check never reaches ``__getattr__``, so the members are spelled out, only
+    on a wrapper of a backend that has them.
     """
 
     def server_name_for_tool(self, name: str) -> str | None:

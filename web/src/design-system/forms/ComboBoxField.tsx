@@ -24,16 +24,9 @@ export interface ComboBoxOption {
   isDisabled?: boolean
 }
 
-/**
- * A row's accessible name: its label, with its hint in parentheses.
- *
- * Exported for a picker that renders its own `ListBox` rows rather than going
- * through this field, so two controls an operator reads as a pair cannot
- * describe one row differently.
- */
-export const comboBoxOptionText = (
-  option: Pick<ComboBoxOption, "label" | "hint">,
-) => (option.hint ? `${option.label} (${option.hint})` : option.label)
+/** A row's accessible name: its label, with its hint in parentheses. */
+const comboBoxOptionText = (option: Pick<ComboBoxOption, "label" | "hint">) =>
+  option.hint ? `${option.label} (${option.hint})` : option.label
 
 // `options` is the whole popover, so react-aria must not filter it again: its
 // own filter reads a row's `textValue`, which is the label, and would drop a

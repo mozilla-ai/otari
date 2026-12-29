@@ -1,13 +1,17 @@
 import { useState } from "react"
-import { FiPlus, FiRefreshCw } from "react-icons/fi"
+import { FiPlus, FiRefreshCw, FiTrash2 } from "react-icons/fi"
 
 import type { HostedModel, HostedProvider, HostedVendor } from "@/client"
 import { Button } from "@/design-system/actions/Button"
+import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { Toggle } from "@/design-system/forms/Toggle"
+import { Collection } from "@/design-system/layout/Collection"
+import { Section } from "@/design-system/layout/Section"
+import { Toolbar } from "@/design-system/layout/Toolbar"
 import { OfferedKindTabs } from "@/features/models/OfferedKindTabs"
 import {
   filteredEmptyContent,
@@ -20,6 +24,7 @@ import type { KindFilter } from "@/features/models/offeredKinds"
 import {
   useHostedModels,
   useRefreshHostedModels,
+  useRemoveDelistedHostedModels,
   useResetHostedModelPrices,
   useSetHostedVendor,
   useSwitchHostedVendorModels,
@@ -45,7 +50,7 @@ import { refreshOutcome } from "./refreshOutcome"
 
 /** What the bulk menu's actions send, and how their outcome reads. */
 const BULK: Record<
-  Exclude<VendorBulkAction, "reset">,
+  Exclude<VendorBulkAction, "reset" | "remove-delisted">,
   { enabled: boolean; onlyUnpriced: boolean }
 > = {
   "serve-all": { enabled: true, onlyUnpriced: false },
@@ -85,6 +90,7 @@ function ModelSummary({ vendors }: { vendors: HostedVendor[] }) {
     plural(vendors.length, "vendor", "vendors"),
     `${sum((vendor) => vendor.serving)} serving`,
     `${sum((vendor) => vendor.unpriced)} unpriced`,
+    `${sum((vendor) => vendor.delisted)} delisted`,
     `${sum((vendor) => vendor.custom_differs)} custom ≠ default`,
     plural(
       vendors.filter((vendor) => !vendor.enabled).length,
@@ -93,15 +99,9 @@ function ModelSummary({ vendors }: { vendors: HostedVendor[] }) {
     ),
   ]
   return (
-    <ul
-      aria-label="Models summary"
-      className="flex flex-wrap border border-border"
-    >
+    <ul aria-label="Models summary" className="flex flex-wrap gap-x-6 gap-y-1">
       {items.map((item) => (
-        <li
-          key={item}
-          className="border-r border-border px-3 py-1.5 text-caption tabular-nums last:border-r-0"
-        >
+        <li key={item} className="text-caption tabular-nums">
           {item}
         </li>
       ))}
@@ -117,18 +117,24 @@ export function HostedProviderModelsPanel({
   const [kind, setKind] = useState<KindFilter>("")
   const [serving, setServing] = useState<ServingFilter>("")
   const [search, setSearch] = useState("")
+  const isDelistedOnly = serving === "delisted"
   const term = useModelSearchTerm(search)
   const models = useHostedModels(
     provider.name,
     kind,
     term,
     servedParam(serving),
+    isDelistedOnly,
   )
   const update = useUpdateHostedModel(provider.name)
   const refresh = useRefreshHostedModels(provider.name)
   const setVendor = useSetHostedVendor(provider.name)
   const switchVendor = useSwitchHostedVendorModels(provider.name)
   const resetPrices = useResetHostedModelPrices(provider.name)
+  const removeDelisted = useRemoveDelistedHostedModels(provider.name)
+  // The vendor whose delisted models a removal is being confirmed for: empty
+  // for every vendor, undefined while no confirm is open.
+  const [removingFor, setRemovingFor] = useState<string | undefined>()
 
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set())
   const [isAdding, setIsAdding] = useState(false)
@@ -167,6 +173,14 @@ export function HostedProviderModelsPanel({
         rows.some((row) => regionRatesOf(row, region.slug) !== undefined),
       )
   const vendors = models.data?.vendors ?? []
+  const delistedCount = vendors.reduce(
+    (total, vendor) => total + vendor.delisted,
+    0,
+  )
+  const removingCount =
+    removingFor === undefined || removingFor === ""
+      ? delistedCount
+      : (vendors.find((vendor) => vendor.vendor === removingFor)?.delisted ?? 0)
   const editing = rows.find((row) => row.id === editingId)
   const refreshed = refresh.data ? refreshOutcome(refresh.data) : ""
   const status = outcome || refreshed
@@ -191,6 +205,10 @@ export function HostedProviderModelsPanel({
       openSync(vendor)
       return
     }
+    if (action === "remove-delisted") {
+      setRemovingFor(vendor)
+      return
+    }
     clearOutcome()
     const { enabled, onlyUnpriced } = BULK[action]
     switchVendor.mutate(
@@ -206,6 +224,9 @@ export function HostedProviderModelsPanel({
               : "",
             (result.skipped_unavailable ?? 0) > 0
               ? `${result.skipped_unavailable} the provider refused to serve`
+              : "",
+            (result.skipped_delisted ?? 0) > 0
+              ? `${result.skipped_delisted} the provider no longer lists`
               : "",
           ].filter(Boolean)
           setOutcome(
@@ -284,10 +305,7 @@ export function HostedProviderModelsPanel({
   const isCut = models.data !== undefined && models.data.count > rows.length
 
   return (
-    <section
-      aria-label={`Models on ${provider.name}`}
-      className="flex flex-col gap-3"
-    >
+    <Section aria-label={`Models on ${provider.name}`}>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex min-w-0 flex-col">
           <h2 className="text-title">Models</h2>
@@ -310,6 +328,16 @@ export function HostedProviderModelsPanel({
             <FiRefreshCw aria-hidden className="size-4" />
             Refresh models
           </Button>
+          {delistedCount > 0 ? (
+            <Button
+              size="sm"
+              className="min-h-11 md:min-h-9"
+              onPress={() => setRemovingFor("")}
+            >
+              <FiTrash2 aria-hidden className="size-4" />
+              Remove delisted…
+            </Button>
+          ) : null}
           <Button
             size="sm"
             className="min-h-11 md:min-h-9"
@@ -373,13 +401,16 @@ export function HostedProviderModelsPanel({
             onServingChange={setServing}
             search={search}
             onSearchChange={setSearch}
+            hasDelistedFilter
           />
           {models.data ? (
-            <OfferedKindTabs
-              counts={models.data.type_counts}
-              shown={kind}
-              onShow={setKind}
-            />
+            <Toolbar>
+              <OfferedKindTabs
+                counts={models.data.type_counts}
+                shown={kind}
+                onShow={setKind}
+              />
+            </Toolbar>
           ) : null}
           {isCut ? (
             <p className="text-caption" role="status">
@@ -391,10 +422,7 @@ export function HostedProviderModelsPanel({
               {filteredEmptyContent(term, serving) ?? "No model matches."}
             </EmptyMessage>
           ) : (
-            <ul
-              aria-label={`Vendors on ${provider.name}`}
-              className="flex flex-col divide-y divide-border-subtle border border-border"
-            >
+            <Collection as="ul" label={`Vendors on ${provider.name}`}>
               {groups.map(({ vendor, rows: shown }) => {
                 // A search or a filter opens every vendor it leaves, since
                 // the reader asked to see those models.
@@ -429,9 +457,9 @@ export function HostedProviderModelsPanel({
                       onBulk={(action) => runBulk(vendor.vendor, action)}
                     />
                     {isOpen ? (
-                      <div className="border-t border-border-subtle bg-surface-subtle">
+                      <div className="bg-surface-subtle">
                         {vendor.enabled ? null : (
-                          <p className="px-4 py-2 text-caption">
+                          <p className="otari-gutter py-2 text-caption">
                             {vendor.vendor} is switched off on this provider, so
                             none of its models are served, including ones a
                             refresh adds. Each model keeps its own setting for
@@ -449,7 +477,7 @@ export function HostedProviderModelsPanel({
                   </li>
                 )
               })}
-            </ul>
+            </Collection>
           )}
         </>
       )}
@@ -475,6 +503,35 @@ export function HostedProviderModelsPanel({
           onSaved={clearOutcome}
         />
       ) : null}
+      <ConfirmDialog
+        isOpen={removingFor !== undefined}
+        // Cleared on the way out, so a refusal does not greet the next confirm.
+        onOpenChange={(open) => {
+          if (open) return
+          setRemovingFor(undefined)
+          removeDelisted.reset()
+        }}
+        heading="Remove delisted models"
+        body={`${plural(removingCount, "model", "models")}${
+          removingFor ? ` by ${removingFor}` : ""
+        } on ${provider.name} will stop being offered, because the provider no longer lists ${
+          removingCount === 1 ? "it" : "them"
+        }. Prices are kept, so a model offered again later is priced as it was.`}
+        confirmLabel="Remove"
+        isPending={removeDelisted.isPending}
+        error={removeDelisted.error}
+        onConfirm={() => {
+          clearOutcome()
+          removeDelisted.mutate(removingFor ?? "", {
+            onSuccess: (result) => {
+              setRemovingFor(undefined)
+              setOutcome(
+                `Removed ${plural(result.removed.length, "delisted model", "delisted models")}.`,
+              )
+            },
+          })
+        }}
+      />
       <PriceSyncDialog
         provider={provider}
         opening={isSyncOpen ? syncOpening : 0}
@@ -493,6 +550,6 @@ export function HostedProviderModelsPanel({
           )
         }}
       />
-    </section>
+    </Section>
   )
 }

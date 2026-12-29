@@ -1,5 +1,3 @@
-"""Web fetch in the Anthropic Messages server-tool vocabulary."""
-
 from __future__ import annotations
 
 import uuid
@@ -37,7 +35,6 @@ def _pair(call: NativeCall, content: WebFetchBlock | WebFetchToolResultErrorBloc
     return [
         ServerToolUseBlock(
             id=tool_use_id,
-            # Narrowed for the same reason as the web-search rendering's name.
             name=cast('Literal["web_fetch"]', WEB_FETCH_TOOL_NAME),
             input={"url": fetch_display_url(call.arguments.get("url"))},
             type="server_tool_use",
@@ -51,23 +48,16 @@ def _error(code: WebFetchToolResultErrorCode) -> WebFetchToolResultErrorBlock:
 
 
 class MessagesWebFetchRendering:
-    """Gateway-run fetches as ``server_tool_use`` / ``web_fetch_tool_result`` pairs."""
-
     def declared(self, tool_entry: Mapping[str, Any] | None) -> bool:
-        """Whether the caller asked in Anthropic's dated keyword, which is what asks for the pair."""
         type_value = (tool_entry or {}).get("type")
         return isinstance(type_value, str) and ANTHROPIC_WEB_FETCH_TYPE.fullmatch(type_value) is not None
 
     def started(self, call: NativeCall) -> list[Any]:
-        """Nothing: the pair describes a fetch once it has ended."""
         return []
 
     def ran(self, call: NativeCall, pool: ToolBackend) -> list[Any]:
-        """The pair for one fetch, in the vocabulary's error shape where it failed.
-
-        The page comes from the buffer only the gateway's own retrieval backend keeps,
-        which is what tells a gateway-run fetch apart from an MCP server's tool of the
-        same name. The model was told about a failure, so the client sees it too.
+        """The page comes from the buffer only the gateway's own retrieval backend keeps, which
+        tells a gateway-run fetch apart from an MCP server's tool of the same name.
         """
         take_last_fetch = getattr(pool, "take_last_fetch", None)
         if take_last_fetch is None:
@@ -94,7 +84,6 @@ class MessagesWebFetchRendering:
         )
 
     def refused(self, call: NativeCall, reason: Refusal) -> list[Any]:
-        """The pair for a fetch refused before it ran, in the vocabulary's own error shape."""
         return _pair(call, _error("max_uses_exceeded" if reason is Refusal.CALL_LIMIT else "invalid_tool_input"))
 
 

@@ -17,6 +17,7 @@ from typing import Any, cast
 import pytest
 from click.testing import CliRunner
 
+import otari_agent._hook_setup as hook_setup_cli
 import otari_agent.hook as hook_cli
 from otari_agent.domain.check import PolicyCheckResult
 from otari_agent.domain.types import Enforcement, GateResult, Outcome, PolicySpec
@@ -486,7 +487,7 @@ def test_codex_judge_transcript_extraction_returns_empty_for_an_unreadable_file(
 
 @pytest.fixture(autouse=True)
 def _fixed_otari_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hook_cli, "_otari_binary_path", lambda: _FAKE_OTARI_PATH)
+    monkeypatch.setattr(hook_setup_cli, "_otari_binary_path", lambda: _FAKE_OTARI_PATH)
 
 
 def _invoke_setup(*args: str, input: str | None = None) -> Any:  # noqa: A002 - matches CliRunner's own kwarg name

@@ -10,8 +10,9 @@ import { tokenFromRoute } from "@/shared/helpers/routeParams"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 
 import { AuthPasswordField } from "./AuthFields"
+import { IpConsentCheckbox } from "./IpConsentCheckbox"
 import { PublicAuthLayout, PublicAuthLink } from "./PublicAuthLayout"
-import { TermsAcceptanceField } from "./TermsAcceptanceField"
+import { TermsNotice } from "./TermsNotice"
 import { CheckingLinkPanel, UnusableLinkPanel } from "./UnusableLinkPanel"
 
 /**
@@ -28,10 +29,9 @@ import { CheckingLinkPanel, UnusableLinkPanel } from "./UnusableLinkPanel"
  * not outlive it.
  *
  * The same link sets a first password for an account somebody added or
- * invited, so where the deployment publishes terms the page offers them, as
- * on signup. Only an account that has accepted none needs them, and the page
- * cannot tell which this is, so the box is optional: the gateway refuses a
- * first claim without it, and that refusal shows beside the box.
+ * invited, so where the deployment publishes terms the page carries the
+ * notice and sends the acceptance, as on signup. The gateway records it only
+ * for an account that has accepted none.
  */
 export function ResetPasswordPage({ route }: { route: string }) {
   const token = tokenFromRoute(route)
@@ -40,7 +40,7 @@ export function ResetPasswordPage({ route }: { route: string }) {
   const { terms_url } = useDeployment()
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
-  const [isTermsAccepted, setIsTermsAccepted] = useState(false)
+  const [ipConsent, setIpConsent] = useState(false)
 
   const problem = newPasswordProblem(password, confirmPassword)
   const isComplete = password !== "" && confirmPassword !== ""
@@ -64,9 +64,8 @@ export function ResetPasswordPage({ route }: { route: string }) {
     reset.mutate({
       token,
       new_password: password,
-      ...(terms_url !== null && isTermsAccepted
-        ? { terms_accepted: true }
-        : {}),
+      ...(terms_url !== null ? { terms_accepted: true } : {}),
+      ...(ipConsent ? { ip_consent: true } : {}),
     })
   }
 
@@ -163,16 +162,11 @@ export function ResetPasswordPage({ route }: { route: string }) {
           }}
           autoComplete="new-password"
         />
-        {terms_url !== null ? (
-          <TermsAcceptanceField
-            termsUrl={terms_url}
-            isAccepted={isTermsAccepted}
-            onChange={(next) => {
-              setIsTermsAccepted(next)
-              clearError()
-            }}
-          />
-        ) : null}
+        <IpConsentCheckbox
+          isSelected={ipConsent}
+          onChange={setIpConsent}
+          isDisabled={reset.isPending}
+        />
         <ErrorBanner error={reset.error} />
         <Button
           type="submit"
@@ -183,6 +177,9 @@ export function ResetPasswordPage({ route }: { route: string }) {
         >
           Set password
         </Button>
+        {terms_url !== null ? (
+          <TermsNotice termsUrl={terms_url} action="setting a password" />
+        ) : null}
       </form>
     </PublicAuthLayout>
   )

@@ -1,15 +1,12 @@
-"""Wire shapes for prices that more than one layer needs.
-
-``PricingTier`` is written on a pricing request, read back on a price row, and
-carried on every catalog entry, so it sits below the routes that serve it and
-the services that build those entries. ``PricedKind`` carries the rules a price
-row's kind adds, for the deployment's and the organizations' request bodies.
+"""``StoredPricingTier`` is the read side, so a price row stays listable whatever bounds its writer
+used.
 """
 
 from typing import TYPE_CHECKING, Self
 
 from pydantic import BaseModel, Field, model_validator
 
+from gateway.models.money import USDRate
 from gateway.models.pricing import MODEL_KIND, PricingKind, is_tool_price_key
 from gateway.types.price_unit import PriceUnit
 
@@ -34,12 +31,10 @@ class PricedKind(BaseModel):
 
     @property
     def row_kind(self) -> PricingKind:
-        """The kind of row this writes: an omitted kind is a model's."""
         return self.kind or MODEL_KIND
 
     @model_validator(mode="after")
     def validate_tool_kind(self) -> Self:
-        """Hold a search or fetch price to a bare instance name and a per-call unit, ``request`` by default."""
         if self.row_kind == MODEL_KIND:
             return self
         if not is_tool_price_key(self.model_key):
@@ -51,14 +46,29 @@ class PricedKind(BaseModel):
         return self
 
 
-class PricingTier(BaseModel):
-    """Whole-request price cliff selected by total billable input tokens."""
+class StoredPricingTier(BaseModel):
+    """A tier read back from a price row, held to no bound its writer did not have.
+
+    A read shape rather than ``PricingTier``, deliberately: a tier stored before
+    its rates were bounded must still list, and validating it on read would turn
+    an old row into a 500 on a listing nobody could then repair through it. The
+    write shapes are ``PricingTier`` and ``PricingTierConfig``.
+    """
 
     min_input_tokens: int = Field(gt=0)
-    input_price_per_million: float | None = Field(default=None, ge=0)
-    output_price_per_million: float | None = Field(default=None, ge=0)
-    cache_read_price_per_million: float | None = Field(default=None, ge=0)
-    cache_write_price_per_million: float | None = Field(default=None, ge=0)
+    input_price_per_million: float | None = None
+    output_price_per_million: float | None = None
+    cache_read_price_per_million: float | None = None
+    cache_write_price_per_million: float | None = None
+
+
+class PricingTier(StoredPricingTier):
+    """Whole-request price cliff selected by total billable input tokens, as a request writes it."""
+
+    input_price_per_million: USDRate | None = None
+    output_price_per_million: USDRate | None = None
+    cache_read_price_per_million: USDRate | None = None
+    cache_write_price_per_million: USDRate | None = None
 
     @model_validator(mode="after")
     def validate_has_rate_override(self) -> "PricingTier":

@@ -30,6 +30,7 @@ DEPS_ROOT = DEPS_PACKAGE / "__init__.py"
 
 # Names a submodule offers only to the rest of the package. Each entry says who uses it.
 PACKAGE_INTERNAL = {
+    "build_key_owner_blocklist": "Called by auth.py's own key admission; no caller outside the package.",
     "federated_token_verifier": "Read by api_keys.py to build the token exchange; no caller outside the package.",
 }
 

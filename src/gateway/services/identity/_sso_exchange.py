@@ -1,5 +1,3 @@
-"""Trading an SSO authorization code for the identity an organization's own provider vouches for."""
-
 from apron_auth import AuthorizationCallback, StoredStateClient
 from apron_auth.errors import AuthorizationResponseError, IssuerValidationError, NonceValidationError, StateError
 
@@ -22,10 +20,8 @@ async def exchange_sso_code(
     browser_token: str | None,
     connection: OIDCConnection,
 ) -> ProviderIdentity:
-    """Trade an authorization code for the identity this connection's provider vouches for.
-
-    The resulting identity's provider names the issuer, never the connection, so every
-    organization sharing one issuer resolves one person to one account.
+    """The identity's provider names the issuer, never the connection, so organizations sharing one
+    issuer resolve one person to one account.
     """
     try:
         tokens = await client.exchange_code(

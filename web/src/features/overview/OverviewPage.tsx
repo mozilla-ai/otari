@@ -1,5 +1,4 @@
 import {
-  Link,
   Navigate,
   Outlet,
   useLocation,
@@ -7,10 +6,10 @@ import {
 } from "@tanstack/react-router"
 import { useState } from "react"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
-import { PageError } from "@/design-system/feedback/PageError"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { ObserveFilterBar } from "@/features/observe/ObserveFilterBar"
 import {
@@ -22,12 +21,10 @@ import {
 import { useViewWorkspaceFilter } from "@/features/observe/viewWorkspace"
 import { SetupGuide } from "@/features/onboarding/SetupGuide"
 import { CreateOrganizationForm } from "@/features/organization/CreateOrganizationForm"
+import { UserColumnProvider } from "@/features/users/UserColumnContext"
 import { useHostedProviders } from "@/shared/api/hostedProviders"
 import { useModels } from "@/shared/api/models"
-import {
-  useDeploymentOperator,
-  usePendingOrganizationInvitations,
-} from "@/shared/api/organizations"
+import { useDeploymentOperator } from "@/shared/api/organizations"
 import { useProviders } from "@/shared/api/providers"
 import { ViewTabs } from "@/shared/components/ViewTabs"
 import type { DashboardSearch } from "@/shared/helpers/search"
@@ -35,45 +32,24 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment, useSurfaces } from "@/shared/hooks/useDeployment"
 
 /**
- * The pathless `_overview` layout over `/`, `/sessions`, `/requests`,
- * `/router-savings` and `/memory-usage`.
+ * The pathless `_overview` layout over `/`, `/traces`, `/requests` and
+ * `/memory-usage`.
  *
  * `/` is Home (`features/home/Home.tsx`, its index route), and the others are
- * the views of Sessions under one title and tab row. A
- * caller with no organization gets the page that sends them to their
- * invitations instead.
+ * the views of Sessions under one title and tab row. A caller who belongs to
+ * no organization gets a page of its own instead, because none of this is
+ * scoped to anything for them.
  */
 export function OverviewIndex() {
   const pathname = useLocation({ select: (location) => location.pathname })
   const { answer, isSettled } = useDeploymentOperator()
   const hasNoOrganization = answer === "no-organization"
-  // Somebody who signed up or signed in before accepting the invitation that
-  // created their account: the inbox is the page that can fix it, so they are
-  // sent there rather than left to find it in the switcher.
-  const invitations = usePendingOrganizationInvitations(hasNoOrganization)
 
-  if (!isSettled || (hasNoOrganization && invitations.isPending)) {
+  if (!isSettled) {
     return <PageLoading />
   }
-  if (hasNoOrganization && invitations.isError) {
-    // Home cannot serve this identity either, so the one way forward is
-    // offered rather than a page of failed reads.
-    return (
-      <PageError error={invitations.error}>
-        Your invitations could not be loaded.{" "}
-        <Link to="/invitations" className="text-link hover:text-link-hover">
-          Open your invitations
-        </Link>{" "}
-        to try again.
-      </PageError>
-    )
-  }
   if (hasNoOrganization) {
-    return (invitations.data ?? []).length > 0 ? (
-      <Navigate to="/invitations" replace />
-    ) : (
-      <NoOrganizationOverview />
-    )
+    return <NoOrganizationOverview />
   }
   return (
     <>
@@ -91,12 +67,11 @@ export function OverviewIndex() {
 }
 
 /**
- * The landing page for a signed-in caller who belongs to no organization and
- * has no invitation waiting.
+ * The landing page for a signed-in caller who belongs to no organization.
  *
  * Creating an organization is offered only where signup is open: where it is
  * closed the server refuses a caller with no membership, so the way in is an
- * invitation from an owner.
+ * invitation from an owner, answered from the link it was sent with.
  */
 function NoOrganizationOverview() {
   const { open_signup } = useDeployment()
@@ -105,28 +80,21 @@ function NoOrganizationOverview() {
   const [creatingCount, setCreatingCount] = useState(0)
 
   return (
-    <div className="flex flex-col">
-      <PageIntro title="Home" />
+    <PageStack>
+      <PageIntro title="Activity" />
       <EmptyState
         title="You're not a member of an organization yet"
         description={
           open_signup
-            ? "Ask an owner of an organization to invite you, or create one of your own. Invitations you receive are listed under Invitations."
-            : "Ask an owner of an organization to invite you. Invitations you receive are listed under Invitations."
+            ? "Ask an owner of an organization to invite you, or create one of your own. An invitation arrives as a link to open."
+            : "Ask an owner of an organization to invite you. An invitation arrives as a link to open."
         }
         actionLabel={open_signup ? "Create organization" : undefined}
         onAction={() => {
           setCreatingCount((count) => count + 1)
           setCreating(true)
         }}
-      >
-        <Link
-          to="/invitations"
-          className="inline-flex min-h-11 items-center self-start text-sm text-muted underline underline-offset-2 hover:text-foreground"
-        >
-          View invitations <span aria-hidden>→</span>
-        </Link>
-      </EmptyState>
+      />
       {open_signup ? (
         <CreateOrganizationForm
           key={creatingCount}
@@ -134,7 +102,7 @@ function NoOrganizationOverview() {
           onClose={() => setCreating(false)}
         />
       ) : null}
-    </div>
+    </PageStack>
   )
 }
 
@@ -160,7 +128,6 @@ function FirstRequestGuide({ isOperator }: { isOperator: boolean }) {
   return <SetupGuide canServeRequests={canServeRequests} />
 }
 
-const SAVINGS_PATH = "/router-savings"
 const MEMORY_USAGE_PATH = "/memory-usage"
 
 /**
@@ -187,8 +154,6 @@ const TABS: SessionsTab[] = [
     surface: "usage",
     view: "requests",
   },
-  // What the subagent router saved, over a window of its own.
-  { path: SAVINGS_PATH, label: "Router savings", surface: "subagent_savings" },
   // The calls memory made to providers Otari does not run, over a window of its own.
   { path: MEMORY_USAGE_PATH, label: "Memory providers", surface: "memory" },
 ]
@@ -248,39 +213,45 @@ function SessionsLayout() {
     isMobile && (hasValue(search.request) || hasValue(search.peek))
 
   return (
-    <div className="flex flex-col">
-      <PageIntro
-        title="Sessions"
-        action={
-          workspaceFilter ? (
-            <div inert={isCovered}>
-              <FilterSelect ariaLabel="Workspace" {...workspaceFilter} />
-            </div>
-          ) : undefined
-        }
-      />
-      <div inert={isCovered}>
-        {tabs.length > 1 ? (
-          <div className="pb-5">
-            <ViewTabs
-              label="Sessions views"
-              tabs={tabs.map((tab) => ({
-                to: tab.path,
-                label: tab.label,
-                search: searchFor(tab),
-              }))}
-              current={current?.path ?? ""}
-            />
+    <UserColumnProvider>
+      <PageStack>
+        <PageIntro
+          title="Traces"
+          action={
+            workspaceFilter ? (
+              <div inert={isCovered}>
+                <FilterSelect ariaLabel="Workspace" {...workspaceFilter} />
+              </div>
+            ) : undefined
+          }
+        />
+        {/* One stack item, so no page air opens between the filters and their
+          view. */}
+        <div>
+          <div inert={isCovered}>
+            {tabs.length > 1 ? (
+              <div className="pb-5">
+                <ViewTabs
+                  label="Traces views"
+                  tabs={tabs.map((tab) => ({
+                    to: tab.path,
+                    label: tab.label,
+                    search: searchFor(tab),
+                  }))}
+                  current={current?.path ?? ""}
+                />
+              </div>
+            ) : null}
+            {current?.view ? (
+              <ObserveFilterBar
+                view={current.view}
+                usageAvailable={hasSurface("usage")}
+              />
+            ) : null}
           </div>
-        ) : null}
-        {current?.view ? (
-          <ObserveFilterBar
-            view={current.view}
-            usageAvailable={hasSurface("usage")}
-          />
-        ) : null}
-      </div>
-      <Outlet />
-    </div>
+          <Outlet />
+        </div>
+      </PageStack>
+    </UserColumnProvider>
   )
 }

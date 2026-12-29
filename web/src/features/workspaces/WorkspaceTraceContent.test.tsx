@@ -7,6 +7,7 @@ import type { TraceContentPolicy } from "@/client"
 
 import { WorkspaceTraceContent } from "@/features/workspaces/WorkspaceTraceContent"
 import { API_ROOT } from "@/shared/api/client"
+import { ToastProvider } from "@/shared/hooks/useToast"
 import { workspace } from "@/tests/fixtures"
 
 interface Sent {
@@ -76,7 +77,9 @@ async function renderToggle(
     defaultOptions: { queries: { retry: false } },
   })
   const rendered = render(
-    <QueryClientProvider client={client}>{ui}</QueryClientProvider>,
+    <QueryClientProvider client={client}>
+      <ToastProvider>{ui}</ToastProvider>
+    </QueryClientProvider>,
   )
   await waitFor(() =>
     expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledWith(
@@ -357,7 +360,9 @@ describe("WorkspaceTraceContent", () => {
     })
     render(
       <QueryClientProvider client={client}>
-        <WorkspaceTraceContent workspace={workspace()} />
+        <ToastProvider>
+          <WorkspaceTraceContent workspace={workspace()} />
+        </ToastProvider>
       </QueryClientProvider>,
     )
     const toggle = screen.getByRole("switch", {

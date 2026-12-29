@@ -1,11 +1,3 @@
-"""Checks a page runs on a mailed link before it asks for a password.
-
-Public for the reason ``auth_signup.py`` gives: the token in the link is the
-caller's whole proof. A check reads the token and never spends it, so a page
-can say a link is expired or used on arrival rather than after a password has
-been typed. It discloses no more than redeeming the link would.
-"""
-
 from fastapi import APIRouter, Request
 
 from gateway.api.deps import IdentityServiceDep

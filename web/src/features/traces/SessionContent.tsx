@@ -1,6 +1,5 @@
 import { type ReactNode, useState } from "react"
 import { FiLock } from "react-icons/fi"
-
 import type {
   TraceContentShare,
   TraceDetail,
@@ -13,6 +12,7 @@ import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { RadioGroup } from "@/design-system/forms/RadioGroup"
 import { TextArea } from "@/design-system/forms/TextArea"
+import { Collection } from "@/design-system/layout/Collection"
 import { Popover } from "@/design-system/overlays/Popover"
 import {
   useBreakGlass,
@@ -23,6 +23,7 @@ import {
   useTraceShares,
 } from "@/shared/api/traces"
 import { formatDate, formatDateTime } from "@/shared/helpers/format"
+import { useToast } from "@/shared/hooks/useToast"
 
 import { exceptionalAccess } from "./exceptionalAccess"
 
@@ -130,7 +131,7 @@ function Band({ children }: { children: ReactNode }) {
       aria-label="About this session's content"
       // biome-ignore lint/a11y/noNoninteractiveTabindex: a scroll container takes focus so a keyboard can scroll it where nothing inside does
       tabIndex={0}
-      className="focus-visible:otari-focus-ring flex max-h-[40%] shrink-0 flex-col gap-3 overflow-y-auto border-b border-border px-4 py-3"
+      className="focus-visible:otari-focus-ring otari-gutter flex max-h-[40%] shrink-0 flex-col gap-3 overflow-y-auto border-b border-border py-3 has-[>.otari-collection:last-child]:pb-0 [&>.otari-collection:last-child]:border-b-0!"
     >
       {children}
     </section>
@@ -297,7 +298,7 @@ function OwnerSharing({ detail }: { detail: TraceDetail }) {
       ) : null}
       {items.length > 0 ? (
         // Ended shares stay listed, with who read them.
-        <ul className="flex flex-col gap-2" aria-label="Shares of this session">
+        <Collection as="ul" label="Shares of this session">
           {items.map((share) => (
             <ShareRow
               key={share.id}
@@ -310,7 +311,7 @@ function OwnerSharing({ detail }: { detail: TraceDetail }) {
               }
             />
           ))}
-        </ul>
+        </Collection>
       ) : null}
     </Band>
   )
@@ -354,7 +355,7 @@ function ShareRow({
         )
 
   return (
-    <li className="flex flex-col gap-1 border border-border p-3">
+    <li className="otari-gutter flex flex-col gap-1 py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-body">
           {AUDIENCE_LABELS[share.audience]}, {shareState(share)}
@@ -415,6 +416,7 @@ function ShareDialog({
 }) {
   const platformBreakGlass = useTraceContentPolicy().policy.platform_break_glass
   const share = useShareTrace()
+  const toast = useToast()
   const [audience, setAudience] = useState<TraceShareAudience>(
     "organization_admins",
   )
@@ -431,7 +433,15 @@ function ShareDialog({
           note: note.trim() || null,
         },
       },
-      { onSuccess: onClose },
+      {
+        onSuccess: () => {
+          toast.show({
+            title: "Session shared",
+            description: AUDIENCE_LABELS[audience],
+          })
+          onClose()
+        },
+      },
     )
   }
 

@@ -233,6 +233,7 @@ async def test_a_refused_key_raises_with_the_status_and_no_body_text() -> None:
         httpx.Response(422, json={"error": f"domain resolution failed for {URL}"}),
         httpx.Response(500, json={"error": "failed to fetch URL"}),
         httpx.Response(503, text="<html>overloaded</html>"),
+        httpx.Response(500, text="[" * 100_000 + "]" * 100_000),
     ],
 )
 async def test_a_failure_is_an_http_error_that_carries_no_body_text(answer: httpx.Response) -> None:
@@ -245,7 +246,11 @@ async def test_a_failure_is_an_http_error_that_carries_no_body_text(answer: http
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "answer",
-    [httpx.Response(200, text="not json"), httpx.Response(200, json=[])],
+    [
+        httpx.Response(200, text="not json"),
+        httpx.Response(200, json=[]),
+        httpx.Response(200, text="[" * 100_000 + "]" * 100_000),
+    ],
 )
 async def test_a_body_that_is_not_an_extract_answer_is_refused(answer: httpx.Response) -> None:
     with pytest.raises(ProviderError) as raised:

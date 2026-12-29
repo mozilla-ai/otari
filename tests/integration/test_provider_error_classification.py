@@ -6,6 +6,7 @@ the caller's request carries the provider's own message; a failure that is the
 gateway's own fault keeps a fixed detail and never echoes upstream text.
 """
 
+from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -14,7 +15,16 @@ import httpx
 import httpx2
 import openai
 import pytest
-from any_llm.exceptions import UnsupportedParameterError
+from any_llm.providers.groq.groq import GroqProvider
+from any_llm.types.completion import (
+    ChatCompletion,
+    ChatCompletionChunk,
+    ChatCompletionMessage,
+    Choice,
+    ChoiceDelta,
+    ChunkChoice,
+    CompletionUsage,
+)
 from cohere.errors import BadRequestError as CohereBadRequestError
 from fastapi.testclient import TestClient
 
@@ -146,29 +156,52 @@ def test_chat_forwards_the_upstream_retry_after(
     assert response.headers["Retry-After"] == "34"
 
 
-def test_chat_surfaces_unsupported_prompt_cache_key_as_client_error(
+@pytest.mark.parametrize("stream", [False, True])
+def test_chat_serves_a_prompt_cache_key_without_it_where_the_provider_has_none(
     client: TestClient,
     api_key_header: dict[str, str],
     test_user: dict[str, Any],
+    stream: bool,
 ) -> None:
-    """A final provider that cannot honor the key returns an actionable 400."""
-    with patch(
-        "gateway.api.routes.chat.acompletion",
-        new_callable=AsyncMock,
-        side_effect=UnsupportedParameterError("prompt_cache_key", "anthropic"),
-    ):
+    """any-llm's own Groq provider refuses the key, so only its network call is replaced."""
+    completion = ChatCompletion(
+        id="cmpl-1",
+        choices=[Choice(finish_reason="stop", index=0, message=ChatCompletionMessage(role="assistant", content="hi"))],
+        created=0,
+        model="llama-3.3-70b-versatile",
+        object="chat.completion",
+        usage=CompletionUsage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+    )
+    chunk = ChatCompletionChunk(
+        id="cmpl-1",
+        choices=[ChunkChoice(index=0, delta=ChoiceDelta(content="hi"), finish_reason="stop")],
+        created=0,
+        model="llama-3.3-70b-versatile",
+        object="chat.completion.chunk",
+        usage=CompletionUsage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+    )
+
+    async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+        yield chunk
+
+    upstream = AsyncMock(side_effect=lambda params, **kwargs: chunks() if params.stream else completion)
+    with patch.object(GroqProvider, "_acompletion", new=upstream):
         response = client.post(
             f"{API_ROOT}/chat/completions",
             json={
-                "model": "anthropic:claude-3-5-sonnet",
+                "model": "groq:llama-3.3-70b-versatile",
                 "messages": [{"role": "user", "content": "Hi"}],
                 "prompt_cache_key": "tenant-session-123",
+                "stream": stream,
             },
             headers=api_key_header,
         )
 
-    assert response.status_code == 400
-    assert response.json()["detail"] == "'prompt_cache_key' is not supported for anthropic"
+    assert response.status_code == 200, response.text
+    assert "hi" in response.text
+    call = upstream.await_args
+    assert call is not None
+    assert call.args[0].prompt_cache_key is None
 
 
 def test_chat_unknown_status_is_a_502_naming_only_the_upstream_status(
@@ -364,6 +397,12 @@ def test_a_provider_413_carries_the_request_too_large_code(
     assert "Retry-After" not in response.headers
 
 
+def _openai_error(message: str, code: str | None = None) -> dict[str, str]:
+    """The ``error`` object OpenAI's SDKs read, on a 400 from the OpenAI-shaped routes."""
+    error = {"message": message, "type": "invalid_request_error", "detail": message}
+    return {**error, "code": code} if code else error
+
+
 _TEMPERATURE_MSG = (
     "Unsupported value: 'temperature' does not support 0.5 with this model. Only the default (1) value is supported."
 )
@@ -413,7 +452,7 @@ def test_chat_answers_a_provider_400_with_the_providers_sentence(
         )
 
     assert response.status_code == 400
-    assert response.json() == {"detail": expected}
+    assert response.json() == {"detail": expected, "error": _openai_error(expected)}
     assert "SECRET" not in response.text
 
 
@@ -426,7 +465,7 @@ def test_responses_answers_a_provider_400_with_the_providers_sentence(
         response = client.post(f"{API_ROOT}/responses", json=responses_request_body, headers=master_key_header)
 
     assert response.status_code == 400
-    assert response.json() == {"detail": _TEMPERATURE_MSG}
+    assert response.json() == {"detail": _TEMPERATURE_MSG, "error": _openai_error(_TEMPERATURE_MSG)}
 
 
 def test_messages_answers_a_provider_400_with_the_providers_sentence(
@@ -547,7 +586,11 @@ def test_chat_answers_an_image_the_model_cannot_take_in_otaris_words(
 
     detail = f"The model 'openai:text-only-model' {_IMAGE_DETAIL_TAIL}"
     assert response.status_code == 400
-    assert response.json() == {"detail": detail, "code": "unsupported_content"}
+    assert response.json() == {
+        "detail": detail,
+        "code": "unsupported_content",
+        "error": _openai_error(detail, "unsupported_content"),
+    }
     assert response.headers["Otari-Error-Code"] == "unsupported_content"
     assert "SECRET" not in response.text
 

@@ -40,14 +40,27 @@ export function KeyScopeFields({
   value,
   onChange,
   isServiceKey,
+  isOperator,
 }: {
   value: readonly KeyScope[]
   onChange: (value: KeyScope[]) => void
   /** Whether the key is a service key, which alone may hold the end-user scopes. */
   isServiceKey: boolean
+  /**
+   * Whether the form is the operator's, which alone may grant the
+   * deployment-wide scopes. A member's form shows such a scope only while the
+   * key holds it, and lets them drop it but not add it back.
+   */
+  isOperator: boolean
 }) {
   const held = heldScopes(value, isServiceKey)
-  const groups = GROUPS.filter((group) => isServiceKey || !group.serviceKeyOnly)
+  const groups = GROUPS.filter(
+    (group) =>
+      (isServiceKey || !group.serviceKeyOnly) &&
+      (isOperator ||
+        !group.operatorOnly ||
+        group.scopes.some((scope) => held.includes(scope))),
+  )
   const advanced = groups.filter((group) => group.isAdvanced)
   const advancedHeld = advanced
     .flatMap((group) => group.scopes)
@@ -65,7 +78,13 @@ export function KeyScopeFields({
   const grid = (shown: ScopeGroup[]) => (
     <div className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
       {shown.map((group) => (
-        <ScopeGroupFields key={group.key} group={group} held={held} set={set} />
+        <ScopeGroupFields
+          key={group.key}
+          group={group}
+          held={held}
+          set={set}
+          canGrant={isOperator || !group.operatorOnly}
+        />
       ))}
     </div>
   )
@@ -106,10 +125,13 @@ function ScopeGroupFields({
   group,
   held,
   set,
+  canGrant,
 }: {
   group: ScopeGroup
   held: readonly KeyScope[]
   set: (scopes: readonly KeyScope[], isSelected: boolean) => void
+  /** Whether this form may add the group's scopes, rather than only remove them. */
+  canGrant: boolean
 }) {
   const count = group.scopes.filter((scope) => held.includes(scope)).length
   return (
@@ -135,6 +157,7 @@ function ScopeGroupFields({
             <Checkbox
               key={scope}
               isSelected={held.includes(scope)}
+              isDisabled={!canGrant && !held.includes(scope)}
               onChange={(isSelected) => set([scope], isSelected)}
             >
               <span className="flex flex-col">

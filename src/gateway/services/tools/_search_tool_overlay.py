@@ -1,29 +1,5 @@
-"""Runtime search and fetch instances: dashboard-configured rows, merged over config.
-
-A search instance can come from two places:
-``config.yml`` ``search_tools:`` entries, immutable at runtime and validated at
-startup, and ``search_tool_credentials`` rows written through the dashboard.
-Both mean the same thing to a request, so the dispatch path must see them merged.
-A fetch instance is the same, with ``fetch_tools:`` and the rows whose ``kind`` is
-``fetch``.
-
-Resolution has to stay synchronous: the resolver reads ``config.search_tools``
-on the request path with no database session of its own.
-So stored rows are overlaid onto ``config.search_tools`` and
-``config.fetch_tools`` in memory: loaded at startup, refreshed on a TTL, and
-re-applied immediately on the worker that served a write. A stored row wins over
-a config-file entry of the same name and kind, and that shadowing is logged at
-startup so it is never silent. The periodic refresh also re-reads the runtime
-tool settings, which name these instances, so a default set through another
-replica arrives with the rows it names.
-
-The overlay is this worker's copy, one per process: ``SearchToolService``
-reads the rows and the settings, and hands them here to apply.
-
-The API key is held encrypted and is optional (a ``searxng`` backend is normally
-keyless); it is decrypted here only to build the in-memory overlay. A row whose
-key cannot be decrypted (no or wrong ``OTARI_SECRET_KEY``) is skipped with a
-warning rather than crashing the gateway.
+"""Resolution is synchronous with no session, so stored rows are overlaid in memory; a stored row
+beats a config entry of the same name and kind.
 """
 
 import asyncio
@@ -45,34 +21,17 @@ from gateway.services.secret_box import (
 )
 from gateway.services.tool_settings_service import apply_override
 
-# How long a worker may serve a stale search-tool overlay before refreshing, so
-# a newly added or edited tool reaches every replica within it.
 SEARCH_TOOL_CACHE_TTL_SECONDS = 30.0
 
-# name -> decrypted overlay entry, the same shape as a config.search_tools value
-# for a search row and a config.fetch_tools value for a fetch row
 _cache: dict[str, dict[str, Any]] = {}
 _fetch_cache: dict[str, dict[str, Any]] = {}
-# Each row's kind and version as the last overlay saw it, so what the instance
-# rules say about a row is logged when it is new or has changed, not on every
-# refresh.
 _seen_rows: dict[str, tuple[str, datetime | None]] = {}
-# The value each default setting or fetch_tool held when it was last reported as
-# naming no instance, so a reference left dangling is reported once per value.
 _reported_references: dict[str, str] = {}
-# The runtime tool settings as this worker last read them from the database, so
-# a refresh applies only a value that changed there since. Comparing with the
-# config instead would undo a write this worker applied after the read.
+# Comparing with the config instead would undo a write this worker applied after the read.
 _read_settings: dict[str, SettingValue] = {}
 
 
 def _row_to_entry(row: SearchToolCredential) -> dict[str, Any]:
-    """Build a config.search_tools- or config.fetch_tools-shaped overlay entry from a stored row.
-
-    Raises ``SecretBoxUnavailableError`` / ``SecretDecryptionError`` when the row
-    has a stored secret that cannot be decrypted; the caller decides whether to
-    skip it.
-    """
     entry: dict[str, Any] = {"provider": row.provider}
     if row.fetch_tool and row.kind != "fetch":
         entry["fetch_tool"] = row.fetch_tool
@@ -88,7 +47,6 @@ def _row_to_entry(row: SearchToolCredential) -> dict[str, Any]:
 
 
 def reset_search_tool_cache() -> None:
-    """Drop the overlay cache so the next load starts clean (startup, tests)."""
     _cache.clear()
     _fetch_cache.clear()
     _seen_rows.clear()
@@ -97,48 +55,37 @@ def reset_search_tool_cache() -> None:
 
 
 def config_file_search_tools(config: GatewayConfig) -> dict[str, dict[str, Any]]:
-    """The config-file search tools, with no stored overlay applied.
-
-    Before the first :func:`apply_to_config` there is no overlay to strip, so
-    ``config.search_tools`` is itself the baseline.
+    """Before the first ``apply_to_config`` there is no overlay to strip, so ``config.search_tools``
+    is itself the baseline.
     """
     baseline = config._search_tool_baseline
     return baseline if baseline is not None else config.search_tools
 
 
 def config_file_fetch_tools(config: GatewayConfig) -> dict[str, dict[str, Any]]:
-    """The config-file fetch instances, with no stored overlay applied."""
     baseline = config._fetch_tool_baseline
     return baseline if baseline is not None else config.fetch_tools
 
 
 def stored_tool_names() -> frozenset[str]:
-    """The names of the stored rows the last overlay holds, of either kind."""
     return frozenset(_cache) | frozenset(_fetch_cache)
 
 
 def stored_search_tool_names() -> frozenset[str]:
-    """The names of the stored search rows the last overlay holds."""
     return frozenset(_cache)
 
 
 def stored_row_names() -> frozenset[str]:
-    """The names of every stored row the last overlay read, of either kind, with those it skipped."""
     return frozenset(_seen_rows)
 
 
 def config_file_tools(config: GatewayConfig, kind: ToolKind) -> dict[str, dict[str, Any]]:
-    """The config-file instances of ``kind``, with no stored overlay applied."""
     return config_file_search_tools(config) if kind == "search" else config_file_fetch_tools(config)
 
 
 def apply_to_config(config: GatewayConfig) -> set[str]:
-    """Rebuild ``config.search_tools`` and ``config.fetch_tools`` as config-file entries overlaid by the cache.
-
-    Captures each map's config-file entries as its per-config baseline on first
-    call (before any overlay), so repeated applies stay idempotent and a removed
-    stored row restores the config entry even after a cache reset. Returns the
-    set of names where a stored row shadows a config one of its kind.
+    """Captures each map's config-file entries as the baseline on first call, so repeated applies
+    are idempotent and a removed stored row restores the config entry.
     """
     if config._search_tool_baseline is None:
         config._search_tool_baseline = {name: dict(entry) for name, entry in config.search_tools.items()}
@@ -152,12 +99,8 @@ def apply_to_config(config: GatewayConfig) -> set[str]:
 
 
 def _overlay_rows(config: GatewayConfig, rows: Sequence[SearchToolCredential], *, report_changes: bool) -> set[str]:
-    """Overlay the rows on the config's maps, and return the shadowed names.
-
-    A row new or changed since the last overlay has its undecryptable key
-    reported, and, with ``report_changes``, what the instance rules say about
-    it. Startup passes ``False``, because the lifespan's own check reports
-    every instance once the runtime settings have loaded too.
+    """Startup passes ``report_changes=False``, because the lifespan's own check reports every
+    instance once the runtime settings have loaded too.
     """
     overlays: dict[str, dict[str, dict[str, Any]]] = {"search": {}, "fetch": {}}
     seen: dict[str, tuple[str, datetime | None]] = {}
@@ -191,7 +134,6 @@ def _overlay_rows(config: GatewayConfig, rows: Sequence[SearchToolCredential], *
 
 
 def _apply_settings(config: GatewayConfig, overrides: dict[str, SettingValue]) -> None:
-    """Apply each runtime tool setting whose stored value changed since this worker last read it."""
     for key, value in overrides.items():
         if key in _read_settings and _read_settings[key] == value:
             continue
@@ -203,7 +145,6 @@ def _apply_settings(config: GatewayConfig, overrides: dict[str, SettingValue]) -
 
 
 def _report_dangling_references(config: GatewayConfig) -> None:
-    """Warn about a default or fetch_tool that names no instance, once for each value it takes."""
     dangling = dangling_reference_warnings(config)
     for key, (value, message) in dangling.items():
         if _reported_references.get(key) != value:
@@ -214,10 +155,8 @@ def _report_dangling_references(config: GatewayConfig) -> None:
 
 
 def apply_stored_rows(config: GatewayConfig, rows: Sequence[SearchToolCredential]) -> set[str]:
-    """Apply the stored rows, and return shadowed names.
-
-    The rows only. A write to the tool settings reloads them to check a default
-    against, and must not re-apply the stored settings it is about to replace.
+    """A write to the tool settings reloads the rows to check a default against, and must not re-
+    apply the stored settings it is about to replace.
     """
     shadowed = _overlay_rows(config, rows, report_changes=True)
     _report_dangling_references(config)
@@ -227,12 +166,7 @@ def apply_stored_rows(config: GatewayConfig, rows: Sequence[SearchToolCredential
 def apply_stored_tools(
     config: GatewayConfig, rows: Sequence[SearchToolCredential], overrides: dict[str, SettingValue]
 ) -> set[str]:
-    """Apply the stored rows and the runtime tool settings, and return shadowed names.
-
-    Only startup reads the tool settings otherwise, so without this a runtime
-    change reaches only the worker that served the write. Both are applied with
-    no wait in between, so no request sees one without the other.
-    """
+    """Both are applied with no wait in between, so no request sees one without the other."""
     shadowed = _overlay_rows(config, rows, report_changes=True)
     _apply_settings(config, overrides)
     _report_dangling_references(config)
@@ -240,27 +174,14 @@ def apply_stored_tools(
 
 
 def apply_at_startup(config: GatewayConfig, rows: Sequence[SearchToolCredential]) -> set[str]:
-    """Prime the overlay so the first request does not race the first refresh, and return shadowed names.
-
-    What the instance rules say is left to the lifespan's own check, which runs
-    next, once every setting has loaded.
-    """
     return _overlay_rows(config, rows, report_changes=False)
 
 
 def record_read_settings(overrides: dict[str, SettingValue]) -> None:
-    """Record the runtime tool settings the lifespan applied just before.
-
-    So the first refresh applies only what changes after.
-    """
     _read_settings.update(overrides)
 
 
 def report_startup(config: GatewayConfig, shadowed: set[str]) -> None:
-    """Log what the startup load holds, and record the dangling references the lifespan's check reports.
-
-    Recorded so the first refresh does not report them again.
-    """
     _reported_references.update({key: value for key, (value, _) in dangling_reference_warnings(config).items()})
     if _cache or _fetch_cache:
         logger.info("Loaded %d stored search and %d stored fetch tool(s)", len(_cache), len(_fetch_cache))
@@ -275,12 +196,8 @@ def report_startup(config: GatewayConfig, shadowed: set[str]) -> None:
 async def run_search_tool_refresher(
     refresh: Callable[[], Awaitable[object]], interval: float = SEARCH_TOOL_CACHE_TTL_SECONDS
 ) -> None:
-    """Reload the stored rows and the runtime tool settings forever so other writers' changes arrive.
-
-    A write refreshes the worker that served it; this covers sibling workers and
-    other replicas, which converge within ``interval``. Every error is swallowed
-    and retried on the next tick so a database blip cannot kill the refresher and
-    freeze the overlay. Cancelled at shutdown.
+    """Every error is swallowed and retried on the next tick so a database blip cannot kill the
+    refresher and freeze the overlay.
     """
     while True:
         await asyncio.sleep(interval)

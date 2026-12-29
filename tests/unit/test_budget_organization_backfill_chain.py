@@ -1,15 +1,8 @@
-"""``b7e1c4a9d2f5``'s ownership backfill, on SQLite, over the three populations.
-
-The revision adds ``budgets.organization_id`` and then assigns it, but only in
-the one case where assigning grants nobody anything they did not already hold: a
-deployment with exactly one organization, whose operator is that organization's
-owner. Getting the guard wrong in the permissive direction would hand one
-tenant's admins authority over a cap set above them, so the guard is what is
-under test here rather than the ADD COLUMN.
-
-SQLite because the OSS base ships it by default and because the revision goes
-through ``batch_alter_table`` to add its foreign key, which is the SQLite-only
-path and the one where a table rebuild can drop a constraint.
+"""Backfill of ``budgets.organization_id``: assigned only when the deployment has exactly one
+organization whose operator is its owner. A permissive guard would hand one tenant's admins
+authority over a cap set above them.
+SQLite because ``batch_alter_table`` rebuilds the table to add the foreign key, which can drop a
+constraint.
 """
 
 from collections.abc import Iterator
@@ -50,17 +43,12 @@ def sqlite_before(tmp_path: Path) -> Iterator[tuple[Config, Engine]]:
 
 
 def _sole_organization(engine: Engine) -> str:
-    """The organization the migration chain itself seeds.
-
-    A real deployment is never at this revision without one: an earlier data
-    migration provisions "Default organization", which is exactly why the
-    backfill fires on an ordinary upgrade instead of being dead code.
+    """The organization an earlier data migration seeds, which is why the backfill fires on an
+    ordinary upgrade.
     """
     with engine.begin() as connection:
-        # `str(...)` rather than indexing straight into the result: a raw textual
-        # query is untyped, so mypy sees `Any` and `--disallow-any-return` refuses
-        # it. On SQLite the column is CHAR(32), so this is a narrowing, not a
-        # conversion.
+        # ``str(...)`` narrows the untyped ``Any`` of a raw textual query, which ``--disallow-any-
+        # return`` refuses.
         return str(list(connection.execute(text("SELECT id FROM organization")).scalars())[0])
 
 
@@ -116,11 +104,8 @@ def test_the_column_and_its_index_arrive(sqlite_before: tuple[Config, Engine]) -
 
 
 def test_the_period_check_survives_the_batch_rebuild(sqlite_before: tuple[Config, Engine]) -> None:
-    """The rule worth losing sleep over, for the reason ``test_exact_budget_schema_chain`` gives.
-
-    ``batch_alter_table`` recreates the table on SQLite, and a CHECK is the kind
-    of thing a rebuild silently drops. A budget resetting on both a duration and
-    a calendar boundary would then be storable and meaningless.
+    """``batch_alter_table`` recreates the table on SQLite and can silently drop a CHECK; a budget
+    resetting on both a duration and a calendar boundary would then be storable.
     """
     config, engine = sqlite_before
     command.upgrade(config, _REVISION)
@@ -137,7 +122,6 @@ def test_the_period_check_survives_the_batch_rebuild(sqlite_before: tuple[Config
 
 
 def test_a_single_organization_deployment_gets_its_budgets(sqlite_before: tuple[Config, Engine]) -> None:
-    """The ordinary upgrade, and the one where the operator is already that org's owner."""
     config, engine = sqlite_before
     organization_id = _sole_organization(engine)
     _add_budget(engine, "b1")
@@ -149,15 +133,11 @@ def test_a_single_organization_deployment_gets_its_budgets(sqlite_before: tuple[
 
 
 def test_a_multi_organization_deployment_is_left_alone(sqlite_before: tuple[Config, Engine]) -> None:
-    """The case the guard exists for.
-
-    Assigning here would hand one tenant's admins a cap set above them, and for a
-    budget the otari-ai cutover shared across two tenants' ceilings there is no
-    single right answer at all. Left NULL, which reads as the deployment's own and
-    is invisible to every tenant.
+    """Assigning would hand one tenant's admins a cap set above them, and a budget shared across two
+    tenants' ceilings has no single right owner. Left NULL, it reads as the deployment's own and
+    is invisible to tenants.
     """
     config, engine = sqlite_before
-    # Beside the one the chain seeds, which makes two.
     _add_organization(engine, name="Globex", slug="globex")
     _add_budget(engine, "b1")
 
@@ -167,11 +147,8 @@ def test_a_multi_organization_deployment_is_left_alone(sqlite_before: tuple[Conf
 
 
 def test_a_deployment_with_no_organization_is_left_alone(sqlite_before: tuple[Config, Engine]) -> None:
-    """The defensive arm of the same guard, which no chain reaches on its own.
-
-    Asserted anyway because ``len(organizations) != 1`` is one branch covering
-    both "too many" and "none", and a version of it that indexed first would
-    crash the upgrade on a database whose tenancy seed had been removed.
+    """``len(organizations) != 1`` covers both too many and none; indexing first would crash the
+    upgrade when the tenancy seed was removed.
     """
     config, engine = sqlite_before
     with engine.begin() as connection:
@@ -184,12 +161,8 @@ def test_a_deployment_with_no_organization_is_left_alone(sqlite_before: tuple[Co
 
 
 def test_a_budget_handed_to_a_gateway_user_is_skipped(sqlite_before: tuple[Config, Engine]) -> None:
-    """``users`` is the deployment's own table, with no tenancy column at all.
-
-    A budget an operator handed to a gateway user is not the organization's to
-    redefine, even on a single-organization deployment: moving its figure would
-    move what that user may spend, and the page that assigns it is one an admin
-    cannot see.
+    """``users`` has no tenancy column. A budget handed to a gateway user is not the organization's
+    to redefine: moving its figure would move what that user may spend.
     """
     config, engine = sqlite_before
     organization_id = _sole_organization(engine)
@@ -203,21 +176,16 @@ def test_a_budget_handed_to_a_gateway_user_is_skipped(sqlite_before: tuple[Confi
 
 
 def test_a_budget_with_a_reset_record_is_skipped(sqlite_before: tuple[Config, Engine]) -> None:
-    """A reset record outlives the assignment that produced it.
-
-    So a budget carrying one was handed to a gateway user even where no live
-    ``users`` row still points at it, and the reference goes on refusing a delete
-    either way. Skipped for the same reason the live assignment is.
+    """A reset record outlives the assignment, so the budget was handed to a gateway user even with
+    no live ``users`` row; the reference also refuses a delete.
     """
     config, engine = sqlite_before
     organization_id = _sole_organization(engine)
     _add_budget(engine, "had-a-user")
     _add_budget(engine, "never-had-one")
-    # The exact shape that makes this distinct from the live-assignment case: the
-    # user has since detached, so `users.budget_id` is null and the `users` clause
-    # does not exclude the budget, while the reset record still names it.
-    # `budget_reset_logs.user_id` is NOT NULL at this revision, so the row needs a
-    # user to hang off.
+    # The user has since detached, so ``users.budget_id`` is null while the reset record still names
+    # the budget. ``budget_reset_logs.user_id`` is NOT NULL at this revision, so the row needs a
+    # user.
     _add_gateway_user(engine, user_id="detached", budget_id=None)
     with engine.begin() as connection:
         connection.execute(

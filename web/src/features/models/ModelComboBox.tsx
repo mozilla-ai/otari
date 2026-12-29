@@ -38,12 +38,7 @@ export function useModelCatalog(
 ) {
   const isDiscovery = source === "discovery"
   const discoverable = useDiscoverableModels(isDiscovery)
-  // The catalog's matches, chosen by the server. Debounced on the way into the
-  // key, or every keystroke is a request and the answers race (otari#1380).
-  // Discovery still filters what it was given: `/v1/models/discoverable` takes
-  // no search term, and it lists what a provider reports rather than what this
-  // deployment serves, so the catalog is not a stand-in for it. #1380 carries
-  // the reasoning.
+  // `/v1/models/discoverable` takes no search term, so discovery filters here.
   const term = useDebounced(value.trim())
   const catalog = useCatalogSearch(
     term,
@@ -203,15 +198,8 @@ export function ModelComboBox({
    */
   errorMessage?: string
   /**
-   * Where the suggestions come from.
-   *
-   * `"discovery"` reads GET /v1/models/discoverable, which is a
-   * deployment-operator read: an organization admin who does not operate the
-   * deployment is refused it (#821). `"catalog"` reads GET /v1/models, which
-   * answers any signed-in caller and is already narrowed server-side to what
-   * that caller could route to, so it is what a tenant-facing form asks for.
-   * The two are composed with `enabled` rather than branched on at the call
-   * site, so only the chosen one is ever requested.
+   * `"discovery"` (GET /v1/models/discoverable) is operator-only; `"catalog"`
+   * (GET /v1/models) answers any signed-in caller.
    */
   source?: ModelSource
   /**

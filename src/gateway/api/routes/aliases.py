@@ -1,23 +1,3 @@
-"""Runtime model alias management.
-
-An alias is a display name that resolves to a real ``provider:model`` selector.
-``config.yml`` aliases are read-only here (they are validated at startup and
-live in a file this process does not own); these routes manage the
-``model_aliases`` table, which means the same thing to a request but can change
-without a restart.
-
-A stored alias belongs to one workspace, and within it is either workspace-wide
-(``user_id`` omitted) or scoped to one user, who is then the only caller in that
-workspace that resolves it. A ``config.yml`` alias has no workspace and is in
-force in all of them. See ``services/alias_service`` for the precedence between
-the layers.
-
-Every verb here takes an optional ``workspace_id``; omitting it means the
-deployment's default workspace, which is where an operator acting deployment-wide
-writes and where every row predating workspace scoping was backfilled. A
-single-workspace deployment therefore never has to name one.
-"""
-
 import uuid
 from typing import Annotated
 
@@ -27,17 +7,22 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.api.deps import CallerWorkspaceQuery, get_config, get_db, require_deployment_operator
+from gateway.api.deps import (
+    CallerOrganization,
+    CallerWorkspaceQuery,
+    get_config,
+    get_db,
+    require_deployment_operator,
+)
 from gateway.api.routes._helpers import database_error, resolve_managed_workspace_id
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.log_config import logger
 from gateway.models.providers import ModelAlias
-from gateway.repositories.users_repository import get_active_user
 from gateway.services.alias_service import all_alias_names, list_stored_aliases, refresh_alias_cache
 from gateway.services.policy_store import all_policy_names
 from gateway.services.providers import hosted_implementation
-from gateway.services.tenancy import OrgProviderKeyService
+from gateway.services.tenancy import OrganizationService, OrgProviderKeyService
 
 router = APIRouter(
     prefix="/aliases",
@@ -62,7 +47,8 @@ class AliasRequest(BaseModel):
     workspace_id: uuid.UUID | None = Field(
         default=None,
         description=(
-            "Workspace this alias belongs to. Omit for the deployment's default workspace. "
+            "Workspace this alias belongs to, in your organization. Omit for your organization's "
+            "default workspace. "
             "The alias resolves only for requests in that workspace, so two workspaces can each "
             "point the same name at a different model."
         ),
@@ -74,14 +60,9 @@ class AliasResponse(BaseModel):
 
     name: str
     target: str
-    # "config" for a config.yml alias (read-only here) or "stored" for a row in
-    # model_aliases. Only stored aliases can be edited or deleted.
     source: str
-    # The user this alias is scoped to, or null when it applies to every caller
-    # in its workspace. config.yml aliases are never user-scoped.
     user_id: str | None = None
-    # The workspace the stored row lives in. Null for a config.yml alias, which
-    # is deployment-wide and in force in every workspace.
+    # Null for a config.yml alias, which is deployment-wide.
     workspace_id: uuid.UUID | None = None
     created_at: str | None = None
     updated_at: str | None = None
@@ -100,14 +81,8 @@ class AliasResponse(BaseModel):
 
 
 def _validate(config: GatewayConfig, name: str, target: str, user_id: str | None, own_prefixes: frozenset[str]) -> None:
-    """Apply the startup alias rules to a runtime write, as a 400.
-
-    A configured alias wins over a *workspace-wide* stored one during resolution,
-    so storing a workspace-wide name that shadows one would be accepted and then
-    never take effect. Refusing is the only answer that does not lie about what the gateway
-    will do. A user-scoped alias is exempt: it outranks both other layers, so
-    shadowing a configured name is a working override rather than dead data, and
-    is the reason to scope an alias in the first place.
+    """A configured alias wins over a workspace-wide stored one, so a shadowing name would never
+    take effect; a user-scoped alias is exempt.
     """
     if user_id is None and name in config.aliases:
         raise HTTPException(
@@ -118,16 +93,8 @@ def _validate(config: GatewayConfig, name: str, target: str, user_id: str | None
                 "Rename it, scope it to a user, or edit config.yml."
             ),
         )
-    # The chaining check spans every scope, matching the pricing and allow-list
-    # checks: an alias pointing at a stored alias is just as broken as one
-    # pointing at a configured alias. Another user's names cannot actually be
-    # reached from here (resolution is single-pass, and validate_alias inspects
-    # the target's prefix, so such a target fails as an unknown provider anyway),
-    # so this is for consistency rather than to close a hole.
-    # Symmetry with the policy write path, which already refuses a policy named
-    # after an alias. Without this, creating an alias named after an existing
-    # policy would silently shadow it: alias resolution runs first, so the policy
-    # would stop taking effect and nothing would say so.
+    # Alias resolution runs first, so an alias named after an existing policy would silently shadow
+    # it.
     if name in all_policy_names(config):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -147,20 +114,6 @@ def _validate(config: GatewayConfig, name: str, target: str, user_id: str | None
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
-async def _require_user(db: AsyncSession, user_id: str) -> None:
-    """404 unless ``user_id`` names a live user.
-
-    Unknown ids have to be caught here: the column is a foreign key, so one would
-    otherwise surface as an opaque 500 from the commit (or, on SQLite without
-    enforcement, as an alias nobody can ever resolve). Soft-deleted users are
-    rejected for the same reason every other user-scoped route uses
-    ``get_active_user``: they cannot authenticate, so the alias would be dead on
-    arrival.
-    """
-    if await get_active_user(db, user_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
 
 
 @router.get("")
@@ -183,19 +136,13 @@ async def list_aliases(
     Every scope at once, workspace-wide and user-scoped alike: this is the
     master-key management view, not what any one caller resolves.
     """
-    # Stored rows only when a workspace is named. A config.yml entry has no
-    # workspace: it is deployment-wide and in force in every one of them, so
-    # filtering it out would misreport what actually resolves.
+    # A config.yml entry is deployment-wide, so it stays listed whatever workspace is named.
     rows = await list_stored_aliases(db, workspaces=workspace_ids, workspace_id=workspace_id)
-    # Keyed on (workspace, name, user) rather than name: the same display name can
-    # exist in several workspaces, and within one both workspace-wide and per
-    # user, and every one of those is a real row to manage.
     merged: dict[tuple[uuid.UUID | None, str, str | None], AliasResponse] = {
         (row.workspace_id, row.name, row.user_id): AliasResponse.from_model(row) for row in rows
     }
-    # Config last, matching effective_aliases: a configured name beats the stored
-    # workspace-wide row in every workspace, so it is listed once, unscoped,
-    # instead of shadowing each workspace's row in place.
+    # A configured name beats the stored workspace-wide row in every workspace, so config is listed
+    # once, unscoped.
     merged.update(
         {
             (None, name, None): AliasResponse(name=name, target=target, source="config")
@@ -213,25 +160,20 @@ async def upsert_alias_in_workspace(
     db: AsyncSession,
     config: GatewayConfig,
     *,
+    organization_id: uuid.UUID,
     workspace_id: uuid.UUID,
 ) -> AliasResponse:
-    """Create or update a stored alias in an already-resolved workspace.
-
-    ``workspace_id`` is a parameter rather than read off ``request`` because the
-    two routers that reach this resolve it differently and must keep doing so:
-    the operator's takes the deployment's default when none is named, while the
-    tenant-scoped one resolves it inside the caller's own organization
-    (``organization_routing``, otari-ai#1969).
+    """``workspace_id`` is passed in because the tenant router must resolve it inside the caller's
+    organization, never fall back to the default.
     """
     if request.user_id is not None:
-        await _require_user(db, request.user_id)
+        await OrganizationService(db, membership_listener=None).require_user_in_organization(
+            request.user_id, organization_id
+        )
     await refresh_alias_cache(db)
     own_prefixes = await OrgProviderKeyService(db, config).get_workspace_byo_providers(workspace_id=workspace_id)
     _validate(config, request.name, request.target, request.user_id, own_prefixes)
 
-    # Both scopes are part of the identity: the upsert must not turn one
-    # workspace's alias into another's, nor a workspace-wide alias into a
-    # user-scoped one (or vice versa), just because the names match.
     alias = (
         await db.execute(
             select(ModelAlias).where(
@@ -259,8 +201,6 @@ async def upsert_alias_in_workspace(
         raise database_error("upsert alias in workspace", exc) from None
     await db.refresh(alias)
     # The write is committed; a cache-refresh failure must not turn it into a 500.
-    # This worker serves the new alias on its next background refresh, others
-    # within the TTL.
     try:
         await refresh_alias_cache(db)
     except SQLAlchemyError:
@@ -273,13 +213,15 @@ async def set_alias(
     request: AliasRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    organization_id: CallerOrganization,
 ) -> AliasResponse:
-    """Create or update a stored alias in one workspace, optionally for one user."""
+    """Create or update a stored alias in one workspace of your organization, optionally for one user."""
     return await upsert_alias_in_workspace(
         request,
         db,
         config,
-        workspace_id=await resolve_managed_workspace_id(db, request.workspace_id),
+        organization_id=organization_id,
+        workspace_id=await resolve_managed_workspace_id(db, organization_id, request.workspace_id),
     )
 
 
@@ -291,13 +233,6 @@ async def delete_alias_in_workspace(
     workspace_id: uuid.UUID,
     user_id: str | None,
 ) -> None:
-    """Delete a stored alias in one scope of an already-resolved workspace.
-
-    Scoped by ``workspace_id`` and ``user_id`` for the same reason the upsert is:
-    deleting one workspace's alias must not touch another's, deleting the
-    workspace-wide alias must not take a user's override with it, and deleting an
-    override must leave the workspace-wide one serving everyone else.
-    """
     target_workspace_id = workspace_id
     alias = (
         await db.execute(
@@ -333,6 +268,7 @@ async def delete_alias(
     name: str,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    organization_id: CallerOrganization,
     user_id: Annotated[
         str | None,
         Query(
@@ -341,7 +277,7 @@ async def delete_alias(
     ] = None,
     workspace_id: Annotated[
         uuid.UUID | None,
-        Query(description="Delete the alias in this workspace. Omit for the deployment's default workspace."),
+        Query(description="Delete the alias in this workspace. Omit for your organization's default workspace."),
     ] = None,
 ) -> None:
     """Delete a stored alias in one scope."""
@@ -349,6 +285,6 @@ async def delete_alias(
         name,
         db,
         config,
-        workspace_id=await resolve_managed_workspace_id(db, workspace_id),
+        workspace_id=await resolve_managed_workspace_id(db, organization_id, workspace_id),
         user_id=user_id,
     )

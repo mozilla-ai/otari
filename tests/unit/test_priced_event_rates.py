@@ -63,6 +63,7 @@ def test_an_imported_event_meets_no_rule_on_how_it_was_sent() -> None:
         "multipliers": [
             {"when": {"websocket": {"equals": False}}, "factor": 2},
             {"when": {"input_video": {"equals": False}}, "factor": 2},
+            {"when": {"batch": {"equals": False}}, "factor": 2},
         ],
     }
     pricing = ModelPricing(

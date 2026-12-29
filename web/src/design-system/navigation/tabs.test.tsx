@@ -128,6 +128,18 @@ describe("Tab", () => {
     expect(inactive.className).not.toContain("bg-")
   })
 
+  it("meets the 44px touch floor below md and keeps its desktop height", () => {
+    render(
+      <Tab isActive={false} onPress={() => undefined}>
+        Requests
+      </Tab>,
+    )
+    const tab = screen.getByRole("button", { name: "Requests" })
+    expect(tab.classList).toContain("min-h-11")
+    expect(tab.classList).toContain("md:min-h-0")
+    expect(tab.classList).toContain("max-md:min-w-11")
+  })
+
   it("neither shrinks nor wraps", () => {
     // Both halves matter and for different reasons: squeezing would put the
     // same control at two widths on one page, wrapping would break the row's
@@ -200,6 +212,22 @@ describe("tabClassName", () => {
       ).toBe(tabClassName(isActive))
     }
   })
+
+  it("carries the touch floor for a tab drawn as a link", () => {
+    for (const isActive of [true, false]) {
+      expect(tabClassName(isActive).split(" ")).toContain("min-h-11")
+      expect(tabClassName(isActive).split(" ")).toContain("md:min-h-0")
+    }
+  })
+
+  it("spaces a tab's parts, which a flex row would otherwise jam together", () => {
+    // `inline-flex` drops the whitespace-only text node between two children,
+    // so a label written beside a count loses the space that separated them.
+    // The gap is the tab's own, which is why the caller writes no text space.
+    for (const isActive of [true, false]) {
+      expect(tabClassName(isActive).split(" ")).toContain("gap-1")
+    }
+  })
 })
 
 describe("TabRow", () => {
@@ -256,6 +284,7 @@ describe("TabRow", () => {
     )
     const row = container.firstElementChild as HTMLElement
     expect([...row.classList]).toContain("overflow-x-auto")
+    expect([...row.classList]).toContain("overscroll-x-contain")
     expect([...row.classList]).toContain("max-w-full")
   })
 
@@ -300,6 +329,7 @@ describe("Segmented", () => {
     const { view } = setup()
     const group = screen.getByRole("radiogroup", { name: "Bucket" })
     expect(group).toHaveClass("inline-flex", "w-fit")
+    expect(group).toHaveClass("overscroll-x-contain")
     view.unmount()
 
     render(

@@ -1,8 +1,7 @@
-"""Code execution in the OpenAI Responses server-tool vocabulary."""
-
 from __future__ import annotations
 
 import uuid
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from openai.types.responses import ResponseCodeInterpreterToolCall
@@ -19,18 +18,34 @@ if TYPE_CHECKING:
     from gateway.services._tool_loop import ToolBackend
     from gateway.services.tools._native import NativeCall
 
-# The gateway's own ``code_interpreter_call`` item ids. OpenAI issues ``ci_``
-# ids, so a reserved prefix is what lets an echoed item be told apart from one
-# describing a run OpenAI's own interpreter did (see ``routes/responses.py``).
+# OpenAI issues ``ci_`` ids, so a reserved prefix tells an echoed item apart from one describing a
+# run OpenAI's own interpreter did.
 CODE_INTERPRETER_CALL_ID_PREFIX = "otari_ci_"
 
 
-def _produced_image_outputs(execution: CodeExecution, files_base_url: str | None) -> list[OutputImage]:
-    """``image`` outputs for the images a run produced, in the caller's vocabulary.
+def provider_code_containers(response: Any) -> set[str]:
+    """The containers OpenAI ran code in, one session each, since its usage counts none.
 
-    OpenAI's only shape for a produced file here is a URL, so an image is
-    announced as the address Otari serves it from and anything else is left to
-    the files API, where every produced file is listed and downloadable by id.
+    OpenAI bills a container per session, however many calls ran in it, so its
+    own ``code_interpreter_call`` items are counted by container.
+    """
+    containers = set()
+    for item in getattr(response, "output", None) or []:
+        field = item.get if isinstance(item, dict) else partial(getattr, item)
+        container_id = field("container_id", None)
+        if (
+            field("type", None) == "code_interpreter_call"
+            and not str(field("id", None) or "").startswith(CODE_INTERPRETER_CALL_ID_PREFIX)
+            and isinstance(container_id, str)
+            and container_id
+        ):
+            containers.add(container_id)
+    return containers
+
+
+def _produced_image_outputs(execution: CodeExecution, files_base_url: str | None) -> list[OutputImage]:
+    """OpenAI's only shape for a produced file here is a URL, so an image is announced as the
+    address Otari serves it from.
     """
     if not files_base_url:
         return []
@@ -44,13 +59,6 @@ def _produced_image_outputs(execution: CodeExecution, files_base_url: str | None
 def _code_interpreter_call_item(
     execution: CodeExecution, container_id: str, files_base_url: str | None = None
 ) -> ResponseCodeInterpreterToolCall:
-    """The Responses API's native "the server ran code" output item, for one gateway execution.
-
-    Emitted for a caller that declared ``code_interpreter`` and whose request the
-    gateway's sandbox ran instead. ``outputs`` carries the run's logs, which is
-    what OpenAI's interpreter reports too, and an ``image`` entry per produced
-    image (see :func:`_produced_image_outputs`).
-    """
     outputs: list[OutputLogs | OutputImage] | None = None
     status: str = "failed"
     if execution.result is not None:
@@ -72,21 +80,15 @@ def _code_interpreter_call_item(
 
 
 class ResponsesCodeExecutionRendering:
-    """Gateway-run code as ``code_interpreter_call`` output items."""
-
     def declared(self, tool_entry: Mapping[str, Any] | None) -> bool:
-        """Whether the caller declared OpenAI's ``code_interpreter``, which is what asks for the item."""
         return native_code_execution_dialect(tool_entry) is Dialect.RESPONSES
 
     def started(self, call: NativeCall) -> list[Any]:
-        """Nothing: the item describes an execution once it has run."""
         return []
 
     def ran(self, call: NativeCall, pool: ToolBackend) -> list[Any]:
-        """An item for each execution the backend kept since the last call.
-
-        A loop drains the buffer right after each call it awaited, so the items land
-        at that call's place among the batch's other native items.
+        """A loop drains the buffer right after each call it awaited, so the items land at that
+        call's place among the batch's other native items.
         """
         del call
         take_executions = getattr(pool, "take_executions", None)
@@ -97,10 +99,6 @@ class ResponsesCodeExecutionRendering:
         return [_code_interpreter_call_item(execution, container_id, files_base_url) for execution in take_executions()]
 
     def refused(self, call: NativeCall, reason: Refusal) -> list[Any]:
-        """A failed item for a run refused before it reached the sandbox.
-
-        Code execution has no use cap, so only a call whose arguments did not parse is refused.
-        """
         del call
         if reason is not Refusal.INVALID_INPUT:
             return []

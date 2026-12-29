@@ -165,6 +165,7 @@ describe("UpdateNotice", () => {
   it("shows nothing while the check is off", async () => {
     const { container, loaded } = renderNotice({ ...NEWER, enabled: false })
     await loaded()
-    expect(container).toBeEmptyDOMElement()
+    // The toaster the router wrapper mounts is always there, and empty.
+    expect(container.querySelector(":scope > :not(.otari-toaster)")).toBeNull()
   })
 })

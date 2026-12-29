@@ -23,6 +23,8 @@ export function FilterSelect({
   options,
   disabled,
   fullWidth,
+  isLoading = false,
+  onOpenChange,
 }: {
   id?: string
   label?: string
@@ -37,6 +39,10 @@ export function FilterSelect({
    * bar, where a trigger sized to the filter it carries is the point.
    */
   fullWidth?: boolean
+  /** Options still being read: the menu says so below the ones it has. */
+  isLoading?: boolean
+  /** Lets a caller read its options only once someone opens the menu. */
+  onOpenChange?: (isOpen: boolean) => void
 }) {
   // A value no option carries is a URL naming something the list does not hold
   // (`/activity?status=bogus`) or a drill-down into a key with no rows in the
@@ -55,6 +61,7 @@ export function FilterSelect({
       aria-label={label ? undefined : ariaLabel}
       isDisabled={disabled}
       fullWidth={fullWidth}
+      onOpenChange={onOpenChange}
       selectedKey={optionKey(value)}
       // A null key is react-aria clearing the selection, which no filter here
       // asks for: reporting it would push the strip of a non-string ("ll") into
@@ -76,6 +83,12 @@ export function FilterSelect({
             </ListBoxItem>
           )}
         </ListBox>
+        {/* Beside the list box rather than an option in it: the row would need a
+          key no real value can collide with, and react-aria does not keep one
+          (a NUL in an item id is dropped), which left the row pickable. */}
+        {isLoading ? (
+          <p className="px-2 py-1.5 text-caption">Loading…</p>
+        ) : null}
       </Select.Popover>
     </Select.Root>
   )

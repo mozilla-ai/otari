@@ -1,9 +1,5 @@
-"""The usage-log writer draws from the metering pool, not the request pool.
-
-A saturated request pool used to time the writer out as well, and a dropped
-usage row cannot be recovered: spend, budget reconciliation and the activity
-log are all rebuilt from it. Metering must not be the first thing a busy
-gateway loses.
+"""A dropped usage row cannot be recovered: spend, budget reconciliation and the activity log are
+rebuilt from it, so the writer must not time out with a saturated request pool.
 """
 
 from collections.abc import AsyncIterator
@@ -22,8 +18,6 @@ from gateway.services.log_writer import BatchLogWriter, SingleLogWriter
 
 
 class _RecordingSession:
-    """Enough of AsyncSession for a writer to think it wrote something."""
-
     def __init__(self) -> None:
         self.added: list[Any] = []
         self.committed = False
@@ -43,7 +37,6 @@ class _RecordingSession:
 
 @pytest.fixture
 def metering_session(monkeypatch: pytest.MonkeyPatch) -> _RecordingSession:
-    """Stand in for the metering pool and record what the writer sends it."""
     session = _RecordingSession()
 
     @asynccontextmanager
@@ -91,8 +84,6 @@ async def test_metering_pool_is_a_separate_engine_on_postgres() -> None:
         assert database._log_engine is not None
         assert database._log_engine is not database._engine
         assert database._log_engine.url == database._engine.url  # type: ignore[union-attr]
-        # No overflow above the reserved size, so metering never bursts against
-        # the request pool it was separated from.
         assert database._log_engine.pool._max_overflow == 0  # type: ignore[attr-defined]
     finally:
         reset_db()
@@ -134,8 +125,6 @@ async def test_create_log_session_falls_back_to_the_request_pool(tmp_path: Path)
         )
     )
     try:
-        # What a test that builds a writer directly hits: a process with a
-        # request pool and no metering pool still logs rather than raising.
         database._LogSessionLocal = None
         async with database.create_log_session() as db:
             assert (await db.execute(text("SELECT 1"))).scalar_one() == 1

@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { ActivityPage } from "@/features/activity/ActivityPage"
-import { entry, mockApi, renderPage } from "@/tests/activity"
+import { entry, listRequested, mockApi, renderPage } from "@/tests/activity"
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -36,7 +36,7 @@ const ROWS = [
 ]
 
 function renderLog(route = "/activity", rows = ROWS, total?: number) {
-  mockApi({ rows, total })
+  const { calls } = mockApi({ rows, total })
   renderPage(
     <>
       <ActivityPage />
@@ -44,6 +44,7 @@ function renderLog(route = "/activity", rows = ROWS, total?: number) {
     </>,
     route,
   )
+  return calls
 }
 
 const panel = () =>
@@ -60,7 +61,7 @@ const rowOf = async (model: string) =>
 describe("ActivityPage request panel", () => {
   it("opens a clicked row in the panel, names it in the URL and marks the row", async () => {
     const user = userEvent.setup()
-    renderLog()
+    await listRequested(renderLog())
 
     const row = await rowOf("claude-sonnet")
     await user.click(row)

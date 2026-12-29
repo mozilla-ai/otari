@@ -1,5 +1,3 @@
-"""What the caps that gate an API key leave it, read the way the budget gate counts them."""
-
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -15,16 +13,12 @@ from gateway.services.budgets._scoped_enforcement import SCOPE_PRECEDENCE, ident
 from gateway.services.organizations import UserAccess
 from gateway.services.tenancy.organization_service import OrganizationService
 
-# Ceilings a key shares with everyone else in its workspace or organization: a key
-# holder reads how much room they leave, not their limit or the others' spend.
 _SHARED_SCOPES = frozenset({SCOPE_WORKSPACE, SCOPE_ORGANIZATION})
 
 _USER_SCOPE = "user"
 
 
 class _KeyLimits:
-    """The caps a request made with a key has to pass, as the gate sees them now."""
-
     def __init__(self, repositories: BudgetRepositories, organizations: OrganizationService, users: UserAccess) -> None:
         self._budgets = repositories.budgets
         self._ceilings = repositories.ceilings
@@ -32,13 +26,6 @@ class _KeyLimits:
         self._users = users
 
     async def read(self, api_key: APIKey) -> KeyBudgetPublic:
-        """Every cap on the key: its user's budget, then each ceiling on a scope it bills to, most specific first.
-
-        The scopes are the ones the gate resolves for a request with this key: its
-        workspace and that workspace's organization, the key itself, and its
-        owner's memberships of both. The user's budget is the key owner's, which a
-        service key's end users do not share.
-        """
         limits: list[LimitUsage] = []
         if api_key.user_id is not None:
             user_limit = await self._user_limit(api_key.user_id)
@@ -59,7 +46,6 @@ class _KeyLimits:
         return KeyBudgetPublic(budgets_enforced=True, remaining_usd=_least_remaining(public), limits=public)
 
     async def _user_limit(self, user_id: str) -> LimitUsage | None:
-        """The budget a user is on with the user's use of it, or None when it is on none."""
         use = await self._users.budget_use(user_id)
         if use is None:
             return None
@@ -86,7 +72,6 @@ class _KeyLimits:
         )
 
     async def _scopes(self, api_key: APIKey) -> ScopeIdSets:
-        """The scopes a request with this key bills to, resolved as the budget gate resolves them."""
         workspace_id = api_key.workspace_id
         organization_id = await self._organizations.get_organization_id_for_workspace(workspace_id)
         identity = None if api_key.user_id is None else identity_uuid(api_key.user_id)
@@ -106,12 +91,6 @@ class _KeyLimits:
 
 
 def _public(limit: LimitUsage, now: datetime) -> KeyLimitPublic:
-    """One cap as the key holder reads it.
-
-    Used means recorded use plus the holds of requests still in flight, which is
-    what the gate refuses on. A window that has ended reads as the fresh window
-    the next request will roll it to: recorded use back to zero, holds kept.
-    """
     usage = limit.usage
     resets_at = usage.period_end
     ended = resets_at is not None and now >= resets_at
@@ -119,7 +98,6 @@ def _public(limit: LimitUsage, now: datetime) -> KeyLimitPublic:
         try:
             window = period_window(now, duration=limit.budget_duration_sec, alignment=limit.reset_alignment)
         except ValueError:
-            # An alignment written around the API; the gate leaves such a window in place.
             window = None
             ended = False
         else:
@@ -127,8 +105,6 @@ def _public(limit: LimitUsage, now: datetime) -> KeyLimitPublic:
     spent = Decimal(0) if ended else usage.current_spend
     tokens = 0 if ended else usage.current_tokens
     requests = 0 if ended else usage.current_requests
-    # Kept exact until the response: the gate compares decimals, and a float
-    # difference would report a few units in the last place less than it admits.
     used_usd = spent + usage.reserved_spend
     used_tokens = tokens + usage.reserved_tokens
     used_requests = requests + usage.reserved_requests
@@ -151,6 +127,5 @@ def _public(limit: LimitUsage, now: datetime) -> KeyLimitPublic:
 
 
 def _least_remaining(limits: Sequence[KeyLimitPublic]) -> float | None:
-    """The fewest dollars any cap on every provider leaves, or None when none caps dollars."""
     remaining = [limit.remaining_usd for limit in limits if limit.provider is None and limit.remaining_usd is not None]
     return min(remaining) if remaining else None

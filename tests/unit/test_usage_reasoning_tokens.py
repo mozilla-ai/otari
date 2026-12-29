@@ -1,12 +1,11 @@
-"""Unit tests for reasoning-token capture in the usage carrier, parse sites and stream merge."""
-
 from any_llm.types.completion import ChatCompletionChunk, CompletionTokensDetails, CompletionUsage
 
 from gateway.api.routes.chat import _ChatAdapter
 from gateway.api.routes.messages import _messages_stream_usage, _MessagesAdapter
 from gateway.api.routes.responses import _usage_to_completion_usage
+from gateway.core.metered_pricing import billable_usage_of
 from gateway.core.usage import GatewayUsage, reasoning_tokens_of
-from gateway.streaming import merge_stream_usage
+from gateway.streaming import merge_stream_usage, summed_stream_usage
 
 
 def _openai_usage(reasoning: int) -> CompletionUsage:
@@ -82,10 +81,66 @@ def test_messages_stream_delta_reads_thinking_tokens() -> None:
 
 
 def test_merge_usage_keeps_reasoning_tokens() -> None:
-    """The stream loop rebuilds usage on every chunk; the count must survive that."""
     start = GatewayUsage(prompt_tokens=100, completion_tokens=0, total_tokens=100)
     delta = GatewayUsage(prompt_tokens=0, completion_tokens=30, total_tokens=30, reasoning_tokens=12)
     merged = merge_stream_usage(
         merge_stream_usage(start, delta), GatewayUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
     )
     assert reasoning_tokens_of(merged) == 12
+
+
+def test_chat_and_responses_usage_carry_image_output_tokens() -> None:
+    from openai.types.responses import ResponseUsage
+    from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
+
+    chat = CompletionUsage(
+        prompt_tokens=20,
+        completion_tokens=1_440,
+        total_tokens=1_460,
+        completion_tokens_details=CompletionTokensDetails(image_tokens=1_120),
+    )
+    responses = _usage_to_completion_usage(
+        ResponseUsage(
+            input_tokens=20,
+            output_tokens=1_440,
+            total_tokens=1_460,
+            input_tokens_details=InputTokensDetails(cached_tokens=0, cache_write_tokens=0),
+            output_tokens_details=OutputTokensDetails.model_validate({"reasoning_tokens": 0, "image_tokens": 1_120}),
+        )
+    )
+    assert responses is not None
+
+    assert [billable_usage_of(usage).image_output_tokens for usage in (chat, responses)] == [1_120, 1_120]
+
+
+def test_streamed_chat_and_responses_usage_keep_image_output_tokens() -> None:
+    from openai.types.responses import ResponseUsage
+    from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
+
+    chat = _ChatAdapter().extract_stream_usage(
+        ChatCompletionChunk.model_construct(
+            usage=CompletionUsage(
+                prompt_tokens=20,
+                completion_tokens=1_440,
+                total_tokens=1_460,
+                completion_tokens_details=CompletionTokensDetails(image_tokens=1_120),
+            )
+        )
+    )
+    responses = _usage_to_completion_usage(
+        ResponseUsage(
+            input_tokens=20,
+            output_tokens=1_440,
+            total_tokens=1_460,
+            input_tokens_details=InputTokensDetails(cached_tokens=0, cache_write_tokens=0),
+            output_tokens_details=OutputTokensDetails.model_validate({"reasoning_tokens": 0, "image_tokens": 1_120}),
+        )
+    )
+    start = GatewayUsage(prompt_tokens=20, completion_tokens=0, total_tokens=20)
+    assert chat is not None
+    assert responses is not None
+
+    merged = [merge_stream_usage(start, usage) for usage in (chat, responses)]
+
+    assert [billable_usage_of(usage).image_output_tokens for usage in merged] == [1_120, 1_120]
+    assert billable_usage_of(summed_stream_usage(chat, responses)).image_output_tokens == 2_240

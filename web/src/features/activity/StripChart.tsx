@@ -1,5 +1,5 @@
 import { Spinner } from "@heroui/react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import {
   Bar,
   BarChart,
@@ -142,7 +142,9 @@ function ActiveBucket({
   const label = useActiveTooltipLabel()
   const index = isActive ? data.findIndex((point) => point.x === label) : -1
   const onChangeRef = useRef(onChange)
-  onChangeRef.current = onChange
+  useLayoutEffect(() => {
+    onChangeRef.current = onChange
+  })
   useEffect(() => {
     onChangeRef.current(index < 0 ? null : index)
   }, [index])
@@ -295,13 +297,19 @@ export function StripChart({
     : undefined
   const over: Pointed | null =
     dragged ?? (hover !== null ? { lo: clamp(hover), hi: clamp(hover) } : null)
-  const overKey = over ? `${over.lo}:${over.hi}` : ""
   const onReadingRef = useRef(onReading)
-  onReadingRef.current = onReading
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the range's value, not its identity
+  useLayoutEffect(() => {
+    onReadingRef.current = onReading
+  })
+  const overLo = over?.lo
+  const overHi = over?.hi
   useEffect(() => {
-    onReadingRef.current(overKey ? over : null)
-  }, [overKey])
+    onReadingRef.current(
+      overLo !== undefined && overHi !== undefined
+        ? { lo: overLo, hi: overHi }
+        : null,
+    )
+  }, [overLo, overHi])
 
   const cells = data.map((point, index) => (
     <Cell

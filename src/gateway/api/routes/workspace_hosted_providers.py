@@ -1,12 +1,3 @@
-"""Per-workspace access to the deployment's hosted providers.
-
-Thin composition over the providers service's `WorkspaceHostedAccessService`.
-Whether the organization may use a hosted provider is the deployment's decision;
-this surface says what one workspace keeps of it. Path-scoped by workspace, like
-``org_provider_keys.workspace_router``, the same workspace's view of its
-organization's own keys.
-"""
-
 import uuid
 
 from fastapi import APIRouter, Depends
@@ -16,22 +7,26 @@ from gateway.schemas.providers import (
     WorkspaceHostedProviderAccessRequest,
     WorkspaceHostedProviderPublic,
     WorkspaceHostedProvidersPublic,
+    WorkspaceProviderFiltersPublic,
+    WorkspaceProviderFiltersRequest,
     WorkspaceProviderPolicyPublic,
     WorkspaceProviderPolicyRequest,
 )
 
-# Auth is declared on the router: every handler needs the master key, and a
-# future one that forgot the decorator would be unauthenticated.
 router = APIRouter(
     prefix="/workspaces/{workspace_id}/hosted-providers",
     tags=["workspace-hosted-providers"],
     dependencies=[Depends(verify_master_key)],
 )
 
-# What one workspace requires of every provider serving it, its organization's
-# keys and configured instances as well as the hosted providers.
 policy_router = APIRouter(
     prefix="/workspaces/{workspace_id}/provider-policy",
+    tags=["workspace-hosted-providers"],
+    dependencies=[Depends(verify_master_key)],
+)
+
+filters_router = APIRouter(
+    prefix="/workspaces/{workspace_id}/provider-filters",
     tags=["workspace-hosted-providers"],
     dependencies=[Depends(verify_master_key)],
 )
@@ -105,3 +100,34 @@ async def set_workspace_provider_policy(
     neither of which can be declared.
     """
     return await service.set_policy(user=current_identity, workspace_id=workspace_id, request=body)
+
+
+@filters_router.get("")
+async def get_workspace_provider_filters(
+    service: WorkspaceHostedAccessServiceDep,
+    current_identity: CurrentIdentity,
+    workspace_id: uuid.UUID,
+) -> WorkspaceProviderFiltersPublic:
+    """The workspace's provider and model maker filters, with its organization's read-only.
+
+    Any member of the workspace may read it.
+    """
+    return await service.get_workspace_provider_filters(user=current_identity, workspace_id=workspace_id)
+
+
+@filters_router.put("")
+async def set_workspace_provider_filters(
+    service: WorkspaceHostedAccessServiceDep,
+    current_identity: CurrentIdentity,
+    workspace_id: uuid.UUID,
+    body: WorkspaceProviderFiltersRequest,
+) -> WorkspaceProviderFiltersPublic:
+    """Allow or block providers and model makers for this workspace.
+
+    An organization owner/admin, or an owner/admin of this workspace, may write it. The lists only
+    narrow what the organization allows: its own filters always apply. Lists are trimmed, lowercased
+    and deduplicated, and a hosted region-pinned name is stored as its provider. Omitted fields keep
+    their stored list; an empty list or null clears one. A provider or model maker may not be both
+    allowed and blocked.
+    """
+    return await service.set_workspace_provider_filters(user=current_identity, workspace_id=workspace_id, request=body)

@@ -8,7 +8,7 @@ For background on what workspaces are and how they fit into the organization, se
 
 ## Create a workspace
 
-1. From the main dashboard, click **Organization** in the bottom-left corner, then **Workspaces**.
+1. From the main dashboard, open the account menu in the bottom-left corner and choose **Settings**, then **Organization** → **Workspaces**.
 2. Click **Create workspace**.
 3. Give it a name, an optional description, and create it.
 
@@ -16,15 +16,17 @@ For background on what workspaces are and how they fit into the organization, se
 
 Workspaces inherit all provider keys available at the organization level. If a provider has multiple keys, you can choose which one a specific workspace should use, and which of its models the workspace can call.
 
-To select which provider keys a workspace can use, open the workspace from the list and select its **Providers** tab; see [Control workspace access](model-providers.md#control-workspace-access).
+To select which provider keys a workspace can use, open the workspace from the list and select its **Model & provider access** tab (for the workspace selected in the switcher, it is under **Workspace** in **Settings**); see [Control workspace access](model-providers.md#control-workspace-access).
 
 ## Manage a workspace
 
-From the main dashboard, select the workspace in the top-left corner. Its menu has **Home**, **Sessions**, **People**, **Rules**, **Models**, **Tools** and **API keys**, with **Create API key** above them. **Routing** is a tab of **Rules**, and **People** links to the workspace's member list.
+From the main dashboard, select the workspace in the top-left corner. It lists the workspaces you are a member of. Organization owners and admins are members of every workspace.
 
-Click **Organization** at the bottom of the menu, then use the sidebar to move between different areas:
+The sidebar of a workspace has **Activity**, **Traces**, **People**, **Guardrails**, **Routing**, **Models**, **Tools**, **MCP servers** and **API keys**, with **Create API key** above them. **People** lists the workspace's members and invitations, and is where people are added to it and their workspace role is set; see [Add people to a workspace](members.md#add-people-to-a-workspace).
 
-* **Members & roles**: to invite members and manage their workspace-specific access.
+Open the account menu in the bottom-left corner and choose **Settings**, then use the **Organization** group in the sidebar to move between different areas:
+
+* **Members & roles**: to invite members, set their organization role, and see every workspace each person is in.
 * **Spend & budgets**: to define how much can be spent and over what period. To enforce the budget, you need to create a **spend ceiling** that applies it to an organization or workspace.
 * **Providers**: to manage provider-key access. All workspaces within the organization can use the credentials for connecting to model providers, but you can also choose which provider keys a workspace can use (see **Create a workspace**, above).
 * **Guardrails**: to check the content users send to a model. Each guardrail can be applied to specific workspaces and configured to either block requests that meet its conditions or record them for monitoring without blocking them.
@@ -35,7 +37,7 @@ For naming conventions and team patterns, see [How teams use workspaces](workspa
 
 ## Delete a workspace
 
-1. From the main dashboard, click **Organization** in the bottom-left corner, then **Workspaces**.
+1. From the main dashboard, open the account menu in the bottom-left corner and choose **Settings**, then **Organization** → **Workspaces**.
 2. Open the menu at the end of the workspace you want to delete, choose **Delete**, and confirm the deletion.
 
 ![The Workspaces page, listing the organization's workspaces with a Delete action on each.](assets/screenshots/manage-workspaces-list.png)

@@ -6,6 +6,7 @@ import {
   Label,
   TextField,
 } from "@heroui/react"
+import { useQueryClient } from "@tanstack/react-query"
 import { Fragment, useEffect, useRef, useState } from "react"
 import type { ConfigField, UpdateSettingsRequest } from "@/client"
 import { CONCEALED_SECRET, CopyField } from "@/design-system/actions/CopyField"
@@ -16,6 +17,7 @@ import { Checkbox } from "@/design-system/forms/Checkbox"
 import { INPUT_CLASS } from "@/design-system/forms/inputClass"
 import { Toggle } from "@/design-system/forms/Toggle"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
 import { Toolbar } from "@/design-system/layout/Toolbar"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
@@ -29,7 +31,15 @@ import {
   useHostedProviders,
   useReencryptHostedProviders,
 } from "@/shared/api/hostedProviders"
-import { useSettings, useUpdateSettings } from "@/shared/api/settings"
+import {
+  countryDatabaseQuery,
+  mailSettingsQuery,
+  maintenanceModeQuery,
+  useSettings,
+  useUpdateSettings,
+} from "@/shared/api/settings"
+import { updateCheckQuery } from "@/shared/api/updateCheck"
+import { useSurfaces } from "@/shared/hooks/useDeployment"
 
 // A single settable field maps onto one key of UpdateSettingsRequest. The keys
 // come from the backend's `settable` marking, so cast at this one boundary.
@@ -260,11 +270,7 @@ function SettingControl({
   if (!field.settable) {
     return (
       <div className="flex min-w-0 items-center gap-2">
-        {/* `break-all` because the values that reach this branch are paths and
-            URLs, which hold no space to wrap at: without it the string's
-            min-content width is its full length, which is what pushed the row
-            past the card and squeezed the description column to a word a line
-            (otari#809). */}
+        {/* Paths and URLs have no space to wrap at. */}
         <span className="min-w-0 break-all text-sm tabular-nums text-foreground">
           {formatValue(field)}
         </span>
@@ -332,21 +338,14 @@ function ConfigRow({
   disabled: boolean
 }) {
   return (
-    // `flex-wrap` so the control drops to its own full-width line rather than
-    // squeezing the description when the two cannot share one: the row is
-    // full-bleed on the desk and 390px wide on a phone, and the second is where
-    // a `w-56` control and a sentence stopped fitting side by side.
-    <div className="flex flex-wrap items-start justify-between gap-6 py-4">
+    // `flex-wrap`: on a phone the control does not fit beside the description.
+    <div className="otari-gutter flex flex-wrap items-start justify-between gap-6 py-4">
       <div className="min-w-0">
         {/* `break-words`: at a larger text size the longest keys are wider
             than a phone, and a snake_case name has no space to wrap at. */}
         <code className="font-mono text-body break-words">{field.key}</code>
         {field.description ? (
-          // `max-w-prose` for the reason the page header carries one: these
-          // rows became full-bleed with the rest of the page, and the longest
-          // description here measured 1211px, about 175 characters to the line,
-          // roughly twice a readable measure. The row still spans the page; the
-          // sentence inside it does not have to.
+          // The row spans the page, so the sentence needs a readable measure.
           <p className="mt-1 max-w-prose text-caption">{field.description}</p>
         ) : null}
       </div>
@@ -508,7 +507,7 @@ function MasterKeyRow({ source }: { source: "configured" | "generated" }) {
   }
 
   return (
-    <div className="flex flex-col gap-4 py-4">
+    <div className="otari-gutter flex flex-col gap-4 py-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <code className="text-sm font-medium text-foreground">
@@ -562,7 +561,7 @@ function SecretKeyRow() {
   const result = isPending ? undefined : reencrypt.data
 
   return (
-    <div className="flex flex-col gap-4 py-4">
+    <div className="otari-gutter flex flex-col gap-4 py-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <code className="text-sm font-medium text-foreground">
@@ -648,6 +647,21 @@ export function SettingsPage() {
 
   const data = settings.data
   const isPending = updateSettings.isPending
+  // The cards below the config groups wait for the groups to answer, since no
+  // placeholder can reserve a list whose length only the server knows. Their
+  // reads start here, beside the settings read, so waiting costs no round trip;
+  // a prefetch, so the page does not re-render on their polls. A retry means
+  // the settings read is in trouble, and the cards stop waiting for it.
+  const isSettingsPending =
+    settings.isPending && !data && settings.failureCount === 0
+  const queryClient = useQueryClient()
+  const checksForUpdates = useSurfaces()("update_check")
+  useEffect(() => {
+    void queryClient.prefetchQuery(mailSettingsQuery)
+    void queryClient.prefetchQuery(maintenanceModeQuery)
+    void queryClient.prefetchQuery(countryDatabaseQuery)
+    if (checksForUpdates) void queryClient.prefetchQuery(updateCheckQuery)
+  }, [queryClient, checksForUpdates])
 
   const [search, setSearch] = useState("")
   const [settableOnly, setSettableOnly] = useState(false)
@@ -687,12 +701,12 @@ export function SettingsPage() {
   const rulesAfter = rulesCardAfter(groups, groupFields(allFields))
 
   return (
-    <div className="flex flex-col">
-      <PageIntro title="Settings" />
+    <PageStack>
+      <PageIntro title="Gateway" />
 
       <ErrorBanner error={settings.error ?? updateSettings.error} />
 
-      <Toolbar className="pb-3">
+      <Toolbar>
         <input
           ref={searchRef}
           type="search"
@@ -719,7 +733,7 @@ export function SettingsPage() {
       </Toolbar>
 
       {data ? (
-        <p className="pb-2 text-xs text-subtle">
+        <p className="text-xs text-subtle">
           Showing {filtered.length} of {allFields.length} settings
         </p>
       ) : null}
@@ -728,7 +742,7 @@ export function SettingsPage() {
         <p className="text-sm text-muted">No settings match your search.</p>
       ) : null}
 
-      {settings.isLoading ? <PageLoading /> : null}
+      {isSettingsPending ? <PageLoading /> : null}
 
       {showRules && rulesAfter === -1 ? <RateLimitsCard /> : null}
 
@@ -752,19 +766,21 @@ export function SettingsPage() {
         <SecurityKeysSection masterKeySource={data.master_key_source} />
       ) : null}
 
-      <MailDeliveryCard />
-
-      <MaintenanceModeCard />
-
-      <CountryDatabaseCard />
-      <UpdateCheckCard />
+      {isSettingsPending ? null : (
+        <>
+          <MailDeliveryCard />
+          <MaintenanceModeCard />
+          <CountryDatabaseCard />
+          <UpdateCheckCard />
+        </>
+      )}
 
       {data ? (
-        <p className="pt-6 text-xs text-subtle">
+        <p className="text-xs text-subtle">
           Version {data.version}
           {data.require_pricing ? " · require_pricing on" : ""}
         </p>
       ) : null}
-    </div>
+    </PageStack>
   )
 }

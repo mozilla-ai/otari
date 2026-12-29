@@ -3,8 +3,8 @@
 Two never reach a provider: the gateway's own MCP client capability, and every
 beta at all when the dispatched model is served with no Anthropic Messages API,
 where any-llm refuses the whole request and a model swap would otherwise stop
-working, and ``context_management`` with them. On Bedrock, any-llm forwards
-only the betas Bedrock supports.
+working, and ``context_management`` and ``safeguards`` with them. On Bedrock,
+any-llm forwards only the betas Bedrock supports.
 """
 
 from __future__ import annotations
@@ -252,5 +252,45 @@ def test_a_native_provider_keeps_context_management(model: str) -> None:
 async def test_a_bridged_model_is_dispatched_despite_context_management() -> None:
     # Claude Code sends context_management on every request; any-llm refuses it on the bridge.
     calls = await _dispatch_to_bedrock(BEDROCK_LLAMA, context_management=CONTEXT_MANAGEMENT)
+
+    assert "converse" in calls
+
+
+SAFEGUARDS = [{"type": "dangerous_tool_use", "classifier_context": {"v": 1, "permission_mode": "auto"}}]
+
+
+def test_a_provider_without_a_messages_api_has_safeguards_dropped() -> None:
+    # Claude Code sends safeguards on every request while auto mode is on; any-llm
+    # refuses it on the bridge, so a model swap would otherwise stop the request.
+    kwargs = {"model": OPEN_MODEL, "safeguards": SAFEGUARDS}
+
+    forwarded, saw_mcp = _split_client_betas(kwargs)
+
+    assert "safeguards" not in forwarded
+    assert saw_mcp is False
+    assert kwargs["safeguards"] == SAFEGUARDS
+
+
+@pytest.mark.parametrize("model", [ANTHROPIC, BEDROCK_CLAUDE])
+def test_a_native_provider_keeps_safeguards(model: str) -> None:
+    kwargs = {"model": model, "safeguards": SAFEGUARDS}
+
+    forwarded, _ = _split_client_betas(kwargs)
+
+    assert forwarded["safeguards"] == SAFEGUARDS
+
+
+def test_safeguards_and_context_management_are_dropped_together() -> None:
+    kwargs = {"model": OPEN_MODEL, "context_management": CONTEXT_MANAGEMENT, "safeguards": SAFEGUARDS}
+
+    forwarded, _ = _split_client_betas(kwargs)
+
+    assert "safeguards" not in forwarded
+    assert "context_management" not in forwarded
+
+
+@pytest.mark.asyncio
+async def test_a_bridged_model_is_dispatched_despite_safeguards() -> None:
+    calls = await _dispatch_to_bedrock(BEDROCK_LLAMA, safeguards=SAFEGUARDS)
 
     assert "converse" in calls

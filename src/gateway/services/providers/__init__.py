@@ -1,13 +1,10 @@
-"""The providers domain owns a deployment's provider credentials.
-
-This package holds the organization-scoped side (the models a BYO key offers,
-which of them the runtime serves, and the rate each is charged at) and the
-endpoints a workspace or one of its users owns, and the hosted providers the
-deployment serves on its own credentials. The deployment's config instances
-are still in the flat modules beside `services/`, and move here when the
-domain's migration reaches them (`DOMAINS.md`).
-"""
-
+from gateway.services.providers._catalog_filters import (
+    catalog_before_filters,
+    catalog_identity,
+    preview_filters,
+    split_by_filters,
+    unfiltered_catalog,
+)
 from gateway.services.providers._country_gate import (
     CountryNotServedError,
     ensure_hosted_country,
@@ -37,6 +34,7 @@ from gateway.services.providers._hosted_runtime import (
     HostedLocalityRefusedError,
     HostedServing,
     HostedServingBuilder,
+    TinfoilOutsideRelayError,
     UnknownHostedUpstreamError,
     dispatch_on_hosted_credential,
     hosted_credential_for,
@@ -49,6 +47,7 @@ from gateway.services.providers._hosted_sources import (
     HostedSources,
     refuse_unsafe_configured_endpoints,
 )
+from gateway.services.providers._hosted_vendors import OTHER_VENDOR, filter_vendor_of
 from gateway.services.providers._missing_credential import (
     missing_provider_credential,
     unpriced_model_refusal,
@@ -82,22 +81,53 @@ from gateway.services.providers._provider_endpoint_cache import (
     run_provider_endpoint_refresher,
 )
 from gateway.services.providers._provider_endpoint_service import ProviderEndpointService
+from gateway.services.providers._tinfoil_enclave import EnclaveEvidence, TinfoilEnclaveVerifier
+from gateway.services.providers._tinfoil_relay import (
+    EnclaveOrigin,
+    RelayedResponse,
+    TinfoilAnswerLostError,
+    TinfoilAttestationQuestionError,
+    TinfoilEnclaveUnverifiedError,
+    TinfoilRelay,
+    TinfoilRelayError,
+    TinfoilUsage,
+)
 from gateway.services.providers._workspace_hosted_access import (
+    ProviderFilterRefusal,
     WorkspaceHostedAccessDeniedError,
     WorkspaceHostedAccessService,
+    WorkspaceProviderFilteredError,
+    filter_names_of,
+    filter_provider_name,
+    load_request_provider_filter,
     load_workspace_hosted_access_at_startup,
     narrow_hosted_models,
+    org_provider_filter,
+    org_provider_filter_refusal,
+    provider_filter_admits_provider,
+    provider_filter_admits_vendor,
+    provider_filter_refusal,
+    provider_filters_suspended,
     refresh_workspace_hosted_access_cache,
     reset_workspace_hosted_access_cache,
     run_workspace_hosted_access_refresher,
+    trial_provider_filter,
     workspace_may_use_hosted,
+    workspace_provider_filters,
     workspace_requires_zero_data_retention,
 )
 from gateway.types.country_gate import CountryGate
 
 __all__ = [
+    "catalog_before_filters",
+    "catalog_identity",
+    "unfiltered_catalog",
+    "preview_filters",
+    "split_by_filters",
     "CountryGate",
     "CountryNotServedError",
+    "EnclaveEvidence",
+    "EnclaveOrigin",
     "HostedCatalogUpdate",
     "HostedDataLocations",
     "HostedLocalityRefusedError",
@@ -118,8 +148,17 @@ __all__ = [
     "PlatformConnectService",
     "PriceUpdates",
     "ProviderEndpointService",
+    "RelayedResponse",
     "ResolvedHostedProvider",
     "ScheduledRun",
+    "TinfoilAnswerLostError",
+    "TinfoilAttestationQuestionError",
+    "TinfoilEnclaveUnverifiedError",
+    "TinfoilEnclaveVerifier",
+    "TinfoilRelay",
+    "TinfoilRelayError",
+    "TinfoilUsage",
+    "TinfoilOutsideRelayError",
     "UnknownHostedUpstreamError",
     "WorkspaceHostedAccessDeniedError",
     "WorkspaceHostedAccessService",
@@ -139,6 +178,9 @@ __all__ = [
     "load_workspace_hosted_access_at_startup",
     "missing_provider_credential",
     "narrow_hosted_models",
+    "load_request_provider_filter",
+    "org_provider_filter",
+    "org_provider_filter_refusal",
     "new_platform_connect_rate_limiter",
     "normalize_api_base",
     "organization_to_serve",
@@ -160,4 +202,16 @@ __all__ = [
     "unpriced_model_refusal",
     "workspace_may_use_hosted",
     "workspace_requires_zero_data_retention",
+    "WorkspaceProviderFilteredError",
+    "filter_names_of",
+    "filter_vendor_of",
+    "filter_provider_name",
+    "provider_filter_admits_provider",
+    "provider_filter_admits_vendor",
+    "ProviderFilterRefusal",
+    "provider_filter_refusal",
+    "provider_filters_suspended",
+    "workspace_provider_filters",
+    "trial_provider_filter",
+    "OTHER_VENDOR",
 ]

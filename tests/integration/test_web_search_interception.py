@@ -121,7 +121,6 @@ def test_an_intercepted_declaration_searches_on_the_deployments_one_instance(
     test_config: GatewayConfig,
 ) -> None:
     """A deployment whose only search configuration is one instance intercepts to it."""
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
     monkeypatch.setenv("OTARI_WEB_SEARCH_INTERCEPT", "true")
     only = {"only": {"provider": "fake"}}
     monkeypatch.setattr(test_config, "search_tools", only)
@@ -369,7 +368,9 @@ def test_invalid_max_uses_is_rejected_instead_of_becoming_uncapped(
         )
 
     assert response.status_code == 400, response.text
-    assert response.json() == {"detail": "web_search max_uses must be a non-negative integer"}
+    payload = response.json()
+    assert payload.pop("error")["message"] == "web_search max_uses must be a non-negative integer"
+    assert payload == {"detail": "web_search max_uses must be a non-negative integer"}
     assert search.await_count == 0
 
 

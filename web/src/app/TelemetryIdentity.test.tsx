@@ -138,7 +138,10 @@ describe("TelemetryIdentity", () => {
     await waitFor(() => {
       expect(identify).toHaveBeenCalled()
     })
-    expect(container).toBeEmptyDOMElement()
+    // The provider's empty toast stack is the one thing on the page.
+    expect(container.children).toHaveLength(1)
+    expect(container.firstElementChild).toHaveClass("otari-toaster")
+    expect(container.firstElementChild).toHaveTextContent("")
   })
 
   it("forgets an identity it sent once consent is withdrawn", async () => {

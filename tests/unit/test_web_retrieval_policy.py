@@ -139,6 +139,8 @@ def test_url_length_limit_is_enforced_before_parsing() -> None:
         ("192.0.2.1.", "192.0.2.1", True),
         ("2001:0db8:0:0::1", "2001:db8::1", True),
         ("[2001:0db8::1]", "2001:db8::1", True),
+        ("134744072", "134744072", False),
+        ("0x08080808", "0x08080808", False),
     ],
 )
 def test_domain_rule_canonicalization(value: str, expected: str, is_ip: bool) -> None:
@@ -162,6 +164,7 @@ def test_domain_rule_canonicalization(value: str, expected: str, is_ip: bool) ->
         "example.com:443",
         "[fe80::1%25eth0]",
         "[2001:db8::1",
+        "8.8.8.8 example.com",
     ],
 )
 def test_invalid_domain_rules_are_rejected(value: str) -> None:
@@ -191,6 +194,48 @@ def test_ip_rule_matches_only_exact_canonical_literal() -> None:
     assert not domain_rule_matches(rule, canonicalize_host("example.com"))
 
 
+@pytest.mark.parametrize(
+    ("rule", "host"),
+    [
+        ("8.8.8.8", "134744072"),
+        ("8.8.8.8", "0x08080808"),
+        ("8.8.8.8", "8.8.2056"),
+        ("134744072", "8.8.8.8"),
+        ("0x08080808", "134744072"),
+    ],
+    ids=[
+        "dotted-rule-decimal-host",
+        "dotted-rule-hex-host",
+        "dotted-rule-shorthand-host",
+        "decimal-rule-dotted-host",
+        "hex-rule-decimal-host",
+    ],
+)
+def test_block_rule_refuses_every_spelling_of_its_address(rule: str, host: str) -> None:
+    policy = DomainPolicy(blocked=canonicalize_domain_rules((rule,)))
+
+    assert not policy.permits(canonicalize_host(host))
+
+
+@pytest.mark.parametrize("host", ["134744072", "0x08080808", "8.8.2056"], ids=["decimal", "hex", "shorthand"])
+def test_allow_rule_matches_only_the_spelling_it_names(host: str) -> None:
+    policy = DomainPolicy(allowed=canonicalize_domain_rules(("8.8.8.8",)))
+
+    assert not policy.permits(canonicalize_host(host))
+    assert policy.permits(canonicalize_host("8.8.8.8"))
+
+
+def test_shorthand_rule_keeps_its_dns_suffix_reading() -> None:
+    rule = canonicalize_domain_rule("10.1")
+
+    assert domain_rule_matches(rule, canonicalize_host("svc.10.1"))
+    assert not domain_rule_matches(rule, canonicalize_host("10.0.0.2"))
+
+
+def test_read_domain_list_stores_a_shorthand_rule_as_written() -> None:
+    assert read_domain_list(["134744072", "0X08080808"]) == ("134744072", "0x08080808")
+
+
 def test_allowed_intersection_retains_narrower_dns_scopes() -> None:
     workspace = canonicalize_domain_rules(("example.com", "mozilla.org"))
     request = canonicalize_domain_rules(("docs.example.com", "developer.mozilla.org"))
@@ -217,6 +262,30 @@ def test_ip_allow_intersection_requires_exact_address() -> None:
     assert intersect_domain_allow_lists(first, same) == first
     with pytest.raises(DisjointDomainAllowListsError):
         intersect_domain_allow_lists(first, other)
+
+
+def test_allow_intersection_grants_no_address_neither_side_named() -> None:
+    result = intersect_domain_allow_lists(canonicalize_domain_rules(("8",)), canonicalize_domain_rules(("8.8",)))
+
+    assert result is not None
+    assert [rule.value for rule in result] == ["8.8"]
+    assert not DomainPolicy(allowed=result).permits(canonicalize_host("8.0.0.8"))
+
+
+def test_allow_intersection_keeps_dns_suffixes_of_a_numeric_rule() -> None:
+    result = intersect_domain_allow_lists(canonicalize_domain_rules(("1",)), canonicalize_domain_rules(("0.1",)))
+
+    assert result is not None
+    assert DomainPolicy(allowed=result).permits(canonicalize_host("svc.0.1"))
+
+
+def test_allow_intersection_keeps_a_shorthand_rule_both_sides_wrote() -> None:
+    rules = canonicalize_domain_rules(("10.1",))
+
+    result = intersect_domain_allow_lists(rules, rules)
+
+    assert result is not None
+    assert DomainPolicy(allowed=result).permits(canonicalize_host("svc.10.1"))
 
 
 def test_disjoint_nonempty_allow_lists_fail_explicitly() -> None:

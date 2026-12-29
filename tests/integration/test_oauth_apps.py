@@ -4,6 +4,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Event
+from typing import Any
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -21,6 +22,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.identity import OAuthAppGrant
 from gateway.models.tenancy import OrganizationMember, User, Workspace, WorkspaceMember
 from gateway.models.users import User as BillingUser
+from gateway.ports.growth_signal_port import GrowthAction, GrowthActivationEvent, GrowthSignalPort
 from gateway.rate_limit import RateLimiter
 from gateway.repositories.api_keys.api_key_repository import ApiKeyRepository
 from gateway.repositories.identity.oauth_app_grant_repository import OAuthAppGrantRepository
@@ -28,6 +30,7 @@ from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 from gateway.types.key_scope import KeyScope
 
 from .conftest import shared_test_config
+from .test_growth_signal_lifecycle import RecordingGrowthAdapter
 from .test_organization_member_keys import _World
 from .test_organization_member_keys import world as world
 
@@ -594,3 +597,49 @@ def test_authorization_uses_the_deployments_configured_dashboard(
     assert response.status_code == 302
     assert response.headers["location"].startswith("https://example.com/dashboard/oauth/authorize?")
     assert response.headers["location"].endswith("&edge=one")
+
+
+def _recording_growth(client: TestClient) -> RecordingGrowthAdapter:
+    """Rebind the growth port on the booted app, as an overlay's bootstrap would."""
+    recorder = RecordingGrowthAdapter()
+    container: Any = client.app.state.container  # type: ignore[attr-defined]
+    container.bind(GrowthSignalPort, lambda session: recorder)
+    return recorder
+
+
+def test_a_redeemed_key_is_an_action_naming_the_app_and_the_first_a_milestone(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    growth = _recording_growth(client)
+    with db_session_factory() as db:
+        email = db.get_one(User, world.users["alpha_member"]).email
+
+    for _ in range(2):
+        assert redeem(client, code_from(approve(client, world))).status_code == 200
+
+    actions = growth.of("action")
+    assert (
+        actions
+        == [
+            {
+                "action": GrowthAction.API_KEY_CREATED,
+                "user_id": world.users["alpha_member"],
+                "email": email,
+                "organization_id": world.alpha,
+                "details": {"app": "thunderbolt", "origin": "oauth_app"},
+            }
+        ]
+        * 2
+    )
+    assert growth.of("activation") == [
+        {"event": GrowthActivationEvent.API_KEY_CREATED, "user_id": world.users["alpha_member"], "email": email}
+    ]
+
+
+def test_a_refused_redemption_reports_nothing(client: TestClient, world: _World) -> None:
+    growth = _recording_growth(client)
+    code = code_from(approve(client, world))
+
+    assert redeem(client, code, code_verifier="x" * 43).status_code == 400
+
+    assert growth.calls == []

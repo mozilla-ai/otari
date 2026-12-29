@@ -35,16 +35,8 @@ export function parseRate(value: string): number | undefined {
 }
 
 /**
- * What this deployment holds the credential for: whole instance prefixes, and
- * single `prefix:model` keys.
- *
- * Read off the catalog rather than off the provider list, which an organization
- * admin is refused (#821). A prefix every listed model of which the deployment
- * serves is kept whole, so a model the catalog has not listed (a key typed by
- * hand, one behind a `?provider=` filter) is still judged by the instance it
- * names, as the server judges a configured instance. A prefix the organization
- * also serves on its own key is mixed, and the server judges its models one by
- * one, so only the deployment's own keys are kept for it (#2899).
+ * Matches the server: a prefix the deployment alone serves is judged by its
+ * instance, and a prefix the organization also serves is judged per model.
  */
 export function deploymentManagedSelectors(
   models: readonly ModelObject[] | undefined,
@@ -209,22 +201,4 @@ export function findOverlapping(
         to: candidate.to,
       }),
   )
-}
-
-/**
- * Whether an override applies right now.
- *
- * What the table's status column reads. A period that has not started is
- * "Scheduled" and one that has ended is "Expired"; both are kept rather than
- * hidden, because an operator setting next quarter's rate needs to see it, and
- * one debugging a bill needs to see what applied last month.
- */
-export function overrideStatus(
-  override: OrganizationPricingOverride,
-  now = Date.now(),
-): "active" | "scheduled" | "expired" {
-  const { from, to } = periodOf(override)
-  if (Number.isFinite(from) && from > now) return "scheduled"
-  if (to !== undefined && Number.isFinite(to) && to <= now) return "expired"
-  return "active"
 }

@@ -87,6 +87,15 @@
                   "**/api/paging"
                 ],
                 "message": "Only src/shared/api may import its own query keys or its pagination walk. They sit in one module because 109 invalidations reach 39 of those keys across domains, and that is a fact the hooks own: a page importing a key is a page about to hand-roll an invalidation, which the monolith these modules came from made structurally impossible. Call the hook for the read or the write and let it invalidate."
+              },
+              {
+                "group": [
+                  "@/shared/components/deprecated/*",
+                  "@/shared/components/deprecated/**",
+                  "**/deprecated/*",
+                  "**/deprecated/**"
+                ],
+                "message": "Deprecated component; use KpiStrip/KpiCell or RowActionRow instead."
               }
             ]
           }
@@ -133,6 +142,15 @@
                       "**/overlay/**"
                     ],
                     "message": "Nothing in Otari's core may import the overlay tree. An overlay registers itself through the seams the core exposes (the nav registry, the container); the core never reaches the other way."
+                  },
+                  {
+                    "group": [
+                      "@/shared/components/deprecated/*",
+                      "@/shared/components/deprecated/**",
+                      "**/deprecated/*",
+                      "**/deprecated/**"
+                    ],
+                    "message": "Deprecated component; use KpiStrip/KpiCell or RowActionRow instead."
                   }
                 ]
               }
@@ -195,6 +213,15 @@
                       "**/overlay/**"
                     ],
                     "message": "Nothing in Otari's core may import the overlay tree. An overlay registers itself through the seams the core exposes (the nav registry, the container); the core never reaches the other way."
+                  },
+                  {
+                    "group": [
+                      "@/shared/components/deprecated/*",
+                      "@/shared/components/deprecated/**",
+                      "**/deprecated/*",
+                      "**/deprecated/**"
+                    ],
+                    "message": "Deprecated component; use KpiStrip/KpiCell or RowActionRow instead."
                   }
                 ]
               }
@@ -238,6 +265,66 @@
                       "**/../routes/**"
                     ],
                     "message": "src/shared may not import src/app, src/features, or src/routes. Shared code is domain-agnostic by definition; if a helper needs a domain type, it belongs to that feature. A route is a feature page under another name, so importing one is the same crossing."
+                  },
+                  {
+                    "group": [
+                      "@/overlay",
+                      "@/overlay/**",
+                      "**/overlay",
+                      "**/overlay/**"
+                    ],
+                    "message": "Nothing in Otari's core may import the overlay tree. An overlay registers itself through the seams the core exposes (the nav registry, the container); the core never reaches the other way."
+                  },
+                  {
+                    "group": [
+                      "@/shared/components/deprecated/*",
+                      "@/shared/components/deprecated/**",
+                      "**/deprecated/*",
+                      "**/deprecated/**"
+                    ],
+                    "message": "Deprecated component; use KpiStrip/KpiCell or RowActionRow instead."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/shared/components/deprecated/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "@/app",
+                      "@/app/**",
+                      "**/../app",
+                      "**/../app/**",
+                      "@/features",
+                      "@/features/**",
+                      "**/../features",
+                      "**/../features/**",
+                      "@/routes",
+                      "@/routes/**",
+                      "**/../routes",
+                      "**/../routes/**"
+                    ],
+                    "message": "src/shared may not import src/app, src/features, or src/routes. Shared code is domain-agnostic by definition; if a helper needs a domain type, it belongs to that feature. A route is a feature page under another name, so importing one is the same crossing."
+                  },
+                  {
+                    "group": [
+                      "@/shared/api/queryKeys",
+                      "@/shared/api/paging",
+                      "**/api/queryKeys",
+                      "**/api/paging"
+                    ],
+                    "message": "Only src/shared/api may import its own query keys or its pagination walk. They sit in one module because 109 invalidations reach 39 of those keys across domains, and that is a fact the hooks own: a page importing a key is a page about to hand-roll an invalidation, which the monolith these modules came from made structurally impossible. Call the hook for the read or the write and let it invalidate."
                   },
                   {
                     "group": [

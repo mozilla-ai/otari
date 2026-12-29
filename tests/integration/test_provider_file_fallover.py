@@ -1,14 +1,16 @@
-"""Integration tests for the copy each routing candidate is sent of an attached file.
+"""Integration tests for the provider files a routing candidate is sent and the ones it produces.
 
 A provider file ID exists only in the account of the key that uploaded it, so a
 candidate that falls over to another key must be sent a copy in that key's
 account, and a candidate that cannot hold a copy must not be sent the request.
-Anthropic's Files API is stubbed at the HTTP level, and mints IDs per key.
+A file a candidate's own sandbox produced is likewise read back with the key of
+the candidate that served. Anthropic's Files API is stubbed at the HTTP level,
+and mints IDs per key.
 """
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import AsyncIterator, Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -17,16 +19,27 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import httpx2
 import pytest
-from any_llm.types.messages import MessageResponse, TextBlock
+from anthropic.types import CodeExecutionOutputBlock, CodeExecutionResultBlock, CodeExecutionToolResultBlock
+from any_llm.types.messages import (
+    ContentBlockStartEvent,
+    MessageResponse,
+    MessageStartEvent,
+    MessageStopEvent,
+    MessageStreamEvent,
+    TextBlock,
+)
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.core.config import API_ROOT, GatewayConfig
-from gateway.models.files import FileProviderCopy
+from gateway.models.files import FileObject, FileProviderCopy
 from gateway.models.routing import RoutingConfig
 from gateway.models.usage import UsageLog
+from gateway.ports.model_provider_port import HostedCredential
+
+from .hosted_port_helpers import HostedModelProvider, bind_model_provider
 
 _CODE_TOOL = {"type": "code_execution_20250825", "name": "code_execution"}
 _MODEL = "claude-sonnet-4-5"
@@ -52,6 +65,11 @@ def test_config(postgres_url: str) -> GatewayConfig:
                 "policies": {
                     "two-keys": {"select": [{"default": f"claude-a:{_MODEL}"}], "on_failure": [f"claude-b:{_MODEL}"]},
                     "then-openai": {"select": [{"default": f"claude-a:{_MODEL}"}], "on_failure": ["openai:gpt-5"]},
+                    # Nothing declares ``anthropic``, so the fallback is served on the deployment's credential.
+                    "then-hosted": {
+                        "select": [{"default": f"claude-a:{_MODEL}"}],
+                        "on_failure": [f"anthropic:{_MODEL}"],
+                    },
                 }
             }
         ),
@@ -69,9 +87,14 @@ class _AccountFiles:
 
     def __init__(self) -> None:
         self.uploads: list[str] = []
+        self.reads: list[str] = []
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET" and request.url.path.endswith("/content"):
+            self.reads.append(request.headers.get("x-api-key", ""))
+            return httpx2.Response(200, content=b"chart")
         if request.method == "GET" and "/v1/files/" in request.url.path:
+            self.reads.append(request.headers.get("x-api-key", ""))
             return httpx2.Response(200, json=self._metadata(request.url.path.rsplit("/", 1)[-1]))
         if request.method != "POST" or not request.url.path.endswith("/v1/files"):
             return httpx2.Response(404)
@@ -263,3 +286,115 @@ def test_a_fallback_that_runs_the_code_on_the_sandbox_is_given_the_file_there(
     ]
     [backend_kwargs] = sandboxed.sandboxes
     assert [staged.file_id for staged in backend_kwargs["files"].inputs] == [file_id]
+
+
+# --- a file the candidate that served produced -------------------------------------------------
+
+_PRODUCED = "file_01produced"
+
+
+def _produced_run() -> CodeExecutionToolResultBlock:
+    return CodeExecutionToolResultBlock(
+        type="code_execution_tool_result",
+        tool_use_id="srvtoolu_01",
+        content=CodeExecutionResultBlock(
+            type="code_execution_result",
+            stdout="",
+            stderr="",
+            return_code=0,
+            content=[CodeExecutionOutputBlock(type="code_execution_output", file_id=_PRODUCED)],
+        ),
+    )
+
+
+def _producing_reply(*, stream: bool) -> Any:
+    if not stream:
+        reply = _reply()
+        reply.content = [_produced_run()]
+        return reply
+
+    async def events() -> AsyncIterator[MessageStreamEvent]:
+        yield MessageStartEvent(type="message_start", message=_reply())
+        yield ContentBlockStartEvent(type="content_block_start", index=0, content_block=_produced_run())
+        yield MessageStopEvent(type="message_stop")
+
+    return events()
+
+
+def _run_producing(
+    client: TestClient, headers: dict[str, str], model: str, provider: AsyncMock, *, stream: bool
+) -> Any:
+    body = {
+        "model": model,
+        "messages": [{"role": "user", "content": "plot it"}],
+        "max_tokens": 100,
+        "tools": [_CODE_TOOL],
+        "stream": stream,
+    }
+    with patch("gateway.api.routes.messages.amessages", new=provider):
+        return client.post(f"{API_ROOT}/messages", json=body, headers=headers)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_file_a_fallback_produced_is_read_back_with_the_fallbacks_key(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session: Session,
+    file_store: None,
+    account_files: _AccountFiles,
+    stream: bool,
+) -> None:
+    provider = AsyncMock(side_effect=[_unavailable(), _producing_reply(stream=stream)])
+
+    response = _run_producing(client, api_key_header, "two-keys", provider, stream=stream)
+
+    assert response.status_code == 200, response.text
+    assert _PRODUCED in response.text
+    assert [call.kwargs["api_key"] for call in provider.await_args_list] == ["sk-ant-a", "sk-ant-b"]
+    assert account_files.reads, "the produced file was never read back"
+    assert set(account_files.reads) == {"sk-ant-b"}
+    row = db_session.get(FileObject, _PRODUCED)
+    assert row is not None and row.storage_ref is not None
+    assert (row.provider, row.provider_instance) == ("anthropic", "claude-b")
+
+
+class _HostedRegion(HostedModelProvider):
+    """Serves ``anthropic`` from a region, whose instance name is no provider's."""
+
+    async def resolve_hosted_credential(
+        self, *, organization_id: Any, workspace_id: Any, provider: str, model: str | None
+    ) -> HostedCredential | None:
+        del organization_id, workspace_id, model
+        if provider != "anthropic":
+            return None
+        return HostedCredential(
+            api_key="fleet-key", api_base=None, response_provider="anthropic@eu", implementation="anthropic"
+        )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("model", ["then-hosted", f"anthropic:{_MODEL}"], ids=["fallback", "single"])
+def test_a_file_a_hosted_region_produced_is_copied(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session: Session,
+    file_store: None,
+    account_files: _AccountFiles,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    stream: bool,
+) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    bind_model_provider(client, _HostedRegion("anthropic"))
+    head_fails = [_unavailable()] if model == "then-hosted" else []
+    provider = AsyncMock(side_effect=[*head_fails, _producing_reply(stream=stream)])
+
+    response = _run_producing(client, api_key_header, model, provider, stream=stream)
+
+    assert response.status_code == 200, response.text
+    assert provider.await_args_list[-1].kwargs["api_key"] == "fleet-key"
+    assert account_files.reads, "the produced file was never read back"
+    assert set(account_files.reads) == {"fleet-key"}
+    row = db_session.get(FileObject, _PRODUCED)
+    assert row is not None and row.storage_ref is not None
+    assert (row.provider, row.provider_instance) == ("anthropic", "anthropic@eu")

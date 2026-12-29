@@ -8,8 +8,8 @@ Your organization's balance pays for requests served with otari.ai's own
 provider keys and for otari.ai's hosted tools. Requests that use your own
 provider keys are billed by that provider instead.
 
-Only owners and admins see billing: open **Organization** and select
-**Billing**.
+Only owners and admins see billing: open the account menu in the bottom-left corner, choose
+**Settings**, then **Organization** → **Billing**.
 
 ## The balance
 
@@ -25,8 +25,46 @@ the Billing page, in the message, in a `billing_url` field and in the
 `Otari-Billing-Url` header. Owners and admins also see a banner across the
 dashboard, and a refused Playground message offers **Add funds** in place.
 
-The organization created for you at signup starts with a one-time $2 credit,
-so its first request can run before you add funds.
+## Your free first turn
+
+The organization created when you sign up gets one free first turn if it has no
+funds, no plan, no auto top-up and no provider key of its own, so its first
+call works before anything is paid. A turn is:
+
+- **One request.** Otari answers it on `gpt-oss-120b` in place of the otari.ai
+  model the request named, with at most 32,768 characters in and 20,000 tokens
+  out. The input limit counts the system prompt and tool definitions, and a
+  longer request is refused. It covers text only, with one completion per
+  request. A request that asks for tools Otari or the provider would run, that
+  refers to content stored at the provider, or that names a routing policy is
+  not served free. Tools your own code runs are fine.
+- **Up to 2 follow-ups.** A follow-up is a request that sends back a tool's
+  result, as a coding tool does after running a tool the model asked for. It
+  is served on the same terms when it arrives within 5 minutes of the first
+  request being answered.
+
+Follow-ups go one at a time: a follow-up sent while another request of the turn
+is still running waits for it for a few seconds, then is refused. Everything in
+the turn, however many requests it holds, shares one $0.50 ceiling, and a
+request the turn cannot fit under it is refused. A request that fails before
+producing anything gives its place back, up to 3 times per turn.
+
+An answer served free carries an `Otari-Sponsored: true` response header, and
+no other answer does. Nothing is charged to the balance, though Transactions
+shows a "Free first request" row marked "Free". Each person gets one free turn,
+and creating another organization does not give you a second.
+
+When the turn is used, the next request answers `402` with the code
+`insufficient_funds`, like any request the balance cannot pay. A follow-up that
+arrives after the turn's follow-ups, 5 minutes or $0.50 are used up opens with:
+
+> Your free first turn is used. It covers one request on openai/gpt-oss-120b,
+> and up to 2 follow-ups carrying a tool's result within 5 minutes of it.
+
+The message then says the funds are insufficient and links to the Billing page,
+as in [The balance](#the-balance). Any other refused request gets the plain
+message. [Add funds](#three-ways-to-add-funds) or
+start a plan to keep going.
 
 ## Three ways to add funds
 
@@ -54,7 +92,7 @@ goes to the organization the dashboard is showing.
   region it was issued for.
 - Voucher credit is spent before paid funds and does not expire once redeemed.
 
-Credits, including vouchers and the welcome credit, are listed under
+Credits, including vouchers, are listed under
 **Transactions** without a receipt.
 
 ## Auto top-up
@@ -119,9 +157,9 @@ A plan is personal. It covers only requests made with the subscriber's own API k
 
 **Usage.** The Billing page shows what is left of this month's allowance. The subscriber is emailed at 80% and again when it is used up. Usage resets on the date the plan renews each month, and unused usage does not carry over. Up to 3 requests (Go) or 10 (Pro) that the plan covers can run at once; a request over that waits briefly, then gets a 429.
 
-**When the allowance runs out.** Requests the plan covered stop until it renews, and the error says why. To keep going, turn on **Pay as you go** on the Billing page, and further requests are paid from the balance at standard prices plus the top-up fee, or upgrade. [Budgets](budgets.md) count every request at list price, including usage the plan covers. Only the subscriber or the organization's owner can turn it on.
+**When the allowance runs out.** Requests the plan covered stop until it renews, and the error says why. To keep going, turn on **Pay as you go** on the Billing page, and further requests are paid from the balance at standard prices plus the top-up fee, or upgrade. [Budgets](budgets.md) count every request at list price, including usage the plan covers. Only the subscriber or the organization's owner can turn it on. API keys the subscriber made before subscribing were already paid from the balance, so they go back to it once the allowance runs out, even with pay as you go off; the used-up email says so.
 
-**Changing or cancelling.** An upgrade to Otari Pro starts a new month at once with Pro's full allowance, charged at Pro's price minus a credit for the unused days of Go. The upgrade dialog shows the amount charged today before you confirm. A downgrade takes effect at the next renewal. A cancelled plan stays active until the end of the paid month and is not refunded. Only the subscriber or the owner can change or cancel the plan.
+**Changing or cancelling.** An upgrade to Otari Pro starts a new month at once with Pro's allowance minus what Go's month already used (usage and tool calls), charged at Pro's price minus a credit for the unused days of Go. The upgrade dialog shows the amount charged today before you confirm. A downgrade takes effect at the next renewal. A cancelled plan stays active until the end of the paid month and is not refunded. Only the subscriber or the owner can change or cancel the plan.
 
 **Payments and leaving.** If a renewal payment fails, the plan covers nothing until Stripe collects it; pay as you go keeps requests going meanwhile. If the subscriber leaves the organization, the plan ends with its paid month and they are emailed.
 

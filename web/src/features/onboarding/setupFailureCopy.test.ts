@@ -10,8 +10,17 @@ describe("setupFailureCopy", () => {
     expect(setupFailureCopy("policy")).toEqual({
       cause:
         "A budget, a model allow-list, or a rate limit rejected the request.",
-      hint: { label: "Open rules", to: "/rules" },
+      hint: { label: "Open guardrails", to: "/guardrails" },
     })
+  })
+
+  it("says a request that needs funds needs funds, not that its model is unpriced", () => {
+    expect(setupFailureCopy("funding").cause).toBe(
+      "Your organization has no funds left to serve this request.",
+    )
+    expect(setupFailureCopy("funding").cause).not.toBe(
+      setupFailureCopy("configuration").cause,
+    )
   })
 
   it("offers no next step for a provider outage, which nothing here fixes", () => {
@@ -39,6 +48,7 @@ describe("setupFailureCopy", () => {
     for (const category of [
       "invalid_request",
       "configuration",
+      "funding",
       "policy",
       "upstream",
       "timeout",

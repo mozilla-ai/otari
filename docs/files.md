@@ -114,7 +114,16 @@ workspace's files only through that workspace's key. Anything they cannot see
 answers 404, not 403, and a request that attaches a `file_id` it cannot see is
 refused with a 400 that names the ID, never forwarded to the provider. That
 covers every turn the request carries, so a conversation that still attaches a
-deleted or expired file is refused until the client drops that block.
+deleted or expired file is refused until the client drops that block. It covers
+a file block placed inside a tool result or an output too: Anthropic's
+`tool_result.content`, and the `output` of a Responses `function_call_output`,
+`custom_tool_call_output` or `computer_call_output`, are resolved the same way.
+A `document` with a `content` source is covered wherever it stands, inside a
+tool result included: every image it is built from is resolved in place, the
+document stays a document, and one image the caller cannot see refuses the whole
+request. Any failure refuses: a file store that cannot answer, or a payload
+nested deeper than the walk reads, is refused rather than forwarded, so a
+provider file ID passed back from a tool never reaches the provider.
 
 A [service key](end-users.md) that sends `user` naming one of its end users acts
 as that end user on every verb: the upload is theirs, and the listing, the
@@ -191,10 +200,11 @@ provider to expire, and the file sweep removes its unconfirmed row.
 - A provider that reports a longer expiry than that has the copy deleted again,
   and the request is refused.
 - Anthropic will not hold a file for less than an hour, so a file with less
-  than an hour and a minute left cannot have a copy, and the request is
-  refused. With `files_retention_hours: 1` against Anthropic, no file is ever
-  copyable; keep retention well above an hour where provider-side code
-  execution is wanted.
+  than an hour and a minute left cannot be copied, and a request that needs a
+  new copy is refused. A copy already recorded, that the provider still holds
+  and that still has time left, is reused. With `files_retention_hours: 1`
+  against Anthropic, no new copy can be made; keep retention well above an
+  hour where provider-side code execution is wanted.
 - Deleting a file early does not reach the copy yet (see the end of this
   section).
 
@@ -204,7 +214,8 @@ request asked for code over that file:
 - 400: a `file_id` this deployment does not hold, which also keeps a provider
   file ID of the caller's choosing from reaching the provider, whose files are
   scoped to the account rather than to the caller;
-- 400: a file with too little left for a copy to expire no later than it does;
+- 400: a file with too little left to make a copy that expires no later than it
+  does, when no usable copy is already recorded;
 - 400: `files_provider_upload_enabled` set to `false`, or
   `OTARI_PROVIDER_ACCOUNT_PEPPER` unset;
 - 400: a routing policy with no candidate whose provider can hold a copy;
@@ -215,11 +226,32 @@ request asked for code over that file:
 the provider, which they do either way, inline in the request. It decides
 whether a copy is stored in the provider's account until it expires.
 
-Today this applies to Anthropic's code execution, whose `container_upload` block
-is the only provider-native block that names a file. Anthropic's Files API is
-generally available on the Claude API and is not available on Amazon Bedrock or
-Google Cloud, so a deployment reaching Anthropic through one of those refuses
-rather than copying.
+OpenAI Code Interpreter on Responses accepts Otari file IDs in an automatic
+container. Upload through Otari first, then use the returned ID:
+
+```http
+POST /api/v1/responses
+Otari-Code-Execution: provider
+Content-Type: application/json
+
+{
+  "model": "openai:gpt-4.1",
+  "input": "Use Python to open data.csv and chart its values.",
+  "tools": [{
+    "type": "code_interpreter",
+    "container": {"type": "auto", "file_ids": ["file-your-otari-upload-id"]}
+  }]
+}
+```
+
+Use live Otari file IDs the caller can read; raw upstream IDs are refused.
+Give `file_ids` as an array of strings. An omitted or null value attaches no files.
+This requires OpenAI's native executor (`provider`, or `auto` when native).
+OpenAI copies expire after at most 30 days, subject to the lifetime rules above.
+
+Anthropic's code execution uses `container_upload` blocks. Anthropic's Files
+API is available on the Claude API, but unavailable on Amazon Bedrock or
+Google Cloud, so those deployments refuse copying.
 
 Deleting the Otari file before its expiry does not yet reach the copy, so the
 copy stands at the provider until its own expiry, never later than the file's
@@ -252,7 +284,9 @@ those files into its store and keeps the provider's ID as the file's ID. The
 copy belongs to the user and workspace the request is billed to, like an
 upload. So `GET /v1/files/{id}/content` serves a chart whichever sandbox drew
 it, and still serves it after the provider has discarded its container. OpenAI
-discards a container 20 minutes after its last use.
+discards a container 20 minutes after its last use. Each file is read back with
+the credential the serving provider was sent, so a file an owned endpoint
+produced is read from that endpoint's account.
 
 The ID stays the provider's so that a client sending the turn back with its
 container reference still names a file the provider issued. The copy is a
@@ -265,12 +299,11 @@ stream waits for the download, for at most `files_provider_copy_max_sec` (60
 seconds by default) across the whole request. A stream keeps emitting its usual
 keepalive while it waits (`streaming_keepalive_interval_ms`).
 
-Some files are not copied: one past an allowance below or past the time limit,
-one the provider will not serve, and any file from a provider other than
-Anthropic or OpenAI. Such a file's ID still appears in the reply, and Otari
-answers 404 for it. A provider that merely refused is retried on a later event
-naming the same file, where the response offers one; an allowance it ran past
-is not, because the allowance only shrinks.
+Otari skips files that exceed a copy limit, that the provider won't serve, or
+that come from providers other than Anthropic or OpenAI. Their IDs stay in the
+reply, and downloads return 404 while the files are absent from Otari's store.
+A later event naming the same file can trigger a retry after a provider read
+failure. Files that exceed an allowance stay skipped.
 
 Gemini is the exception to keeping the provider's ID: its code returns what it
 produced as bytes in the reply, with no ID at all. Otari stores each such file
@@ -295,6 +328,41 @@ produced file is streamed from the sandbox into the store and never held whole.
 > file-reference list empty, so with it collection depends on `ListFiles`, which
 > it implements. A backend that neither names nor lists a file does not have it
 > collected.
+
+#### Unavailable file warnings
+
+For Messages and Responses, Otari reports provider-issued file IDs that lack
+live storage metadata for the request's user and workspace. With the Files API
+disabled, all referenced provider IDs count as unavailable. Warnings list each
+ID once, in first-seen order. Otari omits the warning when the list is empty
+or the lookup fails or exceeds its one-second deadline.
+
+**Non-streaming.** Successful Messages replies and successful Responses
+replies with status `completed` or `incomplete` include this header:
+
+```http
+Otari-Unavailable-Files: {"file_ids":["file_01chart"],"truncated":false}
+```
+
+If the header value exceeds 4,096 bytes, Otari keeps the longest prefix that
+fits and sets `"truncated":true`. Check Files metadata for omitted IDs before
+offering downloads. An `Idempotency-Key` replay returns the original warning.
+
+**Streaming.** Send `Otari-Report-Unavailable-Files: 1` and use a raw SSE reader.
+An omitted or blank value keeps the usual stream. Any other nonblank value
+returns HTTP 400 before inference.
+
+```text
+event: otari.unavailable_files
+data: {"type":"otari.unavailable_files","file_ids":["file_01chart"],"truncated":false}
+
+```
+
+On normal stream completion, this event comes immediately before
+`message_stop`, `response.completed`, or `response.incomplete`. It includes
+the full list and carries no sequence number, which makes the OpenAI Responses
+`starting_after` resume helper incompatible with this opt-in. Wait for the
+terminal event before offering attachment downloads.
 
 ## What Otari does per attachment
 
@@ -341,10 +409,11 @@ in order:
 
 1. `model_capabilities` **config override**: authoritative (see
   [Capabilities](models.md#capabilities) for its syntax).
-2. **Known model exceptions**: a hosted model its provider's flag over-reports
-  and that drops the file silently rather than refusing it. Today that is
-  DeepSeek's `deepseek-v4-pro`, which answers as if no image came, while its
-  provider takes images on `deepseek-flash`; its images are read as text.
+2. **Known model exceptions** apply where the provider's flag is wrong for one
+  of its models, in either direction. Otari forwards images to [Mistral 5 Flash and Nano](https://docs.mistral.ai/resources/release-notes/2026-12-17-mistral-5-nano-and-flash-public-preview)
+  under both the `mistral-5-` and `mistral-5-0-` names. It reads images as text
+  for `deepseek-v4-pro`, which silently ignores them, even though
+  `deepseek-flash` accepts images.
 3. **any-llm provider metadata**: trusted only for hosted providers.
 4. **Default: extract**, safe, since a needless extraction still yields a
   correct answer while a wrong passthrough silently drops the file.
@@ -372,6 +441,17 @@ See [config.example.yml](../config.example.yml) for the full list. Key knobs:
 - `files_api_enabled` (formerly `files_enabled`, which still works and logs a
   deprecation warning), `files_backend`, `files_max_bytes`,
   `files_retention_hours`: upload storage (see [Storage backends](#storage-backends)).
+- `files_workspace_max_bytes`, `files_workspace_max_files`: the most bytes and
+  uploads one workspace may hold at once, counting files not yet deleted or
+  expired (code-execution outputs, bounded per call above, are not counted, so
+  an upload naming their purpose, `code_execution_output`, is refused with 400): 1 GB and 500 files by default, and `null` in the config file sets
+  no limit. An upload past either is refused with 413 and nothing stored is
+  deleted, so a workspace makes room by deleting files or waiting for them to
+  expire. Usage is read before the bytes flow, so uploads running at the same
+  time can each take the room that was left: N of them can together store up
+  to N times that room. The limits bound the files a workspace holds, not an
+  exact quota, and not physical storage: a deleted or expired file stops
+  counting at once, but its bytes stay until the sweep reclaims them.
   `files_api_enabled` turns off the `/api/v1/files` endpoints only: the sweep
   below keeps reclaiming expired and deleted files. With it off, a backend that
   cannot be built (an `s3` backend with no bucket, say) is logged at startup
@@ -484,9 +564,10 @@ Excel files (`.docx`, `.pptx`, `.xlsx`) are read with the Python standard librar
 come out as Markdown: headings, list items and tables are kept, formatting is not.
 HTML, Markdown, CSV, JSON and other text files are read as text. A legacy binary Office
 file (`.doc`, `.ppt`, `.xls`) is not extracted. Extracted text stops at 16 MiB, a PDF is
-read for its first 1,000 pages, and an Office file whose XML inflates past 256 MiB is not
-extracted. OCR is optional; install the
-`ocr` extra (`uv sync --extra ocr` in a checkout) to enable it.
+read for its first 1,000 pages, and an Office file whose XML inflates past 256 MiB,
+declares a DTD, or carries far more markup than an Office application writes is not
+extracted. OCR is optional; install the `ocr` extra
+(`uv sync --extra ocr` in a checkout) to enable it.
 
 ## Upgrading
 

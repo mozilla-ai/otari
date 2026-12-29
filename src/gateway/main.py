@@ -3,7 +3,7 @@ import functools
 import importlib.util
 import logging
 from collections.abc import AsyncGenerator, Coroutine
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -34,6 +34,7 @@ from gateway.api.deps import (
     build_inference_service,
     build_invitation_cleanup,
     build_invitation_delivery,
+    build_invitation_link,
     build_scheduled_catalog_update,
     build_search_tool_refresh,
     build_search_tool_service,
@@ -43,12 +44,19 @@ from gateway.api.deps import (
     get_membership_listener,
     set_config,
 )
-from gateway.api.error_body import BodyHTTPException
-from gateway.api.main import register_routers
+from gateway.api.error_body import BodyHTTPException, is_openai_error_route, openai_error
+from gateway.api.main import (
+    register_routers,
+    register_worker_routers,
+    run_job_settlement_sweeper,
+    run_vector_store_ingestion,
+)
+from gateway.api.mcp_server import McpEndpoint, mount_mcp_server
 from gateway.api.request_id import with_request_id
 from gateway.api.trace_capture import TraceCaptureMiddleware
 from gateway.container import Container, build_container
 from gateway.context_propagation import TraceContextPropagationMiddleware
+from gateway.core.change_audit import ChangeActorMiddleware
 from gateway.core.config import (
     API_KEY_HEADER,
     API_ROOT,
@@ -56,7 +64,11 @@ from gateway.core.config import (
     COST_USD_HEADER,
     DEPLOYMENT_PAID_HEADER,
     PRICING_SOURCE_HEADER,
+    REPORT_UNAVAILABLE_FILES_HEADER,
+    SPONSORED_HEADER,
     TAGS_HEADER,
+    TRACE_CONTENT_HEADER,
+    UNAVAILABLE_FILES_HEADER,
     USAGE_UNIT_HEADER,
     USAGE_UNITS_HEADER,
     X_API_KEY_HEADER,
@@ -75,12 +87,14 @@ from gateway.core.database import (
 from gateway.core.error_codes import (
     BILLING_URL_HEADER,
     ERROR_CODE_HEADER,
+    ERROR_REASON_HEADER,
     INVALID_REQUEST,
     body_fields_of,
     error_code_of,
     error_headers,
 )
 from gateway.core.feature import CoreFeature, Worker
+from gateway.core.heap import keep_heap_settled
 from gateway.core.unit_of_work import create_unit_of_work, create_unit_of_work_with_session
 from gateway.dashboard import (
     DASHBOARD_PACKAGE_PATH,
@@ -90,6 +104,7 @@ from gateway.dashboard import (
 )
 from gateway.exceptions import TenancyError
 from gateway.exceptions.tools_exceptions import DirectToolCallError
+from gateway.exceptions.vector_stores_exceptions import VectorDatabaseUnavailableError
 from gateway.inflight import InFlightMiddleware, InFlightRegistry
 from gateway.log_config import log_plain, logger
 from gateway.models.usage import configure_usage_data_location
@@ -108,7 +123,6 @@ from gateway.services.bootstrap_service import bootstrap_first_api_key
 from gateway.services.budgets import run_reservation_sweeper
 from gateway.services.catalog import (
     load_served_models_at_startup,
-    reset_selector_index,
     reset_served_models,
     run_served_model_refresher,
 )
@@ -130,7 +144,12 @@ from gateway.services.log_writer import (
     TracingLogWriter,
     create_log_writer,
 )
-from gateway.services.master_key_service import ensure_master_key, load_master_key_hash, startup_notice
+from gateway.services.master_key_service import (
+    adopt_stored_master_key,
+    ensure_master_key,
+    load_master_key_hash,
+    startup_notice,
+)
 from gateway.services.model_catalog_service import configure_models_dev_base_url, load_bundled_fallback
 from gateway.services.model_discovery_service import (
     reset_discovery_cache,
@@ -163,6 +182,7 @@ from gateway.services.pricing_service import (
     configure_default_pricing,
     configure_provider_types,
     configure_region_parents,
+    default_pricing_enabled,
 )
 from gateway.services.provider_kwargs import (
     configure_hosted_names,
@@ -204,7 +224,7 @@ from gateway.services.secret_box import (
     use_local_secret_key,
     validate_secret_key,
 )
-from gateway.services.selector_index_service import run_selector_index_refresher
+from gateway.services.selector_index_service import forget_selector_index, run_selector_index_refresher
 from gateway.services.tenancy.org_provider_key_service import (
     load_org_provider_keys_at_startup,
     reset_org_provider_cache,
@@ -220,6 +240,7 @@ from gateway.services.tools import (
     SANDBOX_KEY_ENV,
     AttachedMcpServerIndex,
     LegacySearchValues,
+    McpToolListings,
     build_web_provider_client,
     load_sandbox_credentials_at_startup,
     register_builtin_fetcher,
@@ -232,6 +253,12 @@ from gateway.services.tools import (
 )
 from gateway.services.traces import RequestTraces, SpanContent, TraceWriter
 from gateway.services.usage_and_telemetry import MemoryProviderUsageWriter
+from gateway.services.vector_stores import (
+    adopt_operator_database_name,
+    close_database_clients,
+    reset_vector_store_backlog,
+    run_vector_store_backlog,
+)
 from gateway.services.workspace_scope import default_workspace_id
 from gateway.types.traces import TraceWrite, WriteResult
 from gateway.version import __version__
@@ -241,27 +268,11 @@ if TYPE_CHECKING:
 
 # Every path here must be mounted; a contract test checks.
 _PUBLIC_PREFIXES = (f"{API_ROOT}/health",)
-# Paths authenticated by the master key in the request body (sign-in) or the
-# session cookie (sign-out) rather than the header schemes; the OpenAPI
-# security stamp below skips them. They still get the no-store cache headers.
+# Authenticated by the master key in the body (sign-in) or session cookie (sign-out), so the OpenAPI
+# security stamp skips them, but they still get no-store cache headers.
 _COOKIE_AUTH_PREFIXES = (f"{API_ROOT}/auth/session",)
-# Paths that carry no credential at all. The deployment bootstrap is what tells a
-# browser whether signing in is even possible here, so requiring a credential to
-# read it would be circular; the invitation and signup/verification/reset routes
-# are unauthenticated for a different reason (the token or address in the request
-# body is the caller's whole credential, and it is not one of the header/cookie
-# schemes this stamps everything else with). Matched exactly rather than by
-# prefix, unlike the two tuples above: a prefix would exempt any future route
-# mounted under it too, by inheritance rather than by decision (an operator-only
-# resend or list-pending endpoint, say; `/api/v1/auth/session` and
-# `/api/v1/auth/password` both live under `/api/v1/auth` and do require a credential),
-# and `/api/v1/auth/password/reset` is already a prefix of
-# `/api/v1/auth/password/reset/confirm`, so the inheritance is not hypothetical.
-# Listed separately from _PUBLIC_PREFIXES because these still get
-# the no-store cache headers: each answer is specific to the caller or the
-# request's own token, and bootstrap's changes with the deployment's
-# configuration, so a shared cache must not serve any of them to a different
-# caller/gateway.
+# Matched exactly, not by prefix, since a prefix would exempt future routes (``.../password/reset``
+# is a prefix of ``.../confirm``).
 _UNAUTHENTICATED_PATHS = frozenset(
     {
         f"{API_ROOT}/bootstrap",
@@ -272,20 +283,12 @@ _UNAUTHENTICATED_PATHS = frozenset(
         f"{API_ROOT}/auth/resend-verification",
         f"{API_ROOT}/auth/password/reset",
         f"{API_ROOT}/auth/password/reset/confirm",
-        # The passkey sign-in ceremony, both halves. Unauthenticated for the
-        # reason the sign-in endpoint is: they are how a caller who holds no
-        # credential obtains a session. The signed assertion in the second call
-        # is the credential, and it is not one of the header schemes below.
-        # Registering, listing, renaming and deleting a passkey are *not* here:
-        # those are done from inside a session and are stamped like the rest of
-        # the management surface.
+        # Unauthenticated because they are how a credential-less caller obtains a session (the
+        # signed assertion is the credential).
         f"{API_ROOT}/auth/webauthn/authenticate/options",
         f"{API_ROOT}/auth/webauthn/authenticate",
-        # The OAuth sign-in, both halves, unauthenticated for the same reason:
-        # they are how a caller who holds no credential obtains a session. The
-        # authorization code in the second call is the credential, and it is not
-        # one of the header schemes below. Spelled with the path parameter
-        # because that is how the generated document keys them.
+        # Both halves are unauthenticated since they obtain a session; spelled with the path
+        # parameter because the generated document keys them so.
         f"{API_ROOT}/auth/oauth/{{provider}}/authorize",
         f"{API_ROOT}/auth/oauth/{{provider}}/callback",
     }
@@ -298,6 +301,7 @@ _UNAUTHENTICATED_OPERATIONS = frozenset(
         ("get", f"{API_ROOT}/oauth/apps/clients"),
         ("post", f"{API_ROOT}/oauth/apps/token"),
         ("post", f"{API_ROOT}/oauth/apps/revoke"),
+        ("post", f"{API_ROOT}/oauth/apps/register"),
     }
 )
 # Headers the official OpenAI and Anthropic JS SDKs add to every request, so a
@@ -325,19 +329,21 @@ _SDK_CORS_HEADERS = (
 
 @dataclass(frozen=True)
 class _LifespanWorker:
-    """One periodic background task the gateway runs.
-
-    ``start`` returns the task's coroutine, or None for a worker this config does
-    not run. ``reset`` clears the cache the worker keeps warm.
-    """
-
     name: str
-    start: Callable[[GatewayConfig, Container], Coroutine[Any, Any, None] | None]
+    start: Callable[..., Coroutine[Any, Any, None] | None]
     reset: Callable[[], None] | None = None
+    in_app: bool = False
+
+    def begin(
+        self, config: GatewayConfig, container: Container, app: FastAPI | None
+    ) -> Coroutine[Any, Any, None] | None:
+        """The worker's coroutine for this config, or None."""
+        if self.in_app:
+            return self.start(config, container, app)
+        return self.start(config, container)
 
 
 def _start_reservation_sweeper(config: GatewayConfig, _container: Container) -> Coroutine[Any, Any, None] | None:
-    """Return the budget reservation sweep, or None when the interval disables it."""
     if config.budget_reservation_sweep_interval_sec <= 0:
         return None
     return run_reservation_sweeper(
@@ -348,13 +354,8 @@ def _start_reservation_sweeper(config: GatewayConfig, _container: Container) -> 
 
 
 def _resolve_file_store(config: GatewayConfig, container: Container) -> FileStoragePort | None:
-    """Build the file store, or start without one where the files API is off and it cannot be built.
-
-    A store that cannot be built stops the boot while the API is on, because every
-    upload would fail. With the API off the same fault only means a stored
-    ``file_id`` no longer resolves and the sweep has nothing to reclaim through,
-    so the deployment starts and says so rather than locking out an operator who
-    turned files off and removed the bucket the settings still point at.
+    """A store that cannot be built stops boot while the API is on; with it off the deployment
+    starts and says so.
     """
     try:
         return container.resolve(FileStoragePort, None)
@@ -370,11 +371,8 @@ def _resolve_file_store(config: GatewayConfig, container: Container) -> FileStor
 
 
 def _resolve_trace_content(config: GatewayConfig, container: Container) -> SpanContent:
-    """The keys trace content is sealed and opened with, built once for every request and the writer.
-
-    Keys that cannot be built stop the boot while content is kept, because none
-    would be. With content off the deployment starts and says so, since a
-    stored span's content then only reads back empty.
+    """Keys that cannot be built stop the boot while content is kept; with content off the
+    deployment starts and says so.
     """
     try:
         return SpanContent(container.resolve(ContentKeyPort, None))
@@ -386,7 +384,6 @@ def _resolve_trace_content(config: GatewayConfig, container: Container) -> SpanC
 
 
 async def _check_trace_content(content: SpanContent) -> None:
-    """Try the trace content keys once, and say plainly if they do not work."""
     failure = await content.check()
     if failure is None:
         logger.info("Trace content keys passed their startup check")
@@ -399,18 +396,14 @@ async def _check_trace_content(content: SpanContent) -> None:
 
 
 def _start_file_sweeper(config: GatewayConfig, container: Container) -> Coroutine[Any, Any, None] | None:
-    """Return the file retention sweep, or None when its interval is 0 or there is no store to sweep.
-
-    The files API setting does not stop it: each stored file still owes the
-    deletion its expiry promised. Sweeps through the same store the request path
-    writes to, since the bytes a request wrote are the bytes this reclaims.
+    """The files API setting does not stop it: each stored file still owes the deletion its expiry
+    promised. Sweeps through the same store the request path writes to.
     """
     if config.files_sweep_interval_sec <= 0:
         return None
     try:
         storage = container.resolve(FileStoragePort, None)
     except ValueError:
-        # Only reached with the API off, where _resolve_file_store let the boot go on and said so.
         return None
     backends = FileBackends(storage=storage, provider_files=container.resolve(ProviderFilePort, None))
     return run_file_sweeper(config.files_sweep_interval_sec, lambda uow: build_file_service(uow, backends, config))
@@ -419,11 +412,6 @@ def _start_file_sweeper(config: GatewayConfig, container: Container) -> Coroutin
 async def _warn_about_unreclaimed_files(
     config: GatewayConfig, storage: FileStoragePort | None, provider_files: ProviderFilePort | None
 ) -> None:
-    """Say at boot when expired or deleted files, or stale provider copy rows, are waiting and the sweep is off.
-
-    A deployment without a store skips this, since the store's own warning
-    already says nothing can reclaim them.
-    """
     if config.files_sweep_interval_sec > 0 or storage is None or provider_files is None:
         return
     backends = FileBackends(storage=storage, provider_files=provider_files)
@@ -431,7 +419,6 @@ async def _warn_about_unreclaimed_files(
         async with create_unit_of_work() as uow:
             waiting = await build_file_service(uow, backends, config).has_reclaimable()
     except DATABASE_ERRORS as exc:
-        # Advisory only: a database that cannot answer leaves the boot to go on.
         logger.warning("Could not check for files waiting to be reclaimed: %s", describe_database_error(exc))
         return
     if waiting:
@@ -448,16 +435,17 @@ def _start_idempotency_sweeper(config: GatewayConfig, _container: Container) -> 
     )
 
 
+def _start_job_settlement_sweeper(config: GatewayConfig, container: Container) -> Coroutine[Any, Any, None]:
+    return run_job_settlement_sweeper(config.job_settlement_sweep_interval_sec, config, container)
+
+
 def _records_traces(enabled_features: tuple[CoreFeature, ...]) -> bool:
-    """Whether this deployment records agent traces: where the traces feature is on."""
     return any(feature.name == "traces" for feature in enabled_features)
 
 
 def _build_trace_writer(config: GatewayConfig, content: SpanContent) -> TraceWriter:
-    """The writer every request's trace is handed to, sealing what it keeps with ``content``."""
 
     async def store(batch: tuple[TraceWrite, ...]) -> WriteResult:
-        # On one session: the writer asks it whether each session's user is still a member.
         async with create_unit_of_work_with_session() as (session, uow):
             return await build_trace_service(uow, content, DatabaseSessionOwners(session)).write(batch)
 
@@ -472,28 +460,22 @@ def _build_trace_writer(config: GatewayConfig, content: SpanContent) -> TraceWri
 
 
 def _start_container_sweeper(config: GatewayConfig, _container: Container) -> Coroutine[Any, Any, None] | None:
-    """Return the sandbox container sweep, or None when no sandbox is held past its request."""
     if not config.sandbox_configured() or config.sandbox_container_idle_ttl_sec <= 0:
         return None
     return run_sandbox_container_sweeper()
 
 
 async def _warn_about_legacy_tool_grants(config: GatewayConfig) -> None:
-    """Log the keys and users still granted search tools through ``allowed_models``, on a Unit of Work of its own."""
     try:
         async with create_unit_of_work() as uow:
             await get_api_key_service(uow).warn_about_legacy_tool_grants(config)
     except Exception as exc:
-        # Advisory only, like the hosted providers report below.
         logger.warning("Could not check for deprecated search tool grants: %s", describe_database_error(exc))
 
 
 async def _report_hosted_providers_config(config: GatewayConfig) -> None:
-    """Log the ``hosted_providers:`` entries a stored row shadows, and those restricted to no organization here.
-
-    Read at boot rather than at config load, because both answers are in the
-    database. Names only, never a key. An endpoint the SSRF gate rejects fails
-    the start.
+    """Read at boot rather than at config load, because both answers are in the database. Names
+    only, never a key; an endpoint the SSRF gate rejects fails the start.
     """
     if not config.hosted_providers:
         return
@@ -504,7 +486,6 @@ async def _report_hosted_providers_config(config: GatewayConfig) -> None:
         async with create_unit_of_work() as uow:
             audit = await build_hosted_provider_service(uow, config=config).audit_config()
     except Exception as exc:
-        # Advisory only: the warnings below are worth a log line, not a failed start.
         logger.warning("Could not audit hosted_providers against the database: %s", describe_database_error(exc))
         return
     for provider in audit.shadowed:
@@ -524,13 +505,8 @@ async def _report_hosted_providers_config(config: GatewayConfig) -> None:
 
 
 async def _move_deployment_providers(config: GatewayConfig) -> None:
-    """Move what is left of the deployment providers the retired dashboard page stored onto hosted providers.
-
-    Each becomes a hosted provider of the same name, so ``instance:model``
-    keeps reaching it, with every model it lists switched on. The provider is
-    asked for its models here, so the first start after an upgrade waits on
-    each one, up to the discovery timeout. A row that cannot move is logged
-    with the reason and stays listed on the Hosted providers page.
+    """Each provider is asked for its models here, so the first start after an upgrade waits on each
+    up to the discovery timeout.
     """
     try:
         async with create_unit_of_work() as uow:
@@ -555,19 +531,27 @@ async def _move_deployment_providers(config: GatewayConfig) -> None:
             )
 
 
+async def _serve_models_defaults_price(config: GatewayConfig) -> None:
+    """For default pricing switched on in config.yml or the environment after a provider was added,
+    which no settings change announces.
+    """
+    if not default_pricing_enabled():
+        return
+    try:
+        async with create_unit_of_work() as uow:
+            served = await build_hosted_provider_service(uow, config=config).serve_models_defaults_price()
+    except Exception as exc:
+        logger.error("Could not serve the hosted models default pricing prices: %s", describe_database_error(exc))
+        return
+    for provider, models in served.items():
+        logger.info("Serving %d model(s) of %s at default rates", len(models), provider)
+
+
 async def _import_configured_providers(config: GatewayConfig) -> None:
-    """Copy the ``providers:`` entries of config.yml onto hosted providers, and stop reading the copied ones.
-
-    The ``providers:`` block is deprecated: an entry is read once, its
-    ``${VAR}`` references as they resolve now, and the hosted provider of its
-    name serves it from then on with every control the Hosted providers page
-    has, every model it lists switched on. An entry a hosted provider cannot
-    hold keeps serving from config.yml, and the start says why.
-
-    An entry declaring ``routing_locality`` is never offered for the copy, not
-    even when an earlier start copied it before the declaration was added: a
-    routing policy's ``eligibility`` reads the locality from that entry, and
-    dropping it would leave every such policy with nothing it may serve.
+    """The ``providers:`` block is deprecated: an entry is read once with ``${VAR}`` as resolved
+    now, and an entry a hosted provider cannot hold keeps serving from config.yml. An entry declaring
+    ``routing_locality`` is never offered for the copy, since a routing policy's ``eligibility`` reads
+    the locality from that entry.
     """
     if not config.providers or not config.import_configured_providers:
         return
@@ -612,14 +596,8 @@ async def _import_configured_providers(config: GatewayConfig) -> None:
         )
 
 
-# The periodic background workers the gateway runs.
-# A new worker is one entry here.
-#
-# Each ``start`` resolves its refresher by name in this module when the lifespan
-# runs, so a refresher stays substitutable after import. It is handed the
-# container for the one worker that reads a port the way a request would.
-# Each ``reset`` holds the function object and binds at import, so a substitution
-# made after import does not reach it.
+# Each ``start`` resolves its refresher by name when the lifespan runs; each ``reset`` binds the
+# function object at import.
 _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
     _LifespanWorker("alias", lambda _config, _container: run_alias_refresher(), reset_alias_cache),
     _LifespanWorker("policy", lambda _config, _container: run_policy_refresher(), reset_policy_cache),
@@ -646,9 +624,8 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
         lambda _config, _container: run_agent_recommender_refresher(),
         reset_agent_recommenders,
     ),
-    # Not a cache of rows like its neighbours: this holds constructed vendor
-    # clients, so its tick rebuilds only what a write moved and its reset gives
-    # the threads back as well as dropping what was built.
+    # Holds constructed vendor clients, so its tick rebuilds only what a write moved and its reset
+    # gives the threads back as well as dropping what was built.
     _LifespanWorker(
         "organization guardrail",
         lambda _config, _container: run_guardrail_runner_refresher(),
@@ -698,26 +675,23 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
     _LifespanWorker(
         "models.dev catalog", lambda config, _container: run_catalog_refresher(config), reset_catalog_refresh_state
     ),
-    # The short model spellings, rebuilt from the deployment's catalog view,
-    # with the hosted port resolved per tick as a request would resolve it.
     _LifespanWorker(
         "catalog selectors",
         lambda config, container: run_selector_index_refresher(
             config, lambda session, uow: container.resolve(ModelProviderPort, session, uow=uow)
         ),
-        reset_selector_index,
+        forget_selector_index,
     ),
-    # Not a cache reload: this returns leaked budget holds. Without it a user
-    # whose single request leaked would hold against their budget forever.
+    # Not a cache reload: this returns leaked budget holds, so a user whose single request leaked
+    # does not hold against their budget forever.
     _LifespanWorker("budget reservation sweep", _start_reservation_sweeper),
-    # Same posture for uploaded files: expiry hides a file, this gives its
-    # bytes back.
     _LifespanWorker("file retention sweep", _start_file_sweeper),
     # The provider reclaims a held sandbox on its own timer; this drops the
     # rows that named it once nobody can resume them.
     _LifespanWorker("sandbox container sweep", _start_container_sweeper),
-    # Stored responses hold generated content, so they go once their retention passes.
     _LifespanWorker("idempotency sweep", _start_idempotency_sweeper),
+    # A provider bills a video or a batch whether or not anyone reads it back, so this bills the ones nobody does.
+    _LifespanWorker("job settlement sweep", _start_job_settlement_sweeper),
     _LifespanWorker(
         "invitation email",
         lambda config, _container: InvitationDelivery.poll(lambda uow: build_invitation_delivery(uow, config)),
@@ -726,32 +700,37 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
         "invitation cleanup",
         lambda _config, _container: ExpiredInvitationCleanup.poll(build_invitation_cleanup),
     ),
+    # In every process that serves metrics, so the counts are there with ingestion off or no worker running.
+    _LifespanWorker(
+        "vector store backlog",
+        lambda config, _container: run_vector_store_backlog(config) if config.enable_metrics else None,
+        reset_vector_store_backlog,
+    ),
+    # Turns files attached to vector stores into chunks in the tenant's database.
+    _LifespanWorker(
+        "vector store ingestion",
+        lambda config, _container, app: (
+            run_vector_store_ingestion(config, app) if config.vector_store_ingestion_enabled else None
+        ),
+        in_app=True,
+    ),
 )
 
 
 def _start_lifespan_workers(
-    config: GatewayConfig, container: Container
+    config: GatewayConfig, container: Container, app: FastAPI | None = None, *, in_app: bool | None = None
 ) -> list[tuple[asyncio.Task[None], _LifespanWorker]]:
-    """Start the workers this config runs, each paired with its registry entry."""
     return [
         (asyncio.create_task(coroutine), worker)
         for worker in _LIFESPAN_WORKERS
-        if (coroutine := worker.start(config, container)) is not None
+        if (in_app is None or worker.in_app == in_app)
+        and (coroutine := worker.begin(config, container, app)) is not None
     ]
 
 
 def _operation_id(route: APIRoute) -> str:
-    """Name an operation by its first tag and handler, so moving a path renames nothing.
-
-    The id is what a generated SDK calls the method, so the tag and the handler
-    name are published contract: renaming either renames the method. A tag given
-    at mount time comes before the router's own and wins. A route with no tag is
-    named by its handler alone.
-
-    The id carries no HTTP method. A published route must declare one method,
-    because a route with several would carry one id for all of them, and neither
-    ``name`` nor ``operation_id`` can split it. Two routes that share a tag and a
-    handler collide too; the second needs a ``name`` of its own.
+    """The id is the generated SDK's method name, so tag and handler name are published contract;
+    colliding routes need their own ``name``.
     """
     if not route.tags:
         return route.name
@@ -760,30 +739,20 @@ def _operation_id(route: APIRoute) -> str:
 
 
 def _under(path: str, prefixes: tuple[str, ...]) -> bool:
-    """Whether ``path`` is one of ``prefixes`` or sits inside one.
-
-    Compared on the segment boundary, not as a byte prefix, so a sibling that
-    merely begins with the same characters does not inherit the treatment:
-    ``/api/v1/health-internal`` is not under ``/api/v1/health``. The tuples
-    below that already end in a slash are safe either way; these do not, and
-    getting it wrong here fails open, shipping an authenticated response with
-    no ``no-store`` and no ``Vary: Authorization``.
+    """Compared on the segment boundary, not a byte prefix; an error fails open, shipping an
+    authenticated response without ``no-store``.
     """
     return any(path == prefix or path.startswith(f"{prefix}/") for prefix in prefixes)
 
 
-# Public, unauthenticated static assets that shared caches may keep. Paths here
-# set their own Cache-Control at the route (favicon.svg), so the middleware only
-# fills one in when it is missing.
+# Paths here set their own Cache-Control at the route, so the middleware only fills one in when it
+# is missing.
 _CACHEABLE_PATHS = ("/favicon.svg",)
-# Vite stamps a content hash into every /assets filename, so a given URL is
-# immutable; the middleware marks these public and cacheable for a year, since
-# StaticFiles does not set Cache-Control on its own.
+# Vite stamps a content hash into every /assets filename, so a given URL is immutable; StaticFiles
+# does not set Cache-Control on its own.
 _CACHEABLE_PREFIXES = ("/assets/",)
-# The install manifest and home-screen icons, and the dashboard's self-hosted
-# brand fonts: public like the page that links them. Their names are stable
-# rather than content-hashed, so they get a day of caching like the favicon, not
-# the immutable year /assets gets.
+# Names are stable rather than content-hashed, so they get a day of caching, not the immutable year
+# /assets gets.
 _SHORT_CACHE_PREFIXES = ("/pwa/", "/fonts/")
 
 
@@ -794,6 +763,8 @@ _CORS_ALLOW_HEADERS = (
     X_API_KEY_HEADER,
     TAGS_HEADER,
     CONVERSATION_HEADER,
+    REPORT_UNAVAILABLE_FILES_HEADER,
+    TRACE_CONTENT_HEADER,
     "Otari-Region",
     *_SDK_CORS_HEADERS,
 )
@@ -804,16 +775,17 @@ _CORS_EXPOSE_HEADERS = (
     COST_USD_HEADER,
     DEPLOYMENT_PAID_HEADER,
     ERROR_CODE_HEADER,
+    ERROR_REASON_HEADER,
     PRICING_SOURCE_HEADER,
+    SPONSORED_HEADER,
+    UNAVAILABLE_FILES_HEADER,
     USAGE_UNIT_HEADER,
     USAGE_UNITS_HEADER,
     # The scope a refused key lacks, which a browser client cannot read unexposed.
     "WWW-Authenticate",
 )
-# The endpoints ``cors_inference_origins`` opens to a browser: each one takes
-# an API key, or (the OAuth app token exchange) a code and its verifier, and
-# none takes a session or changes the deployment. The model list and the tool
-# list are what a page reads to offer models and web tools.
+# Each takes an API key (or, for the OAuth app token exchange, a code and its verifier), and none
+# takes a session or changes the deployment.
 _INFERENCE_CORS_PATHS = frozenset(
     {
         f"{API_ROOT}/chat/completions",
@@ -829,6 +801,7 @@ _INFERENCE_CORS_PATHS = frozenset(
         f"{API_ROOT}/tools",
         f"{API_ROOT}/oauth/apps/token",
         f"{API_ROOT}/oauth/apps/revoke",
+        f"{API_ROOT}/oauth/apps/register",
     }
 )
 _INFERENCE_CORS_PREFIXES = (
@@ -843,14 +816,8 @@ _INFERENCE_CORS_OPERATOR_PATHS = frozenset({f"{API_ROOT}/models/discoverable", f
 
 
 class ScopedCORSMiddleware:
-    """CORS from ``cors_allow_origins`` everywhere, and from ``cors_inference_origins`` on the model endpoints alone.
-
-    One policy answers each request, both over the same app, rather than two
-    middlewares stacked: the credentialed one, inside, would add
-    ``Access-Control-Allow-Credentials`` to a response the other had opened to
-    any origin. The model endpoints' policy never allows credentials, and a
-    request from an origin ``cors_allow_origins`` lists, the dashboard's, keeps
-    that list's policy on every path, so a Playground session still works.
+    """One policy per request, since stacked credentialed middleware could add ``Allow-Credentials``
+    to a response opened to any origin.
     """
 
     def __init__(self, app: ASGIApp, *, allow_origins: list[str], inference_origins: list[str]) -> None:
@@ -860,12 +827,8 @@ class ScopedCORSMiddleware:
                 app,
                 allow_origins=allow_origins,
                 allow_credentials="*" not in allow_origins,
-                # An overlay mounts its own routes behind this same app, so this
-                # list has to cover every method those routes use too, not just
-                # the gateway's. A workspace's web-search config is PUT, and was rejected with
-                # "Disallowed CORS method" everywhere this middleware was enabled
-                # (mozilla-ai/infrastructure -- reported from both EU stacks,
-                # which are the only ones that set cors_allow_origins at all).
+                # An overlay mounts its own routes behind this same app, so the list has to cover
+                # every method those routes use. A workspace's web-search config is PUT.
                 allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                 allow_headers=_CORS_ALLOW_HEADERS,
                 expose_headers=_CORS_EXPOSE_HEADERS,
@@ -913,15 +876,8 @@ def _is_inference_path(path: str) -> bool:
 
 
 class SecurityHeadersMiddleware:
-    """Add security headers to all responses.
-
-    Sets standard security headers on every response, plus cache-control
-    headers on non-health endpoints to prevent CDN/proxy caches from
-    storing authenticated responses.
-
-    Pure ASGI rather than ``BaseHTTPMiddleware``, which relays every chunk of a
-    response, a streamed completion's included, through a stream of its own: the
-    headers are all this sets, and they live on the response start message.
+    """Pure ASGI rather than ``BaseHTTPMiddleware``, which relays every response chunk through its
+    own stream.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -967,14 +923,12 @@ def _add_security_headers(headers: MutableHeaders, path: str, status_code: int) 
 
 
 def _validate_metrics_support(config: GatewayConfig) -> None:
-    """Refuse to start when metrics are asked for but the extra is not installed.
-
-    ``prometheus-client`` is an optional extra, and without it the metric objects
-    in :mod:`gateway.metrics` fall back to no-ops. Registering ``/metrics`` on top
-    of those would answer a scrape with an empty body, which reads as a broken
-    exporter rather than a missing install, so say which it is here instead.
+    """Without the optional ``prometheus-client`` metrics are no-ops, so ``/metrics`` would return
+    an empty body that looks like a broken exporter.
     """
     if not config.enable_metrics:
+        if config.metrics_require_api_key:
+            logger.warning("metrics_require_api_key is set but enable_metrics is not, so /metrics is not served")
         return
 
     from gateway.metrics import PROMETHEUS_AVAILABLE
@@ -988,17 +942,12 @@ def _validate_metrics_support(config: GatewayConfig) -> None:
 
 
 def _validate_client_country_database(config: GatewayConfig) -> None:
-    """Refuse to start on a country file that cannot be read, rather than finding no country for every request."""
     if config.client_country_database is not None:
         open_country_database(config.client_country_database)
 
 
 def install_rate_limits(app: FastAPI, config: GatewayConfig) -> None:
-    """Put the per-user limit and the ``rate_limits`` rules on the app, counting in the container's store.
-
-    The gateway always holds the rules, because the dashboard can add one at
-    runtime. Resolving the store opens no connection.
-    """
+    """The gateway always holds the rules, because the dashboard can add one at runtime."""
     store: RateLimitStorePort | None = app.state.container.resolve(RateLimitStorePort, None)
     app.state.rate_limit_store = store
     rpm = config.rate_limit_rpm
@@ -1007,11 +956,8 @@ def install_rate_limits(app: FastAPI, config: GatewayConfig) -> None:
 
 
 def _validate_rate_limit_store(config: GatewayConfig) -> None:
-    """Refuse to start a shared rate-limit store that has nowhere to count.
-
-    Falling back to counting per process would quietly multiply the limit by
-    the number of replicas, which is the thing a shared store was asked for to
-    prevent, so a missing URL or client library stops startup instead.
+    """Falling back to counting per process would quietly multiply the limit by the number of
+    replicas, which a shared store exists to prevent.
     """
     if config.rate_limit_store != "redis":
         return
@@ -1046,7 +992,6 @@ MEMORY_SERVICE_TOKEN_MIN_LENGTH = 32
 
 
 def _refuse_shared_secret(name: str, value: str, config: GatewayConfig) -> None:
-    """Refuse a secret equal to the master key or an ``OTARI_SECRET_KEY`` key, naming it by ``name``."""
     if value == config.master_key:
         msg = f"{name} must differ from the master key"
         raise ValueError(msg)
@@ -1056,12 +1001,8 @@ def _refuse_shared_secret(name: str, value: str, config: GatewayConfig) -> None:
 
 
 def _validate_provider_account_pepper(config: GatewayConfig, advisory_level: int = logging.WARNING) -> None:
-    """Turn provider copies off when no pepper is set, and refuse a pepper shared with another secret.
-
-    The pepper keys the digest that names a provider account. A missing one only
-    warns, at ``advisory_level``, so a first run needs no secret invented for a
-    feature it may never use. A shared value would let a leak of one secret
-    expose the other, and tie their rotations together.
+    """A missing pepper only warns so a first run needs no invented secret; sharing a value with
+    another secret would let one leak expose the other and tie their rotations.
     """
     makes_copies = config.files_api_enabled and config.files_provider_upload_enabled
     if not makes_copies:
@@ -1080,10 +1021,8 @@ def _validate_provider_account_pepper(config: GatewayConfig, advisory_level: int
 
 
 def _validate_provider_user_identifier_key(config: GatewayConfig, advisory_level: int = logging.WARNING) -> None:
-    """Refuse an end-user identifier key that shares a value with another secret.
-
-    A missing key only warns, at ``advisory_level``: refusing to start would take
-    down every deployment that upgrades without one.
+    """A missing key only warns: refusing to start would take down every deployment that upgrades
+    without one.
     """
     key = config.provider_user_identifier_key
     if key is None:
@@ -1098,12 +1037,8 @@ def _validate_provider_user_identifier_key(config: GatewayConfig, advisory_level
 
 
 async def apply_declared_access(config: GatewayConfig, session: "AsyncSession", key_format: ApiKeyFormatPort) -> None:
-    """Write the ``budgets`` and ``api_keys`` config.yml declares into the database, before the first request.
-
-    Runs on every start, including with nothing declared, so a budget or key
-    removed from config.yml stops being marked as declared. A declaration that
-    cannot be applied raises and the gateway does not start: a key without the
-    ceiling it declares would serve uncapped.
+    """Runs on every start so a budget or key removed from config.yml stops being marked declared;
+    an unappliable declaration stops the gateway.
     """
     # Only when a key is declared: resolving can create the default workspace on a schema built without Alembic.
     workspace_id = await default_workspace_id(session) if config.api_keys else None
@@ -1119,19 +1054,8 @@ async def apply_declared_access(config: GatewayConfig, session: "AsyncSession", 
         )
 
 
-# How long shutdown waits for refreshers and feature workers to acknowledge cancellation.
-#
-# Cancelling a task is a request, not a guarantee. The CancelledError is
-# delivered at whatever the task is awaiting, and a nested cancel scope there can
-# absorb it: httpx and the provider SDKs implement their own timeouts as anyio
-# cancel scopes, which call ``Task.uncancel`` when they decide the cancellation
-# was theirs. The refresher loop then resumes, falls through to its ``sleep``,
-# and naps for a whole interval (a day, for the models.dev catalog). An
-# unbounded ``await task`` never returns, so the lifespan never finishes and
-# uvicorn's shutdown hangs behind a background refresh. Bounding the wait and
-# moving on is the right trade: the event loop is torn down immediately after,
-# and no refresher owns state that a late tick could corrupt. A feature worker
-# shares the bound, so ``CoreFeature`` asks the same of it.
+# httpx and provider SDK timeouts can absorb ``CancelledError``, so the wait is bounded to avoid
+# hanging uvicorn shutdown.
 _REFRESHER_STOP_TIMEOUT_SECONDS = 5.0
 
 
@@ -1148,11 +1072,13 @@ def _log_refresher_stop(task: asyncio.Task[None], name: str) -> None:
         logger.warning("%s stopped with an unexpected error", name, exc_info=error)
 
 
-def _reset_worker_cache(worker: _LifespanWorker) -> None:
-    """Clear ``worker``'s cache, logging a failure so it cannot stop the rest of shutdown.
+def _stopped_badly(task: asyncio.Task[None]) -> bool:
+    return not task.done() or (not task.cancelled() and task.exception() is not None)
 
-    Each reset is another module's code with no shared error type, and the log
-    writer, the pooled clients and the engine still need closing after it.
+
+def _reset_worker_cache(worker: _LifespanWorker) -> None:
+    """Each reset is another module's code with no shared error type, and the log writer, pooled
+    clients and engine still need closing after it.
     """
     if worker.reset is None:
         return
@@ -1163,11 +1089,8 @@ def _reset_worker_cache(worker: _LifespanWorker) -> None:
 
 
 async def _stop_refreshers(refreshers: list[tuple[asyncio.Task[None], str]]) -> None:
-    """Cancel all refreshers, then give the group one shared shutdown bound.
-
-    ``asyncio.wait`` rather than ``await task``: it takes a timeout, and it
-    reports the outcome instead of re-raising it, so a refresher that died on an
-    unexpected error is logged here rather than aborting the rest of shutdown.
+    """``asyncio.wait`` rather than ``await task``: it takes a timeout and reports outcomes, so a
+    refresher that died unexpectedly is logged instead of aborting shutdown.
     """
     if not refreshers:
         return
@@ -1185,12 +1108,8 @@ async def _stop_refreshers(refreshers: list[tuple[asyncio.Task[None], str]]) -> 
 
 
 async def _run_feature_worker(name: str, worker: Worker, config: GatewayConfig) -> None:
-    """Run one feature worker, reporting a failure when it happens rather than at shutdown.
-
-    The refreshers above loop and catch their own errors; a feature worker is
-    another feature's code and may not. This is the top of the task, so the
-    error is handled here once: nothing awaits the task before shutdown, and
-    re-raising would only have the supervisor log the same death again then.
+    """Refreshers catch their own errors; a feature worker is another feature's code and may not, so
+    the error is handled here once.
     """
     try:
         await worker(config)
@@ -1199,11 +1118,6 @@ async def _run_feature_worker(name: str, worker: Worker, config: GatewayConfig) 
 
 
 async def _is_first_start(config: GatewayConfig) -> bool:
-    """Whether this start is the one that will generate the deployment's master key.
-
-    Nothing is configured yet on that start, and what it prints is the setup
-    link, so the reminders about optional settings left unset wait for the next one.
-    """
     if config.master_key:
         return False
     try:
@@ -1214,11 +1128,8 @@ async def _is_first_start(config: GatewayConfig) -> bool:
 
 
 async def _use_local_secret_key(config: GatewayConfig) -> None:
-    """Give a SQLite deployment with no ``OTARI_SECRET_KEY`` the key kept beside its database file.
-
-    Generated on first run only: where the database already holds encrypted
-    credentials and the file is gone, startup stops instead of making a key that
-    cannot open them. PostgreSQL is left alone, since replicas share no local file.
+    """Generated on first run only: if the database holds encrypted credentials and the file is
+    gone, startup stops; PostgreSQL is skipped.
     """
     database_file = sqlite_database_file(config.database_url)
     if database_file is None or secret_box_configured():
@@ -1227,15 +1138,40 @@ async def _use_local_secret_key(config: GatewayConfig) -> None:
     use_local_secret_key(key_file, may_generate=key_file.exists() or not await holds_encrypted_secrets())
 
 
-def _create_lifespan() -> Callable[[FastAPI], Any]:
-    """The app's lifespan: startup's checks, migrations and seeding, then shutdown's cleanup."""
+class _GatewayApp(FastAPI):
+    def setup(self) -> None:
+        self._openapi_body: tuple[dict[str, Any], str, bytes] | None = None
+        if self.openapi_url:
+            # Before FastAPI's own route for it, which encodes the whole schema again on every read.
+            self.add_route(self.openapi_url, self._serve_openapi, include_in_schema=False)
+        super().setup()
+
+    async def _serve_openapi(self, request: Request) -> Response:
+        root_path = request.scope.get("root_path", "").rstrip("/") if self.root_path_in_servers else ""
+        schema = self.openapi()
+        if (last := self._openapi_body) is None or last[0] is not schema or last[1] != root_path:
+            served = schema
+            if root_path and root_path not in {server.get("url") for server in schema.get("servers", [])}:
+                served = {**schema, "servers": [{"url": root_path}, *schema.get("servers", [])]}
+            last = self._openapi_body = (schema, root_path, bytes(JSONResponse(served).body))
+        return Response(last[2], media_type="application/json")
+
+
+def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-        """Prepare the database, prices and background tasks for ``app``, and stop them when it ends."""
-        # From the app, not a closure: app.state.config is what get_config hands
-        # every request, so startup reads the same object.
         config: GatewayConfig = app.state.config
+        app.state.app_worker_tasks = []
+
+        def ingestion_ended(task: asyncio.Task[None]) -> None:
+            logger.error(
+                "Vector store ingestion stopped; this process ingests nothing until it is restarted (%s)",
+                "cancelled" if task.cancelled() else type(task.exception()).__name__,
+            )
+            if (notify := getattr(app.state, "on_ingestion_ended", None)) is not None:
+                notify()
+
         app.state.automatic_router = None
         configure_default_pricing(config.default_pricing)
         configure_closed_models(
@@ -1244,18 +1180,12 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             open_families=config.closed_model_open_families,
         )
         configure_models_dev_base_url(config.models_dev_base_url)
-        # Bound method, not a snapshot: it reads config.providers on every call, so
-        # a provider added or re-typed in the dashboard is priced under the
-        # implementation it actually dispatches to. Deliberately not
-        # ``provider_instance_type``: that normalizes ``openai-compatible`` to
-        # ``openai``, which names a wire protocol rather than a vendor.
-        # A named hosted provider is priced as its implementation, as an instance
-        # declaring a ``provider_type`` is.
+        # Reads ``config.providers`` on every call so a dashboard-added provider is priced under its
+        # dispatch implementation.
         configure_provider_types(
             lambda name: config.provider_pricing_implementation(name) or hosted_implementation(name)
         )
         configure_hosted_names(hosted_implementation)
-        # A region of a hosted provider (``tokenhub@sg``) is priced and served as one of its provider's.
         configure_region_parents(HostedRegionIndex.parent_of)
         configure_kwargs_region_parents(HostedRegionIndex.parent_of)
         configure_usage_data_location(HostedRegionIndex.data_location_of)
@@ -1263,7 +1193,6 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         workers: list[tuple[asyncio.Task[None], _LifespanWorker]] = []
         feature_workers: list[tuple[asyncio.Task[None], str]] = []
         init_db(config)
-        # Before anything below reads a stored credential.
         await _use_local_secret_key(config)
         if (
             config.trace_content_enabled
@@ -1275,35 +1204,24 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             )
         advisory_level = logging.DEBUG if await _is_first_start(config) else logging.WARNING
         _validate_provider_user_identifier_key(config, advisory_level)
-        # On a session of its own, committed before the startup session below
-        # opens, so SQLite's one writer is never held twice. Before the
-        # bootstrap key, which a deployment that declares its keys does not need.
+        # On a session of its own, committed before the startup session below opens, so SQLite's one
+        # writer is never held twice.
         async with create_session() as session:
             await apply_declared_access(config, session, app.state.container.resolve(ApiKeyFormatPort, session))
         async with create_session() as session:
-            # Persisted dashboard overrides win over config/env; apply them
-            # before pricing init so default-pricing behavior is consistent.
             await apply_overrides_from_db(config, session)
             # The bundled catalog is several MB of JSON: build its prices here,
             # off the event loop, so no request waits on them.
             await asyncio.to_thread(load_bundled_index)
-            # After the overrides, so it sees the copy setting this process serves.
             _validate_provider_account_pepper(config, advisory_level)
             await load_persisted_price_snapshot(session)
-            # So the first request after a restart lists the stored model facts.
             await load_stored_models_dev_catalog(session)
-            # Its model facts too, off the loop, unless a stored catalog serves them.
             await asyncio.to_thread(load_bundled_fallback)
-            # Persisted tool overrides win over config/env too, so the worker
-            # reflects a prior run's dashboard change. The legacy search values
-            # are read first, to tell a file value from a stored one.
+            # The legacy search values are read first, to tell a file value from a stored one.
             legacy_search_from_file = LegacySearchValues.in_effect(config)
             stored_tool_settings = await apply_tool_overrides_from_db(config, session)
-            # Overlay dashboard-stored search tools before the checks below,
-            # so a tool added through the dashboard is one the backend-URL
-            # warning and the unpriced-tool warning can see. On a session of its
-            # own, once this one has handed its connection back, so startup
-            # holds one pooled connection at a time.
+            # On a session of its own once this one has handed its connection back, so startup holds
+            # one pooled connection at a time.
             await release_session(session)
             async with create_unit_of_work_with_session() as (search_tool_session, uow):
                 search_tools = build_search_tool_service(uow, search_tool_session, config=config)
@@ -1313,18 +1231,14 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
                 stored_tools_loaded = await search_tools.load_at_startup()
             # Before the first request, so a stored rule never lets a burst through at boot.
             await load_rate_limit_rules_at_startup(config)
-            # After the overrides, not at config load: the web-search URL a
-            # searxng search tool inherits can be the dashboard-stored one
-            # applied just above, and that tool is only broken if nothing
-            # supplied it at all.
+            # After the overrides, not at config load: the web-search URL a searxng tool inherits
+            # can be the dashboard-stored one applied just above.
             if missing_backend_url := config.search_tools_without_backend_url():
                 logger.warning(
                     "No backend URL for search tool(s): %s. POST /api/v1/search refuses them with a 400 until "
                     "each declares its own 'api_base'.",
                     ", ".join(sorted(missing_backend_url)),
                 )
-            # After the stored search tools and tool settings, for the same
-            # reason: a default set in the dashboard counts.
             warn_about_tool_instances(config)
             warn_about_legacy_search_settings(
                 config,
@@ -1332,27 +1246,22 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
                 stored_settings=stored_tool_settings,
                 stored_tools_loaded=stored_tools_loaded,
             )
-            # Generate + persist a master key on first run when none is set,
-            # so the dashboard is reachable without hand-editing config, and
-            # the management API is never left unauthenticated.
-            generated_master_key = await ensure_master_key(config, session)
-            # Dashboard sessions must not outlive the key they were minted
-            # under: revoke them all when the master key changed across a
-            # restart (e.g. OTARI_MASTER_KEY was rotated).
-            await revoke_sessions_on_master_key_change(config, session)
-            # Before pricing init, so nothing reads an entry that declares no credential.
+            generated_master_key = None
+            if worker_only:
+                await adopt_stored_master_key(config, session)
+            else:
+                generated_master_key = await ensure_master_key(config, session)
+                await revoke_sessions_on_master_key_change(config, session)
             settle_configured_providers(config)
             warn_about_ignored_provider_variables(config)
-            # Organization-scoped provider keys (otari-ai#1748, otari#643):
-            # an overlay keyed by (workspace_id, provider) rather than
-            # instance name. Empty on a fresh database (no workspace or key
-            # exists yet).
             await load_org_provider_keys_at_startup(session)
-            await bootstrap_first_api_key(config, session, app.state.container.resolve(ApiKeyFormatPort, session))
-            # Handed back first, so startup holds one pooled connection at a time.
+            if not worker_only:
+                await bootstrap_first_api_key(config, session, app.state.container.resolve(ApiKeyFormatPort, session))
             await release_session(session)
             async with create_unit_of_work() as pricing_uow:
                 await initialize_pricing_from_config(config, session, build_deployment_pricing_service(pricing_uow))
+            async with create_unit_of_work() as vector_store_uow:
+                await adopt_operator_database_name(vector_store_uow, config)
             # Only with the stored tools applied, since the writer reads the
             # merged instance maps, where a stored instance hides the config
             # entry of its name and kind, price included.
@@ -1369,13 +1278,12 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             await warn_if_gateway_tools_lack_pricing(config, session)
             await load_aliases_at_startup(session)
             await load_policies_at_startup(session)
-        # After the session above and not inside it: the runner reads through
-        # a repository, which reaches the database only through a Unit of
-        # Work of its own. It builds each stored definition into a vendor
-        # client here so the first request to need one does not wait for a
-        # vendor handshake.
+        # After the session above and not inside it: the runner reads through a repository that
+        # reaches the database only through a Unit of Work of its own.
         await RoutingService.warn_about_public_endpoints_declared_private(config)
-        await load_guardrail_runner_at_startup()
+        await load_guardrail_runner_at_startup(
+            own_credentials_required=config.organization_guardrails_need_own_credentials
+        )
         await load_provider_endpoints_at_startup()
         await load_served_models_at_startup()
         await load_workspace_hosted_access_at_startup()
@@ -1385,24 +1293,19 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             await load_sandbox_credentials_at_startup(config.effective_sandbox_provider())
         await _move_deployment_providers(config)
         await _import_configured_providers(config)
+        await _serve_models_defaults_price(config)
         await load_hosted_names_at_startup(config)
         await load_agent_recommenders_at_startup()
-        # On a Unit of Work of its own, after the session above has closed.
         await _report_hosted_providers_config(config)
         await _warn_about_legacy_tool_grants(config)
         container: Container = app.state.container
         log_writer = create_log_writer(config.log_writer_strategy, container.resolve(UsageSignalPort, None))
         memory_provider_usage = MemoryProviderUsageWriter(enforce=config.budget_strategy.strip().lower() != "disabled")
-        # The retention sweep below resolves this same port, so both it and
-        # the request path use whatever store this build bound.
         app.state.file_store = _resolve_file_store(config, container)
         app.state.trace_content = _resolve_trace_content(config, container)
         app.state.provider_files = container.resolve(ProviderFilePort, None)
         await _warn_about_unreclaimed_files(config, app.state.file_store, app.state.provider_files)
-        workers = _start_lifespan_workers(config, container)
-        # Workers of the enabled features. Same supervisor as the registry
-        # above: created here, cancelled together in ``finally`` under one
-        # shared bound.
+        workers = _start_lifespan_workers(config, container, app, in_app=False)
         feature_workers = [
             (
                 asyncio.create_task(_run_feature_worker(feature.name, feature.worker, config)),
@@ -1418,19 +1321,21 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         trace_writer: TraceWriter | None = None
         trace_writer_started = False
         content_check: asyncio.Task[None] | None = None
+        heap: asyncio.Task[None] | None = None
+        app_workers: list[tuple[asyncio.Task[None], _LifespanWorker]] = []
+        mcp_serving = AsyncExitStack()
         try:
-            # First inside the try, after every step that can refuse to start, so a
-            # refused start never leaves one open. One per app: web tools, the search
-            # endpoint and the connection tests call their providers through it.
+            mcp_endpoint: McpEndpoint | None = getattr(app.state, "mcp_endpoint", None)
+            if mcp_endpoint is not None:
+                await mcp_serving.enter_async_context(mcp_endpoint.serving())
+            # First inside the try, after every step that can refuse to start, so a refused start
+            # never leaves one open.
             app.state.web_provider_client = build_web_provider_client()
-            # In the background, so a slow key source never holds the boot.
+            app.state.mcp_tool_listings = McpToolListings()
             if config.trace_capture_enabled and config.trace_content_enabled:
                 content_check = asyncio.create_task(_check_trace_content(app.state.trace_content))
-            # Inside the try, so a failure here still stops the workers started above.
-            # Wired only where create_app set up trace capture, which a bare app has not.
             request_traces: RequestTraces | None = getattr(app.state, "request_traces", None)
             if request_traces is not None:
-                # Each usage row a request settles also becomes an LLM span on its trace.
                 log_writer = TracingLogWriter(log_writer, request_traces)
                 trace_writer = _build_trace_writer(config, app.state.trace_content)
             await log_writer.start()
@@ -1442,27 +1347,47 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
                 await trace_writer.start()
                 trace_writer_started = True
                 app.state.trace_writer = trace_writer
-            # Last, so the setup link is the final thing a first start prints. The
-            # link is a credential: shown whatever the log level, here and nowhere else.
-            log_plain(
-                *startup_notice(config, __version__, generated_master_key),
-                level=logging.INFO if generated_master_key is None else logging.CRITICAL,
-            )
+            app.state.serves_api = not worker_only
+            # After the writers, which a worker acting as a request to the app records its calls through.
+            app_workers = _start_lifespan_workers(config, container, app, in_app=True)
+            app.state.app_worker_tasks = [task for task, _worker in app_workers]
+            for task in app.state.app_worker_tasks:
+                task.add_done_callback(ingestion_ended)
+            if worker_only:
+                logger.info(
+                    "Otari %s worker is ingesting up to %d file(s) at once",
+                    __version__,
+                    config.vector_store_ingestion_concurrency,
+                )
+            else:
+                # Last, so the setup link is the final thing a first start prints. The
+                # link is a credential: shown whatever the log level, here and nowhere else.
+                log_plain(
+                    *startup_notice(config, __version__, generated_master_key),
+                    level=logging.INFO if generated_master_key is None else logging.CRITICAL,
+                )
+            heap = asyncio.create_task(keep_heap_settled())
             yield
         finally:
+            if heap is not None:
+                await _stop_refreshers([(heap, "heap")])
+            for task in app.state.app_worker_tasks:
+                task.remove_done_callback(ingestion_ended)
+            # Started last, so stopped first, while the writers they record through still run.
+            await _stop_refreshers([(task, f"{worker.name} refresher") for task, worker in app_workers])
+            if any(_stopped_badly(task) for task, _worker in app_workers) and app.state.on_ingestion_ended is not None:
+                app.state.on_ingestion_ended()
+            await mcp_serving.aclose()
             await _stop_refreshers([(task, f"{worker.name} refresher") for task, worker in workers] + feature_workers)
-            for _task, worker in workers:
+            for _task, worker in [*workers, *app_workers]:
                 _reset_worker_cache(worker)
-            # Only stop a writer that actually started; if start() raised there is
-            # nothing to stop, but the refreshers above still needed cancelling.
             if log_writer_started:
                 await log_writer.stop()
             # Taken off first, so a call that ends while it drains is not queued behind its last batch.
             if getattr(app.state, "memory_provider_usage", None) is memory_provider_usage:
                 app.state.memory_provider_usage = None
                 await memory_provider_usage.stop()
-            # After the log writer, whose last rows may still add LLM spans, and before
-            # the engines close. Bounded by its own shutdown limit.
+            # After the log writer, whose last rows may still add LLM spans.
             if trace_writer is not None and trace_writer_started:
                 app.state.trace_writer = None
                 await trace_writer.stop()
@@ -1478,9 +1403,8 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             if web_provider_client is not None:
                 del app.state.web_provider_client
                 await web_provider_client.aclose()
-            # POST /api/v1/decisions dispatches on one pooled client for the process,
-            # so shutdown owns closing it. A no-op when that endpoint was never served.
             await close_decision_client()
+            await close_database_clients()
             rate_limit_store: RateLimitStorePort | None = getattr(app.state, "rate_limit_store", None)
             if rate_limit_store is not None:
                 await rate_limit_store.aclose()
@@ -1493,18 +1417,19 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
 
 
 async def _http_exception_handler(request: Request, exc: Exception) -> Response:
-    """FastAPI's own HTTPException response, with the refusal's ``Otari-Error-Code`` as ``code`` in the body too.
-
-    A body field survives where a header does not (a proxy that drops it, an SDK
-    that surfaces only the body), so a client can map the refusal from either.
-    A ``BodyHTTPException`` is answered with its own body rather than under ``detail``.
-    A ``RefusalException`` adds its fields beside ``code``, as ``Otari-Billing-Url`` adds ``billing_url``.
+    """A body field survives where a header does not (proxy-dropped); a ``RefusalException`` adds
+    its fields beside ``code``.
     """
     if not isinstance(exc, StarletteHTTPException):
         raise exc
     code = error_code_of(exc.headers)
     if isinstance(exc, BodyHTTPException):
         body = exc.body if code is None else {**exc.body, "code": code, **body_fields_of(exc)}
+        return with_request_id(request, JSONResponse(body, status_code=exc.status_code, headers=exc.headers))
+    if is_openai_error_route(request):
+        fields = body_fields_of(exc)
+        body = {"detail": exc.detail, **({} if code is None else {"code": code}), **fields}
+        body["error"] = openai_error(exc.status_code, exc.detail, code, fields)
         return with_request_id(request, JSONResponse(body, status_code=exc.status_code, headers=exc.headers))
     if code is None:
         return with_request_id(request, await http_exception_handler(request, exc))
@@ -1519,29 +1444,18 @@ async def _http_exception_handler(request: Request, exc: Exception) -> Response:
 
 
 async def _tenancy_error_handler(request: Request, exc: Exception) -> Response:
-    """Render a tenancy domain error as the status it carries.
-
-    One handler for the whole family, so a service keeps raising domain errors
-    and no route needs a try/except (see `gateway.exceptions`). The body matches
-    FastAPI's own ``HTTPException`` shape, so a client cannot tell which layer
-    answered.
-
-    A 4xx message is written for the caller and is rendered as it is. A 5xx one
-    is not: it describes the deployment rather than the request, and
-    ``ForeignTenancyError`` already interpolates organization names and slugs
-    read out of the database. That message goes to the log, where an operator
-    can act on it, and the response carries the generic detail the rest of this
-    app's error boundary uses. The class default is 500, so this also covers a
-    future subclass that forgets to declare a status.
+    """A 4xx message is rendered as is; a 5xx one describes the deployment, so it is logged and the
+    response is generic.
     """
     if not isinstance(exc, TenancyError):  # pragma: no cover - registered for TenancyError only
         raise exc
     if isinstance(exc, DirectToolCallError):
-        # The direct tool service wrote this answer for the caller, 5xx included, and its
-        # headers carry the refusal's code or a provider failure's safe fields.
         code = error_code_of(exc.headers)
         body = {"detail": exc.message} if code is None else {"detail": exc.message, "code": code, **body_fields_of(exc)}
         return with_request_id(request, JSONResponse(body, status_code=exc.status_code, headers=exc.headers))
+    if isinstance(exc, VectorDatabaseUnavailableError):
+        # Written for the caller: it names the kind of failure and that nothing changed, never the database's text.
+        return with_request_id(request, JSONResponse({"detail": exc.message}, status_code=exc.status_code))
     if exc.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR:
         logger.error("Tenancy request failed: %s", exc.message)
         return JSONResponse(
@@ -1553,31 +1467,13 @@ async def _tenancy_error_handler(request: Request, exc: Exception) -> Response:
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.message, "code": exc.error_code},
-        headers=error_headers(exc.error_code),
+        headers={**error_headers(exc.error_code), **getattr(exc, "challenge", {})},
     )
 
 
 async def _validation_error_handler(_: Request, exc: Exception) -> Response:
-    """Render a request-validation failure without echoing what was sent.
-
-    Pydantic v2 puts the rejected value on every error entry, and FastAPI's
-    default handler serializes it straight back. On ``POST /api/v1/auth/session``
-    that value is the credential: a password longer than the field's ceiling
-    comes back in full, and a body carrying both credentials comes back with the
-    master key in it. The dashboard renders the whole ``detail`` into its error
-    banner, so the operator's own password ends up on screen.
-
-    It is also the difference between a 40-byte refusal and a reply as large as
-    the request on an unauthenticated endpoint, since the rejected value is held
-    twice more (once in the error entry, once serialized) before it is sent.
-
-    Dropping ``input`` and ``ctx`` keeps the body inside the ``ValidationError``
-    schema the OpenAPI document already publishes, which requires only ``loc``,
-    ``msg`` and ``type``.
-
-    ``code`` and ``Otari-Error-Code`` carry ``invalid_request``, as every other
-    coded refusal does, so a client maps a 422 by its code rather than by the
-    shape of ``detail``.
+    """FastAPI's default handler echoes the rejected value, leaking a password or master key, so
+    ``input`` and ``ctx`` are dropped.
     """
     if not isinstance(exc, RequestValidationError):  # pragma: no cover - registered for it only
         raise exc
@@ -1594,17 +1490,14 @@ async def _validation_error_handler(_: Request, exc: Exception) -> Response:
     )
 
 
-def create_app(config: GatewayConfig) -> FastAPI:
-    """Create and configure FastAPI application."""
-
+def create_app(config: GatewayConfig, *, worker_only: bool = False) -> FastAPI:
+    """With ``worker_only``, the same process, overlay included, serving nothing but its probes and metrics."""
     _validate_metrics_support(config)
     _validate_client_country_database(config)
     _validate_rate_limit_store(config)
     _validate_memory_service(config)
     config.validate_declared_access()
     refuse_unusable_declared_secrets(config.api_keys, config.master_key)
-    # A set-but-invalid OTARI_SECRET_KEY must not silently pass startup and then
-    # break provider-credential storage at request time. Fail fast here instead.
     validate_secret_key()
     set_config(config)
     # The search and fetch libraries leave their log filters to the host, so a
@@ -1612,19 +1505,19 @@ def create_app(config: GatewayConfig) -> FastAPI:
     # Before any route can make a provider call.
     any_search.install_log_filter()
     any_fetch.install_log_filter()
-    # any-fetch's builtin provider is otari's own fetcher, registered here rather than on import.
     register_builtin_fetcher()
 
-    app = FastAPI(
+    serves_docs = config.enable_docs and not worker_only
+    app = _GatewayApp(
         title="otari",
         description="Otari, an OpenAI-compatible AI gateway with API key management",
         version=__version__,
-        docs_url=f"{API_ROOT}/docs" if config.enable_docs else None,
-        redoc_url=f"{API_ROOT}/redoc" if config.enable_docs else None,
-        openapi_url=f"{API_ROOT}/openapi.json" if config.enable_docs else None,
+        docs_url=f"{API_ROOT}/docs" if serves_docs else None,
+        redoc_url=f"{API_ROOT}/redoc" if serves_docs else None,
+        openapi_url=f"{API_ROOT}/openapi.json" if serves_docs else None,
         swagger_ui_oauth2_redirect_url=f"{API_ROOT}/docs/oauth2-redirect",
         generate_unique_id_function=_operation_id,
-        lifespan=_create_lifespan(),
+        lifespan=_create_lifespan(worker_only=worker_only),
     )
 
     def custom_openapi() -> dict[str, Any]:
@@ -1659,7 +1552,6 @@ def create_app(config: GatewayConfig) -> FastAPI:
         }
         validation_error = openapi_schema["components"].get("schemas", {}).get("HTTPValidationError")
         if validation_error is not None:
-            # What `_validation_error_handler` adds to FastAPI's own 422 body.
             validation_error["properties"]["code"] = {
                 "type": "string",
                 "const": INVALID_REQUEST,
@@ -1680,107 +1572,14 @@ def create_app(config: GatewayConfig) -> FastAPI:
 
     app.openapi = custom_openapi  # type: ignore[method-assign]
 
-    @app.get("/auth/{provider}/callback", include_in_schema=False)
-    async def oauth_callback_landing(provider: str, request: Request) -> RedirectResponse:
-        """Bounce a provider's redirect into the dashboard page that finishes it.
-
-        The provider is given a path this process always answers, because the
-        dashboard may be served from another origin or path prefix than the
-        gateway. This sends the browser to the page ``DeploymentRoot`` renders
-        ahead of the auth gate, carrying the query the provider appended.
-
-        It holds no credential and decides nothing: the code in that query
-        is spent by ``POST /api/v1/auth/oauth/{provider}/callback``, which the
-        page reaches only after checking the state against the value the
-        browser stored. 303 rather than 307, so a browser that followed a
-        POST here would not repeat it against a page.
-
-        Not gated on the provider being configured, and not on the bundle
-        being built. A person is here because a provider sent them, and
-        landing on the dashboard's own "that did not work" panel beats a
-        bare 404 from a path they never typed.
-
-        The target is built from ``effective_ui_base_url`` rather than as
-        a root-absolute path, so a deployment whose dashboard sits under a
-        path prefix (``https://example.com/otari``) sends the browser there
-        rather than to the origin's root.
-        """
-        return RedirectResponse(
-            url=callback_landing_target(request.app.state.config, provider, request.url.query),
-            status_code=status.HTTP_303_SEE_OTHER,
-        )
-
-    @app.get("/welcome", response_class=HTMLResponse, include_in_schema=False)
-    async def root_tutorial() -> str:
-        return ROOT_TUTORIAL_HTML
-
-    @app.get("/favicon.svg", include_in_schema=False)
-    async def favicon() -> Response:
-        return Response(
-            content=FAVICON_SVG,
-            media_type="image/svg+xml",
-            headers={"Cache-Control": "public, max-age=86400"},
-        )
-
-    # The page reads /api/v1/bootstrap to learn which surfaces exist here. The dashboard is a
-    # single-page app, so a static mount for /assets plus its index.html at / and
-    # at each of its own paths is all it needs (navigation is client-side).
-    dashboard_dir = get_dashboard_dir()
-    if dashboard_dir is not None:
-        index_file = dashboard_dir / "index.html"
-        app.mount(
-            "/assets",
-            StaticFiles(directory=dashboard_dir / "assets"),
-            name="dashboard-assets",
-        )
-        # Installing the dashboard to a phone home screen needs the manifest and
-        # the PNG icons it points at (index.html links them from /pwa/).
-        pwa_dir = dashboard_dir / "pwa"
-        if pwa_dir.is_dir():
-            app.mount("/pwa", StaticFiles(directory=pwa_dir), name="dashboard-pwa")
-        # The dashboard's brand faces, which its stylesheet asks for by absolute
-        # path (/fonts/...). Self-hosted so the page needs no third-party request,
-        # which only holds if this gateway is the one serving them: unmounted, the
-        # faces 404 and the browser silently falls back to a system sans, a
-        # failure nothing in a build or a test would notice. The SIL OFL license
-        # texts sit in the same directory and are served with the faces they
-        # cover, which is the license's own redistribution condition.
-        fonts_dir = dashboard_dir / "fonts"
-        if fonts_dir.is_dir():
-            app.mount("/fonts", StaticFiles(directory=fonts_dir), name="dashboard-fonts")
-
-        @app.get("/", include_in_schema=False)
-        async def dashboard_index() -> FileResponse:
-            return FileResponse(index_file, media_type="text/html")
-
-        # Lets an open tab notice it is running code this server no longer
-        # serves, and offer a reload, instead of sitting on a stale bundle until
-        # someone thinks to clear their storage. Public like the page it
-        # describes, and read per request so an in-place rebuild is picked up.
-        # The security middleware marks it no-store, which the poll depends on.
-        @app.get("/dashboard-build.json", include_in_schema=False)
-        async def dashboard_build() -> dict[str, str]:
-            return {"build": get_dashboard_build_id(dashboard_dir), "version": __version__}
-
-        # Every other page of the dashboard is the same index.html, answered only
-        # once no route or mount has taken the path.
-        app.router.default = dashboard_fallback(index_file, app.router.not_found)
-    else:
-        # A missing bundle means nobody built it, which is the ordinary state of a
-        # source checkout now that the bundle is gitignored rather than committed.
-        # Say so once at startup, so "/" serving the tutorial reads as a build step
-        # not taken rather than as a broken dashboard.
-        logger.info(
-            'No dashboard bundle found at gateway/%s, so "/" serves the get-started tutorial '
-            "(the API is unaffected). Run `make dashboard` to build it; the Docker image builds it for you.",
-            DASHBOARD_PACKAGE_PATH,
-        )
-
-        @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-        async def root_index() -> str:
-            return ROOT_TUTORIAL_HTML
+    app.state.app_worker_tasks = []
+    app.state.on_ingestion_ended = None
+    app.state.mcp_endpoint = None
+    if not worker_only:
+        _mount_pages(app, config)
 
     # Middleware stack is registered in reverse order (last-added runs first)
+    app.add_middleware(ChangeActorMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     if config.accept_incoming_trace_context:
         app.add_middleware(TraceContextPropagationMiddleware)
@@ -1801,8 +1600,6 @@ def create_app(config: GatewayConfig) -> FastAPI:
     app.state.enabled_features = tuple(feature for feature in features.CORE_FEATURES if feature.enabled(config))
     app.state.inflight = InFlightRegistry()
     app.add_middleware(InFlightMiddleware, registry=app.state.inflight)
-    # Closes each request's trace once its response is sent, for the same reason the
-    # in-flight entry is dropped there: it is the one place every request passes once.
     app.state.request_traces = None
     app.state.trace_writer = None
     if _records_traces(app.state.enabled_features):
@@ -1838,11 +1635,8 @@ def create_app(config: GatewayConfig) -> FastAPI:
     app.state.config = config
     app.state.unavailable_model_reporter = build_unavailable_model_reporter(config)
 
-    # The composition root, built before the routers because a bootstrap may
-    # contribute some of them. Per app rather than module-global, for the same
-    # reason config is: two apps in one process must not share one. A bootstrap
-    # that cannot be loaded raises here, so a deployment that named one and got
-    # it wrong fails to start instead of quietly running the plain build.
+    # Built before the routers because a bootstrap may contribute some; one that cannot be loaded
+    # raises.
     app.state.container = build_container(
         config.bootstrap,
         config=config,
@@ -1853,17 +1647,100 @@ def create_app(config: GatewayConfig) -> FastAPI:
         memory_provider_types=functools.partial(app_memory_provider_types, app.state),
         # Started by the lifespan; until then, and after it stops, calls are not metered.
         memory_provider_meter=lambda: getattr(app.state, "memory_provider_usage", None),
+        signup_invite=functools.partial(build_invitation_link, config=config),
     )
     install_rate_limits(app, config)
 
-    register_routers(app, config)
+    (register_worker_routers if worker_only else register_routers)(app, config)
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
     app.add_exception_handler(TenancyError, _tenancy_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
 
-    if config.enable_metrics:
-        from gateway.metrics import metrics_endpoint
-
-        app.add_route("/metrics", metrics_endpoint, methods=["GET"])
-
     return app
+
+
+def _mount_pages(app: FastAPI, config: GatewayConfig) -> None:
+    @app.get("/auth/{provider}/callback", include_in_schema=False)
+    async def oauth_callback_landing(provider: str, request: Request) -> RedirectResponse:
+        """Bounce a provider's redirect into the dashboard page that finishes it.
+
+        The provider is given a path this process always answers, because the
+        dashboard may be served from another origin or path prefix than the
+        gateway. This sends the browser to the page ``DeploymentRoot`` renders
+        ahead of the auth gate, carrying the query the provider appended.
+
+        It holds no credential and decides nothing: the code in that query
+        is spent by ``POST /api/v1/auth/oauth/{provider}/callback``, which the
+        page reaches only after checking the state against the value the
+        browser stored. 303 rather than 307, so a browser that followed a
+        POST here would not repeat it against a page.
+
+        Not gated on the provider being configured, and not on the bundle
+        being built. A person is here because a provider sent them, and
+        landing on the dashboard's own "that did not work" panel beats a
+        bare 404 from a path they never typed.
+
+        The target is built from ``effective_ui_base_url`` rather than as
+        a root-absolute path, so a deployment whose dashboard sits under a
+        path prefix (``https://example.com/otari``) sends the browser there
+        rather than to the origin's root.
+        """
+        return RedirectResponse(
+            url=callback_landing_target(request.app.state.config, provider, request.url.query),
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    # At the root rather than under the API, where an MCP client's configuration expects a short URL.
+    if config.mcp_server_enabled:
+        app.state.mcp_endpoint = mount_mcp_server(app, config)
+
+    @app.get("/welcome", response_class=HTMLResponse, include_in_schema=False)
+    async def root_tutorial() -> str:
+        return ROOT_TUTORIAL_HTML
+
+    @app.get("/favicon.svg", include_in_schema=False)
+    async def favicon() -> Response:
+        return Response(
+            content=FAVICON_SVG,
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    dashboard_dir = get_dashboard_dir()
+    if dashboard_dir is not None:
+        index_file = dashboard_dir / "index.html"
+        app.mount(
+            "/assets",
+            StaticFiles(directory=dashboard_dir / "assets"),
+            name="dashboard-assets",
+        )
+        pwa_dir = dashboard_dir / "pwa"
+        if pwa_dir.is_dir():
+            app.mount("/pwa", StaticFiles(directory=pwa_dir), name="dashboard-pwa")
+        # Self-hosted so the page makes no third-party request; the SIL OFL texts are served with
+        # the faces as the license requires.
+        fonts_dir = dashboard_dir / "fonts"
+        if fonts_dir.is_dir():
+            app.mount("/fonts", StaticFiles(directory=fonts_dir), name="dashboard-fonts")
+
+        @app.get("/", include_in_schema=False)
+        async def dashboard_index() -> FileResponse:
+            return FileResponse(index_file, media_type="text/html")
+
+        # Public like the page it describes, and read per request so an in-place rebuild is picked
+        # up. The security middleware marks it no-store, which the poll depends on.
+        @app.get("/dashboard-build.json", include_in_schema=False)
+        async def dashboard_build() -> dict[str, str]:
+            return {"build": get_dashboard_build_id(dashboard_dir), "version": __version__}
+
+        app.router.default = dashboard_fallback(index_file, app.router.not_found)
+    else:
+        logger.info(
+            'No dashboard bundle found at gateway/%s, so "/" serves the get-started tutorial '
+            "(the API is unaffected). Run `make dashboard` to build it; the Docker image builds it for you.",
+            DASHBOARD_PACKAGE_PATH,
+        )
+
+        @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+        async def root_index() -> str:
+            return ROOT_TUTORIAL_HTML

@@ -5,6 +5,7 @@ import {
   gotoRoute,
   login,
   nav,
+  openAccountMenu,
   pressRowAction,
 } from "../helpers"
 import { call, docScreenshot, listed } from "./fixtures"
@@ -29,8 +30,12 @@ async function cleanUp(page: Page): Promise<void> {
 }
 
 async function openProviders(page: Page): Promise<void> {
-  await page.getByRole("link", { name: "Organization", exact: true }).click()
-  await nav(page).getByRole("button", { name: "Providers" }).click()
+  const menu = await openAccountMenu(page)
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("button", { name: "Providers" })
+    .click()
   await nav(page).getByRole("link", { name: "Inference" }).click()
 }
 
@@ -75,17 +80,22 @@ test("add, choose and rotate provider keys", async ({ page }) => {
     await expect(production).toContainText("DEFAULT")
     await docScreenshot(page, "manage-provider-keys-list")
 
-    await nav(page).getByRole("link", { name: "Workspaces" }).click()
-    await page
-      .getByRole("main")
-      .getByRole("link", { name: "Default workspace", exact: true })
+    // The steps send another workspace's pages through this list.
+    await nav(page)
+      .getByRole("region", { name: "Organization" })
+      .getByRole("link", { name: "Workspaces" })
       .click()
-    await page
-      .getByRole("main")
-      .getByRole("button", { name: "Providers" })
+    await expect(
+      page
+        .getByRole("main")
+        .getByRole("link", { name: "Default workspace", exact: true }),
+    ).toBeVisible()
+    await nav(page)
+      .getByRole("region", { name: "Workspace" })
+      .getByRole("link", { name: "Model & provider access" })
       .click()
     // A provider's keys fold under one row until it is opened.
-    await page.getByRole("button", { name: /^openai 2 keys/ }).click()
+    await page.getByRole("button", { name: /^OpenAI 2 keys/ }).click()
     await expect(page.getByText("backup").first()).toBeVisible()
     await docScreenshot(page, "manage-provider-keys-workspace")
 
@@ -99,7 +109,7 @@ test("add, choose and rotate provider keys", async ({ page }) => {
     // the old key.
     // Out of the organization rail, which has no Sessions, into the workspace.
     await gotoRoute(page, "/")
-    await nav(page).getByRole("link", { name: "Sessions" }).click()
+    await nav(page).getByRole("link", { name: "Traces" }).click()
     await page.getByRole("link", { name: "Requests", exact: true }).click()
     await openProviders(page)
     const old = page.getByRole("row", { name: /production/ })

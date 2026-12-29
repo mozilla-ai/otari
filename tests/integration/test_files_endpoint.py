@@ -29,9 +29,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
-from gateway.core.config import API_ROOT, API_VERSION, GatewayConfig
+from gateway.core.config import API_ROOT, API_VERSION, END_USER_BUDGET_HEADER, GatewayConfig
 from gateway.core.database import release_session
-from gateway.core.error_codes import ERROR_CODE_HEADER, USER_MISMATCH
+from gateway.core.error_codes import (
+    END_USER_BUDGET_WITHOUT_END_USER,
+    ERROR_CODE_HEADER,
+    USER_MISMATCH,
+    USER_NOT_FOUND,
+)
 from gateway.models.files import FileObject, FileProviderCopy
 from gateway.services.file_extractors import ExtractionResult
 
@@ -96,6 +101,49 @@ def test_upload_too_large_rejected(
         files={"file": ("big.bin", b"x" * 64, "application/octet-stream")},
     )
     assert resp.status_code == 413
+
+
+def test_a_full_workspace_refuses_uploads_until_a_file_is_deleted(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    tmp_file_store: None,
+    test_config: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(test_config, "files_workspace_max_files", 1)
+    monkeypatch.setattr(test_config, "files_workspace_max_bytes", 8)
+
+    def upload(payload: bytes) -> Any:
+        return client.post(
+            f"{API_ROOT}/files", headers=api_key_header, files={"file": ("a.txt", payload, "text/plain")}
+        )
+
+    first = upload(b"abcd")
+    assert first.status_code == 200, first.text
+    full = upload(b"efgh")
+    assert full.status_code == 413
+    assert "storage limit" in full.json()["detail"]
+    # The refused upload deleted nothing.
+    kept = client.get(f"{API_ROOT}/files/{first.json()['id']}/content", headers=api_key_header)
+    assert kept.status_code == 200
+    assert kept.content == b"abcd"
+
+    assert client.delete(f"{API_ROOT}/files/{first.json()['id']}", headers=api_key_header).status_code == 200
+    assert upload(b"x" * 9).status_code == 413
+    assert upload(b"efgh").status_code == 200
+
+
+def test_an_upload_cannot_claim_the_code_execution_output_purpose(
+    client: TestClient, api_key_header: dict[str, str], tmp_file_store: None
+) -> None:
+    resp = client.post(
+        f"{API_ROOT}/files",
+        headers=api_key_header,
+        data={"purpose": "code_execution_output"},
+        files={"file": ("a.txt", b"abcd", "text/plain")},
+    )
+    assert resp.status_code == 400
+    assert "reserved" in resp.json()["detail"]
 
 
 def test_upload_body_over_the_route_limit_is_refused_before_parsing(
@@ -364,6 +412,12 @@ def test_a_key_without_files_read_cannot_hand_a_stored_file_to_a_model(
     assert resp.status_code == 403, resp.text
     assert "files:read" in resp.json()["detail"]
     assert not reached_provider
+    assert resp.headers["Otari-Error-Code"] == "key_scope_missing"
+    rows = client.get(f"{API_ROOT}/usage", params={"status": "error"}, headers=master_key_header).json()
+    assert len(rows) == 1, rows
+    assert rows[0]["error_code"] == "key_scope_missing"
+    assert rows[0]["endpoint"] == "/v1/chat/completions"
+    assert "'files:read'" in rows[0]["error_message"]
 
 
 def test_a_key_without_files_read_still_sends_back_a_code_execution_result(
@@ -419,6 +473,89 @@ def _service_key(client: TestClient, master_key_header: dict[str, str], header_n
     )
     assert created.status_code == 200, created.text
     return {header_name: f"Bearer {created.json()['key']}"}
+
+
+def test_an_upload_starts_its_end_user_on_the_budget_the_header_names(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    tmp_file_store: None,
+) -> None:
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 1.0}, headers=master_key_header)
+    assert budget.status_code == 200, budget.text
+    budget_id = budget.json()["budget_id"]
+    created = client.post(
+        f"{API_ROOT}/keys",
+        json={
+            "key_name": "svc",
+            "user_id": "svc",
+            "is_service_key": True,
+            "scopes": ALL_SERVICE_KEY_SCOPES,
+            "end_user_budget_ids": [budget_id],
+        },
+        headers=master_key_header,
+    )
+    assert created.status_code == 200, created.text
+    service_key = {next(iter(api_key_header)): f"Bearer {created.json()['key']}"}
+
+    up = client.post(
+        f"{API_ROOT}/files",
+        headers={**service_key, END_USER_BUDGET_HEADER: budget_id},
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+        data={"user": "alice"},
+    )
+    assert up.status_code == 200, up.text
+
+    listed = client.get(f"{API_ROOT}/end-users", params={"external_id": "alice"}, headers=service_key)
+    assert listed.status_code == 200, listed.text
+    (end_user,) = listed.json()
+    assert end_user["budget_id"] == budget_id
+
+
+def test_an_end_user_budget_on_an_upload_naming_no_end_user_is_refused(
+    client: TestClient, api_key_header: dict[str, str], tmp_file_store: None
+) -> None:
+    up = client.post(
+        f"{API_ROOT}/files",
+        headers={**api_key_header, END_USER_BUDGET_HEADER: "any-budget"},
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+    )
+
+    assert up.status_code == 400, up.text
+    assert up.headers.get(ERROR_CODE_HEADER) == END_USER_BUDGET_WITHOUT_END_USER
+
+
+def test_a_master_key_upload_naming_an_unknown_user_is_a_404(
+    client: TestClient, master_key_header: dict[str, str], tmp_file_store: None
+) -> None:
+    up = client.post(
+        f"{API_ROOT}/files",
+        headers=master_key_header,
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+        data={"user": "no-such-user"},
+    )
+
+    assert up.status_code == 404, up.text
+    assert up.headers.get(ERROR_CODE_HEADER) == USER_NOT_FOUND
+
+
+def test_a_master_key_upload_naming_a_deleted_user_is_a_404(
+    client: TestClient, master_key_header: dict[str, str], tmp_file_store: None
+) -> None:
+    created = client.post(f"{API_ROOT}/users", json={"user_id": "gone-user"}, headers=master_key_header)
+    assert created.status_code == 200, created.text
+    deleted = client.delete(f"{API_ROOT}/users/gone-user", headers=master_key_header)
+    assert deleted.status_code in (200, 204), deleted.text
+
+    up = client.post(
+        f"{API_ROOT}/files",
+        headers=master_key_header,
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+        data={"user": "gone-user"},
+    )
+
+    assert up.status_code == 404, up.text
+    assert up.headers.get(ERROR_CODE_HEADER) == USER_NOT_FOUND
 
 
 def test_a_service_key_keeps_each_end_users_files_apart(
@@ -517,6 +654,85 @@ def test_a_file_id_the_caller_cannot_reach_is_a_400_naming_it(
 
     assert resp.status_code == 400, resp.text
     assert "file-nope" in resp.text
+    mock_acompletion.assert_not_called()
+
+
+def test_a_deeply_nested_file_id_is_refused_through_the_chat_route(
+    client: TestClient, api_key_header: dict[str, str], tmp_file_store: None
+) -> None:
+    """A payload nested until the walk would overflow the stack is refused rather than forwarded."""
+    nested: Any = {"type": "function_call_output", "call_id": "call_1", "output": [{"type": "text", "text": "deep"}]}
+    for _ in range(1200):
+        nested = {"type": "function_call_output", "call_id": "call_1", "output": [nested]}
+
+    mock_acompletion = AsyncMock(return_value=_make_completion())
+    body = {
+        "model": "ollama:llama3",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "and"},
+                    {"type": "function_call_output", "call_id": "call_x", "output": [nested]},
+                    {"type": "file", "file": {"file_id": "file-nope"}},
+                ],
+            }
+        ],
+    }
+    with patch("gateway.api.routes.chat.acompletion", new=mock_acompletion):
+        resp = client.post(f"{API_ROOT}/chat/completions", headers=api_key_header, json=body)
+
+    assert resp.status_code >= 500, resp.text
+    mock_acompletion.assert_not_called()
+
+
+def test_a_normalizer_failure_refuses_rather_than_forwarding_the_file_id(
+    client: TestClient, api_key_header: dict[str, str], tmp_file_store: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass that cannot finish must not hand the provider the caller's own file id."""
+
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the walk stopped")
+
+    monkeypatch.setattr("gateway.services.content_normalizer._normalize_block", broken)
+
+    mock_acompletion = AsyncMock(return_value=_make_completion())
+    body = {
+        "model": "ollama:llama3",
+        "messages": [{"role": "user", "content": [{"type": "file", "file": {"file_id": "file-nope"}}]}],
+    }
+    with patch("gateway.api.routes.chat.acompletion", new=mock_acompletion):
+        resp = client.post(f"{API_ROOT}/chat/completions", headers=api_key_header, json=body)
+
+    assert resp.status_code >= 500, resp.text
+    mock_acompletion.assert_not_called()
+
+
+def test_a_files_store_error_refuses_rather_than_forwarding_the_file_id(
+    client: TestClient, api_key_header: dict[str, str], tmp_file_store: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lookup that raises is refused through the real classification, at the top level and under a tool result."""
+
+    async def broken_lookup(self: Any, file_id: str, scope: Any) -> None:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr("gateway.services.files.FileService.staged_upload", broken_lookup)
+
+    mock_acompletion = AsyncMock(return_value=_make_completion())
+    block: dict[str, Any] = {"type": "file", "file": {"file_id": "file-nope"}}
+    for content in (
+        [block],
+        [{"type": "tool_result", "tool_use_id": "toolu_01", "content": [block]}],
+    ):
+        with patch("gateway.api.routes.chat.acompletion", new=mock_acompletion):
+            resp = client.post(
+                f"{API_ROOT}/chat/completions",
+                headers=api_key_header,
+                json={"model": "ollama:llama3", "messages": [{"role": "user", "content": content}]},
+            )
+
+        assert resp.status_code >= 500, resp.text
+
     mock_acompletion.assert_not_called()
 
 

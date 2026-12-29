@@ -44,8 +44,8 @@ This example uses OpenAI and Anthropic because they make the routing story easy 
 
 Start with bring-your-own-provider setup, because that is where multi-provider complexity usually begins.
 
-1. From the main dashboard, click **Organization**.
-2. Select **Providers**, then **Inference**.
+1. From the main dashboard, open the account menu in the bottom-left corner and choose **Settings**.
+2. Under **Organization**, select **Providers**, then **Inference**.
 3. Click **Add provider key** in the top-right corner.
 4. Select the **Provider** from the dropdown, for example, **OpenAI**.
 5. Enter a **Name** to easily distinguish multiple keys for the same provider, such as `production`, `staging`, or `backup`.
@@ -81,10 +81,10 @@ This is the only credential your application needs to send requests through Otar
 The routing policies let you control how requests are routed across models and providers. A policy has a name, which your application sends as the model. When creating a policy, you can choose the routing strategy that best fits your needs:
 
 1. Open the target workspace.
-2. Open **Rules**, then the **Routing** tab.
+2. Open **Routing**.
 3. Click **Create policy**.
 4. Choose the routing strategy:
-   * **Fallback**: Define the ordered list of models to use if the main model call fails, helping keep requests running when a model or provider is unavailable. This is the routing option we’ll be testing in this guide.
+   * **Fallback**: Define the ordered list of models to use if the main model call fails, helping keep requests running when a model or provider is unavailable. This is the routing option we'll be testing in this guide.
    * **Split traffic**: Distribute requests across multiple models based on the percentage weights you define.
    * **Spill over at rate limits**: Move to the next model when one hits its rate limit.
    * **Tier down on budget**: Automatically switch to a cheaper model when spending reaches a defined threshold, such as 80% of your budget.
@@ -140,7 +140,7 @@ The response's `Otari-Model` header names the model that answered, and `Otari-Fa
 
 ## Why this matters in practice
 
-Multi-provider routing is not just a nice-to-have abstraction. It changes how you operate AI in production.
+Multi-provider routing changes how you operate AI in production.
 
 * You stop hardcoding provider choices into application logic.
 * You can swap providers without rewriting every caller.
@@ -154,7 +154,7 @@ So far, every request has succeeded on the primary, so you haven't seen the fall
 
 Temporarily break the primary for the workspace you used above, then send the same request with its API key:
 
-1. In **Organization** → **Providers** → **Inference**, add an OpenAI key with an invalid value, named `fallback-test`. Leave the Anthropic key valid.
+1. Open the account menu and choose **Settings**, then **Organization** → **Providers** → **Inference**, then add an OpenAI key with an invalid value, named `fallback-test`. Leave the Anthropic key valid.
 2. Pin that workspace to `fallback-test`, as in [Control workspace access](model-providers.md#control-workspace-access). Other workspaces keep the organization's key.
 3. Send the same `production-chat` request from step 4, unchanged.
 
@@ -167,8 +167,8 @@ When you're done, remove the `fallback-test` key. If the workspace was pinned to
 **Routing** lists each policy with its main model, its backups in order, and who
 it applies to. A policy's **Test** section shows the models a request would try,
 in order, and any left out with the reason, without sending one; see
-[Explain a policy](routing.md#explain-a-policy). Below the policies, **Automatic fallback** lists every model your
-organization sent requests to in the last 30 days, most requested first, by
+[Explain a policy](routing.md#explain-a-policy). Below the policies, **Automatic fallback** lists models from the
+requests you can see in the last 30 days, most requested first, by
 catalog id (see [Catalog spellings](models.md#catalog-spellings)). Each row shows:
 
 - its request count;
@@ -179,9 +179,9 @@ catalog id (see [Catalog spellings](models.md#catalog-spellings)). Each row show
 
 That order is a baseline: automatic routing can reorder it per request, and a
 key's allow-list or a missing credential can leave a provider out. A row whose
-requests named a provider or a policy opens on the API keys that sent them. An
-owner or admin sees every workspace in the organization; anyone else, the
-workspaces they belong to.
+requests named a provider or a policy opens on the API keys that sent them. The
+[key names and request counts](review-usage-and-requests.md#requests) cover
+your own requests and all requests in workspaces you manage.
 
 ## A good first production pattern
 

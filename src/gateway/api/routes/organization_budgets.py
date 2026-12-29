@@ -1,11 +1,3 @@
-"""The caller's organization's spend budgets and ceilings.
-
-A budget is the figure and a ceiling is where it applies, so both routers live in one module.
-The routes sit under ``/me``, because the caller's identity names the organization and no request parameter can.
-No route here catches a domain error, because each error carries its own status.
-A budget with no ``organization_id`` belongs to the deployment, and no route here lists, offers or repoints one.
-"""
-
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
@@ -21,12 +13,9 @@ from gateway.schemas.budgets import (
     OrganizationScopedBudgetPublic,
     OrganizationScopedBudgetsPublic,
     OrganizationScopedBudgetUpdate,
+    OwnSpendCeilingsPublic,
 )
 
-# Master key on the router, as every management router declares it.
-# The role gate is a separate question answered in the service: the credential
-# says a request is authenticated, the membership says whether that identity may
-# set what this organization's members are allowed to spend.
 budgets_router = APIRouter(
     prefix="/organizations/me/budgets",
     tags=["organization-budgets"],
@@ -105,6 +94,20 @@ async def list_organization_spend_ceilings(
     organization's spend, so leaving it out would let the page read as uncapped.
     """
     return await service.list_organization_ceilings(user=current_identity, skip=skip, limit=limit)
+
+
+@ceilings_router.get("/mine")
+async def list_own_spend_ceilings(
+    service: BudgetServiceDep,
+    current_identity: CurrentIdentity,
+) -> OwnSpendCeilingsPublic:
+    """List the ceilings on the caller themselves in this organization. Any role.
+
+    Their membership of the organization and of each of its workspaces they are in, which are the
+    person limits a request of theirs must pass. A workspace's, the organization's or a key's ceiling
+    is not listed, because its spend is not the caller's alone.
+    """
+    return await service.list_own_ceilings(user=current_identity)
 
 
 @ceilings_router.post("", status_code=status.HTTP_201_CREATED)

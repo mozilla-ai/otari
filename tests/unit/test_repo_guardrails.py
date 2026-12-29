@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner, Result
 
-import otari_agent.hook as hook_cli
+import otari_agent.guardrails_cli as guardrails_cli
 
 pytestmark = pytest.mark.usefixtures("isolated_home", "no_otari_env")
 
@@ -19,7 +19,7 @@ def _in_repo_root(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _validate(*args: str) -> Result:
-    return CliRunner().invoke(hook_cli.guardrails, ["validate", "--repo-only", *args])
+    return CliRunner().invoke(guardrails_cli.guardrails, ["validate", "--repo-only", *args])
 
 
 def test_the_committed_guardrail_has_no_errors() -> None:

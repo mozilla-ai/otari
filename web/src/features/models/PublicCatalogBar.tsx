@@ -9,11 +9,9 @@ import {
 } from "@/features/models/publicCatalog"
 import { publicProvidersHref } from "@/features/providers/publicProviders"
 import { followInAppLink, routeHref } from "@/shared/helpers/appLocation"
-import { OTARI_COMMUNITY_URL } from "@/shared/helpers/community"
+import { GITHUB_URL, OTARI_COMMUNITY_URL } from "@/shared/helpers/community"
 import { documentationHref } from "@/shared/helpers/docs"
 import { useDeployment } from "@/shared/hooks/useDeployment"
-
-const GITHUB_URL = "https://github.com/mozilla-ai/otari"
 
 // Desktop only, and no display of its own: an `inline-flex` here is emitted
 // after `hidden` and would show these at phone width, where the menu has them.
@@ -24,7 +22,7 @@ const DRAWER_LINK =
 
 /**
  * The public catalog's bar: the same destinations as the site in front of it
- * (Models, Providers, Documentation, Log in, Sign up, GitHub, Discord), so a visitor who
+ * (Models, Providers, Docs, Log in, Sign up, GitHub, Discord), so a visitor who
  * came from that site's navbar finds the same one here. The logo goes back to the site
  * where the deployment names one (`site_url`), else to the catalog.
  *
@@ -73,7 +71,7 @@ export function PublicCatalogBar({
           rel="noopener noreferrer"
           className={LINK}
         >
-          Documentation
+          Docs
         </a>
         <a href={routeHref("/")} onClick={followInAppLink} className={LINK}>
           Log in
@@ -164,7 +162,7 @@ export function PublicCatalogBar({
                     rel="noopener noreferrer"
                     className={DRAWER_LINK}
                   >
-                    Documentation
+                    Docs
                   </a>
                   <a
                     href={GITHUB_URL}

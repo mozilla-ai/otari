@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test"
 
-import { login, nav } from "../helpers"
+import { login, nav, openAccountMenu } from "../helpers"
 import { docScreenshot } from "./fixtures"
 
 /** Pick the first option of a select, by the select's label. */
@@ -12,8 +12,12 @@ async function pickFirst(page: Page, dialog: Locator, label: RegExp) {
 // Both dialogs are captured filled in and never submitted.
 test("configure and mandate a guardrail", async ({ page }) => {
   await login(page)
-  await page.getByRole("link", { name: "Organization", exact: true }).click()
-  await nav(page).getByRole("link", { name: "Guardrails" }).click()
+  const menu = await openAccountMenu(page)
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("link", { name: "Guardrails" })
+    .click()
 
   await page.getByRole("button", { name: "Configure guardrail" }).click()
   const definition = page.getByRole("dialog")

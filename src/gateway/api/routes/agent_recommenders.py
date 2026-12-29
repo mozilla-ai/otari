@@ -1,18 +1,5 @@
-"""The Subagent router operator API.
-
-The stored decision models that recommend a subagent's model when a coding
-agent asks ``POST /api/v1/routing/recommend``: which provider and model, on
-what key, and the two token rates the caller is charged at. One is switched
-on at a time.
-
-Two gates on the router, as on hosted providers: ``verify_master_key`` asks
-whether the caller authenticated, and the operator gate whether that caller
-may act deployment-wide, refusing everyone else with the 404 ``/api/v1/admin``
-answers. Declared on the router so a route added later inherits both.
-
-**This surface never returns a key.** A router is known by its provider, its
-model and the last four characters of its key, and that is all a client ever
-learns about it.
+"""The router has two gates, authentication and the operator gate, and this surface never returns a
+key.
 """
 
 import uuid
@@ -34,7 +21,6 @@ router = APIRouter(
     dependencies=[Depends(verify_master_key), Depends(require_deployment_operator_or_absent)],
 )
 
-# The decision models that pick a subagent's model. The page is operator-only.
 SURFACE = Surface("agent_recommenders")
 
 

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 
-import { login, nav, tableRows } from "../helpers"
+import { login, nav, openAccountMenu, tableRows } from "../helpers"
 import { PARITY_SESSION } from "../parity-data"
 import { docScreenshot } from "./fixtures"
 
@@ -9,7 +9,7 @@ import { docScreenshot } from "./fixtures"
 // would show in the parity flows.
 test("look at a session", async ({ page }) => {
   await login(page)
-  await nav(page).getByRole("link", { name: "Sessions" }).click()
+  await nav(page).getByRole("link", { name: "Traces" }).click()
   const row = tableRows(page, "Sessions").filter({
     hasText: PARITY_SESSION.agent,
   })
@@ -32,13 +32,22 @@ test("look at a session", async ({ page }) => {
 // be turned on depends on the deployment.
 test("find the content switch", async ({ page }) => {
   await login(page)
-  await page.getByRole("link", { name: "Organization", exact: true }).click()
-  await nav(page).getByRole("link", { name: "Workspaces" }).click()
-  await page
-    .getByRole("main")
-    .getByRole("link", { name: "Default workspace", exact: true })
+  const menu = await openAccountMenu(page)
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  // The steps send another workspace's pages through this list.
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("link", { name: "Workspaces" })
     .click()
-  await page.getByRole("main").getByRole("button", { name: "General" }).click()
+  await expect(
+    page
+      .getByRole("main")
+      .getByRole("link", { name: "Default workspace", exact: true }),
+  ).toBeVisible()
+  await nav(page)
+    .getByRole("region", { name: "Workspace" })
+    .getByRole("link", { name: "General" })
+    .click()
   await expect(
     page.getByRole("switch", { name: "Keep what agent sessions were about" }),
   ).toBeVisible()

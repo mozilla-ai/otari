@@ -1,4 +1,4 @@
-# SearXNG settings — gateway-bundled default.
+# SearXNG settings, gateway-bundled default.
 #
 # Mounted at /etc/searxng/settings.yml by docker-compose.yml's `searxng`
 # service (web-search profile). The gateway's WebSearchBackend calls this
@@ -10,7 +10,7 @@
 # (duckduckgo, mojeek, qwant, wikipedia) is the most defensible OSS
 # combination; operators who enable major-engine scraping should review the
 # upstream ToS first. Commercial / production deployments should swap this
-# container for a licensed-API backend — see docker-compose.yml.
+# container for a licensed-API backend. See docker-compose.yml.
 #
 # Reference: https://docs.searxng.org/admin/settings/index.html
 
@@ -47,7 +47,7 @@ ui:
 
 # Engines: explicitly enabled (everything else stays at the default-settings
 # value, which for major engines is disabled-by-default for many of them
-# anyway — but we list ours by name to make the intent loud).
+# anyway, but we list ours by name to make the intent loud).
 engines:
   - name: duckduckgo
     disabled: false

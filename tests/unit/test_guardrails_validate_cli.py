@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner, Result
 
+import otari_agent.guardrails_cli as guardrails_cli
 import otari_agent.hook as hook_cli
 
 pytestmark = pytest.mark.usefixtures("isolated_home", "no_otari_env")
@@ -94,7 +95,7 @@ def _write(repo: Path, policy: str) -> None:
 
 
 def _invoke(*args: str) -> Result:
-    return CliRunner().invoke(hook_cli.guardrails, ["validate", *args])
+    return CliRunner().invoke(guardrails_cli.guardrails, ["validate", *args])
 
 
 def test_fails_outside_a_git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -268,7 +269,7 @@ def test_a_glob_matching_only_an_ignored_file_is_reported(repo: Path) -> None:
 
 
 def test_the_help_says_how_to_accept_a_warning() -> None:
-    result = CliRunner().invoke(hook_cli.guardrails, ["validate", "--help"])
+    result = CliRunner().invoke(guardrails_cli.guardrails, ["validate", "--help"])
     assert "accept_warnings" in result.output
 
 

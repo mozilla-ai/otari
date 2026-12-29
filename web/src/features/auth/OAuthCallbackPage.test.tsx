@@ -330,13 +330,14 @@ describe("OAuthCallbackPage", () => {
     const TERMS_KEY = "otari.oauth.terms-accepted"
     const realLocation = window.location
 
-    function renderWithTerms(route: string) {
+    function renderWithTerms(route: string, ipConsentProviders: string[] = []) {
       return render(
         <AppProviders>
           <DeploymentProvider
             value={bootstrap({
               oauth_providers: ["google"],
               terms_url: "https://otari.example.com/terms",
+              ip_consent_providers: ipConsentProviders,
             })}
           >
             <Harness route={route} />
@@ -411,13 +412,10 @@ describe("OAuthCallbackPage", () => {
       expect(
         screen.getByRole("link", { name: "Back to sign in" }),
       ).toHaveAttribute("href", "/organization/billing")
-      const again = screen.getByRole("button", { name: "Sign in with Google" })
-      expect(again).toBeDisabled()
-
+      expect(screen.queryByRole("checkbox")).toBeNull()
       await user.click(
-        screen.getByRole("checkbox", { name: "I accept the Terms of Service" }),
+        screen.getByRole("button", { name: "Sign in with Google" }),
       )
-      await user.click(again)
 
       await waitFor(() =>
         expect(assign).toHaveBeenCalledWith(
@@ -433,6 +431,33 @@ describe("OAuthCallbackPage", () => {
       expect(window.sessionStorage.getItem(RETURN_KEY)).toBe(
         "/organization/billing",
       )
+    })
+
+    it("locks the IP consent box while the provider start is pending, and frees it when it fails", async () => {
+      window.sessionStorage.setItem(STATE_KEY, "the-state")
+      let answer: (response: Response) => void = () => undefined
+      vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(termsRefusal())
+        .mockReturnValueOnce(
+          new Promise<Response>((resolve) => {
+            answer = resolve
+          }),
+        )
+      const user = userEvent.setup()
+
+      renderWithTerms(
+        "/sign-in/google/callback?code=the-code&state=the-state",
+        ["openai"],
+      )
+
+      const box = await screen.findByRole("checkbox", { name: /OpenAI models/ })
+      await user.click(
+        screen.getByRole("button", { name: "Sign in with Google" }),
+      )
+      await waitFor(() => expect(box).toBeDisabled())
+
+      answer(jsonResponse({ detail: "Unavailable" }, 503))
+      await waitFor(() => expect(box).toBeEnabled())
     })
 
     it("falls back to the gateway's wording where this tab knows no terms", async () => {
@@ -523,9 +548,14 @@ describe("OAuthCallbackPage", () => {
         /the password set on this account before then was removed/,
       ),
     ).toBeInTheDocument()
+    // No link to the account page: the provider is this account's way in now, so
+    // the password form there would refuse it.
     expect(
-      screen.getByRole("link", { name: "Set a new password" }),
-    ).toHaveAttribute("href", "/account")
+      screen.queryByRole("link", { name: "Set a new password" }),
+    ).toBeNull()
+    expect(
+      screen.getByText(/Google is how you sign in to this account/),
+    ).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "Continue" })).toHaveAttribute(
       "href",
       "/",

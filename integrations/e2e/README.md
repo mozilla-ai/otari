@@ -32,3 +32,17 @@ Every ```` ```python ```` block on those pages must run on its own and print
 something. A block that calls a tool or asks for structured output needs the
 mock to know the answer: add the tool's arguments to `TOOL_ARGUMENTS` in
 `mock_provider.py`.
+
+## LangChain standard tests
+
+Run the optional LangChain partner tests from the repository root in an isolated
+environment. The standard test package stays out of the gateway and framework locks.
+
+```bash
+uv run --no-project --with ./integrations/langchain-otari --with langchain-tests==1.2.0 --with 'pytest>=8.4' \
+  pytest -q -c integrations/e2e/pyproject.toml integrations/langchain-otari/tests/standard.py
+```
+
+The standard round-trip test uses LangChain's built-in list of trusted classes.
+It excludes Otari, so the suite expects that specific rejection. The package
+tests cover a round trip with an explicit allowlist.

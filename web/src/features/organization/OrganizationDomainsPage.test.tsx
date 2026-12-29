@@ -97,8 +97,6 @@ describe("OrganizationDomainsPage", () => {
   })
 
   it("removes a claim only through the confirm dialog", async () => {
-    // otari-ai#2110. The dialog names the domain and says what survives the
-    // removal, which the two-click button had no room to.
     const requests = mockApi({ domains: [organizationDomain()] })
     const user = userEvent.setup()
     renderPage(<OrganizationDomainsPage />)

@@ -1,10 +1,8 @@
-"""Data access for ``trace_guardrail_definitions``. Flushes, never commits; a stored version is never changed."""
-
 import uuid
 from collections.abc import Collection, Sequence
 from typing import Any, Never
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, false, func, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -14,17 +12,14 @@ from gateway.models.traces import TraceGuardrailDefinition
 from gateway.repositories.base_repository import BaseRepository
 
 # The first key of the two-key advisory lock, so this lock's keyspace is its own.
-_ADMISSION_LOCK_CLASS = 0x6F74_6764  # "otgd"
+_ADMISSION_LOCK_CLASS = 0x6F74_6764
 
 
 class GuardrailDefinitionRepository(BaseRepository[TraceGuardrailDefinition, Never, Never]):
-    """Store each version of a workspace's agent guardrails once, and read versions back by fingerprint."""
-
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, TraceGuardrailDefinition)
 
     async def insert_absent(self, workspace_id: uuid.UUID, digest: str, gates: list[dict[str, Any]]) -> None:
-        """Stage this version unless the workspace already holds it."""
         insert = postgresql_insert if dialect_name(self.db) == "postgresql" else sqlite_insert
         await self.db.execute(
             insert(TraceGuardrailDefinition)
@@ -36,12 +31,11 @@ class GuardrailDefinitionRepository(BaseRepository[TraceGuardrailDefinition, Nev
         await self.db.flush()
 
     async def lock_workspace(self, workspace_id: uuid.UUID) -> None:
-        """Serialize the workspace's new versions until the transaction ends, so two cannot both pass the count.
-
-        A transaction-scoped advisory lock rather than a row lock: the workspace row belongs to
-        the tenancy domain. A no-op on SQLite, which admits one writer at a time anyway.
+        """An advisory lock rather than a row lock, since the workspace row belongs to the tenancy
+        domain; SQLite takes the one write lock instead.
         """
         if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(TraceGuardrailDefinition).where(false()))
             return
         await self.db.execute(
             select(func.pg_advisory_xact_lock(_ADMISSION_LOCK_CLASS, func.hashtext(str(workspace_id))))

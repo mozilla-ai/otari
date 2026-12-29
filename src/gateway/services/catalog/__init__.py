@@ -1,9 +1,26 @@
-"""The caller's model catalog, and the spellings a request may use for a model."""
-
 from gateway.services.catalog._aliases import hide_alias_target
+from gateway.services.catalog._capability import (
+    EMBEDDING,
+    IMAGE_EDIT,
+    IMAGE_GENERATION,
+    RERANK,
+    SOLE_ENDPOINT,
+    SPEECH,
+    TRANSCRIPTION,
+    EndpointCapability,
+    provider_supports,
+    unsupported_detail,
+)
 from gateway.services.catalog._dated import dated_builds
-from gateway.services.catalog._limits import ModelArchitecture, apply_model_metadata, served_context_window
+from gateway.services.catalog._limits import (
+    ModelArchitecture,
+    ModelLimits,
+    ModelReasoning,
+    apply_model_metadata,
+    served_context_window,
+)
 from gateway.services.catalog._metadata import load_catalog_metadata, metadata_entry
+from gateway.services.catalog._model_names import ModelName, ModelNames
 from gateway.services.catalog._model_type import (
     catalog_model_type,
     model_type,
@@ -46,13 +63,25 @@ from gateway.services.catalog._served import (
 from gateway.types.model_type import ModelType
 
 __all__ = [
+    "EMBEDDING",
+    "IMAGE_EDIT",
+    "IMAGE_GENERATION",
+    "RERANK",
+    "SOLE_ENDPOINT",
+    "SPEECH",
+    "TRANSCRIPTION",
+    "EndpointCapability",
     "CatalogModel",
     "EngineSettings",
     "Identities",
     "KeyOwner",
     "MetadataOverride",
     "ModelArchitecture",
+    "ModelLimits",
+    "ModelName",
+    "ModelNames",
     "ModelMetadataOverrideService",
+    "ModelReasoning",
     "ModelType",
     "OfferingRow",
     "OrganizationSelectors",
@@ -77,6 +106,7 @@ __all__ = [
     "offering_model_type",
     "offering_input_rate",
     "organization_offerings",
+    "provider_supports",
     "query_catalog",
     "read_engine_settings",
     "record_served_models",
@@ -89,4 +119,5 @@ __all__ = [
     "served_context_window",
     "set_selector_index",
     "short_selector_for",
+    "unsupported_detail",
 ]

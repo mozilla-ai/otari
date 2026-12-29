@@ -1,12 +1,11 @@
 /**
  * The rules the organization's Web search providers page shows, kept apart
- * from the rendering so they can be tested without mounting it: which
- * providers a new key may name, which keys a table lists, and what a workspace
- * without a pin uses.
+ * from the rendering so they can be tested without mounting it: which keys a
+ * table lists, and what a workspace without a pin uses.
  */
 
 import type { OrgWebSearchKey, SearchProviderInfo } from "@/client"
-import { servesTheModel, type WebToolKind } from "@/features/webSearch/webTools"
+import type { WebToolKind } from "@/features/webSearch/webTools"
 
 export const KIND_COPY: Readonly<
   Record<
@@ -37,17 +36,6 @@ export const KIND_COPY: Readonly<
     withoutDefault:
       "With no workspace default, workspaces fetch with this deployment's own tool, unless their admins pin a key.",
   },
-}
-
-/**
- * The providers a new key may name: the catalog's, less those no library
- * serves, which the catalog lists with no tier and the gateway refuses a key
- * on.
- */
-export function offeredProviders(
-  catalog: readonly SearchProviderInfo[],
-): SearchProviderInfo[] {
-  return catalog.filter(servesTheModel)
 }
 
 /**

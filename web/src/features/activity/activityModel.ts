@@ -1,15 +1,6 @@
 /**
- * What an activity row means, shared by the page and by the parts it renders.
- *
- * The page reads these to build its columns and its filters; the extracted
- * components read them to render one row, one cell or one detail panel. Split
- * out of `ActivityPage.tsx` so neither imports the other, and so the
- * derivations can be tested without rendering a page.
- *
- * The formatters here are deliberately not reconciled with
- * `shared/helpers/format.ts`, whose `formatUsd`, `formatTokens` and
- * `formatLatency` disagree with them on rounding, grouping and the
- * absent-value spelling; otari#1335 tracks it.
+ * The formatters deliberately differ from `shared/helpers/format.ts` on
+ * rounding, grouping and the absent-value spelling.
  */
 
 import type { ChargeLine, UsageEntry } from "@/client"
@@ -17,10 +8,9 @@ import { isUnitChargeLine } from "@/client"
 import { formatDuration } from "@/features/traces/format"
 import { API_ROOT } from "@/shared/api/client"
 import {
-  formatCost,
+  formatMoney,
   formatNumber,
   formatTokensCompact,
-  formatUnitRate,
   formatUsdCompact,
 } from "@/shared/helpers/format"
 import {
@@ -35,11 +25,7 @@ import {
 // ---------- formatting ----------
 
 export function formatUSD(value: number | null): string {
-  if (value === null) return "—"
-  // Below four decimals a real charge would read "$0.00", the same as free.
-  return value !== 0 && Math.abs(value) < 0.0001
-    ? formatUnitRate(value)
-    : formatCost(value)
+  return value === null ? "—" : formatMoney(value)
 }
 
 // The log's number lanes are sized to "999,999" and "$9,999.99". Past those a
@@ -110,8 +96,10 @@ export const getActivityRowKey = (entry: UsageEntry): string => entry.id
 export const getActivityRowClassName = (
   entry: UsageEntry,
 ): string | undefined => {
-  if (entry.status === "error") return "bg-danger-subtle"
-  if (entry.status === "absorbed") return "bg-warning-subtle"
+  if (entry.status === "error")
+    return "bg-danger-subtle [--row-ground:var(--color-danger-subtle)]"
+  if (entry.status === "absorbed")
+    return "bg-warning-subtle [--row-ground:var(--color-warning-subtle)]"
   return undefined
 }
 
@@ -452,6 +440,8 @@ export interface GroupOutcome {
   servedPosition: number | null
   /** The candidates skipped before it, each as "target (why)", when the page holds their rows. */
   spilledFrom: string[]
+  /** The attempts that failed before it, when the page holds their rows. Absent when none did. */
+  failures?: { selector: string; statusCode: number | null }[]
 }
 
 // Index the outcome of every group represented in `rows`. Built from rows the page
@@ -461,12 +451,20 @@ export function indexGroupOutcomes(
   rows: readonly UsageEntry[],
 ): Map<string, GroupOutcome> {
   const skipped = new Map<string, string[]>()
+  const failures = new Map<string, NonNullable<GroupOutcome["failures"]>>()
   for (const row of sortPlanRows(rows)) {
-    if (!row.request_group_id || !isSkippedAttempt(row)) continue
-    skipped.set(row.request_group_id, [
-      ...(skipped.get(row.request_group_id) ?? []),
-      `${findPricingSelector(row)} (${skipCause(row)})`,
-    ])
+    if (!row.request_group_id || row.status !== "absorbed") continue
+    if (isSkippedAttempt(row)) {
+      skipped.set(row.request_group_id, [
+        ...(skipped.get(row.request_group_id) ?? []),
+        `${findPricingSelector(row)} (${skipCause(row)})`,
+      ])
+    } else {
+      failures.set(row.request_group_id, [
+        ...(failures.get(row.request_group_id) ?? []),
+        { selector: findPricingSelector(row), statusCode: row.status_code },
+      ])
+    }
   }
   return new Map(
     rows.flatMap((row): [string, GroupOutcome][] =>
@@ -482,6 +480,9 @@ export function indexGroupOutcomes(
                     ? (row.attempt_position ?? null)
                     : null,
                 spilledFrom: skipped.get(row.request_group_id) ?? [],
+                ...(failures.has(row.request_group_id)
+                  ? { failures: failures.get(row.request_group_id) }
+                  : {}),
               },
             ],
           ]
@@ -545,8 +546,18 @@ export function describeAttempt(
   const position = entry.attempt_position
   const total = entry.attempt_count
   // A policy with one candidate has no plan to place the row in, so the only thing
-  // worth saying is why that candidate was picked.
-  if (position == null || total == null || total <= 1) return reason
+  // worth saying is why that candidate was picked. One exception: a lone
+  // `on_failure` attempt means the primary never ran, which reads very differently
+  // from "a fallback served" when nothing was tried first.
+  if (position == null || total == null || total <= 1) {
+    if (
+      entry.selection_reason === "on_failure" &&
+      (entry.routing_plan?.dropped?.length ?? 0) > 0
+    ) {
+      return "a fallback candidate; the primary was left out before dispatch"
+    }
+    return reason
+  }
   const attempt = `attempt ${position} of ${total}`
   if (isSkippedAttempt(entry)) {
     return outcome?.servedBy

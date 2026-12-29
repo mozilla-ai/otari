@@ -1,33 +1,3 @@
-"""Fetch endpoint: a direct, billed fetch of one page.
-
-``otari_web_fetch`` answers a model's tool call mid-completion. This endpoint
-is its direct counterpart, as ``POST /api/v1/search`` is ``otari_web_search``'s:
-the caller names a URL, the gateway reads the page through its fetch tool, with
-the checks that tool makes of the URL, and the text comes straight back, having
-gone through the same auth, rate limit, budget reservation and usage log as a
-completion. A client that runs its own agent loop reads pages through the
-gateway this way, without a completion for each page.
-
-Which tool, which key and which checks a request gets, and the fetch itself,
-are the tools services' (:func:`gateway.services.tools.resolve_direct_fetch`
-and :func:`gateway.services.tools.run_direct_fetch`); the gates, the billing
-and the usage row are :class:`gateway.services.tools.DirectToolService`'s.
-
-Both the body-selected (``POST /api/v1/fetch``) and path-selected
-(``POST /api/v1/fetch/{fetch_tool_name}``) forms log ``endpoint="/v1/fetch"``,
-one label for every form of the route, so one Activity filter covers every
-fetch regardless of how the tool was named.
-
-Billing: a fetch is priced per page, not per token, so a usage row carries zero
-tokens and a cost taken from the provider's own reported charge when it reports
-one, else the tool's own fetch price row, ``builtin_fetch``'s included; only the
-operator's price or override sets it, since the deployment pays for the call. A
-fetch a workspace's organization fetch key served is priced under
-``otari:web_fetch``, which the organization's own override may set. With
-``require_pricing`` on, a fetch whose rate is missing is refused with a 402
-after the budget checks; a key exempt from budgets is still served.
-"""
-
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Request, Response

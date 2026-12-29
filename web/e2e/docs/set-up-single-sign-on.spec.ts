@@ -3,7 +3,7 @@ import { expect, type Page, test } from "@playwright/test"
 import type { OrganizationSso, OrganizationSsoPreflight } from "@/client"
 import { API_ROOT } from "@/shared/api/client"
 
-import { login, nav } from "../helpers"
+import { login, nav, openAccountMenu } from "../helpers"
 import { docScreenshot } from "./fixtures"
 
 const OWNER_ID = "00000000-0000-4000-8000-000000000001"
@@ -75,16 +75,26 @@ async function fakeSso(
 
 async function openSingleSignOn(page: Page): Promise<void> {
   await login(page)
-  await page.getByRole("link", { name: "Organization", exact: true }).click()
-  await nav(page).getByRole("link", { name: "Single sign-on" }).click()
+  const menu = await openAccountMenu(page)
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("link", { name: "Single sign-on" })
+    .click()
 }
 
 // The domain is claimed on Email domains, which docs/members.md walks; this
 // only checks the page the step sends the reader to is still there.
 async function passEmailDomains(page: Page): Promise<void> {
-  await nav(page).getByRole("link", { name: "Email domains" }).click()
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("link", { name: "Email domains" })
+    .click()
   await expect(page.getByRole("button", { name: "Claim domain" })).toBeVisible()
-  await nav(page).getByRole("link", { name: "Single sign-on" }).click()
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("link", { name: "Single sign-on" })
+    .click()
 }
 
 function section(page: Page, heading: string) {

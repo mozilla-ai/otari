@@ -8,6 +8,8 @@ import type {
   DiscoverableModelsResponse,
   ModelListResponse,
   ModelMetadataOverride,
+  ProviderFilterPreview,
+  ProviderFilterPreviewRequest,
 } from "@/client"
 import { apiFetch } from "@/shared/api/client"
 import {
@@ -40,6 +42,7 @@ export function useCatalog(
   return useQuery({
     ...NO_RETRY,
     queryKey: [CATALOG, "list", params],
+    refetchOnWindowFocus: "always",
     meta: workspaceMeta(params.workspace_id),
     queryFn: ({ signal }) =>
       apiFetch<CatalogResponse>(`/catalog/models?${search}`, { signal }),
@@ -57,20 +60,8 @@ export function useCatalog(
 }
 
 /**
- * The catalog narrowed to a search term, for a picker.
- *
- * The term goes to the server, so what comes back is the matches out of the
- * whole catalog rather than the matches out of whatever page was fetched
- * (otari#1380). Bounded because a picker shows a handful of rows: the popover
- * cannot render a thousand, and `count` is what tells the reader how many more
- * there are.
- *
- * Debounce the term before it gets here (`useDebounced`), or every keystroke is
- * a request and the answers race.
- *
- * `workspaceId` narrows the matches to what a request billed to that workspace
- * may call; empty is the caller's whole reach, and `null` holds the read until
- * the workspace is known (`useNarrowingWorkspace`).
+ * Debounce the term first (`useDebounced`), or the answers race. An empty
+ * `workspaceId` is the caller's whole reach; `null` holds the read.
  */
 export function useCatalogSearch(
   search: string,
@@ -94,32 +85,80 @@ export function useCatalogSearch(
   })
 }
 
+/** One read of what `request`'s filter lists would keep, outside a query. */
+export function readProviderFilterPreview(
+  request: ProviderFilterPreviewRequest,
+  signal?: AbortSignal,
+): Promise<ProviderFilterPreview> {
+  const timeout = AbortSignal.timeout(15000)
+  return apiFetch<ProviderFilterPreview>("/catalog/provider-filters/preview", {
+    method: "POST",
+    body: JSON.stringify(request),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  })
+}
+
+/**
+ * What `request`'s filter lists would keep of the organization's catalog, read
+ * with its saved filters lifted, so the answer also lists every provider and
+ * maker a list can name. Send all four lists: an omitted one counts as unset,
+ * not as the stored one. The previous answer stands in while a new draft is
+ * counted. `within` is the organization's lists around a workspace's: the
+ * gateway reads its own copy, so here they only date the answer.
+ */
+export function useProviderFilterPreview(
+  request: ProviderFilterPreviewRequest,
+  enabled = true,
+  within?: object,
+) {
+  return useQuery({
+    ...NO_RETRY,
+    queryKey: [CATALOG, "provider-filters-preview", request, within ?? null],
+    queryFn: ({ signal }) => readProviderFilterPreview(request, signal),
+    staleTime: 60_000,
+    placeholderData: (previous) => previous,
+    enabled,
+  })
+}
+
 /**
  * One model, as the caller may use it. `workspaceId` narrows its offerings to
  * what a request billed to that workspace may call; empty is the caller's whole
- * reach. `enabled` holds the read until the workspace is known.
+ * reach. `enabled` holds the read until the workspace is known. `includeSpeed`
+ * also fills how fast each offering answered the organization over 7 days,
+ * which a busy organization takes seconds to read, so it is asked for only on
+ * demand.
  */
 export function useCatalogModel(
   modelId: string | undefined,
   workspaceId = "",
   enabled = true,
+  includeSpeed = false,
 ) {
   return useQuery({
     ...NO_RETRY,
-    queryKey: [CATALOG, "model", modelId, workspaceId],
+    queryKey: [CATALOG, "model", modelId, workspaceId, includeSpeed],
     meta: workspaceMeta(workspaceId),
-    queryFn: () =>
+    queryFn: () => {
+      const search = new URLSearchParams()
+      if (workspaceId) search.set("workspace_id", workspaceId)
+      search.set("include_filtered", "true")
+      if (includeSpeed) search.set("include_speed", "true")
+      const query = search.size > 0 ? `?${search}` : ""
       // Segment by segment: the id carries its vendor, `z-ai/glm-5.3`, and
       // the slash is the path's, not the id's to encode.
-      apiFetch<CatalogModelDetail>(
+      return apiFetch<CatalogModelDetail>(
         `/catalog/models/${(modelId ?? "")
           .split("/")
           .map(encodeURIComponent)
-          .join(
-            "/",
-          )}${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ""}`,
-      ),
+          .join("/")}${query}`,
+      )
+    },
     staleTime: 60_000,
+    // Another tab can change the workspace's filters, which this read carries,
+    // and the app turns focus refetches off. The speed read is too slow to
+    // repeat on every return to the tab.
+    refetchOnWindowFocus: includeSpeed ? false : "always",
     enabled: modelId !== undefined && enabled,
   })
 }
@@ -140,11 +179,8 @@ function catalogPageQuery({ skip, limit }: CatalogPage, workspaceId: string) {
 }
 
 /**
- * A page of the providers this deployment serves, each with how many models it
- * offers. Readable by any session, and by a visitor where the catalog is
- * public. `workspaceId` narrows to what a request billed to that workspace may
- * call; empty is the caller's whole reach. Keyed under CATALOG so a hosted
- * provider or pricing write refreshes it.
+ * All hosted providers plus other providers with visible models.
+ * `workspaceId` limits the models counted for each provider.
  */
 export function useCatalogProviders(
   page: CatalogPage,

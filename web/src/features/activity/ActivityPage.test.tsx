@@ -10,6 +10,7 @@ import {
   entry,
   jsonResponse,
   listCalls,
+  listRequested,
   mockApi,
   operatorContext,
   renderPage,
@@ -23,18 +24,78 @@ describe("ActivityPage", () => {
   })
 
   it("renders a request row with humanized latency, tokens, and status", async () => {
-    mockApi({
+    const { calls } = mockApi({
       rows: [entry({ total_tokens: 1500, latency_ms: 842, cost: 0.0123 })],
     })
     renderPage(<ActivityPage />)
+    await listRequested(calls)
 
     const row = (await screen.findByText("gpt-4o")).closest("tr")!
     expect(within(row).getByText("1,200")).toBeInTheDocument()
     expect(within(row).getByText("300")).toBeInTheDocument()
     expect(within(row).getByText("842 ms")).toBeInTheDocument()
-    expect(within(row).getByText("$0.0123")).toBeInTheDocument()
+    expect(within(row).getByText("$0.012")).toBeInTheDocument()
     // Status is a dot plus an uppercase word now, not a pill.
     expect(within(row).getByText("Success")).toBeInTheDocument()
+  })
+
+  it("marks a request served in a TEE, and only that one, with what Otari verified", async () => {
+    mockApi({
+      rows: [
+        entry({
+          id: "private",
+          model: "gpt-oss-120b",
+          provider: "tinfoil",
+          enclave_attestation: {
+            host: "router-0.tinfoil.sh",
+            tls_public_key: "b7".repeat(32),
+            hpke_public_key: "3d".repeat(32),
+            measurement_type: "https://tinfoil.sh/predicate/sev-snp-guest/v2",
+            measurement: "2a".repeat(48),
+            release_digest: "65".repeat(32),
+            release_tag: null,
+            config_repo: "tinfoilsh/confidential-model-router",
+            verified_at: "2026-12-01T09:00:00Z",
+            verifier: "tinfoil 0.15.0",
+          },
+        }),
+        entry({ id: "plain", model: "gpt-4o" }),
+      ],
+    })
+    renderPage(<ActivityPage />)
+
+    const teeRow = (await screen.findByText("gpt-oss-120b")).closest("tr")!
+    const marker = within(teeRow).getByRole("img", {
+      name: "TEE: attested enclave",
+    })
+    expect(within(marker).getByText("TEE")).toBeVisible()
+    expect(marker).toHaveAttribute(
+      "title",
+      expect.stringMatching(/^Ran in a trusted execution environment \(TEE\)/),
+    )
+    // No focusable wrapper: the row's own controls are the only stops.
+    expect(within(teeRow).queryByRole("button")).toBeNull()
+    const plainRow = screen.getByText("gpt-4o").closest("tr")!
+    expect(within(plainRow).queryByText("TEE")).toBeNull()
+  })
+
+  it("draws the rows the count promises while the page loads", async () => {
+    mockApi({ total: 3 })
+    const served = vi.mocked(globalThis.fetch).getMockImplementation()!
+    // The page itself never answers, so the table stays loading.
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input)
+      const isPage =
+        url.includes(`${API_ROOT}/usage`) &&
+        !/\/usage\/(count|summary|in-flight)/.test(url)
+      return isPage ? new Promise(() => {}) : served(input, init)
+    })
+    renderPage(<ActivityPage />)
+
+    expect(await screen.findByText("1–3 of 3")).toBeInTheDocument()
+    const table = screen.getByRole("grid", { name: "Activity log" })
+    // A header row and a loading row per request the count reports.
+    expect(within(table).getAllByRole("row")).toHaveLength(4)
   })
 
   it("shows a skipped candidate's status as Skipped, not Absorbed", async () => {
@@ -261,9 +322,6 @@ describe("ActivityPage", () => {
   })
 
   it("shows the provider-reported compute time in the detail panel", async () => {
-    // provider_latency_ms is a diagnostic alongside Total time (otari#337); this
-    // asserts the row's value actually reaches the "Provider time" field rather
-    // than only being present in the fixture shape.
     const user = userEvent.setup()
     mockApi({
       rows: [entry({ provider: "groq", provider_latency_ms: 156 })],
@@ -328,6 +386,23 @@ describe("ActivityPage", () => {
     await waitFor(() =>
       expect(listCalls(calls).at(-1)).toContain("source=claude_code"),
     )
+  })
+
+  it("reads the sources outside a drill-down, which narrows the timeline's", async () => {
+    const { calls } = mockApi({ rows: [entry()] })
+    renderPage(<ActivityPage />, "/activity?source_label=sess-1")
+    await screen.findByText("gpt-4o")
+
+    const own = calls
+      .map((c) => c.url)
+      .filter(
+        (url) =>
+          url.includes("/usage/summary?") &&
+          url.includes("dimensions=source") &&
+          !url.includes("dimensions=tool"),
+      )
+    expect(own.length).toBeGreaterThan(0)
+    expect(own.every((url) => !url.includes("source_label="))).toBe(true)
   })
 
   it("keeps a drill-down source listed even when the window holds none of its rows", async () => {
@@ -698,9 +773,6 @@ describe("ActivityPage", () => {
 
     await screen.findByText("gpt-4o")
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole("toolbar", { name: "Bulk actions" }),
-    ).not.toBeInTheDocument()
   })
 
   it("prices the model from a request that carried no cost", async () => {
@@ -1130,7 +1202,7 @@ describe("ActivityPage", () => {
     renderPage(<ActivityPage />)
 
     expect(
-      await screen.findByText("attempt 1 of 2 failed, served by openai:gpt-4o"),
+      await screen.findByTitle(/^fast: Fell back from .+ to gpt-4o$/),
     ).toBeInTheDocument()
     expect(
       screen.getByText("served on attempt 2 of 2 (a fallback candidate)"),
@@ -1172,7 +1244,7 @@ describe("ActivityPage", () => {
     renderPage(<ActivityPage />, "/activity?status=absorbed")
 
     expect(
-      await screen.findByText("attempt 1 of 2 failed, served by openai:gpt-4o"),
+      await screen.findByTitle(/^fast: Fell back from .+ to gpt-4o$/),
     ).toBeInTheDocument()
     expect(
       listCalls(calls).some((url) => url.includes("request_group_id=grp-1")),
@@ -1416,9 +1488,6 @@ describe("ActivityPage gateway-run tools", () => {
       id: "a non-numeric rate",
       line: { meter: "odd", units: "many", unit_rate: "flat", cost: 1 },
     },
-    // Copilot's case on #606: the discriminator is present and the field it
-    // implies is missing outright, so a guard keyed on the key alone narrows it
-    // and the renderer quotes a rate over no units at all.
     {
       id: "no units at all",
       line: { meter: "legacy", unit_rate: "flat", cost: 1 },
@@ -1479,7 +1548,7 @@ describe("ActivityPage gateway-run tools", () => {
         web_fetch: { billed: 0, errors: 1 },
         web_search: { billed: 1, errors: 0, unit_rate: 0.01 },
       },
-      expectedCost: "$0.01",
+      expectedCost: "$0.010",
     },
   ])(
     "shows the billed tool cost for $name",
@@ -1595,6 +1664,7 @@ describe("ActivityPage user naming", () => {
           user_alias: "Alice Example",
         }),
       ],
+      callerId: "someone-else",
     })
     renderPage(<ActivityPage />, "/activity?range=24h")
 
@@ -1617,6 +1687,11 @@ describe("ActivityPage user naming", () => {
           attribution_user_id: "81e24d08-7d1e-4287-a074-54aa57d9debc",
           full_name: "Alice Example",
         }),
+        organizationMember({
+          organization_member_id: "22222222-2222-2222-2222-222222222223",
+          user_id: "44444444-4444-4444-4444-444444444444",
+          attribution_user_id: "44444444-4444-4444-4444-444444444444",
+        }),
       ],
     })
     renderPage(<ActivityPage />, "/activity?range=24h")
@@ -1630,6 +1705,7 @@ describe("ActivityPage user naming", () => {
     // twice or replace it with a shortened form.
     mockApi({
       rows: [entry({ user_id: "ci-bot", user_alias: "ci-bot" })],
+      callerId: "someone-else",
     })
     renderPage(<ActivityPage />, "/activity?range=24h")
 
@@ -1663,10 +1739,6 @@ describe("ActivityPage user naming", () => {
     )
   })
 })
-
-// ---------------------------------------------------------------------------
-// Requests in flight, and the frozen log (issue #526)
-// ---------------------------------------------------------------------------
 
 function inFlightRequest(
   overrides: Partial<InFlightRequest> = {},
@@ -2159,9 +2231,6 @@ describe("ActivityPage for a tenant who does not operate the deployment", () => 
       (c) => c.method === "GET" && c.url.includes("/usage"),
     )
     expect(reads).not.toHaveLength(0)
-    // Every one of them, not merely one: a scope applied to the list and
-    // forgotten on the count or the summary would put another tenant's totals
-    // beside this tenant's rows (otari#837).
     for (const call of reads) {
       expect(call.url).toContain(`${API_ROOT}/organizations/me/usage`)
     }
@@ -2184,10 +2253,6 @@ describe("ActivityPage when the organization context fails", () => {
   })
 
   it("still asks for usage, and reports the refusal rather than painting an empty log", async () => {
-    // The usage hooks wait on `GET /api/v1/organizations/me` to learn which surface
-    // this caller may read. An errored context must not read as "keep waiting":
-    // that issues no request at all, and the page then states, with no banner,
-    // that a gateway serving traffic has none (otari#837).
     const calls: string[] = []
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input)
@@ -2205,9 +2270,7 @@ describe("ActivityPage when the organization context fails", () => {
     })
     renderPage(<ActivityPage />)
 
-    // Takes the deployment-wide surface, as every operator gate does on a
-    // failed read (otari#876): an operator keeps their log, and the server
-    // refuses anyone else, so nothing crosses a tenant.
+    // Fails open: the server refuses a non-operator, so nothing crosses a tenant.
     await waitFor(() =>
       expect(calls.some((url) => url.startsWith(`${API_ROOT}/usage`))).toBe(
         true,

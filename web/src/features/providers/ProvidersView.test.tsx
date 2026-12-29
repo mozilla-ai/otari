@@ -137,6 +137,28 @@ describe("ProvidersView", () => {
     window.history.replaceState(null, "", "/")
   })
 
+  it("shows the provider and its policies when the model list is empty", async () => {
+    const empty = { ...FIREWORKS, model_count: 0 }
+    mockApi({
+      list: () => ({ count: 1, providers: [empty] }),
+      detail: () => ({ ...empty, models: [] }),
+    })
+    const view = render(providers(<PublicProvidersPage />))
+    expect(await screen.findByText("No models visible")).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Fireworks AI" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("/providers/fireworks"),
+    )
+    view.unmount()
+    render(providers(<PublicProvidersPage name="fireworks" />))
+    expect(
+      await screen.findAllByText("No models are visible in this catalog."),
+    ).not.toHaveLength(0)
+    expect(
+      screen.getByRole("link", { name: /Privacy policy/ }),
+    ).toHaveAttribute("href", FIREWORKS.privacy_url)
+  })
+
   it("lists each provider with its model count and links to its page", async () => {
     mockApi()
     render(providers(<PublicProvidersPage />))
@@ -250,10 +272,10 @@ describe("ProviderDetailView", () => {
     expect(within(table).getByText("$2.00 / 1M")).toBeInTheDocument()
     expect(within(table).getByText("200K")).toBeInTheDocument()
     expect(within(table).getByText(/\$0\.04.*image/)).toBeInTheDocument()
-    expect(screen.getByRole("link", { name: "← Providers" })).toHaveAttribute(
-      "href",
-      "/providers",
-    )
+    // The page's own back link, beside the navbar's Providers link.
+    expect(
+      within(screen.getByRole("main")).getByRole("link", { name: "Providers" }),
+    ).toHaveAttribute("href", "/providers")
   })
 
   it("says so when the provider does not exist", async () => {

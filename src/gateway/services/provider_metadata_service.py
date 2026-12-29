@@ -1,18 +1,5 @@
-"""Static, network-free metadata for the configured providers.
-
-Powers the dashboard's provider detail view: which capabilities a provider
-exposes (streaming, vision, embeddings, ...), where its docs and pricing pages
-live, and a human-friendly name. Everything here comes from two bundled
-datasets, so no provider is contacted:
-
-- ``any_llm`` :class:`ProviderMetadata` (keyed by the provider *type*) supplies
-  the capability flags, documentation URL, and credential env var.
-- ``models.dev`` (keyed by the provider *id*) supplies the display name and
-  the provider's docs link, which doubles as its pricing link.
-
-Model *counts* are deliberately not computed here; those need a live discovery
-call, which the dashboard already has from GET /v1/models/discoverable and can
-join client-side.
+"""Model counts are not computed here since they need a live discovery call the dashboard already
+has from GET /v1/models/discoverable.
 """
 
 import os
@@ -29,8 +16,6 @@ from gateway.services.provider_kwargs import AMBIENT_CREDENTIAL_PROVIDERS
 
 @dataclass
 class ProviderCapabilities:
-    """Curated capability flags for a provider, from any-llm metadata."""
-
     streaming: bool = False
     reasoning: bool = False
     vision: bool = False
@@ -46,8 +31,6 @@ class ProviderCapabilities:
 
 @dataclass
 class ProviderInfo:
-    """Static metadata for one configured provider instance."""
-
     instance: str
     provider_type: str
     name: str
@@ -56,16 +39,10 @@ class ProviderInfo:
     env_key: str | None = None
     pricing_urls: list[str] = field(default_factory=list)
     capabilities: ProviderCapabilities = field(default_factory=ProviderCapabilities)
-    # Where the instance is defined; the configuration is the one source left.
     source: Literal["config"] = "config"
 
 
 def _any_llm_metadata(provider_type: str) -> object | None:
-    """any-llm ``ProviderMetadata`` for a provider type, or ``None`` if unknown.
-
-    A custom or misspelled provider type simply has no bundled metadata; that is
-    not an error worth failing the whole listing over.
-    """
     try:
         return AnyLLM.get_provider_class(provider_type).get_provider_metadata()
     except Exception as exc:
@@ -74,7 +51,6 @@ def _any_llm_metadata(provider_type: str) -> object | None:
 
 
 def _models_dev_provider(provider_type: str) -> ModelsDevPrice | None:
-    """A models.dev entry carrying the provider's name and doc link, or ``None`` if unknown."""
     try:
         return current_index().provider_entry(provider_type)
     except Exception as exc:
@@ -83,7 +59,6 @@ def _models_dev_provider(provider_type: str) -> ModelsDevPrice | None:
 
 
 def _capabilities(meta: object | None) -> ProviderCapabilities:
-    """Map any-llm's raw capability flags to the curated subset the UI shows."""
     if meta is None:
         return ProviderCapabilities()
 
@@ -97,8 +72,7 @@ def _capabilities(meta: object | None) -> ProviderCapabilities:
         pdf=flag("pdf"),
         embeddings=flag("embedding"),
         image_generation=flag("image_generation"),
-        # any-llm splits audio into transcription and speech; the UI shows one
-        # "Audio" badge, so either capability lights it.
+        # any-llm splits audio into transcription and speech; the UI shows one Audio badge.
         audio=flag("audio_transcription") or flag("audio_speech"),
         rerank=flag("rerank"),
         responses_api=flag("responses"),
@@ -108,7 +82,7 @@ def _capabilities(meta: object | None) -> ProviderCapabilities:
 
 
 def _clean(text: str | None) -> str | None:
-    """Trim to a non-empty string, or ``None`` (the dataset uses "" for absent)."""
+    """The dataset uses empty strings for absent values."""
     if text is None:
         return None
     stripped = text.strip()
@@ -116,13 +90,12 @@ def _clean(text: str | None) -> str | None:
 
 
 def provider_info(config: GatewayConfig, instance: str) -> ProviderInfo:
-    """Assemble static metadata for one configured provider instance."""
     provider_type = config.provider_instance_type(instance)
     meta = _any_llm_metadata(provider_type)
     gp = _models_dev_provider(provider_type)
 
-    # Prefer models.dev' display name ("OpenAI") over any-llm's lowercase type
-    # name ("openai"); fall back to the configured instance key.
+    # Prefer models.dev's display name (OpenAI) over any-llm's lowercase type name; fall back to the
+    # instance key.
     name = _clean(getattr(gp, "provider_name", None)) or _clean(getattr(meta, "name", None)) or instance
 
     return ProviderInfo(
@@ -138,43 +111,30 @@ def provider_info(config: GatewayConfig, instance: str) -> ProviderInfo:
 
 
 def list_provider_info(config: GatewayConfig) -> list[ProviderInfo]:
-    """Static metadata for every configured provider, sorted by instance name."""
     return sorted((provider_info(config, instance) for instance in config.providers), key=lambda info: info.instance)
 
 
 @dataclass
 class KnownProvider:
-    """One any-llm provider the add-provider picker can offer."""
-
     id: str
     name: str
     env_key: str | None = None
     default_api_base: str | None = None
     requires_api_key: bool = True
-    # Whether ``env_key`` is already populated in the gateway's environment. When
-    # true, any-llm can read the key from the env, so the add-provider form can
-    # treat a pasted key as optional. Always False when there is no ``env_key``.
+    # True lets the add-provider form treat a pasted key as optional; always False when there is no
+    # env_key.
     env_key_present: bool = False
 
 
 @dataclass
 class KnownProviderSummary:
-    """One provider offered in the add-provider picker: just an id and a name."""
-
     id: str
     name: str
 
 
 def list_known_provider_summaries() -> list[KnownProviderSummary]:
-    """Every any-llm provider the add-provider picker can offer: id + display name.
-
-    Deliberately lightweight, so opening the picker does not lag: provider ids
-    come from the any-llm registry and display names from the bundled
-    models.dev catalog, so *no provider SDK is imported*. The per-provider
-    autofill hints (credential env var, default endpoint, whether a key is
-    required) live on the provider class and are resolved lazily by
-    :func:`known_provider_detail`, only for the provider an operator actually
-    selects. A provider absent from models.dev falls back to its id as the name.
+    """Lightweight so the picker does not lag: ids come from the any-llm registry and names from
+    models.dev, so no provider SDK is imported.
     """
     summaries = [
         KnownProviderSummary(id=pid, name=_clean(getattr(_models_dev_provider(pid), "provider_name", None)) or pid)
@@ -184,13 +144,8 @@ def list_known_provider_summaries() -> list[KnownProviderSummary]:
 
 
 def known_provider_detail(provider_id: str) -> KnownProvider | None:
-    """Autofill hints for one provider, importing only that provider's SDK.
-
-    Imports a single any-llm provider module (not the whole catalog) to read its
-    display name, credential env var, and default endpoint, then resolves
-    ``env_key_present`` live against the current environment. Returns ``None`` when
-    the id is not a known any-llm provider or its class cannot be imported (a
-    missing optional dependency), which the route maps to a 404.
+    """Imports only the selected provider's module; None when the id is unknown or an optional
+    dependency is missing, which the route maps to 404.
     """
     try:
         pid = LLMProvider.from_string(provider_id).value
@@ -212,8 +167,8 @@ def known_provider_detail(provider_id: str) -> KnownProvider | None:
         name=name,
         env_key=env_key,
         default_api_base=_clean(getattr(cls, "API_BASE", None)),
-        # Whether dispatch needs a key, which is not whether any-llm names a variable:
-        # a keyless backend or an ambient-credential provider declares one it never insists on.
+        # Not whether any-llm names a variable: keyless and ambient-credential providers declare one
+        # they never insist on.
         requires_api_key=env_key is not None
         and pid not in KEYLESS_SELF_HOSTED_PROVIDERS
         and pid not in AMBIENT_CREDENTIAL_PROVIDERS,

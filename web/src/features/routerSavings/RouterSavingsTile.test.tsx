@@ -61,9 +61,10 @@ describe("RouterSavingsTile", () => {
     const urls = mockSavings(subagentSavings())
     await renderTile({ workspaceId: "ws-1", userId: "me" })
 
+    // $5.50 of a $8.10 baseline.
     expect(
       await screen.findByText(
-        /The subagent router saved \$5\.50 .*\(estimated\)\./,
+        /The subagent router saved \$5\.50, 67\.9% of the baseline, .*\(estimated\)\./,
       ),
     ).toBeInTheDocument()
     expect(
@@ -89,6 +90,19 @@ describe("RouterSavingsTile", () => {
     expect(
       await screen.findByText(/cost \$0\.30 more than it saved/),
     ).toBeInTheDocument()
+  })
+
+  it("leaves the rate out where there is no baseline to divide", async () => {
+    mockSavings(
+      subagentSavings({ totals: { baseline_cost: 0, net_saved: 1.25 } }),
+    )
+    await renderTile()
+
+    const line = await screen.findByText(/The subagent router saved/)
+    expect(line).toHaveTextContent(
+      /The subagent router saved \$1\.25 in the last 7 days \(estimated\)\./,
+    )
+    expect(line).not.toHaveTextContent("%")
   })
 
   it("does not call a measured saving an estimate", async () => {

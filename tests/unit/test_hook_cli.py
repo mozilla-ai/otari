@@ -20,10 +20,18 @@ from typing import Any, cast
 import pytest
 from click.testing import CliRunner
 
+import otari_agent.guardrails_cli as guardrails_cli
 import otari_agent.hook as hook_cli
-from otari_agent.domain.check import PolicyCheckError, PolicyCheckResult
+from otari_agent.domain.check import _MAX_COMMAND_LENGTH, PolicyCheckError, PolicyCheckResult, check_policy
 from otari_agent.domain.policy import parse_policy
-from otari_agent.domain.types import CheckVerdict, Enforcement, GateResult, JudgeVerdict, Outcome, PolicySpec
+from otari_agent.domain.types import (
+    CheckVerdict,
+    Enforcement,
+    GateResult,
+    JudgeVerdict,
+    Outcome,
+    PolicySpec,
+)
 
 pytestmark = pytest.mark.usefixtures("isolated_home", "no_otari_env")
 
@@ -267,14 +275,10 @@ def test_pretooluse_submits_a_bash_command_for_command(monkeypatch: pytest.Monke
     assert captured["paths"] == []
 
 
-def test_an_oversize_bash_command_is_truncated_rather_than_rejected(
+def test_an_oversize_bash_command_is_passed_directly_without_length_cap(
     monkeypatch: pytest.MonkeyPatch, repo: Path
 ) -> None:
-    """The Hook Server 422s a command over its limit, and a 422 fails the whole
-    check open, taking every path gate in the same policy with it. A
-    Bash call carrying a heredoc clears that limit routinely, so the head is
-    sent (where a tool name lives) instead of the request being lost.
-    """
+    """In-process hook evaluation disables the per-command length cap and passes the command directly."""
     captured: dict[str, Any] = {}
 
     def fake_check(spec: PolicySpec, **kwargs: Any) -> PolicyCheckResult:
@@ -291,10 +295,346 @@ def test_an_oversize_bash_command_is_truncated_rather_than_rejected(
     }
     result = _invoke(payload)
     assert result.exit_code == 0, result.output
-    sent = captured["commands"]
-    assert len(sent[0]) == hook_cli._HOOK_MAX_COMMAND_LENGTH
-    assert sent[0].startswith("npm install ")
-    assert "checking only the first" in result.output
+    assert captured["commands"] == [command]
+    assert captured["max_command_length"] is None
+
+
+_FORCE_PUSH_GATE = (
+    'schema_version: "1.0"\npolicy:\n  id: test\ngates:\n'
+    "  - id: no-force-push\n"
+    "    type: command\n"
+    "    runs: [pre_tool_use.command]\n"
+    "    enforcement: required\n"
+    '    forbidden: ["git push --force"]\n'
+    "    message: Force-pushing rewrites shared history.\n"
+)
+
+
+def _heredoc_then(tail: str, *, filler: str = "a", count: int = 4200) -> str:
+    """A heredoc longer than the per-command cap, then `tail` on the following lines."""
+    return f"cat <<'EOF'\n{filler * count}\nEOF\n{tail}"
+
+
+def test_pretooluse_blocks_a_forbidden_command(repo: Path) -> None:
+    """The short command from the issue's table still blocks."""
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": "git push --force"},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 2, result.output
+    assert "no-force-push" in result.output
+
+
+def test_pretooluse_blocks_a_forbidden_command_after_a_long_heredoc(repo: Path) -> None:
+    """A required command gate sees past a heredoc that used to hide the tail.
+
+    The command is longer than 4,096 characters, and `git push --force` is on
+    the line after the heredoc. Checking only the head used to exit 0.
+    """
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    command = _heredoc_then("git push --force", filler="body\n", count=10_000)
+    assert len(command) > _MAX_COMMAND_LENGTH
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 2, result.output
+    assert "no-force-push" in result.output
+    assert "checking only the first" not in result.output
+
+
+def test_pretooluse_allows_an_ordinary_command(repo: Path) -> None:
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": "git status"},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 0, result.output
+    assert "no-force-push" not in result.output
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(_heredoc_then("git status"), id="heredoc-then-status"),
+        pytest.param(_heredoc_then("echo ok\ngit status"), id="multiline-after-heredoc"),
+        pytest.param(_heredoc_then("echo ok", filler="é"), id="unicode-heredoc"),
+        pytest.param("echo " + "a" * 5000 + "; git push --force-with-lease", id="long-line-safer-flag"),
+        pytest.param('echo "' + "a" * 5000 + ' git push --force"; echo ok', id="phrase-inside-quotes"),
+        pytest.param("echo café && git status", id="unicode-ordinary"),
+    ],
+)
+def test_pretooluse_allows_commands_that_do_not_run_the_forbidden_phrase(repo: Path, command: str) -> None:
+    """Long and ordinary commands that do not run the forbidden phrase still pass."""
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 0, result.output
+
+
+def test_a_forbidden_phrase_inside_a_long_heredoc_body_is_not_a_command(repo: Path) -> None:
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    command = f"cat <<'EOF'\n{'a' * 4200}\ngit push --force\nEOF\necho ok"
+    assert len(command) > _MAX_COMMAND_LENGTH
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("echo " + "a" * 5000 + "; git push --force", id="long-line"),
+        pytest.param(("echo step\n" * 500) + "git push --force", id="many-lines"),
+        pytest.param(_heredoc_then("git push --force", filler="é"), id="unicode-heredoc"),
+        pytest.param(_heredoc_then("git -C repo push --force"), id="git-global-option"),
+        pytest.param("git -c alias.unused=" + "x" * 5000 + " push --force", id="oversize-git-global-option"),
+        pytest.param("word " * 900 + "git push --force", id="phrase-past-the-old-cut"),
+        pytest.param("word " * 817 + "git push --force", id="phrase-straddles-first-window"),
+        pytest.param("echo " + "x" * 5000 + " git push --force", id="phrase-after-oversize-argument"),
+        pytest.param("/" + "a/" * 2040 + "git push --force", id="executable-path-fits-alone"),
+        pytest.param("/" + "a/" * 2100 + "git push --force", id="oversize-executable-path"),
+    ],
+)
+def test_pretooluse_blocks_a_forbidden_command_past_the_length_cap(repo: Path, command: str) -> None:
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    assert len(command) > _MAX_COMMAND_LENGTH
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 2, result.output
+    assert "no-force-push" in result.output
+
+
+def test_check_policy_enforces_command_length_by_default_and_allows_unbounded_mode() -> None:
+    spec = parse_policy(_FORCE_PUSH_GATE, source="test.yml")
+    forbidden_after_heredoc = _heredoc_then("git push --force")
+    allowed_long_args = "echo " + "x" * 5000
+
+    with pytest.raises(PolicyCheckError, match=str(_MAX_COMMAND_LENGTH)):
+        check_policy(spec, paths=None, commands=[forbidden_after_heredoc])
+
+    blocked = check_policy(spec, paths=None, commands=[forbidden_after_heredoc], max_command_length=None)
+    assert blocked.blocked is True
+
+    allowed = check_policy(spec, paths=None, commands=[allowed_long_args], max_command_length=None)
+    assert allowed.blocked is False
+
+
+def test_prepare_hook_commands_bounds_raw_length(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = parse_policy(_FORCE_PUSH_GATE, source="test.yml")
+    command = _heredoc_then("git status", filler="body\n", count=10_000)
+    monkeypatch.setattr(hook_cli, "_HOOK_MAX_RAW_COMMAND_CHARS", len(command))
+
+    assert hook_cli._prepare_hook_commands([command], spec) == ["cat <<'EOF'\nEOF\ngit status"]
+    assert hook_cli._prepare_hook_commands([command, "git status"], spec) is None
+    assert f"exceeds the {len(command):,} raw character limit" in capsys.readouterr().err
+
+
+def test_prepare_hook_commands_excludes_heredoc_bodies_from_submission_budget() -> None:
+    spec = parse_policy(
+        'schema_version: "1.0"\npolicy:\n  id: test\ngates:\n'
+        "  - id: require-lint\n"
+        "    type: command_if_changed\n"
+        "    runs: [stop.session]\n"
+        "    enforcement: required\n"
+        "    when_changed: [README.md]\n"
+        "    require: [make lint]\n",
+        source="test.yml",
+    )
+    heredocs = [f"cat <<'EOF'\n{'a' * 50_000}\nEOF\necho ok" for _ in range(41)]
+    commands = [*heredocs, "make lint"]
+    assert sum(len(cmd) for cmd in commands) > hook_cli._HOOK_MAX_TOTAL_COMMAND_CHARS
+
+    prepared = hook_cli._prepare_hook_commands(commands, spec)
+
+    assert prepared is not None
+    result = check_policy(
+        spec,
+        paths=["README.md"],
+        commands=prepared,
+        path_source="stop.working_tree",
+        command_scope="session",
+        max_command_length=None,
+    )
+    assert result.blocked is False
+
+
+def test_heredoc_body_stripping_preserves_following_command_before_matching_line() -> None:
+    spec = parse_policy(_FORCE_PUSH_GATE, source="test.yml")
+    command = f"cat <<'EOF'\n{'a' * 5000}\nEOF\ngit push --force\nEOF"
+
+    prepared = hook_cli._prepare_hook_commands([command], spec)
+
+    assert prepared is not None
+    result = check_policy(spec, paths=None, commands=prepared, max_command_length=None)
+    assert result.blocked is True
+
+
+@pytest.mark.parametrize(
+    ("command", "exit_code"),
+    [
+        pytest.param("echo " + "x" * 5000 + " /usr/bin/make lint", 2, id="after-oversize-argument"),
+        pytest.param("echo " + "word " * 815 + "/usr/bin/make lint", 2, id="later-window"),
+        pytest.param("/usr/bin/make lint " + "word " * 900, 0, id="real-executable"),
+    ],
+)
+def test_stop_required_command_preserves_executable_position(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, tmp_path: Path, command: str, exit_code: int
+) -> None:
+    _guardrail_path(repo).write_text(
+        'schema_version: "1.0"\npolicy:\n  id: test\ngates:\n'
+        "  - id: require-lint\n"
+        "    type: command_if_changed\n"
+        "    runs: [stop.session]\n"
+        "    enforcement: required\n"
+        "    when_changed: [README.md]\n"
+        "    require: [make lint]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hook_cli, "_hook_collect_changed_paths", lambda root: ["README.md"])
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(_transcript_line(command=command) + "\n", encoding="utf-8")
+    payload = {"hook_event_name": "Stop", "cwd": str(repo), "transcript_path": str(transcript)}
+
+    result = _invoke(payload, harness="claude-code")
+
+    assert result.exit_code == exit_code, result.output
+    assert ("require-lint" in result.output) == (exit_code == 2)
+
+
+@pytest.mark.parametrize("command_count", [998, 1000])
+def test_prepare_hook_commands_checks_comparison_budget(command_count: int, capsys: pytest.CaptureFixture[str]) -> None:
+    spec = parse_policy(
+        _FORCE_PUSH_GATE.replace(
+            '["git push --force"]', json.dumps(["git push --force", *(f"forbidden{i}" for i in range(500))])
+        ),
+        source="test.yml",
+    )
+    commands = ["git push --force", *(f"echo item{i}" for i in range(command_count - 1))]
+    submitted = [*commands, commands[-1], commands[-2]]
+
+    prepared = hook_cli._prepare_hook_commands(submitted, spec)
+
+    if command_count == 1000:
+        assert prepared is None
+        assert "501,000 phrase/command comparisons" in capsys.readouterr().err
+    else:
+        assert prepared == [*commands, commands[-1], commands[-2]]
+
+
+@pytest.mark.parametrize("token_count", [1999, 2001])
+def test_prepare_hook_commands_checks_match_work(token_count: int, capsys: pytest.CaptureFixture[str]) -> None:
+    phrase = " ".join(["a"] * 500)
+    spec = parse_policy(
+        _FORCE_PUSH_GATE.replace("git push --force", phrase) + "  - id: run-after-change\n"
+        "    type: command_if_changed\n"
+        "    runs: [stop.session]\n"
+        "    enforcement: required\n"
+        "    when_changed: ['spec.yml']\n"
+        f"    require: [{phrase!r}]\n",
+        source="test.yml",
+    )
+    commands = [" ".join(["b"] * 1000), " ".join(["b"] * (token_count - 1000))]
+
+    prepared = hook_cli._prepare_hook_commands(commands, spec)
+
+    if token_count == 2001:
+        assert prepared is None
+        assert "2,001,000 command match operations" in capsys.readouterr().err
+    else:
+        assert prepared == commands
+
+
+@pytest.mark.parametrize("argument", ["a" * 4094, "a" * 4095, "a" * 4096, "é" * 5000])
+def test_a_long_argument_does_not_block_an_unrelated_required_gate(repo: Path, argument: str) -> None:
+    """A long argument is not a forbidden phrase, so quoting it past the cap does not fail the gate closed."""
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE, encoding="utf-8")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(repo),
+        "tool_name": "Bash",
+        "tool_input": {"command": f"echo {argument}"},
+    }
+    result = _invoke(payload, harness="claude-code")
+    assert result.exit_code == 0, result.output
+    assert "phrase is too long" not in result.output
+    assert "cannot be checked" not in result.output
+
+
+def test_command_notice_and_advisory_warning_share_one_message(monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
+    _guardrail_path(repo).write_text(_FORCE_PUSH_GATE.replace("required", "advisory"), encoding="utf-8")
+    monkeypatch.setattr(hook_cli, "_HOOK_MAX_RAW_COMMAND_CHARS", 1)
+
+    result = _invoke(
+        {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(repo),
+            "tool_name": "Bash",
+            "tool_input": {"command": "echo hello"},
+        },
+        harness="claude-code",
+    )
+
+    assert result.exit_code == 0, result.output
+    message = _system_message(result)
+    assert "raw character limit" in message
+    assert "advisory warning(s)" in message
+    assert "no-force-push" in message
+    assert "raw character limit" in result.stderr
+
+
+def test_stop_event_submits_a_command_after_a_long_heredoc(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, tmp_path: Path
+) -> None:
+    """The Stop transcript scan keeps a command that follows a long heredoc."""
+
+    def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    command = _heredoc_then("npm test")
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(_transcript_line(command=command) + "\n", encoding="utf-8")
+    captured: dict[str, Any] = {}
+
+    def fake_check(spec: PolicySpec, **kwargs: Any) -> PolicyCheckResult:
+        captured.update(kwargs)
+        return _verdict({"blocked": False, "results": []})
+
+    monkeypatch.setattr(hook_cli, "check_policy", fake_check)
+    payload = {"hook_event_name": "Stop", "cwd": str(repo), "transcript_path": str(transcript)}
+    result = _invoke(payload)
+    assert result.exit_code == 0, result.output
+    assert captured["commands"] == ["cat <<'EOF'\nEOF\nnpm test"]
+    assert captured["max_command_length"] is None
+    assert "checking only the first" not in result.output
 
 
 def test_pretooluse_ignores_a_bash_call_with_no_command(monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
@@ -3490,7 +3830,7 @@ def _assert_verifier_runs(repo: Path) -> None:
         "pass",
         "",
     )
-    assert hook_cli._guardrails_probe_verifier(repo, verifier, hook_cli.GuardrailOrigin.USER) is None
+    assert guardrails_cli._guardrails_probe_verifier(repo, verifier, hook_cli.GuardrailOrigin.USER) is None
 
 
 def _assert_verifier_refused(
@@ -3503,7 +3843,9 @@ def _assert_verifier_refused(
     scope = hook_cli._verifier_scope(repo, origin)
     outcome = hook_cli._hook_run_check_verifier(repo, verifier, scope=scope, deadline=time.monotonic() + 10)
     assert outcome == ("error", detail)
-    assert hook_cli._guardrails_probe_verifier(repo, verifier, origin) == f"{detail}, so the hook refuses to run it."
+    assert (
+        guardrails_cli._guardrails_probe_verifier(repo, verifier, origin) == f"{detail}, so the hook refuses to run it."
+    )
 
 
 def _link_user_verifier(home: Path, target: Path) -> None:
@@ -3696,3 +4038,220 @@ def test_the_old_gateway_flags_are_not_advertised(monkeypatch: pytest.MonkeyPatc
     assert "--api-key" not in setup_help.output
     setup_result = CliRunner().invoke(hook_cli.hook, ["setup", "--api-key", "x"])
     assert setup_result.exit_code == 2, setup_result.output
+
+
+_REQUIRED_ENV_GATE_YAML = (
+    "schema_version: '1.0'\npolicy:\n  id: test\ngates:\n"
+    "  - id: no-env\n"
+    "    type: path\n"
+    "    runs: [pre_tool_use.edit_target]\n"
+    "    enforcement: required\n"
+    "    forbidden: ['.env']\n"
+    "    message: no env\n"
+)
+
+
+def test_an_edit_target_outside_the_cwd_repo_is_checked_against_its_own_repo(tmp_path: Path) -> None:
+    """A session whose cwd holds several repositories still gates an edit inside one of them."""
+    workspace = tmp_path / "workspace"
+    target_repo = workspace / "repo1"
+    (target_repo / ".git").mkdir(parents=True)
+    _guardrail_path(target_repo).write_text(_REQUIRED_ENV_GATE_YAML, encoding="utf-8")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(workspace),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target_repo / ".env")},
+    }
+    result = _invoke(payload)
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_an_edit_target_in_another_repo_is_checked_against_that_repo(tmp_path: Path) -> None:
+    """`--add-dir`: the cwd's repository has no say over an edit to a second one."""
+    session_repo = tmp_path / "session"
+    (session_repo / ".git").mkdir(parents=True)
+    _guardrail_path(session_repo).write_text(_GATES_YAML, encoding="utf-8")
+    target_repo = tmp_path / "other"
+    (target_repo / ".git").mkdir(parents=True)
+    _guardrail_path(target_repo).write_text(_REQUIRED_ENV_GATE_YAML, encoding="utf-8")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(session_repo),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target_repo / ".env")},
+    }
+    result = _invoke(payload)
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_link_in_another_repo_into_the_cwd_repo_stays_with_the_cwd_repo(tmp_path: Path) -> None:
+    """A link elsewhere that resolves into the cwd's repository is still that repository's call (CWE-59)."""
+    session_repo = tmp_path / "session"
+    (session_repo / ".git").mkdir(parents=True)
+    _guardrail_path(session_repo).write_text(_REQUIRED_ENV_GATE_YAML, encoding="utf-8")
+    (session_repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    other_repo = tmp_path / "other"
+    (other_repo / ".git").mkdir(parents=True)
+    (other_repo / "link").symlink_to(session_repo / ".env")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(session_repo),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(other_repo / "link")},
+    }
+    result = _invoke(payload)
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+@pytest.mark.parametrize("flags", [[], ["--task-only"]])
+def test_a_target_in_another_repo_leaves_the_task_with_the_cwd_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> None:
+    session_repo = tmp_path / "session"
+    (session_repo / ".git").mkdir(parents=True)
+    target_repo = tmp_path / "other"
+    (target_repo / ".git").mkdir(parents=True)
+    roots: list[tuple[str, Path]] = []
+    monkeypatch.setattr(
+        "otari_agent.hook.report_task", lambda payload, harness, root, env: roots.append(("report", root))
+    )
+    monkeypatch.setattr("otari_agent.hook.hook_answer", lambda payload, root, env: roots.append(("answer", root)))
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(session_repo),
+        "tool_name": "Read",
+        "tool_input": {"file_path": str(target_repo / "README.md")},
+    }
+    result = CliRunner().invoke(hook_cli.hook, flags, input=json.dumps(payload))
+    assert result.exit_code == 0, result.output
+    assert {root for _, root in roots} == {session_repo.resolve()}
+    assert [name for name, _ in roots] == (["report", "answer"] if flags else ["report"])
+
+
+def test_a_file_link_outside_any_repo_is_checked_against_the_repo_it_points_into(tmp_path: Path) -> None:
+    target_repo = tmp_path / "repo"
+    (target_repo / ".git").mkdir(parents=True)
+    _guardrail_path(target_repo).write_text(_REQUIRED_ENV_GATE_YAML, encoding="utf-8")
+    (target_repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (tmp_path / "alias").symlink_to(target_repo / ".env")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(tmp_path),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(tmp_path / "alias")},
+    }
+    result = _invoke(payload)
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_symlink_in_target_repo_into_another_repo_keeps_lexical_repo(tmp_path: Path) -> None:
+    """When cwd is outside both repos, a symlink in repo A into repo B still evaluates repo A's gates."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    repo_a = workspace / "repo_a"
+    (repo_a / ".git").mkdir(parents=True)
+    _guardrail_path(repo_a).write_text(
+        _REQUIRED_ENV_GATE_YAML.replace("['.env']", "['**/.env']"),
+        encoding="utf-8",
+    )
+    repo_b = workspace / "repo_b"
+    (repo_b / ".git").mkdir(parents=True)
+    (repo_b / "public").mkdir()
+    (repo_a / "link").symlink_to(repo_b / "public")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(workspace),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(repo_a / "link" / ".env")},
+    }
+    result = _invoke(payload)
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def _write_payload(cwd: Path, target: Path) -> dict[str, object]:
+    return {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(cwd),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target)},
+    }
+
+
+def _repo_forbidding_env(path: Path, forbidden: str = ".env") -> Path:
+    (path / ".git").mkdir(parents=True)
+    _guardrail_path(path).write_text(_REQUIRED_ENV_GATE_YAML.replace("['.env']", f"['{forbidden}']"), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("name", [".env", "config"])
+def test_a_repo_reached_through_a_directory_link_keeps_its_gates(tmp_path: Path, name: str) -> None:
+    real = _repo_forbidding_env(tmp_path / "real")
+    (real / "config").symlink_to(real / ".env")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "alias").symlink_to(real)
+    result = _invoke(_write_payload(workspace, workspace / "alias" / name))
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_link_in_a_repo_without_a_guardrail_is_checked_against_the_repo_it_points_into(tmp_path: Path) -> None:
+    real = _repo_forbidding_env(tmp_path / "real")
+    unguarded = tmp_path / "unguarded"
+    (unguarded / ".git").mkdir(parents=True)
+    (unguarded / "link").symlink_to(real / ".env")
+    result = _invoke(_write_payload(tmp_path, unguarded / "link"))
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_link_to_another_repo_root_is_checked_against_the_repo_holding_the_link(tmp_path: Path) -> None:
+    holder = _repo_forbidding_env(tmp_path / "holder", "link/.env")
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    (holder / "link").symlink_to(other)
+    result = _invoke(_write_payload(tmp_path, holder / "link" / ".env"))
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
+
+
+def test_a_target_under_an_unsearchable_directory_does_not_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_repo = tmp_path / "session"
+    (session_repo / ".git").mkdir(parents=True)
+    private = tmp_path / "private"
+    exists = Path.exists
+
+    def deny(self: Path, *args: object, **kwargs: object) -> bool:
+        if self.is_relative_to(private):
+            raise PermissionError(13, "Permission denied", str(self))
+        return exists(self)
+
+    monkeypatch.setattr(Path, "exists", deny)
+    result = _invoke(_write_payload(session_repo, private / "x" / "y"))
+    assert result.exit_code == 0, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_a_target_repo_with_an_unreadable_guardrail_directory_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target_repo = _repo_forbidding_env(tmp_path / "repo")
+    is_file = Path.is_file
+
+    def deny(self: Path, *args: object, **kwargs: object) -> bool:
+        if self.is_relative_to(target_repo / ".otari"):
+            raise PermissionError(13, "Permission denied", str(self))
+        return is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", deny)
+    result = _invoke(_write_payload(tmp_path, target_repo / "README.md"))
+    assert result.exit_code == 0, result.output
+    assert "no gate is being enforced" in result.output

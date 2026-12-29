@@ -1,12 +1,3 @@
-"""What the subagent router saved the caller's organization.
-
-A second reading of the recorded subagent decisions, shaped like
-``organization_usage.py``: the scope is derived from the caller's own
-membership and never accepted, ``workspace_id`` narrows it and cannot widen
-it, and a workspace outside it answers 404. Every decision is recorded against
-a workspace, so there is no deployment-wide twin.
-"""
-
 import uuid
 from datetime import datetime
 from typing import Annotated
@@ -54,7 +45,7 @@ async def read_subagent_savings(
     never reported or could not be priced. The figures are estimates unless
     counted under `measured`. With no dates, the last 30 days.
     """
-    workspaces = await access.readable_workspaces(user=identity, workspace_id=workspace_id)
+    scope = await access.readable_usage(user=identity, workspace_id=workspace_id)
     return await decisions.savings(
-        workspaces=workspaces, start_date=start_date, end_date=end_date, user_ids=user_id, bucket=bucket
+        scope=scope, start_date=start_date, end_date=end_date, user_ids=user_id, bucket=bucket
     )

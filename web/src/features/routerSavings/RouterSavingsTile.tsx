@@ -1,7 +1,11 @@
 import { Link } from "@tanstack/react-router"
 
 import { workspaceSearch } from "@/features/observe/viewWorkspace"
-import { formatSaved, pricedCount } from "@/features/routerSavings/savingsModel"
+import {
+  formatSaved,
+  pricedCount,
+  savedFraction,
+} from "@/features/routerSavings/savingsModel"
 import {
   isPeriodKey,
   type SpendWindow,
@@ -9,11 +13,12 @@ import {
   windowWords,
 } from "@/features/spend/period"
 import { useSubagentSavings } from "@/shared/api/subagentSavings"
+import { formatPct } from "@/shared/helpers/format"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
 
 /**
  * One line on Home saying what the subagent router saved over Home's own
- * window, with the way to the Sessions view that breaks it down over the same
+ * window, with the way to the Routing view that breaks it down over the same
  * period, workspace and people. Draws nothing until a
  * routed subagent has a priced outcome, so a deployment that never routes one
  * never sees it.
@@ -45,12 +50,16 @@ export function RouterSavingsTile({
   if (!totals || pricedCount(totals) === 0) return null
   const words = windowWords(window)
   const estimated = totals.estimated > 0 ? " (estimated)" : ""
+  const fraction = savedFraction(totals)
+  // The rate reads inside the sentence, so it brings its own commas.
+  const rate =
+    fraction === null ? "" : `, ${formatPct(fraction)} of the baseline,`
   return (
     <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-muted">
       <span className="text-foreground">
         {totals.net_saved < 0
           ? `The subagent router cost ${formatSaved(-totals.net_saved)} more than it saved ${words}${estimated}.`
-          : `The subagent router saved ${formatSaved(totals.net_saved)} ${words}${estimated}.`}
+          : `The subagent router saved ${formatSaved(totals.net_saved)}${rate} ${words}${estimated}.`}
       </span>
       <Link
         to="/router-savings"

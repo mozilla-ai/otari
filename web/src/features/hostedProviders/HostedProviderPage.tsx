@@ -1,7 +1,6 @@
-import { Link, useNavigate } from "@tanstack/react-router"
+import { useNavigate } from "@tanstack/react-router"
 import { type ReactNode, useState } from "react"
 import { FiActivity, FiEdit2, FiPlus, FiTrash2 } from "react-icons/fi"
-
 import type { HostedProvider, ProviderHealth } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
@@ -11,6 +10,8 @@ import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { Toggle } from "@/design-system/forms/Toggle"
 import { Badge } from "@/design-system/indicators/Badge"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { ConnectionTestRowResult } from "@/features/providers/ConnectionTest"
 import { HealthPill } from "@/features/providers/HealthPill"
 import {
@@ -26,8 +27,9 @@ import {
   useUpdateHostedProvider,
 } from "@/shared/api/hostedProviders"
 import { useProviderHealth, useProviders } from "@/shared/api/providers"
+import { BackLink } from "@/shared/components/BackLink"
 import { useDeployment } from "@/shared/hooks/useDeployment"
-
+import { useToast } from "@/shared/hooks/useToast"
 import { dataLocationLabel } from "./dataLocations"
 import { EditHostedProviderForm } from "./EditHostedProviderForm"
 import { HostedProviderModelsPanel } from "./HostedProviderModelsPanel"
@@ -44,23 +46,14 @@ import { formatCountries } from "./supportedCountries"
 // A provider defined in config.yml shows its settings read-only, since the
 // file is where they change, and its models are managed here like any other's.
 
-function BackLink() {
-  return (
-    <nav aria-label="Breadcrumb" className="text-caption">
-      <Link
-        to="/admin/hosted-providers"
-        className="text-link hover:text-link-hover"
-      >
-        ← Hosted providers
-      </Link>
-    </nav>
-  )
+function ListBackLink() {
+  return <BackLink to="/admin/hosted-providers" label="Hosted providers" />
 }
 
 /** One fact about the provider, label above value. */
 function Setting({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-col gap-0.5 border-border px-3 py-2 sm:border-r sm:last:border-r-0">
+    <div className="flex min-w-0 flex-col gap-0.5">
       <dt className="text-caption">{label}</dt>
       <dd className="min-w-0 text-body break-words">{children}</dd>
     </div>
@@ -100,6 +93,14 @@ function ProviderSettings({ provider }: { provider: HostedProvider }) {
   )
   const providerWide = (
     <>
+      {/* Follows from the provider's type, so it is shown and never edited. */}
+      {provider.private_inference ? (
+        <Setting label="Private inference">
+          <span title="Clients encrypt each request for the provider's attested enclave and send it through Otari's relay, so Otari cannot read it. Plain requests never reach this provider.">
+            TEE, through the relay
+          </span>
+        </Setting>
+      ) : null}
       <Setting label="Zero data retention">
         {provider.zero_data_retention ? "Declared" : "Not declared"}
       </Setting>
@@ -118,10 +119,10 @@ function ProviderSettings({ provider }: { provider: HostedProvider }) {
   if (hasRegions) {
     const clientArgs = Object.keys(provider.client_args ?? {})
     return (
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-4">
         <dl
           aria-label={`${provider.name} settings`}
-          className="grid grid-cols-2 border border-border sm:grid-cols-3"
+          className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3"
         >
           {serves}
           {providerWide}
@@ -130,7 +131,7 @@ function ProviderSettings({ provider }: { provider: HostedProvider }) {
           <h2 className="text-overline">Shared by regions</h2>
           <dl
             aria-label={`Shared by ${provider.name}'s regions`}
-            className="grid grid-cols-2 border border-border sm:grid-cols-3"
+            className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3"
           >
             <Setting label="API key">
               <ApiKeyValue provider={provider} />
@@ -155,7 +156,7 @@ function ProviderSettings({ provider }: { provider: HostedProvider }) {
   return (
     <dl
       aria-label={`${provider.name} settings`}
-      className="grid grid-cols-2 border border-border sm:grid-cols-3 xl:grid-cols-7"
+      className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 xl:grid-cols-7"
     >
       <Setting label="API key">
         <ApiKeyValue provider={provider} />
@@ -195,6 +196,7 @@ export function HostedProviderPage({ name }: { name: string }) {
   const configured = useProviders(isGranted)
   const update = useUpdateHostedProvider()
   const remove = useDeleteHostedProvider()
+  const toast = useToast()
   const test = useTestHostedProvider()
   const navigate = useNavigate()
   const { platform_connect: isConnectOffered } = useDeployment()
@@ -210,11 +212,11 @@ export function HostedProviderPage({ name }: { name: string }) {
 
   if (access.isError) {
     return (
-      <div className="flex flex-col">
-        <BackLink />
+      <PageStack>
+        <ListBackLink />
         <PageIntro title={name} />
         <ErrorBanner error={access.error} />
-      </div>
+      </PageStack>
     )
   }
 
@@ -223,23 +225,23 @@ export function HostedProviderPage({ name }: { name: string }) {
     providers.error instanceof ApiError && providers.error.status === 404
   if (!isGranted || isListRefused) {
     return (
-      <div className="flex flex-col">
+      <PageStack>
         <PageIntro title="Hosted providers" />
         <EmptyState
           title="Hosted providers is not available to you"
           description="Managing the keys this deployment serves inference on is for its operators. Ask one of them if you need access here."
         />
-      </div>
+      </PageStack>
     )
   }
 
   if (providers.error) {
     return (
-      <div className="flex flex-col">
-        <BackLink />
+      <PageStack>
+        <ListBackLink />
         <PageIntro title={name} />
         <ErrorBanner error={providers.error} />
-      </div>
+      </PageStack>
     )
   }
 
@@ -251,7 +253,7 @@ export function HostedProviderPage({ name }: { name: string }) {
     }
     return (
       <div className="flex flex-col gap-2">
-        <BackLink />
+        <ListBackLink />
         <EmptyState
           title={`No hosted provider named ${name}`}
           description="It may have been removed. The list shows every provider this deployment serves on its own keys."
@@ -271,113 +273,113 @@ export function HostedProviderPage({ name }: { name: string }) {
     : health.data?.providers.find((row) => row.instance === name)
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-2">
-        <BackLink />
-        <PageIntro
-          title={provider.name}
-          action={
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="flex items-center gap-2 text-caption">
-                Serving
-                <Toggle
-                  isSelected={provider.enabled}
-                  // A configured provider is switched in the configuration.
-                  isDisabled={isConfig || update.isPending}
-                  label={`Serve traffic on ${provider.name}`}
-                  onChange={(enabled) =>
-                    update.mutate({
-                      provider: provider.name,
-                      body: { enabled },
+    <PageStack>
+      <ListBackLink />
+      <PageIntro
+        title={provider.name}
+        action={
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="flex items-center gap-2 text-caption">
+              Serving
+              <Toggle
+                isSelected={provider.enabled}
+                // A configured provider is switched in the configuration.
+                isDisabled={isConfig || update.isPending}
+                label={`Serve traffic on ${provider.name}`}
+                onChange={(enabled) =>
+                  update.mutate({
+                    provider: provider.name,
+                    body: { enabled },
+                  })
+                }
+              />
+            </span>
+            {isConfig ? null : (
+              <>
+                <Button
+                  className="min-h-11 md:min-h-9"
+                  aria-label={`Test ${provider.name}`}
+                  // A key no secret reads cannot be tested; Edit replaces it.
+                  isDisabled={test.isPending || !provider.decryptable}
+                  onPress={() =>
+                    test.mutate({
+                      provider: provider.provider,
+                      name: provider.name,
                     })
                   }
-                />
-              </span>
-              {isConfig ? null : (
-                <>
-                  <Button
-                    className="min-h-11 md:min-h-9"
-                    aria-label={`Test ${provider.name}`}
-                    // A key no secret reads cannot be tested; Edit replaces it.
-                    isDisabled={test.isPending || !provider.decryptable}
-                    onPress={() =>
-                      test.mutate({
-                        provider: provider.provider,
-                        name: provider.name,
-                      })
-                    }
-                  >
-                    <FiActivity aria-hidden className="size-4" />
-                    Test
-                  </Button>
-                  <Button
-                    className="min-h-11 md:min-h-9"
-                    aria-label={`Edit ${provider.name}`}
-                    onPress={() => {
-                      setEditOpening((n) => n + 1)
-                      setIsEditing(true)
-                    }}
-                  >
-                    <FiEdit2 aria-hidden className="size-4" />
-                    Edit
-                  </Button>
-                  <Button
-                    className="min-h-11 md:min-h-9"
-                    aria-label={`Add a region to ${provider.name}`}
-                    onPress={() => {
-                      setRegionOpening((n) => n + 1)
-                      setIsAddingRegion(true)
-                    }}
-                  >
-                    <FiPlus aria-hidden className="size-4" />
-                    Add region
-                  </Button>
-                  <Button
-                    variant="danger"
-                    className="min-h-11 md:min-h-9"
-                    aria-label={`Remove ${provider.name}`}
-                    onPress={() => setIsRemoving(true)}
-                  >
-                    <FiTrash2 aria-hidden className="size-4" />
-                    Remove
-                  </Button>
-                </>
-              )}
-            </div>
-          }
-          detail={
-            <span className="inline-flex flex-wrap items-center gap-2">
-              {provider.name === provider.provider ? null : (
-                <span>{provider.provider}</span>
-              )}
-              {/* No pill before a check has run: its placeholder dash reads
+                >
+                  <FiActivity aria-hidden className="size-4" />
+                  Test
+                </Button>
+                <Button
+                  className="min-h-11 md:min-h-9"
+                  aria-label={`Edit ${provider.name}`}
+                  onPress={() => {
+                    setEditOpening((n) => n + 1)
+                    setIsEditing(true)
+                  }}
+                >
+                  <FiEdit2 aria-hidden className="size-4" />
+                  Edit
+                </Button>
+                <Button
+                  className="min-h-11 md:min-h-9"
+                  aria-label={`Add a region to ${provider.name}`}
+                  onPress={() => {
+                    setRegionOpening((n) => n + 1)
+                    setIsAddingRegion(true)
+                  }}
+                >
+                  <FiPlus aria-hidden className="size-4" />
+                  Add region
+                </Button>
+                <Button
+                  variant="danger"
+                  className="min-h-11 md:min-h-9"
+                  aria-label={`Remove ${provider.name}`}
+                  onPress={() => setIsRemoving(true)}
+                >
+                  <FiTrash2 aria-hidden className="size-4" />
+                  Remove
+                </Button>
+              </>
+            )}
+          </div>
+        }
+        detail={
+          <span className="inline-flex flex-wrap items-center gap-2">
+            {provider.name === provider.provider ? null : (
+              <span>{provider.provider}</span>
+            )}
+            {/* No pill before a check has run: its placeholder dash reads
                 as a stray mark under a title, where a table cell needs one. */}
-              {!provider.enabled ? (
-                <span>Switched off</span>
-              ) : healthRow ? (
-                <HealthPill health={healthRow} />
-              ) : null}
-              {isConfig ? <Badge tone="muted">config.yml</Badge> : null}
-              {provider.shadows_config ? (
-                <Badge tone="muted">Overrides config.yml</Badge>
-              ) : null}
-            </span>
-          }
-        />
-        <ConnectionTestRowResult
-          isPending={test.isPending}
-          data={test.data}
-          error={test.error}
-        />
-        <ErrorBanner error={update.error ?? remove.error} />
-        {isConfig ? (
-          <p className="text-caption">
-            This provider is defined in config.yml: change its key, endpoint or
-            switch there. Its models are managed here.
-          </p>
-        ) : null}
+            {!provider.enabled ? (
+              <span>Switched off</span>
+            ) : healthRow ? (
+              <HealthPill health={healthRow} />
+            ) : null}
+            {isConfig ? <Badge tone="muted">config.yml</Badge> : null}
+            {provider.shadows_config ? (
+              <Badge tone="muted">Overrides config.yml</Badge>
+            ) : null}
+          </span>
+        }
+      />
+      <ConnectionTestRowResult
+        isPending={test.isPending}
+        data={test.data}
+        error={test.error}
+      />
+      <ErrorBanner error={update.error ?? remove.error} />
+      {isConfig ? (
+        <p className="text-caption">
+          This provider is defined in config.yml: change its key, endpoint or
+          switch there. Its models are managed here.
+        </p>
+      ) : null}
+      <Section>
         <ProviderSettings provider={provider} />
-      </div>
+      </Section>
 
       {/* Shown from one region on, since a lone region left by a removal is
           still where the provider serves from and has to stay editable. */}
@@ -434,15 +436,17 @@ export function HostedProviderPage({ name }: { name: string }) {
         confirmLabel="Remove provider"
         isPending={remove.isPending}
         error={remove.error}
-        onConfirm={() =>
-          remove.mutate(provider.name, {
+        onConfirm={() => {
+          const { name } = provider
+          remove.mutate(name, {
             onSuccess: () => {
               setIsRemoving(false)
+              toast.show({ title: "Provider removed", description: name })
               void navigate({ to: "/admin/hosted-providers" })
             },
           })
-        }
+        }}
       />
-    </div>
+    </PageStack>
   )
 }

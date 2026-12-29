@@ -197,7 +197,9 @@ def test_moderations_unsupported_provider_returns_400(
         )
     assert resp.status_code == 400
     # Assert literal string — cross-repo error contract.
-    assert resp.json() == {"detail": "Provider anthropic does not support moderation"}
+    payload = resp.json()
+    assert payload.pop("error")["message"] == "Provider anthropic does not support moderation"
+    assert payload == {"detail": "Provider anthropic does not support moderation"}
 
 
 def test_moderations_generic_not_implemented_returns_400(

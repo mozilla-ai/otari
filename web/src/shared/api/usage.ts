@@ -3,14 +3,18 @@ import type {
   InFlightResponse,
   SummaryDimension,
   UsageBucket,
+  UsageCost,
   UsageCount,
   UsageEntry,
   UsageFilters,
-  UsageGroupBy,
-  UsageGroupedSeries,
   UsageSummary,
 } from "@/client"
-import { ApiError, apiFetch } from "@/shared/api/client"
+import {
+  ApiError,
+  apiFetch,
+  defaultQueryRetry,
+  isTimeout,
+} from "@/shared/api/client"
 import { useDeploymentOperator } from "@/shared/api/organizations"
 import { USAGE, workspaceMeta } from "@/shared/api/queryKeys"
 import { isoAgo } from "@/shared/helpers/timeRange"
@@ -56,38 +60,13 @@ function usageParams(filters: UsageFilters): URLSearchParams {
   return params
 }
 
-// One page of usage-log rows for the Activity viewer, newest first.
-// Which of the two usage surfaces this caller may read.
-//
-// `/usage` is deployment-wide and refuses anyone who does not operate the
-// deployment; `/organizations/me/usage` serves the same rows narrowed to the
-// caller's own organization, and to the workspaces they belong to within it
-// (otari#837). Both answer identical shapes, so every hook below differs only in
-// the prefix it asks.
-//
-// Read off the organization context rather than `useDeploymentAdminAccess`,
-// because the shell reads that context on every page anyway, so on all but the
-// first paint the answer is already cached and no request goes to the wrong
-// surface. `ready` covers the paint where it is not: an operator sent briefly to
-// the scoped route would read their own organization's subset and quietly
-// understate every total on screen, so the hooks wait rather than guess.
-//
-// **An errored context is ready, not still waiting.** Treating a failure as
-// perpetual loading disables every usage hook for the session: the pages then
-// issue no request at all and state that a gateway serving traffic has none.
-// A failure takes the deployment-wide surface, as every operator gate does
-// (`useDeploymentOperator`): the server refuses `/usage` to a non-operator, so
-// the cost is a refusal the page reports, never a cross-tenant read.
-//
-// The base is part of every query key it feeds, so two callers on one browser
-// can never read each other's cached rows.
-//
-// `"organization"` pins the narrow surface regardless of who is asking. It
-// exists for the organization-wide reads (otari-ai#1963), whose question is
-// "this organization", so for an operator the caller-derived scope would answer
-// a different one: `/usage` reads every tenant on the deployment, and a page
-// titled with the organization would silently overstate it. A pinned base needs
-// no context answer to be known, so it is ready on first paint.
+// `/usage` is operator-only; `/organizations/me/usage` is narrowed to the
+// caller's organization and workspaces. Hooks wait for the context, or an
+// operator would briefly read the narrow surface and understate totals; an
+// errored context takes the wide one, which the server refuses a non-operator.
+// The base is in every query key, so two callers never share cached rows.
+// `"organization"` pins the narrow surface, where `/usage` would count every
+// tenant.
 export type UsageScope = "caller" | "organization"
 
 export function useUsageScope(scope: UsageScope = "caller"): {
@@ -295,6 +274,7 @@ export function useUnpricedUsage(
         priced: false,
         start_date: isoAgo(windowSeconds),
       })
+      params.set("include_series", "false")
       params.set("bucket", "hour")
       params.append("dimensions", "model")
       return apiFetch<UsageSummary>(
@@ -309,10 +289,6 @@ export function useUnpricedUsage(
 
 // The rows of one or more request groups: every attempt a routed request made,
 // which is what turns "attempt 1 of 2, failed" into "and here is what served it".
-// A plan is capped at a handful of candidates and the activity table pages at a
-// hundred rows, so this leaves an order of magnitude of headroom over the largest
-// batch either caller can ask for. It is deliberately not a tight bound: nothing
-// downstream detects truncation, so the limit has to be one no real page reaches.
 const REQUEST_GROUP_PAGE_LIMIT = 1000
 
 // Fetched as a batch (the endpoint takes a repeatable `request_group_id`) so a
@@ -323,13 +299,25 @@ export function useRequestGroups(groupIds: readonly string[]) {
   const scope = useUsageScope()
   return useQuery({
     queryKey: [USAGE, "groups", scope.base, ids],
-    queryFn: () => {
-      const params = new URLSearchParams()
-      ids.forEach((id) => {
-        params.append("request_group_id", id)
-      })
-      params.set("limit", String(REQUEST_GROUP_PAGE_LIMIT))
-      return apiFetch<UsageEntry[]>(`${scope.base}?${params.toString()}`)
+    queryFn: async () => {
+      const entries: UsageEntry[] = []
+      // Keep repeated query parameters within the server's URL size limit.
+      const batchSize = 100
+      for (let i = 0; i < ids.length; i += batchSize) {
+        const params = new URLSearchParams()
+        for (const id of ids.slice(i, i + batchSize))
+          params.append("request_group_id", id)
+        params.set("limit", String(REQUEST_GROUP_PAGE_LIMIT))
+        for (let skip = 0; ; skip += REQUEST_GROUP_PAGE_LIMIT) {
+          if (skip) params.set("skip", String(skip))
+          const page = await apiFetch<UsageEntry[]>(
+            `${scope.base}?${params.toString()}`,
+          )
+          entries.push(...page)
+          if (page.length < REQUEST_GROUP_PAGE_LIMIT) break
+        }
+      }
+      return entries
     },
     enabled: ids.length > 0 && scope.isReady,
     placeholderData: keepPreviousData,
@@ -341,28 +329,45 @@ export function useRequestGroups(groupIds: readonly string[]) {
 
 // ---------- usage analytics summary ----------
 
-// Pass this as `dimensions` to read only `totals` / `series`. Named rather than a
-// bare `[]` at each call site so it is clear the omission is deliberate.
 export const NO_BREAKDOWNS: SummaryDimension[] = []
 
-// Aggregated spend/tokens/requests over a window. Shares the activity
-// filter serialization and adds the time-series bucket. `enabled` lets a caller
-// skip the request (e.g. the previous-period query when the range is unbounded,
-// so there is nothing to compare against). staleTime is longer than the live
-// Activity log's: an aggregate over days moves slowly and need not refetch on
-// every focus.
-//
-// `dimensions` names the breakdowns to compute. Each one costs the server a
-// separate GROUP BY over the window, and several callers here read only `totals`
-// or `series` (tiles, timeline context, the previous-period comparison), so they
-// pass `[]` and skip all of them. Omitting the argument keeps the server default
-// (every breakdown).
+// Database command timeouts surface as HTTP 500. Replaying a slow scan can exhaust the pool.
+function retryUsageRead(failureCount: number, error: unknown) {
+  if (
+    error instanceof ApiError &&
+    (error.status === 500 || error.status === 504 || isTimeout(error.cause))
+  )
+    return false
+  return defaultQueryRetry(failureCount, error)
+}
+
+export function useOrganizationUsageCost(
+  filters: Pick<
+    UsageFilters,
+    "start_date" | "end_date" | "workspace_id" | "user_id"
+  >,
+  enabled: boolean,
+) {
+  const scope = useUsageScope("organization")
+  return useQuery({
+    queryKey: [USAGE, "cost", scope.base, filters],
+    meta: workspaceMeta(filters.workspace_id),
+    queryFn: () =>
+      apiFetch<UsageCost>(`${scope.base}/cost?${usageParams(filters)}`),
+    enabled: enabled && scope.isReady,
+    retry: retryUsageRead,
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
+  })
+}
+
 export function useUsageSummary(
   filters: UsageFilters,
   bucket: UsageBucket,
   dimensions?: SummaryDimension[],
   enabled = true,
   usageScope: UsageScope = "caller",
+  { includeSeries = false }: { includeSeries?: boolean } = {},
 ) {
   const scope = useUsageScope(usageScope)
   return useQuery({
@@ -373,10 +378,12 @@ export function useUsageSummary(
       filters,
       bucket,
       dimensions ?? "all",
+      includeSeries,
     ],
     meta: workspaceMeta(filters.workspace_id),
     queryFn: () => {
       const params = usageParams(filters)
+      if (!includeSeries) params.set("include_series", "false")
       params.set("bucket", bucket)
       // A repeated query param has no empty-list form, so an empty selection goes
       // on the wire as the server's `none` sentinel.
@@ -390,42 +397,10 @@ export function useUsageSummary(
         `${scope.base}/summary?${params.toString()}`,
       )
     },
+    retry: retryUsageRead,
     enabled: enabled && scope.isReady,
     placeholderData: keepPreviousData,
     staleTime: 30_000,
-  })
-}
-
-// A per-group time series for the stacked analytics chart (top groups by spend
-// plus an "other" fold). Only fetched while a group-by dimension is active, so
-// the ungrouped view costs nothing extra. Caching mirrors useUsageSummary.
-export function useUsageGroupedSeries(
-  filters: UsageFilters,
-  bucket: UsageBucket,
-  groupBy: UsageGroupBy | null,
-  enabled = true,
-  usageScope: UsageScope = "caller",
-) {
-  const scope = useUsageScope(usageScope)
-  return useQuery({
-    queryKey: [USAGE, "series", scope.base, filters, bucket, groupBy],
-    meta: workspaceMeta(filters.workspace_id),
-    queryFn: () => {
-      const params = usageParams(filters)
-      params.set("bucket", bucket)
-      params.set("group_by", groupBy as string)
-      return apiFetch<UsageGroupedSeries>(
-        `${scope.base}/series?${params.toString()}`,
-      )
-    },
-    enabled: enabled && groupBy !== null && scope.isReady,
-    placeholderData: keepPreviousData,
-    staleTime: 30_000,
-    // A 404 is version skew (a gateway older than this dashboard, e.g. not yet
-    // restarted onto the build that ships it); retrying cannot fix that, and
-    // the page falls back to the ungrouped view with a notice instead.
-    retry: (failureCount, error) =>
-      !(error instanceof ApiError && error.status === 404) && failureCount < 3,
   })
 }
 
@@ -457,11 +432,13 @@ export function useRefusalsSince(
           start_date: start,
           status_code: "403",
           bucket: "day",
+          include_series: "false",
           dimensions: "user",
           ...(workspaceId ? { workspace_id: workspaceId } : {}),
           ...(userId ? { user_id: userId } : {}),
         })}`,
       ),
+    retry: retryUsageRead,
     enabled: scope.isReady && isEnabled,
     staleTime: 30_000,
   })
@@ -497,9 +474,11 @@ export function useWorkspaceSpendSummaries(
             start_date: start,
             ...(end ? { end_date: end } : {}),
             bucket: "day",
+            include_series: "false",
             dimensions: "model",
           })}`,
         ),
+      retry: retryUsageRead,
       enabled: isEnabled && scope.isReady,
       staleTime: 30_000,
     })),
@@ -579,14 +558,62 @@ export function useModelSummariesBy(
             start_date: start,
             ...(end ? { end_date: end } : {}),
             bucket: "day",
+            include_series: "false",
             dimensions: "model",
             [param]: value ?? "",
             ...(workspaceId ? { workspace_id: workspaceId } : {}),
             ...(userId ? { user_id: userId } : {}),
           })}`,
         ),
+      retry: retryUsageRead,
       enabled: scope.isReady && value !== null,
       staleTime: 30_000,
     })),
   })
+}
+
+/** Where a Playground request is recorded (`PLAYGROUND_USAGE_ENDPOINT`). */
+const PLAYGROUND_ENDPOINT = "/v1/playground/chat/completions"
+/** Usage this gateway served (`SERVED_HERE_SLUG`). */
+const SERVED_HERE = "gateway"
+
+function countPath(workspaceId: string | undefined, endpoint?: string): string {
+  const params = new URLSearchParams({
+    ...(workspaceId ? { workspace_id: workspaceId } : {}),
+    source: SERVED_HERE,
+    status: "success",
+  })
+  if (endpoint) params.set("endpoint", endpoint)
+  return `/organizations/me/usage/count?${params.toString()}`
+}
+
+/**
+ * Whether any workspace the caller can read has served a request: every
+ * workspace for an owner or admin, the caller's own for anyone else.
+ *
+ * Keyed by the selected workspace although the count spans them all, so each
+ * workspace, and so each organization, decides on a read of its own rather
+ * than on one taken before a request landed somewhere else.
+ */
+export function useOrganizationHasRequests(
+  workspaceId: string | undefined,
+  enabled: boolean,
+): { hasRequests: boolean | undefined } {
+  const query = useQuery({
+    queryKey: [USAGE, "first-request", "organization", workspaceId],
+    meta: workspaceMeta(workspaceId),
+    queryFn: async () => {
+      const [served, playground] = await Promise.all([
+        apiFetch<UsageCount>(countPath(undefined)),
+        apiFetch<UsageCount>(countPath(undefined, PLAYGROUND_ENDPOINT)),
+      ])
+      return served.total - playground.total > 0
+    },
+    enabled: enabled && workspaceId !== undefined,
+    retry: false,
+    staleTime: 60_000,
+  })
+  // A count that cannot be read is not taken to mean an organization that never
+  // sent a request: the first run is offered only on a read that says so.
+  return { hasRequests: query.isError ? true : query.data }
 }

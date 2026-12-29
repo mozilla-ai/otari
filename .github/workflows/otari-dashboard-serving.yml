@@ -24,6 +24,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'any-memory/**'
       - 'tests/unit/**'
       # The bundle these tests are served.
@@ -38,6 +39,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'any-memory/**'
       - 'tests/unit/**'
       - 'web/**'
@@ -45,6 +47,11 @@ on:
       - 'uv.lock'
       - '.github/workflows/otari-dashboard-serving.yml'
   workflow_dispatch:
+
+# A new push to a pull request supersedes its older run. Every other run gets a group of its own, so it always finishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   serving:
@@ -59,6 +66,8 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
         python-version: "3.14"
 
     - name: Install Python deps

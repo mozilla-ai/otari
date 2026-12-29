@@ -106,8 +106,8 @@ const RESPONSE: ToolSettingsResponse = {
   sandbox_provider: "protocol",
 }
 
-// What the server hands a non-operator: the same fields with the three
-// service endpoints withheld rather than masked (otari-ai#1969).
+// The server withholds the service endpoints from a non-operator, rather than
+// masking them.
 const TENANT_RESPONSE: ToolSettingsResponse = {
   fields: FIELDS.filter((field) => field.type !== "url"),
   sandbox_provider: null,
@@ -325,6 +325,28 @@ describe("ToolsGuardrailsPage", () => {
     ).not.toBeInTheDocument()
   })
 
+  it("holds the tool's row and its group in place until their reads answer", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.endsWith(`${API_ROOT}/organizations/me`)) {
+        return jsonResponse(organizationContext())
+      }
+      if (
+        url.endsWith(`${API_ROOT}/tools`) ||
+        url.includes(`${API_ROOT}/tool-settings`)
+      ) {
+        return new Promise<Response>(() => {})
+      }
+      return jsonResponse([])
+    })
+    await renderWithClient(<ToolsGuardrailsPage only="sandbox" />)
+
+    // Named before the tool list answers, so the card does not grow when it does.
+    expect(await screen.findByText("otari_code_execution")).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Sandbox" })).toBeInTheDocument()
+    expect(screen.queryByLabelText(SANDBOX_URL)).not.toBeInTheDocument()
+  })
+
   it("renders the sandbox group on its own view", async () => {
     mockApi()
     await renderWithClient(<ToolsGuardrailsPage only="sandbox" />)
@@ -346,10 +368,6 @@ describe("ToolsGuardrailsPage", () => {
     )
     await screen.findByLabelText(SANDBOX_URL)
 
-    // `<main>` supplies the page column and centers it, so a cap here is not a
-    // readable measure: it is the whole page pushed against the left edge with
-    // the rest of a wide viewport left empty (otari-ai#2124). Every other page
-    // in the tree opens with `flex flex-col` and no cap of its own.
     expect(container.firstElementChild?.className).not.toMatch(/\bmax-w-/)
   })
 
@@ -548,6 +566,24 @@ describe("ToolsGuardrailsPage", () => {
     )
   })
 
+  it("says a hosted provider is ready once a key is stored", async () => {
+    mockApi({
+      settings: {
+        ...RESPONSE,
+        sandbox_provider: "boxd",
+        sandbox_credential: {
+          source: "stored",
+          last4: "abcd",
+          env_var: "BOXD_API_KEY",
+        },
+      },
+    })
+    await renderWithClient(<ToolsGuardrailsPage only="sandbox" />)
+
+    expect(await screen.findByText("boxd")).toBeInTheDocument()
+    expect(screen.queryByText(/needs a key/)).not.toBeInTheDocument()
+  })
+
   it("names a self-hosted sandbox and leaves the purpose hint to the API", async () => {
     mockApi()
     await renderWithClient(<ToolsGuardrailsPage only="sandbox" />)
@@ -557,16 +593,37 @@ describe("ToolsGuardrailsPage", () => {
     expect(screen.queryByText("sandbox_purpose_hint")).not.toBeInTheDocument()
   })
 
-  it("names E2B and drops the fields only a self-hosted sandbox reads", async () => {
+  it("names E2B, says it needs a key, and hides only the sandbox URL", async () => {
     mockApi({ settings: { ...RESPONSE, sandbox_provider: "e2b" } })
     const user = userEvent.setup()
     await renderWithClient(<ToolsGuardrailsPage only="sandbox" />)
 
-    expect(await screen.findByText("E2B")).toBeInTheDocument()
+    // The fixture stores no credential, so leases would be refused.
+    expect(await screen.findByText("E2B · needs a key")).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Advanced" }))
     expect(screen.queryByLabelText(SANDBOX_URL)).not.toBeInTheDocument()
-    expect(screen.queryByText("sandbox_session_image")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(SESSION_IMAGE)).not.toBeInTheDocument()
     // E2B is a sandbox, so the executor is not inert.
+    expect(selectTrigger(EXECUTOR)).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Takes effect once a sandbox is configured/),
+    ).not.toBeInTheDocument()
+  })
+
+  it("names boxd, drops the sandbox URL and keeps the snapshot field editable", async () => {
+    mockApi({ settings: { ...RESPONSE, sandbox_provider: "boxd" } })
+    const user = userEvent.setup()
+    await renderWithClient(<ToolsGuardrailsPage only="sandbox" />)
+
+    expect(await screen.findByText("boxd · needs a key")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Advanced" }))
+    expect(screen.queryByLabelText(SANDBOX_URL)).not.toBeInTheDocument()
+    expect(screen.getByLabelText(SESSION_IMAGE)).toBeEnabled()
+    // The same setting means a snapshot here, so the Docker example is gone.
+    expect(screen.getByLabelText(SESSION_IMAGE)).toHaveAttribute(
+      "placeholder",
+      "my-snapshot",
+    )
     expect(selectTrigger(EXECUTOR)).toBeInTheDocument()
     expect(
       screen.queryByText(/Takes effect once a sandbox is configured/),
@@ -916,10 +973,6 @@ describe("ToolsGuardrailsPage tool status", () => {
   })
 })
 
-// otari-ai#1930: the Tools group is member-visible, but the service settings,
-// the pricing row, and the /api/v1/search tools are operator-only reads, so for
-// everyone else the page was a 403 banner, and the empty field list also
-// dropped the member-appropriate workspace cards nested under it.
 describe("ToolsGuardrailsPage by caller role", () => {
   afterEach(() => {
     vi.restoreAllMocks()

@@ -1,15 +1,3 @@
-"""Model metadata overrides: what an operator or an organization says about a model.
-
-A self-hosted server can list a model with nothing but its name, and models.dev
-may not know it, so the catalog would show no limits and no capabilities. An
-override sets them, and wins over both.
-
-Two routers, by owner. The deployment's overrides describe its own providers
-and are operator-only. An organization's describe the models its own keys
-serve, under the prefixes those keys answer to, and only its owners and admins
-set them; they are read only by that organization's callers.
-"""
-
 from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, HTTPException, status

@@ -107,6 +107,9 @@ export const ORGANIZATION_CONTEXT = [ORGANIZATIONS, "context"] as const
 // organizations invalidates both, but a role change invalidates only the roster,
 // and nesting would re-read the context (and every page gated on it) as well.
 export const ORGANIZATION_MEMBERS = "organization-members"
+// Its own key, not nested under the members list: an invitation writes no
+// membership, so inviting, canceling and resending touch this list alone.
+export const ORGANIZATION_INVITATIONS = "organization-invitations"
 export const DEPLOYMENT_ADMIN = "deployment-admin"
 // The providers the deployment serves on its own keys, and below it each one's
 // offered models: a catalog sweep touches every provider at once, so one
@@ -130,6 +133,8 @@ export const HOSTED_PRICE_RESET_PREVIEW = "hosted-price-reset-preview"
 export const AGENT_RECOMMENDERS = "agent-recommenders"
 // What the subagent router saved, read per window and scope.
 export const SUBAGENT_SAVINGS = "subagent-savings"
+// What each branch cost, read per window and scope; one branch's detail is a child.
+export const RECEIPTS = "receipts"
 export const MEMORY_PROVIDER_USAGE = "memory-provider-usage"
 // The signed-in identity read on its own (`GET /v1/auth/profile`), for a caller
 // the organization context cannot describe because it has no organization. Not
@@ -154,10 +159,19 @@ export const ORGANIZATION_GUARDRAIL_DEFINITIONS =
 // reason the two above have one: this is read by one page, and a credential
 // edit has no business refetching the organization context every page reads.
 export const ORGANIZATION_PROVIDER_KEYS = "organization-provider-keys"
+// The provider and model maker lists that apply across the organization. Its
+// own root so a save invalidates the catalog and the lists without touching
+// the organization context every page reads.
+export const ORGANIZATION_PROVIDER_FILTERS = "organization-provider-filters"
 // The organization's own search and fetch keys, for the same reason: one page
 // reads them. A write also moves each workspace's view of them, which sits
 // under WORKSPACES, so the hooks invalidate that view by name.
 export const ORGANIZATION_WEB_SEARCH_KEYS = "organization-web-search-keys"
+// The organization's own MCP servers, and below each one its connected users
+// and how each workspace reaches it. Its own root for the reason the keys above
+// have one; a write also moves what each workspace reaches, which sits under
+// WORKSPACES and PLAYGROUND, so the hooks invalidate that view by name.
+export const ORGANIZATION_MCP_SERVERS = "organization-mcp-servers"
 // The models an organization offers on one of its provider keys. Its own root
 // key rather than a child of ORGANIZATION_PROVIDER_KEYS: making a key default or
 // archiving one does not move a model row, and nesting would refetch every open
@@ -203,6 +217,9 @@ export const PLAYGROUND = "playground"
 // organization key: a passkey belongs to a person, not to the organization they
 // happen to be acting in, and switching organizations does not change the list.
 export const PASSKEYS = "passkeys"
+
+// The signed-in identity's own access tokens, a person's like its passkeys.
+export const ACCESS_TOKENS = "access-tokens"
 
 // Whether a mailed reset or verification link can still be used, read once on
 // arrival. Keyed by the link's kind and token, and never invalidated: using the

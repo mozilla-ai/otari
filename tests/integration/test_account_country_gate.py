@@ -2,9 +2,10 @@
 
 The core adapter knows no account's country, so with nothing bound the gate
 reads the request's country alone, as before. A build that bills its customers
-binds an adapter that answers from the billing address; the probe bound here
-answers whatever a test sets, so each test shows one combination of the two
-countries: the request's from the trusted header, the account's from the port.
+binds an adapter that answers from what it holds on the account, such as the
+billing address; the probe bound here answers whatever a test sets, so each
+test shows one combination: the request's country from the trusted header, the
+account's countries from the port.
 """
 
 import itertools
@@ -31,7 +32,7 @@ _ACCOUNT_PROBE = """
 from gateway.container import Container
 from gateway.ports.account_country_port import AccountCountryPort, AccountCountryUnavailableError
 
-ANSWER = {"country": None, "down": False}
+ANSWER = {"countries": frozenset(), "down": False}
 ASKED = []
 
 
@@ -39,11 +40,11 @@ class ProbeAccountCountry:
     def __init__(self, session):
         pass
 
-    async def country(self, *, organization_id):
+    async def countries(self, *, organization_id):
         ASKED.append(organization_id)
         if ANSWER["down"]:
             raise AccountCountryUnavailableError("the billing store is down")
-        return ANSWER["country"]
+        return ANSWER["countries"]
 """
 PROBE_BOOTSTRAP = (
     _ACCOUNT_PROBE
@@ -156,10 +157,12 @@ def _chat(client: TestClient, model: str, country: str, *, auth: dict[str, str])
     )
 
 
-@pytest.mark.parametrize("account_country", [None, "US"], ids=["unknown", "listed"])
-def test_an_account_the_list_holds_or_nobody_knows_is_served(rebound: Rebound, account_country: str | None) -> None:
+@pytest.mark.parametrize("account_countries", [frozenset(), frozenset({"US"})], ids=["unknown", "listed"])
+def test_an_account_the_list_holds_or_nobody_knows_is_served(
+    rebound: Rebound, account_countries: frozenset[str]
+) -> None:
     client, probe, key = rebound
-    probe.ANSWER["country"] = account_country
+    probe.ANSWER["countries"] = account_countries
 
     with patch("gateway.api.routes.chat.acompletion", new=AsyncMock(return_value=_completion("gpt-5-mini"))) as mock:
         resp = _chat(client, "openai:gpt-5-mini", "US", auth=key)
@@ -171,7 +174,7 @@ def test_an_account_the_list_holds_or_nobody_knows_is_served(rebound: Rebound, a
 
 def test_an_account_outside_the_list_is_refused_from_a_listed_country(rebound: Rebound) -> None:
     client, probe, key = rebound
-    probe.ANSWER["country"] = "FR"
+    probe.ANSWER["countries"] = frozenset({"FR"})
 
     with patch("gateway.api.routes.chat.acompletion", new=AsyncMock()) as mock:
         resp = _chat(client, "openai:gpt-5-mini", "US", auth=key)
@@ -185,9 +188,22 @@ def test_an_account_outside_the_list_is_refused_from_a_listed_country(rebound: R
     assert [(row["provider"], row["status_code"]) for row in rows] == [("openai", 403)]
 
 
+def test_an_account_with_one_country_outside_the_list_is_refused(rebound: Rebound) -> None:
+    client, probe, key = rebound
+    probe.ANSWER["countries"] = frozenset({"US", "GR"})
+
+    with patch("gateway.api.routes.chat.acompletion", new=AsyncMock()) as mock:
+        resp = _chat(client, "openai:gpt-5-mini", "US", auth=key)
+
+    assert resp.status_code == 403, resp.text
+    assert resp.headers[ERROR_CODE_HEADER] == COUNTRY_NOT_SUPPORTED
+    mock.assert_not_awaited()
+    assert resp.json()["detail"] == "Model 'openai:gpt-5-mini' is not available to requests from country 'US'."
+
+
 def test_a_policy_falls_over_past_a_provider_the_account_may_not_use(rebound: Rebound) -> None:
     client, probe, key = rebound
-    probe.ANSWER["country"] = "FR"
+    probe.ANSWER["countries"] = frozenset({"FR"})
 
     with patch(
         "gateway.api.routes.chat.acompletion", new=AsyncMock(return_value=_completion("claude-haiku-4-5"))
@@ -200,7 +216,7 @@ def test_a_policy_falls_over_past_a_provider_the_account_may_not_use(rebound: Re
 
 def test_the_master_key_has_no_account_and_is_gated_on_its_own_country(rebound: Rebound) -> None:
     client, probe, _ = rebound
-    probe.ANSWER["country"] = "FR"
+    probe.ANSWER["countries"] = frozenset({"FR"})
 
     with patch("gateway.api.routes.chat.acompletion", new=AsyncMock(return_value=_completion("gpt-5-mini"))) as mock:
         resp = _chat(client, "openai:gpt-5-mini", "US", auth=HEADERS)
@@ -231,7 +247,7 @@ def test_an_account_the_port_cannot_resolve_is_refused_where_a_list_applies(rebo
 
 def test_a_pass_through_call_is_refused_on_the_accounts_country(rebound: Rebound) -> None:
     client, probe, key = rebound
-    probe.ANSWER["country"] = "FR"
+    probe.ANSWER["countries"] = frozenset({"FR"})
 
     with patch(
         "gateway.api.routes.embeddings.aembedding", new=AsyncMock(return_value=_mock_embedding_response())
@@ -249,7 +265,7 @@ def test_a_pass_through_call_is_refused_on_the_accounts_country(rebound: Rebound
 
 def test_a_batch_lifecycle_call_is_refused_on_the_accounts_country(rebound: Rebound) -> None:
     client, probe, key = rebound
-    probe.ANSWER["country"] = "FR"
+    probe.ANSWER["countries"] = frozenset({"FR"})
 
     with patch("gateway.api.routes.batches.aretrieve_batch", new=AsyncMock()) as mock:
         resp = client.get(
@@ -265,7 +281,7 @@ def test_a_batch_lifecycle_call_is_refused_on_the_accounts_country(rebound: Rebo
 def test_a_list_only_the_bound_port_knows_still_refuses_the_accounts_country(fleet: Rebound) -> None:
     """No list is known before the credential resolves, so the credential's own list gets the account looked up."""
     client, probe, key = fleet
-    probe.ANSWER["country"] = "FR"
+    probe.ANSWER["countries"] = frozenset({"FR"})
 
     with patch("gateway.api.routes.chat.acompletion", new=AsyncMock()) as mock:
         resp = _chat(client, "mistral:mistral-small-latest", "US", auth=key)
@@ -282,7 +298,7 @@ def test_a_list_only_the_bound_port_knows_still_refuses_the_accounts_country(fle
 def test_the_account_is_not_looked_up_where_no_list_could_refuse_it(fleet: Rebound) -> None:
     client, probe, key = fleet
     probe.FLEET["limits"] = False
-    probe.ANSWER["country"] = "FR"
+    probe.ANSWER["countries"] = frozenset({"FR"})
 
     with patch(
         "gateway.api.routes.chat.acompletion", new=AsyncMock(return_value=_completion("mistral-small-latest"))

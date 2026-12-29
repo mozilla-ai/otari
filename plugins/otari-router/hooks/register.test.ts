@@ -80,11 +80,34 @@ const world = (on: Parameters<Parameters<typeof test>[2]>[1], answer: Answer = H
   return { questions, logs, clock }
 }
 
-test("Otari's model is used, even when the caller asked for another", OPTIONS, async ($, on) => {
-  const { logs } = world(on)
+test('a model the caller chose is kept, and Otari is not asked', OPTIONS, async ($, on) => {
+  const { questions, logs } = world(on)
   const spawned = await $.agent.spawn({ ...spawn, subagentType: 'Explore', model: 'sonnet' })
+  expect(modelOf(spawned)).toBe('sonnet')
+  expect(questions.length).toBe(0)
+  expect(logs).toEqual([])
+})
+
+test("Otari's model is used when the caller chose none", OPTIONS, async ($, on) => {
+  const { logs } = world(on)
+  const spawned = await $.agent.spawn({ ...spawn, subagentType: 'Explore' })
   expect(modelOf(spawned)).toBe('haiku')
   expect(logs).toEqual(["Explore agent-1 starts on haiku, Otari's choice (mock)"])
+})
+
+test('a model the caller chose is kept without a word about the transport', REMOTE_HTTP, async ($, on) => {
+  const { questions, logs } = world(on)
+  const spawned = await $.agent.spawn({ ...spawn, subagentType: 'Explore', model: 'opus' })
+  expect(modelOf(spawned)).toBe('opus')
+  expect(questions.length).toBe(0)
+  expect(logs).toEqual([])
+})
+
+test('an empty model is treated as none, so Otari is asked', OPTIONS, async ($, on) => {
+  const { questions } = world(on)
+  const spawned = await $.agent.spawn({ ...spawn, subagentType: 'Explore', model: '' })
+  expect(questions.length).toBe(1)
+  expect(modelOf(spawned)).toBe('haiku')
 })
 
 test('the question goes to the configured gateway with the configured key', OPTIONS, async ($, on) => {
@@ -193,6 +216,14 @@ test("without the engine's totals, the turn's own counts are sent", OPTIONS, asy
   expect(JSON.parse(questions[1].init?.body ?? '{}')).toEqual({
     usage: [{ model: 'claude-haiku-5', input_tokens: 10, output_tokens: 50, cache_read_tokens: 300, cache_write_tokens: 40 }],
   })
+})
+
+test('a subagent that kept its own model is not reported', OPTIONS, async ($, on) => {
+  const { questions } = world(on, RECORDED)
+  on('agent.list', () => ({ value: [] }))
+  await $.agent.spawn({ ...spawn, subagentType: 'Explore', model: 'sonnet' })
+  await $.turn.complete(turnEnd)
+  expect(questions.length).toBe(0)
 })
 
 test('a subagent Otari kept no decision for is not reported', OPTIONS, async ($, on) => {

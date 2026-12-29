@@ -7,6 +7,10 @@ import type {
   UpdateCheckStatus,
   WorkspaceActivation,
 } from "@/client"
+import {
+  markFirstRunShown,
+  resetFirstRunShown,
+} from "@/features/firstRun/shownThisLoad"
 import { UpdateCheckPrompt } from "@/features/updateCheck/UpdateCheckPrompt"
 import { useWorkspaceActivation } from "@/shared/api/activation"
 import { API_ROOT } from "@/shared/api/client"
@@ -122,6 +126,19 @@ describe("UpdateCheckPrompt", () => {
   afterEach(() => {
     vi.restoreAllMocks()
     localStorage.clear()
+    resetFirstRunShown()
+  })
+
+  it("stays quiet in the load where the first run was shown", async () => {
+    const { answers } = mockApi(updateCheckStatus())
+    markFirstRunShown()
+    renderPrompt()
+
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 60))
+
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(answers).toEqual([])
   })
 
   it("asks an operator who has not answered, naming what is sent and where", async () => {

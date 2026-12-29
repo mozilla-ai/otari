@@ -1,5 +1,6 @@
 import type { Workspace } from "@/client"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
+import { Skeleton } from "@/design-system/feedback/Skeleton"
 import { Toggle } from "@/design-system/forms/Toggle"
 import { McpInfoHint } from "@/features/tools/McpInfoHint"
 import { useSetWorkspaceRequestMcpServers } from "@/shared/api/workspaces"
@@ -14,23 +15,28 @@ const LABEL = "Allow servers outside this list"
  * One line under the page's opening, because it is not a property of any server
  * in the list: it decides whether servers that are *not* listed can be reached
  * at all. The label says what the switch allows, and the icon beside it says
- * what each position does.
+ * what each position does. Drawn while the workspace is read, with the switch's
+ * box in place of the switch, so the list under it does not move when it lands.
  */
 export function WorkspaceRequestMcpServers({
   workspace,
 }: {
-  workspace: Workspace
+  workspace: Workspace | undefined
 }) {
   const set = useSetWorkspaceRequestMcpServers()
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
-        <Toggle
-          isSelected={workspace.request_mcp_servers_allowed}
-          onChange={(allowed) => set.mutate({ id: workspace.id, allowed })}
-          label={LABEL}
-          isDisabled={set.isPending}
-        />
+        {workspace ? (
+          <Toggle
+            isSelected={workspace.request_mcp_servers_allowed}
+            onChange={(allowed) => set.mutate({ id: workspace.id, allowed })}
+            label={LABEL}
+            isDisabled={set.isPending}
+          />
+        ) : (
+          <Skeleton className="h-6 w-11 shrink-0" />
+        )}
         <span className="text-sm">{LABEL}</span>
         <McpInfoHint label="Explain this switch">
           <span>

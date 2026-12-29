@@ -1,5 +1,3 @@
-"""``provider_request_timeout_seconds`` and the kwargs it is added to."""
-
 from typing import Any
 
 import httpx
@@ -41,9 +39,7 @@ def test_connect_never_outlasts_the_whole_budget() -> None:
 @pytest.mark.parametrize(
     "client_args",
     [
-        # The operator's own client timeout stands.
         {"timeout": 60},
-        # A pre-built client, which any-llm cannot retime for Bedrock and rejects a timeout for.
         {"region_name": "us-east-1", "client": object()},
     ],
 )

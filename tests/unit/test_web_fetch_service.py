@@ -278,28 +278,6 @@ async def test_domain_policy_applies_to_redirect_target() -> None:
 
 
 @pytest.mark.asyncio
-async def test_search_private_host_override_still_resolves_and_pins(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("OTARI_WEB_SEARCH_ALLOW_PRIVATE_HOSTS", "true")
-    resolver = _Resolver({"internal.example": "10.0.0.5"})
-    requests: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return _stream_response(200, b"internal", content_type="text/plain")
-
-    service, client = _service(handler, resolver=resolver)
-    async with client:
-        result = await service.fetch_for_search("http://internal.example/page")
-
-    assert result.text == "internal"
-    target = cast(ValidatedTarget, requests[0].extensions[PINNED_TARGET_EXTENSION])
-    assert target.addresses == (ipaddress.ip_address("10.0.0.5"),)
-    assert resolver.calls == [("internal.example", 80)]
-
-
-@pytest.mark.asyncio
 async def test_direct_fetch_rejects_private_host_even_when_search_override_is_enabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

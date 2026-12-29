@@ -2,11 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { MailReadiness } from "@/client"
 import type { WireBootstrap } from "@/shared/helpers/bootstrap"
-import {
-  mailCanSend,
-  mailDelivers,
-  normalizeBootstrap,
-} from "@/shared/helpers/bootstrap"
+import { mailDelivers, normalizeBootstrap } from "@/shared/helpers/bootstrap"
 import { bootstrap } from "@/tests/fixtures"
 
 // A payload from a gateway that predates a field: the key is absent, not null.
@@ -35,12 +31,18 @@ describe("normalizeBootstrap", () => {
 
   it("empties a collection the gateway did not publish", () => {
     const completed = normalizeBootstrap(
-      omitting("surfaces", "sign_in_methods", "oauth_providers"),
+      omitting(
+        "surfaces",
+        "sign_in_methods",
+        "oauth_providers",
+        "ip_consent_providers",
+      ),
     )
 
     expect(completed.surfaces).toEqual([])
     expect(completed.sign_in_methods).toEqual([])
     expect(completed.oauth_providers).toEqual([])
+    expect(completed.ip_consent_providers).toEqual([])
   })
 
   it("reads an absent flag as off and an absent link as none", () => {
@@ -106,19 +108,10 @@ describe("normalizeBootstrap", () => {
   })
 })
 
-describe("mail predicates", () => {
-  it("answers both questions from one published value", () => {
-    const states: MailReadiness[] = ["none", "sends_only", "delivers"]
+describe("the mail predicate", () => {
+  it("answers for every published value", () => {
+    const states: MailReadiness[] = ["none", "delivers"]
 
-    expect(states.map((state) => mailCanSend(state))).toEqual([
-      false,
-      true,
-      true,
-    ])
-    expect(states.map((state) => mailDelivers(state))).toEqual([
-      false,
-      false,
-      true,
-    ])
+    expect(states.map((state) => mailDelivers(state))).toEqual([false, true])
   })
 })

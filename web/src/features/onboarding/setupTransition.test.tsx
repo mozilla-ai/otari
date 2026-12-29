@@ -57,7 +57,7 @@ vi.mock("@/features/onboarding/vendor/distortion-waves/controller", () => ({
   WaveController,
 }))
 
-/** The sheet and its payoff as two faces of one frame, like `SetupSheet`. */
+/** The sheet and its payoff as two faces of one frame, like the first-run page. */
 function Sheet({ landed }: { landed: boolean }) {
   const faceRef = useRef<HTMLDivElement>(null)
   const showsSuccess = useLandingTransition(faceRef, landed)

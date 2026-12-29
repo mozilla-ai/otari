@@ -23,11 +23,8 @@ import { RowAction, RowActionRow } from "./RowAction"
  * Alone, a row action is still a bare glyph with a 44px target, for the rare
  * control on a row that is not one of its actions.
  *
- * The danger prop paints the danger ink on a standalone action, and
- * `src/styles/dotRamp.test.ts` enforces something about it worth knowing: it is
- * the armed step of a confirm, never the resting state. That gate reads raw
- * lines rather than parsed JSX, so naming the prop in prose here would land this
- * file on its offender list. Hence "the danger prop".
+ * The danger prop paints the danger ink on a standalone action: it is
+ * the armed step of a confirm, never the resting state.
  */
 const meta = {
   title: "Design system/Actions/RowAction",
@@ -141,11 +138,10 @@ export const InContext: Story = {
 /**
  * The danger ink, and the rule about when it may appear.
  *
- * `src/styles/dotRamp.test.ts` rejects a call site that paints it
- * unconditionally: a table whose every row carries a red "Delete" reads as a
+ * Never paint it unconditionally: a table whose every row carries a red "Delete" reads as a
  * table of problems, so the hue is spent on the armed step of a confirm rather
  * than at rest. The prop below is bound to an armed flag, which is the only
- * shape that gate allows and also the only one worth showing.
+ * shape worth showing.
  *
  * Standalone, because inside a `RowActionRow` the action is a menu item and
  * `ConfirmRowAction` asks in a dialog instead. This story exists because the

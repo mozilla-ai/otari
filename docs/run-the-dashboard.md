@@ -2,7 +2,7 @@
 
 A self-hosted gateway serves its dashboard at the gateway root. This page covers
 what the operator sets up there: the sign-in and encryption keys, the first run,
-the deployment view, and deployment-wide settings.
+the Deployment pages, and deployment-wide settings.
 
 Each dashboard page has its own path, such as
 `http://localhost:8000/organization/provider-keys`, so a page can be reloaded,
@@ -100,13 +100,33 @@ Which sign-in forms the page offers is described in
 2. Open the setup link from the log and choose an email address and password.
    If you set `OTARI_MASTER_KEY` yourself, no link is printed: open the gateway
    root, usually `http://localhost:8000/`, and sign in with that key.
-3. Add a provider. On PostgreSQL, storing its credential in the dashboard needs
-   `OTARI_SECRET_KEY` set first.
-4. Test the provider connection, or declare model IDs for a backend with no
-   model-listing endpoint.
-5. Create an API key from the setup guide or the **Keys** page.
-6. Send a request and check that it appears in **Sessions**, in its
-   **Requests** view.
+3. On **Welcome to Otari**, enter the **Workspace name** your API keys and
+   requests live in, then **Continue**.
+4. Choose where models come from. On PostgreSQL the first run needs
+   `OTARI_SECRET_KEY` set first: without it, a gateway with no provider opens
+   on the dashboard instead.
+   - **Connect otari.ai** shows a code to approve on otari.ai, then serves its
+     hosted open-weight models. Where `platform_url` is empty it is not
+     offered, and the page goes straight to the provider key.
+   - **No, I'll bring my own keys** asks for a **Provider** and its **API key**,
+     stored by **Add provider**, which turns default pricing on when the
+     gateway requires prices.
+     **I'll do this later**, on that screen, opens the dashboard with no
+     provider. **Activity** shows how to add one; accept **Enable default
+     pricing** when it is offered, so its models serve, and the page comes back
+     at step 5.
+5. On **What will you use Otari for?**, choose **Use Otari in my coding agent**
+   or **Use Otari in my product**. The page issues an API key and a command to
+   paste, or the settings for your coding tool.
+6. Run it. The page says **It worked**, with the model, latency and cost, once
+   the request lands, and the request is in **Traces**, in its **Requests**
+   view.
+
+A provider with no model-listing endpoint needs its model IDs declared on
+**Hosted providers** before the page has a model to call. Later API keys come
+from the **API keys** page. With `activation_guide: false` there is no
+first-run page: add a provider on **Hosted providers** and create a key on
+**API keys**.
 
 The [Self-hosted quickstart](self-hosted-quickstart.md) has a complete request
 example.
@@ -119,12 +139,15 @@ someone else:
 
 1. Make sure their account is active, has a password and an email address it
    verified by email (not one an organization supplied through a passed-on link), and is not
-   blocked.
+   blocked. A candidate with no password sets one in **Account settings** first,
+   unless they sign in through Google, GitHub or an organization's own
+   connection, which cannot be given a password; pick someone else in that case.
+   An account that signs in through a provider and already holds a password can
+   take the role.
 2. On **Accounts**, choose **Make operator** from the menu on their row if they
    are not an operator yet.
 3. Signed in as the bootstrap operator, click **Make bootstrap operator** on
-   their row, enter your current password, and confirm. An account with no
-   password sets one in **Account settings** first, or uses the command below.
+   their row, enter your current password, and confirm.
 
    Or, wherever the master key is at hand, run:
 
@@ -136,20 +159,20 @@ someone else:
    The command asks before it acts, and `--yes` skips the question. It refuses
    to send the master key over plain HTTP to any host but this machine.
 4. If someone who should no longer reset the new bootstrap operator's password
-   holds the master key, rotate it: from **Settings** for a key Otari generated,
+   holds the master key, rotate it: from the **Gateway** page for a key Otari generated,
    or by changing `OTARI_MASTER_KEY` where you set it.
 
 You stay an operator. The new bootstrap operator can remove that from
 **Accounts**.
 
-## The deployment view
+## The Deployment pages
 
-The deployment view, opened from the account menu, holds what belongs to the
-gateway process rather than to an organization:
+Open the account menu, choose **Settings**, then expand **Deployment**. Its
+pages hold what belongs to the gateway process rather than to an organization:
 
 | Page | What it is | Details |
 | --- | --- | --- |
-| Settings | The running configuration, and the Rate limit rules card | [Settings](#settings) |
+| Gateway | The running configuration, and the Rate limit rules card | [Gateway](#gateway) |
 | Accounts | Every account on the deployment | [Deployment-wide account administration](sign-in.md#deployment-wide-account-administration) |
 | Hosted providers | The provider keys the deployment serves inference on | [The Hosted providers page](hosted-providers.md#the-hosted-providers-page) |
 | Subagent router | The decision models that pick the model a coding agent's subagent runs on | [Subagent router](#subagent-router), [Subagent routers](routing.md#subagent-routers) |
@@ -162,9 +185,9 @@ Web search and Code execution pricing; anyone else who opens them is told they
 are not available.
 **Tools > Web search** links an operator to the Web search page.
 
-### Settings
+### Gateway
 
-Settings shows the effective non-secret configuration and marks which values
+Gateway shows the effective non-secret configuration and marks which values
 change at runtime and which need a restart. The **Rate limit rules** card adds,
 edits and removes limits on requests per minute, tokens per minute and requests
 in flight. Rules from `config.yml` are listed read-only (see
@@ -188,7 +211,7 @@ You can add several; one serves at a time. The first one added serves, and the
 **Serving** switch moves it. With no router serving, no model is picked. See
 [Subagent routers](routing.md#subagent-routers).
 
-### Web search and Code execution pricing
+### Web search and code execution pricing
 
 **Web search** lists the search tools and the fetch tools (`builtin_fetch`
 first), each with its key's last four characters and its price per call. Each
@@ -226,22 +249,51 @@ On both pages, **Edit** sets a rate in dollars per call, in force once saved;
 no rate, because a request that would run it is refused. See
 [Pricing a gateway-run tool](tools.md#pricing-a-gateway-run-tool).
 
-## The setup guide
+## The first-request page
 
-The guide walks a workspace to its first successful request. Its owners and
-admins share one guide for the workspace: once a request from code succeeds
-there (a Playground message does not count), or one of them skips it, it is
-gone for all of them. A member who may run requests
-in the workspace without managing it gets a guide of their own: their own API
-key, their own first request and their own **Skip**. Viewers are not offered it.
+The dashboard opens on a full page, in place of Activity, until the
+organization has served its first successful request. A request from code
+counts; a Playground message does not. A workspace added to an organization
+already in use opens on Activity instead. For a member the organization is the
+workspaces they belong to, so someone added to a new workspace is still shown
+the page there.
 
-The guide creates its API key only when you ask for one. Reopened after that,
-it offers the key it already issued, named by its last characters, instead of
-a new one: **Use it** keeps that key, and **Replace it** issues a new one and
-the old key stops working.
+- **The deployment's operator** is asked to name the workspace and to say
+  where models come from (connect otari.ai, or add a provider key). Once the
+  gateway has a provider, the page goes on to the first request: a command to
+  paste, or a coding agent to point at the gateway, and a receipt when it lands.
+  A browser that has been through it, or where the operator chose **I'll do
+  this later** on the provider key screen, does not open it on a gateway with no
+  provider; adding one on Activity opens it at the first request.
+- **An owner or admin of an organization who is not the operator** gets the
+  first request on its own, in whichever workspace is selected.
+- **A member who may make an API key** gets whose workspace it is, then their
+  own API key and first request.
+- **A viewer**, and anyone who cannot make an API key, is shown nothing.
 
-Set `activation_guide: false` to turn off the dashboard's
-setup guide for the deployment.
+The key belongs to whoever asked for it, as a key they made on the
+**API keys** page does. Another owner or admin who asks gets a key of their
+own, and the first one keeps working. Making someone a viewer, or deactivating
+their account, switches their key off. A key that is switched off or has
+expired stays that way: asked again, the page issues a new one. No key is
+issued to someone whose user an operator deleted.
+
+Where the deployment sets `max_api_key_lifetime_days` (see
+[Configuration](configuration.md)), the key expires at that limit, the latest
+date it allows, and the page says when. Asking again for a key that still works
+gives it a new secret and keeps its expiry.
+
+**I'll do this later** retires the page for that workspace (for a member, for
+that member) and lands on the dashboard; it does not come back. Reloading in
+the middle resumes where the server and the browser know the place: at the
+fork once a provider exists, and at the request steps (the source chosen, the
+key already issued). The welcome, provider key and approval screens start again
+from the welcome, and a member who reloads at the command sees "You're joining"
+once more. A window narrower than 768 pixels is
+never shown a command: it offers to continue on a computer, or to chat with the
+gateway's models in the Playground.
+
+Set `activation_guide: false` to turn the page off for the deployment.
 
 ## Signup and terms
 
@@ -252,11 +304,14 @@ the gateway refuses both. The signup form also needs [mail](configuration.md#mai
 to send a verification link; Google and GitHub sign-in do not. Setup for each
 sign-in method is in [Sign-in and accounts](sign-in.md).
 
-With `terms_url` set, the signup page asks the person to accept the terms
-first, and so does the invitation page before "Accept and sign in with a
-provider instead". With `privacy_url` set too, the box links the privacy policy
-beside the terms. A provider sign-in that would create an account without
-them stops on the return page, asks for the terms, and starts the sign-in again.
+With `terms_url` set, the signup page, the sign-in page's provider buttons and
+the invitation page carry a notice under the button that pressing it accepts
+the terms, with a link to them. On the invitation page it belongs to the form
+that sets a first password: an existing account accepting an invitation just
+signs in, so that page shows none. With `privacy_url` set too, the notice links
+the privacy policy beside the terms. A provider sign-in that would create an
+account without them stops on the return page, which shows the notice beside a
+button that starts the sign-in again.
 
 Mail is optional: when an invitation email does not go out, the inviter gets
 the accept link to share. See [Mail](configuration.md#mail).
@@ -267,9 +322,38 @@ With `enable_metrics` on, Prometheus metrics are served at `/metrics`. This
 needs the `metrics` extra (`pip install gateway[metrics]`). The Docker image
 has it; a source install without it refuses to start.
 
+The metrics count every organization's requests, tokens and cost, so a
+deployment reachable from outside should set `metrics_require_api_key`. Then
+`/metrics` answers only the master key or an API key holding the `metrics:read`
+scope. A key holding that scope alone reaches no endpoint that spends, writes or
+reads an organization's data; like every key, it can still read the model,
+pricing and tool catalogs. Only an operator may grant the scope, and a key's
+owner keeps it once granted (including through any federation rule they attach
+to the key). Create one with `POST /api/v1/keys` and the master key, or from the
+dashboard's API keys page:
+
+```json
+{"key_name": "prometheus", "scopes": ["metrics:read"]}
+```
+
+and give it to the scraper as a bearer token:
+
+```yaml
+scrape_configs:
+  - job_name: otari
+    authorization:
+      credentials: <the key>
+    static_configs:
+      - targets: ["otari.example.com:8000"]
+```
+
+What to watch is under [Watch the connection pool](deployment.md#watch-the-connection-pool),
+[Watch providers and refusals](deployment.md#watch-providers-and-refusals) and
+[Alert on ingestion](deployment.md#alert-on-ingestion).
+
 ## Custom documentation
 
-The dashboard's Documentation link opens docs.otari.ai unless `docs_url` names
+The dashboard's Docs link opens docs.otari.ai unless `docs_url` names
 another site; see [Documentation links](configuration.md#documentation-links).
 
 ## Legal pages

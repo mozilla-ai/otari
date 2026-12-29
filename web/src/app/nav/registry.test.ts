@@ -20,7 +20,6 @@ import {
   ORG_NAV_SECTIONS,
   PLAYGROUND_NAV_ITEM,
   pageLabelForPath,
-  railLabelForPath,
   railPathForPath,
   visibleNavSections,
 } from "./registry"
@@ -52,11 +51,13 @@ describe("nav registry", () => {
     const items = NAV_SECTIONS.flatMap((section) => section.items)
     expect(items.map((item) => item.to)).toEqual([
       "/",
-      "/sessions",
+      "/traces",
       "/people",
-      "/rules",
+      "/guardrails",
+      "/routing",
       "/models",
       "/tools",
+      "/mcp-servers",
       "/keys",
     ])
     expect(items.flatMap((item) => item.children ?? [])).toEqual([])
@@ -84,19 +85,16 @@ describe("nav registry", () => {
     // silently stops being reachable.
     // Both rails, because NAV_ITEMS is what answers "which entry is this
     // pathname" and a route is gated the same way whichever sidebar links it.
-    // The destinations with no row come right after the Playground, ahead of
-    // every rail.
     expect(NAV_ITEMS.map((item) => item.label)).toEqual([
       "Playground",
-      "Members",
-      "Routing",
-      "Guardrails",
-      "Home",
-      "Sessions",
+      "Activity",
+      "Traces",
       "People",
-      "Rules",
+      "Guardrails",
+      "Routing",
       "Models",
       "Tools",
+      "MCP servers",
       "API keys",
       "Workspaces",
       "Members & roles",
@@ -104,10 +102,12 @@ describe("nav registry", () => {
       "Single sign-on",
       "Spend & budgets",
       "Providers",
+      "Model & provider access",
+      "MCP servers",
       "Guardrails",
       "Memory",
-      "Org settings",
-      "Settings",
+      "General",
+      "Gateway",
       "Accounts",
       "Hosted providers",
       "Subagent router",
@@ -120,34 +120,6 @@ describe("nav registry", () => {
   })
 
   it("declares the operator-only destinations and no others", () => {
-    // The third gating axis. It named one row until otari-ai#1880 gated the
-    // deployment-wide routers on `require_deployment_operator`: a page built
-    // entirely on those answers 403 to a member, so the rail stops offering it.
-    // The list is pinned rather than derived because adding to it is a design
-    // decision, not a refactor. A page that is only *partly* deployment-wide
-    // stays off it on purpose (organization members, workspaces, the workspace
-    // tool pages): hiding a destination a member does use costs more than a
-    // panel on it reporting its own refusal.
-    //
-    // Activity and Usage left the list in otari#837, which is the other way a
-    // row leaves it: not by loosening a gate but by the page behind it gaining a
-    // tenant-scoped read, so there is no longer a caller it refuses. Models and
-    // Routing left it the same way (otari-ai#1942): the catalog reads already
-    // served any session, and Routing gained
-    // /api/v1/organizations/me/routing-policies. API keys left it for the same
-    // reason (otari-ai#1941): members create and manage their own keys through
-    // /api/v1/organizations/me/keys. Removing a row from here is as
-    // much a design decision as adding one.
-    //
-    // Model pricing left it a third way, and then left the rail entirely. It was
-    // never one answer: its rate overrides were the organization's own and its
-    // catalog read served any session, so the page withheld its operator-only
-    // sections rather than the rail withholding the destination. Rates live on
-    // Providers instead, beside the models they price.
-    //
-    // Spend & budgets is the organization's own page for whoever opens it; the
-    // deployment's budgets are Deployment budgets, a row of their own here
-    // (otari#2099).
     expect(
       NAV_ITEMS.filter((item) => item.operatorOnly).map((item) => item.to),
     ).toEqual([
@@ -237,9 +209,9 @@ describe("nav registry", () => {
 
   it("sorts a pathname onto the rail that declares it", () => {
     // Not a URL-prefix rule: /workspaces and /settings are organization
-    // destinations whose paths look like anything else, and /members is a
+    // destinations whose paths look like anything else, and /people is a
     // workspace one directly under the root.
-    expect(navContextForPath("/members")).toBe("workspace")
+    expect(navContextForPath("/people")).toBe("workspace")
     expect(navContextForPath("/workspaces")).toBe("organization")
     // Its own context, not the organization's: the deployment's pages describe
     // the process every tenant shares. This line said "organization" while that
@@ -251,7 +223,7 @@ describe("nav registry", () => {
     expect(navContextForPath("/account")).toBe("workspace")
   })
 
-  it("places providers above Org settings in General", () => {
+  it("places providers above General in its section", () => {
     const path = "/organization/provider-keys"
     const visible = (item: NavItem) =>
       item.surface === "organization_providers" ||
@@ -261,6 +233,7 @@ describe("nav registry", () => {
     )
     expect(general?.items.map((item) => item.to)).toEqual([
       path,
+      "/organization/mcp-servers",
       "/organization",
     ])
     expect(navContextForPath(path)).toBe("organization")
@@ -308,7 +281,7 @@ describe("nav registry", () => {
     expect(navItemForPath("/organization/members")?.label).toBe(
       "Members & roles",
     )
-    expect(navItemForPath("/organization")?.label).toBe("Org settings")
+    expect(navItemForPath("/organization")?.label).toBe("General")
   })
 
   it("resolves a deeper path to the deepest entry above it", () => {
@@ -342,43 +315,35 @@ describe("nav registry", () => {
   })
 
   it("leaves the index ungated on both axes", () => {
-    const overview = NAV_ITEMS.find((item) => item.label === "Home")
+    const overview = NAV_ITEMS.find((item) => item.label === "Activity")
     // The deployment's own front page: it reads whatever it is allowed to, so
     // gating it would leave a deployment with no landing page at all.
     expect(overview?.surface).toBeUndefined()
     expect(overview?.capability).toBeUndefined()
   })
 
-  it("files Requests and Router savings under Sessions rather than rows of their own", () => {
+  it("files Requests under Traces and Router savings under Routing rather than rows of their own", () => {
     // Views under one title, each gated on its own surface inside the page,
     // so neither adds a row.
-    const sessions = NAV_ITEMS.find((item) => item.label === "Sessions")
-    expect(sessions?.views).toEqual([
-      "/requests",
-      "/router-savings",
-      "/memory-usage",
-    ])
-    for (const view of ["/requests", "/router-savings", "/memory-usage"]) {
+    const views = {
+      "/requests": "/traces",
+      "/memory-usage": "/traces",
+      "/router-savings": "/routing",
+    }
+    for (const [view, row] of Object.entries(views)) {
+      expect(NAV_ITEMS.find((item) => item.to === row)?.views).toContain(view)
       expect(NAV_ITEMS.map((item) => item.to)).not.toContain(view)
-      expect(railPathForPath(view)).toBe("/sessions")
+      expect(railPathForPath(view)).toBe(row)
     }
   })
 
   it("declares who in the organization may open a destination, and no others", () => {
-    // Pinned as the whole list, like the operator-only one: a page someone may
-    // not open is in none of their navigation and its address goes Home, so a
-    // `requires` added or dropped changes who can reach a page at all. The
-    // organization rail is a manager's without saying so, Spend & budgets
-    // included: the deployment's budgets are a row of their own (otari#2099).
     expect(
       NAV_ITEMS.filter((item) => item.requires).map((item) => [
         item.to,
         item.requires,
       ]),
-    ).toEqual([
-      ["/playground", "contributor"],
-      ["/tools/guardrails", "manager"],
-    ])
+    ).toEqual([["/playground", "contributor"]])
   })
 
   it("gates no base entry on a capability", () => {
@@ -486,12 +451,14 @@ describe("nav registry", () => {
     const index = NAV_SECTIONS.find((section) => section.id === "index")
     expect(index?.label).toBeUndefined()
     expect(index?.items.map((item) => item.label)).toEqual([
-      "Home",
-      "Sessions",
+      "Activity",
+      "Traces",
       "People",
-      "Rules",
+      "Guardrails",
+      "Routing",
       "Models",
       "Tools",
+      "MCP servers",
       "API keys",
     ])
     const general = ORG_NAV_SECTIONS.find(
@@ -500,15 +467,19 @@ describe("nav registry", () => {
     expect(general?.label).toBe("General")
     expect(general?.items.map((item) => item.to)).toEqual([
       "/organization/provider-keys",
+      "/organization/provider-access",
+      "/organization/mcp-servers",
       "/organization/guardrails",
       "/organization/memory",
       "/organization",
     ])
     expect(general?.items.map((item) => item.label)).toEqual([
       "Providers",
+      "Model & provider access",
+      "MCP servers",
       "Guardrails",
       "Memory",
-      "Org settings",
+      "General",
     ])
     // Providers groups the organization's two kinds of provider key.
     expect(
@@ -597,7 +568,7 @@ describe("navItemForPath", () => {
   })
 
   it("matches the index only exactly", () => {
-    expect(navItemForPath("/")?.label).toBe("Home")
+    expect(navItemForPath("/")?.label).toBe("Activity")
     // As a prefix, "/" would claim every path in the dashboard and gate the
     // whole shell on the index's (absent) gating.
     expect(navItemForPath("/keys")?.label).toBe("API keys")
@@ -625,14 +596,6 @@ describe("isPathVisible", () => {
     expect(isPathVisible("/routing", without("routing"))).toBe(false)
   })
 
-  it("gates a destination with no row on its own surface, not its row's", () => {
-    // The workspace's guardrails open from Rules and are served by the tools
-    // surface, so the tools surface is the one that decides. Withholding
-    // `routing` leaves the page served; withholding `tools` is what refuses it.
-    expect(isPathVisible("/tools/guardrails", without("tools"))).toBe(false)
-    expect(isPathVisible("/tools/guardrails", without("routing"))).toBe(true)
-  })
-
   it("gates a nested destination on the entry it sits under", () => {
     // A child declares no gate of its own here, so the group's surface decides.
     expect(
@@ -650,11 +613,11 @@ describe("isPathVisible", () => {
     expect(isPathVisible("/routing/new", without("routing"))).toBe(false)
   })
 
-  it("answers a view of Sessions with Sessions", () => {
-    expect(navItemForPath("/requests")?.label).toBe("Sessions")
-    expect(navItemForPath("/sessions")?.label).toBe("Sessions")
+  it("answers a view of Traces with Traces", () => {
+    expect(navItemForPath("/requests")?.label).toBe("Traces")
+    expect(navItemForPath("/traces")?.label).toBe("Traces")
     // Ungated, like the page it is a view of: each tab gates itself.
-    expect(isPathVisible("/sessions", without("traces"))).toBe(true)
+    expect(isPathVisible("/traces", without("traces"))).toBe(true)
   })
 
   it("leaves a path the registry does not declare ungated", () => {
@@ -843,8 +806,7 @@ describe("composeNavItems", () => {
 describe("pageLabelForPath", () => {
   it("names a rail page and a chrome page from one place", () => {
     expect(pageLabelForPath("/keys")).toBe("API keys")
-    expect(pageLabelForPath("/sessions")).toBe("Sessions")
-    expect(pageLabelForPath("/invitations")).toBe("Invitations")
+    expect(pageLabelForPath("/traces")).toBe("Traces")
     expect(pageLabelForPath("/account")).toBe("Account")
     expect(pageLabelForPath("/nowhere")).toBeUndefined()
   })
@@ -863,11 +825,23 @@ describe("navPageForPath", () => {
   })
 
   it("files a tool's pages under Tools, the row they open from", () => {
-    expect(navPageForPath("/tools/mcp-servers/abc")).toEqual({
+    expect(navPageForPath("/tools/web-search")).toEqual({
       to: "/tools",
       label: "Tools",
     })
-    expect(pageLabelForPath("/tools/web-search")).toBe("Tools")
+    expect(pageLabelForPath("/tools/code-execution")).toBe("Tools")
+  })
+
+  it("files a server's pages under MCP servers, not under Tools", () => {
+    for (const path of ["/mcp-servers", "/mcp-servers/abc"]) {
+      expect(navPageForPath(path)).toEqual({
+        to: "/mcp-servers",
+        label: "MCP servers",
+      })
+      expect(railPathForPath(path)).toBe("/mcp-servers")
+      expect(navItemForPath(path)?.surface).toBe("tools")
+    }
+    expect(railPathForPath("/tools")).toBe("/tools")
   })
 
   it("names a destination with no row after itself, not after its row", () => {
@@ -875,54 +849,28 @@ describe("navPageForPath", () => {
       to: "/routing",
       label: "Routing",
     })
-    expect(pageLabelForPath("/tools/guardrails")).toBe("Guardrails")
-    expect(pageLabelForPath("/members")).toBe("Members")
+  })
+})
+
+describe("Routing", () => {
+  it("is a rail row directly after Guardrails, selected on its own pages", () => {
+    const index = NAV_SECTIONS.find((section) => section.id === "index")
+    const labels = index?.items.map((item) => item.label) ?? []
+    expect(labels.indexOf("Routing")).toBe(labels.indexOf("Guardrails") + 1)
+    for (const path of ["/routing", "/routing/coding"]) {
+      expect(railPathForPath(path)).toBe("/routing")
+      expect(navContextForPath(path)).toBe("workspace")
+      expect(navItemForPath(path)?.surface).toBe("routing")
+    }
   })
 })
 
 describe("destinations with no row", () => {
-  it("selects Rules on the Routing pages and the workspace's guardrails", () => {
-    for (const path of ["/routing", "/routing/coding", "/tools/guardrails"]) {
-      expect(railPathForPath(path)).toBe("/rules")
-      expect(railLabelForPath(path)).toBe("Rules")
-      expect(navContextForPath(path)).toBe("workspace")
-    }
-    // Gated as their own entries, not as Rules.
-    expect(navItemForPath("/routing")?.surface).toBe("routing")
-    expect(navItemForPath("/routing/coding")?.surface).toBe("routing")
-    expect(navItemForPath("/tools/guardrails")?.surface).toBe("tools")
-  })
-
-  it("selects People on the workspace roster", () => {
-    expect(navContextForPath("/members")).toBe("workspace")
-    expect(navItemForPath("/members")?.surface).toBe("workspaces")
-    expect(railPathForPath("/members")).toBe("/people")
-    expect(railLabelForPath("/members")).toBe("People")
-  })
-
-  it("draws none of them as a row", () => {
-    const rows = [
-      ...NAV_SECTIONS,
-      ...ORG_NAV_SECTIONS,
-      ...DEPLOYMENT_NAV_SECTIONS,
-    ].flatMap((section) => [
-      ...section.items.map((item) => item.to),
-      ...section.items.flatMap((item) =>
-        (item.children ?? []).map((child) => child.to),
-      ),
-    ])
-    for (const path of ["/routing", "/tools/guardrails", "/members"]) {
-      expect(rows).not.toContain(path)
-    }
-  })
-
   it("leaves a page with a row of its own to select that row, naming no other", () => {
     expect(railPathForPath("/keys")).toBe("/keys")
     expect(railPathForPath("/tools/web-search")).toBe("/tools")
     expect(railPathForPath("/people/some-person")).toBe("/people")
-    expect(railPathForPath("/rules/some-rule")).toBe("/rules")
-    expect(railLabelForPath("/rules")).toBeUndefined()
-    expect(railLabelForPath("/tools/web-search")).toBeUndefined()
+    expect(railPathForPath("/guardrails/some-guardrail")).toBe("/guardrails")
     expect(railPathForPath("/account")).toBeUndefined()
   })
 })
@@ -992,17 +940,17 @@ function reach(caller: Caller): string[] {
 
 const WORKSPACE = [
   "/",
-  "/sessions",
+  "/traces",
   "/requests",
   "/router-savings",
   "/memory-usage",
   "/people",
-  "/rules",
+  "/guardrails",
+  "/routing",
   "/models",
   "/tools",
+  "/mcp-servers",
   "/keys",
-  "/members",
-  "/routing",
 ]
 const ORGANIZATION = [
   "/workspaces",
@@ -1012,6 +960,8 @@ const ORGANIZATION = [
   "/budgets",
   "/organization/provider-keys",
   "/organization/web-search-keys",
+  "/organization/provider-access",
+  "/organization/mcp-servers",
   "/organization/guardrails",
   "/organization/memory",
   "/organization",
@@ -1030,14 +980,11 @@ const DEPLOYMENT = [
 
 describe("the rails, per role", () => {
   for (const [role, expected] of [
-    ["owner", [...WORKSPACE, "/tools/guardrails", ...ORGANIZATION]],
-    ["admin", [...WORKSPACE, "/tools/guardrails", ...ORGANIZATION]],
+    ["owner", [...WORKSPACE, ...ORGANIZATION]],
+    ["admin", [...WORKSPACE, ...ORGANIZATION]],
     ["member", WORKSPACE],
     ["viewer", WORKSPACE],
-    [
-      "operator",
-      [...WORKSPACE, "/tools/guardrails", ...ORGANIZATION, ...DEPLOYMENT],
-    ],
+    ["operator", [...WORKSPACE, ...ORGANIZATION, ...DEPLOYMENT]],
   ] as const) {
     it(`offers the ${role} the pages that open for them, and no others`, () => {
       expect([...reach(ROLES[role])].sort()).toEqual([...expected].sort())
@@ -1045,17 +992,12 @@ describe("the rails, per role", () => {
   }
 
   it("keeps each page with no row within reach of a row the same role is offered", () => {
-    // A tool's page opens from Tools, a routing page and the workspace's
-    // guardrails from Rules, and the roster from People. A role that may open
+    // A tool's page opens from Tools. A role that may open
     // the page has to be offered the row it opens from, or the page is only
     // reachable by typing its address.
     const OPENED_FROM: Readonly<Record<string, string>> = {
       "/tools/web-search": "/tools",
       "/tools/code-execution": "/tools",
-      "/tools/mcp-servers": "/tools",
-      "/routing": "/rules",
-      "/tools/guardrails": "/rules",
-      "/members": "/people",
     }
     for (const caller of Object.values(ROLES)) {
       const offered = reach(caller)
@@ -1080,7 +1022,7 @@ describe("the rails, per role", () => {
 })
 
 describe("reachableWithoutOrganization", () => {
-  it("is declared by Home alone in the base registry", () => {
+  it("is declared by Activity alone in the base registry", () => {
     const optedIn = [
       ...NAV_SECTIONS,
       ...ORG_NAV_SECTIONS,

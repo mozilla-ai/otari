@@ -171,11 +171,8 @@ export const FromTrigger: Story = {
 
 /**
  * A model this deployment supplies the provider key for, so its rate is the
- * catalog's rather than this organization's (otari-ai#2095).
- *
- * Type `nebius_prod:llama-3` into Model key: the field says whose rate it is and
- * the save stays disabled. The gateway refuses the write either way; this is the
- * half that stops it being offered.
+ * catalog's. Type `nebius_prod:llama-3` into Model key: the field says whose
+ * rate it is and Save stays disabled.
  */
 export const DeploymentSuppliedModel: Story = {
   parameters: {

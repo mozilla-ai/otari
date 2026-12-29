@@ -1,7 +1,5 @@
-"""The provider-width downgrade refuses while a stored name is too long for the old column.
-
-An organization's own connection is named by its issuer URL, which the old widths cannot hold, so
-narrowing the column has to refuse rather than fail with the engine's own error or lose the name
+"""An organization's own connection is named by its issuer URL, which the old widths cannot hold, so
+narrowing the column refuses rather than failing with the engine's own error or losing the name
 that identifies an account.
 """
 
@@ -17,8 +15,6 @@ _MIGRATION = (
     Path(__file__).resolve().parents[2] / "alembic" / "versions" / "086a7895681c_widen_oidc_provider_columns.py"
 )
 
-# A real issuer, at the length one reaches in practice: 80 characters, which the old 50-character
-# column cannot hold. A short stand-in would make this test pass with the check removed.
 _LONG_PROVIDER = "oidc:https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0"
 
 _SCHEMA = (
@@ -29,7 +25,6 @@ _SCHEMA = (
 
 
 def _load(connection: Connection, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    """Import the migration with ``op.get_bind()`` bound to ``connection``."""
     spec = importlib.util.spec_from_file_location("migration_086a7895681c", _MIGRATION)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

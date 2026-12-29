@@ -26,8 +26,8 @@ import { useOwnAvatar } from "@/features/account/avatar/avatarChoice"
 export function AccountBadge() {
   const avatar = useOwnAvatar()
   if (avatar === null) return <Avatar initials="··" />
-  // The monogram's own 26px box, so the control does not move when it swaps.
-  return <AvatarFace id={avatar} className="h-[1.625rem] w-[1.625rem]" />
+  // The monogram's box: 26px, and none of HeroUI's -2px Button svg margin.
+  return <AvatarFace id={avatar} className="m-0! h-[1.625rem] w-[1.625rem]" />
 }
 
 export function useAccountBadgeLabel(): string {

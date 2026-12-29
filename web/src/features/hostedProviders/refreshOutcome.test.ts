@@ -37,6 +37,17 @@ describe("refreshOutcome", () => {
     )
   })
 
+  it("names the models the provider no longer lists, and those switched off for it", () => {
+    expect(refreshOutcome(result({ delisted: ["a"] }))).toBe(
+      "The provider no longer lists 1 model.",
+    )
+    expect(
+      refreshOutcome(result({ delisted: ["a", "b"], switched_off: ["a"] })),
+    ).toBe(
+      "The provider no longer lists 2 models. Switched off 1 after three refreshes without it.",
+    )
+  })
+
   it("counts the default prices a refresh moved", () => {
     expect(refreshOutcome(result({ repriced: ["gpt-4o-mini"] }))).toBe(
       "Moved 1 default price to today's rate.",

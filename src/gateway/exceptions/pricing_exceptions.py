@@ -1,14 +1,9 @@
-"""Errors an organization's pricing overrides raise, and the HTTP status each carries."""
-
 from gateway.exceptions import TenancyConflictError, TenancyForbiddenError, TenancyNotFoundError
 
 
 class OrganizationPricingNotFoundError(TenancyNotFoundError):
-    """No pricing override with this id in the caller's organization.
-
-    One status for "never existed" and "belongs to another organization", the same
-    rule the base class states: a distinguishable 404 would tell one tenant which
-    ids exist in another.
+    """One status for "never existed" and "belongs to another organization", so a 404 does not tell
+    one tenant which ids exist in another.
     """
 
     def __init__(self, pricing_id: object):
@@ -16,13 +11,7 @@ class OrganizationPricingNotFoundError(TenancyNotFoundError):
 
 
 class OrganizationPricingOverlapError(TenancyConflictError):
-    """A period that would overlap one this organization already priced.
-
-    ``model_pricing`` lets a later row shadow an earlier one, because a catalog is
-    re-imported wholesale. An override is a commitment for a period, so two
-    periods covering one instant is an unanswerable question rather than a newest
-    wins rule, and it is refused with both periods named.
-    """
+    """An override is a commitment for a period, so overlapping periods are refused with both named."""
 
     def __init__(self, model_key: str, existing_period: str):
         super().__init__(
@@ -32,21 +21,8 @@ class OrganizationPricingOverlapError(TenancyConflictError):
 
 
 class OrganizationPricingManagedModelError(TenancyForbiddenError):
-    """An override aimed at a model the deployment, not the organization, pays for.
-
-    An override is how an organization records what it pays for a model it
-    supplies the provider key for. Two cases raise this: a model addressed through
-    a ``config.providers`` instance, and a bare ``provider:model`` key that the
-    bound ``ModelProviderPort`` would serve on a deployment-owned hosted credential
-    because a workspace lacks a usable BYO key. Both mean the deployment holds the
-    upstream credential and settles the upstream bill, so the rate is the
-    deployment price list's and a tenant-set rate would decide what that
-    deployment charges itself. A zero is the sharp end of it, since cost is also
-    what a budget counts down.
-
-    Withheld from an organization manager, not from everyone: a deployment
-    operator is the party that pays, so a deployment whose one administrator is
-    also its only tenant keeps setting its own rates (otari-ai#2095).
+    """A deployment-paid model means the deployment pays upstream, so a tenant-set rate (especially
+    zero) must not set its charge.
     """
 
     def __init__(self, model_key: str):
@@ -58,11 +34,8 @@ class OrganizationPricingManagedModelError(TenancyForbiddenError):
 
 
 class OrganizationPricingToolRateError(TenancyForbiddenError):
-    """An organization manager's override of a rate for tool calls the deployment's own account runs.
-
-    A search or fetch instance always runs on the deployment's own key, and code
-    execution on its sandbox, so the rate is what the deployment charges, which
-    is the operator's alone to set.
+    """A search or fetch instance runs on the deployment's own key and code execution on its
+    sandbox, so the rate is the operator's alone to set.
     """
 
     def __init__(self, kind: str, name: str):
@@ -73,11 +46,8 @@ class OrganizationPricingToolRateError(TenancyForbiddenError):
 
 
 class OrganizationPricingOperatorRateError(TenancyForbiddenError):
-    """A change an organization manager asked for to a rate the deployment operator set.
-
-    The operator's rate is the one that prices the organization's requests on
-    the deployment's own credential, so editing or deleting it is a change to
-    what the deployment charges, which is the operator's alone to make.
+    """The operator's rate prices the organization's requests on the deployment's own credential, so
+    changing it is the operator's alone to do.
     """
 
     def __init__(self, model_key: str):

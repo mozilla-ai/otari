@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
@@ -40,11 +41,13 @@ from gateway.main import (
     _LIFESPAN_WORKERS,
     _REFRESHER_STOP_TIMEOUT_SECONDS,
     _create_lifespan,
+    _LifespanWorker,
     _start_lifespan_workers,
     _stop_refreshers,
 )
 from gateway.ports.file_storage_port import FileStoragePort
 from gateway.ports.provider_file_port import ProviderFilePort
+from gateway.services.log_writer import create_log_writer
 from gateway.services.organizations import ExpiredInvitationCleanup, InvitationDelivery
 from gateway.services.tools import AttachedMcpServerIndex
 
@@ -72,8 +75,28 @@ async def _absorbs_cancellation() -> None:
         await asyncio.sleep(86400)
 
 
+@pytest_asyncio.fixture
+async def skipped_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Time in this test's loop moves only by what the loop would wait, so a slow machine adds nothing."""
+    loop = cast(Any, asyncio.get_running_loop())
+    now = loop.time()
+    select = loop._selector.select
+
+    def skip(timeout: float | None = None) -> Any:
+        nonlocal now
+        if timeout is None:
+            return select(None)
+        events = select(0)
+        if not events:
+            now += timeout
+        return events
+
+    monkeypatch.setattr(loop, "time", lambda: now)
+    monkeypatch.setattr(loop._selector, "select", skip)
+
+
 @pytest.mark.asyncio
-async def test_stop_refresher_returns_when_the_task_absorbs_its_cancellation() -> None:
+async def test_stop_refresher_returns_when_the_task_absorbs_its_cancellation(skipped_waits: None) -> None:
     """The regression: shutdown gives up on a refresher instead of hanging."""
     task = asyncio.create_task(_absorbs_cancellation())
     await asyncio.sleep(0)  # let it reach its first await
@@ -92,7 +115,7 @@ async def test_stop_refresher_returns_when_the_task_absorbs_its_cancellation() -
 
 
 @pytest.mark.asyncio
-async def test_stop_refreshers_bounds_multiple_stuck_tasks_together() -> None:
+async def test_stop_refreshers_bounds_multiple_stuck_tasks_together(skipped_waits: None) -> None:
     """Several cancellation-resistant refreshers share one shutdown bound."""
     tasks = [asyncio.create_task(_absorbs_cancellation()) for _ in range(2)]
     await asyncio.sleep(0)
@@ -116,7 +139,7 @@ async def test_stop_refreshers_allows_no_tasks() -> None:
 
 
 @pytest.mark.asyncio
-async def test_stop_refresher_is_prompt_for_a_well_behaved_refresher() -> None:
+async def test_stop_refresher_is_prompt_for_a_well_behaved_refresher(skipped_waits: None) -> None:
     """The normal path must stay instant; the bound is only a backstop."""
 
     async def cooperative() -> None:
@@ -282,7 +305,8 @@ def _full_config(**overrides: Any) -> GatewayConfig:
     gated on a setting this config leaves unset would look like a worker the
     change under test dropped.
     """
-    return GatewayConfig(master_key="sk-test-master", sandbox_url="http://sandbox:8080", **overrides)
+    settings: dict[str, Any] = {"sandbox_url": "http://sandbox:8080", "enable_metrics": True, **overrides}
+    return GatewayConfig(master_key="sk-test-master", **settings)
 
 
 @pytest.mark.asyncio
@@ -318,6 +342,25 @@ async def test_the_file_sweeper_stops_with_its_interval(monkeypatch: pytest.Monk
 
     assert "file retention sweep" not in names
     assert names == [worker.name for worker in _LIFESPAN_WORKERS if worker.name != "file retention sweep"]
+
+
+@pytest.mark.asyncio
+async def test_vector_store_ingestion_stops_with_its_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turning ingestion off drops that one worker and no other."""
+    names, _called = await _started_worker_names(_full_config(vector_store_ingestion_enabled=False), monkeypatch)
+
+    assert "vector store ingestion" not in names
+    assert names == [worker.name for worker in _LIFESPAN_WORKERS if worker.name != "vector store ingestion"]
+
+
+@pytest.mark.asyncio
+async def test_waiting_vector_store_work_is_counted_only_where_metrics_are_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Counting depends on metrics alone, so a process with ingestion off still reports what waits."""
+    names, _called = await _started_worker_names(_full_config(enable_metrics=False), monkeypatch)
+
+    assert names == [worker.name for worker in _LIFESPAN_WORKERS if worker.name != "vector store backlog"]
 
 
 @pytest.mark.asyncio
@@ -440,7 +483,7 @@ async def test_the_boot_check_leaves_a_missing_store_to_its_own_warning(
 @pytest.mark.parametrize(
     "config",
     [
-        GatewayConfig(master_key="sk-test-master"),
+        GatewayConfig(master_key="sk-test-master", enable_metrics=True),
         _full_config(sandbox_container_idle_ttl_sec=0),
     ],
 )
@@ -499,3 +542,48 @@ async def test_the_boot_check_does_not_hide_an_error_that_is_not_the_database(
             caplog,
             storage=cast(FileStoragePort, object()),
         )
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_acts_as_a_request_runs_only_while_the_log_writer_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It records its calls through the app's log writer, so it starts after that writer and stops before it."""
+    events: list[str] = []
+
+    def start(_config: GatewayConfig, _container: Any, app: FastAPI) -> Coroutine[Any, Any, None]:
+        events.append("worker started" if getattr(app.state, "log_writer", None) is not None else "too early")
+
+        async def run() -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                events.append("worker stopped")
+
+        return run()
+
+    monkeypatch.setattr(gateway_main, "_LIFESPAN_WORKERS", (_LifespanWorker("in app", start, in_app=True),))
+    real_create = create_log_writer
+
+    def recording_create(*args: Any, **kwargs: Any) -> Any:
+        writer = real_create(*args, **kwargs)
+        stop = writer.stop
+
+        async def recording_stop() -> None:
+            events.append("writer stopped")
+            await stop()
+
+        writer.stop = recording_stop  # type: ignore[method-assign]
+        return writer
+
+    monkeypatch.setattr(gateway_main, "create_log_writer", recording_create)
+    config = GatewayConfig(database_url=f"sqlite:///{tmp_path / 'lifespan.db'}", master_key="sk-test-master")
+    app = FastAPI()
+    app.state.config = config
+    app.state.enabled_features = ()
+    app.state.container = build_container(config=config)
+
+    async with _create_lifespan()(app):
+        await asyncio.sleep(0)
+
+    assert events == ["worker started", "worker stopped", "writer stopped"]

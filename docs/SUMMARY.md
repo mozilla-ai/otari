@@ -20,12 +20,15 @@
 * [Playground](playground.md)
 * [Web search](web-search.md)
 * [Code execution](code-execution.md)
+* [Private inference with Tinfoil](private-inference-with-tinfoil.md)
 * [MCP servers](mcp-servers.md)
+* [Share an MCP server with every workspace](share-an-mcp-server-with-every-workspace.md)
 * [Connect your account to an MCP server](connect-your-account-to-an-mcp-server.md)
 * [Connect an MCP server on a private network](connect-a-private-mcp-server.md)
 
 ## Integrations
 
+* [Set up coding tools with one command](setup-coding-tools.md)
 * [Claude Code](claude-code.md)
 * [Codex](codex.md)
 * [Cursor](cursor.md)
@@ -44,18 +47,23 @@
 
 * [Review usage and requests](review-usage-and-requests.md)
 * [Sessions](sessions.md)
+* [See what each branch cost](receipts.md)
+* [Give a task a budget](task-budgets.md)
 * [Import usage from outside Otari](external-usage.md)
+* [Read Otari from your agent](read-otari-from-your-agent.md)
 
 ## Control
 
 * [Budgets](budgets.md)
 * [Access control](access-control.md)
 * [API keys](api-keys.md)
+* [Let a workload use a key without its secret](use-a-key-without-its-secret.md)
 * [Set a budget and ceiling](set-a-budget-and-ceiling.md)
 * [Create a multi-provider routing](create-a-multi-provider-routing.md)
 * [Configure guardrails](configure-guardrails.md)
 * [Host your own guardrail](host-your-own-guardrail.md)
 * [Track spend per end user](end-users.md)
+* [Audit log](audit-log.md)
 
 ## Organize
 
@@ -72,6 +80,7 @@
 * [Deployment](deployment.md)
 * [Configuration](configuration.md)
 * [Sign-in and accounts](sign-in.md)
+* [When a provider sign-in is refused](provider-sign-in-refused.md)
 * [OAuth apps](oauth-apps.md)
 * [Single sign-on](sso.md)
 * [Run the dashboard](run-the-dashboard.md)
@@ -89,7 +98,7 @@
 
 ## Operations
 
-* [Workload identity](workload-identity.md)
+* [Workload identity on a deployment you run](workload-identity.md)
 * [Health checks](health-checks.md)
 * [MCP server catalog](mcp-catalog.md)
 * [Update check](update-check.md)
@@ -107,10 +116,12 @@
 * [Sessions reference](sessions-reference.md)
 * [External usage reference](external-usage-reference.md)
 * [Budget enforcement](budget-enforcement.md)
+* [Private inference reference](private-inference-reference.md)
 * [Built-in tools](tools.md)
 * [MCP](mcp.md)
 * [Agent memory](memory.md)
 * [Files](files.md)
+* [Vector stores](vector-stores.md)
 * [Guardrails reference](guardrails-reference.md)
 
 ## Protocols
@@ -121,6 +132,7 @@
 
 # Privacy
 
-* [Data Collection](privacy/data-collection.md)
-* [Agent Session Content](privacy/agent-session-content.md)
-* [Data Retention](privacy/zdr.md)
+* [Data collection](privacy/data-collection.md)
+* [Agent session content](privacy/agent-session-content.md)
+* [Data retention](privacy/zdr.md)
+* [Private inference](privacy/private-inference.md)

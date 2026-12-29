@@ -1,25 +1,5 @@
-"""The hosted-providers operator API.
-
-The deployment's own upstream credentials: which providers it serves hosted
-inference on, the keys it serves them with, and the models it offers on each
-with the rate the deployment charges for them.
-
-Two gates on the router, and they answer different questions.
-``verify_master_key`` asks whether the caller authenticated; the operator gate
-asks whether that caller may act deployment-wide, and refuses everyone else
-with the 404 ``/api/v1/admin`` answers, because a surface holding the
-deployment's own credentials is one worth not confirming to a signed-in member.
-Declared on the router so a route added later inherits both.
-
-**This surface never returns a credential.** Not on create, not on read, not
-once. A hosted provider is known by its name, its implementation and the last
-four characters of its key, and that is all a client ever learns about it. The key is read in
-one place, the ``ModelProviderPort`` adapter, which hands it to the upstream
-SDK inside this process and never over the wire.
-
-Every route addresses a provider by its name rather than a row id, because a
-hosted provider may also be declared in configuration with no row of its own,
-and its roster still has to be reachable.
+"""Hosted provider routes never return a credential, and the router keeps both the master key and
+operator gates so new routes inherit them.
 """
 
 import uuid
@@ -31,6 +11,7 @@ from gateway.api.deps import (
     HostedCatalogUpdateDep,
     HostedProviderServiceDep,
     SelectorReindexDep,
+    refuse_access_tokens,
     require_deployment_operator_or_absent,
     verify_master_key,
 )
@@ -44,6 +25,8 @@ from gateway.schemas.providers import (
     HostedCatalogUpdatePreviewRequest,
     HostedCatalogUpdatePublic,
     HostedCatalogUpdateRequest,
+    HostedDelistedRemovePublic,
+    HostedDelistedRemoveRequest,
     HostedModelCreateRequest,
     HostedModelPublic,
     HostedModelsPublic,
@@ -73,7 +56,6 @@ router = APIRouter(
     dependencies=[Depends(verify_master_key), Depends(require_deployment_operator_or_absent)],
 )
 
-# The deployment serves its own hosted inference on these. The page is operator-only.
 SURFACE = Surface("hosted_providers")
 
 _EVERY_ROW = DeploymentProviderMigrationRequest()
@@ -151,7 +133,6 @@ async def preview_deployment_provider_migration(
 async def apply_deployment_provider_migration(
     service: HostedProviderServiceDep,
     reindex: SelectorReindexDep,
-    # Defaulted rather than optional: a POST with no body moves every row that can move.
     body: Annotated[DeploymentProviderMigrationRequest, Body()] = _EVERY_ROW,
 ) -> DeploymentProviderMigrationPublic:
     """Move the deployment providers the retired dashboard page stored onto hosted providers of the same name.
@@ -163,7 +144,7 @@ async def apply_deployment_provider_migration(
     versions it was shown them.
     """
     reviewed = None if body.rows is None else {row.instance: row.updated_at for row in body.rows}
-    # A move that fails leaves the moves before it committed, so they are indexed either way.
+    # A move that fails leaves earlier moves committed, so they are indexed either way.
     try:
         return await service.migrate_deployment_providers(apply=True, reviewed=reviewed)
     finally:
@@ -297,6 +278,10 @@ async def list_hosted_models(
         str | None,
         Query(max_length=128, description="Only models made by this vendor, `Other` for those nothing names one for"),
     ] = None,
+    delisted: Annotated[
+        bool | None,
+        Query(description="Only models the provider no longer lists (`true`) or only models it still lists (`false`)"),
+    ] = None,
 ) -> HostedModelsPublic:
     """List the models offered on one provider, with the price each currently serves at.
 
@@ -304,7 +289,14 @@ async def list_hosted_models(
     across the whole provider, whatever the list was narrowed to, with the vendor's own switch.
     """
     return await service.list_models(
-        provider, skip=skip, limit=limit, model_type=model_type, search=search, enabled=enabled, vendor=vendor
+        provider,
+        skip=skip,
+        limit=limit,
+        model_type=model_type,
+        search=search,
+        enabled=enabled,
+        vendor=vendor,
+        delisted=delisted,
     )
 
 
@@ -328,8 +320,9 @@ async def switch_hosted_vendor_models(
 ) -> HostedVendorModelsSwitchPublic:
     """Switch every model of one vendor on or off at once.
 
-    Switching on serves only the models that have a price; the rest stay off and are counted
-    as skipped. ``only_unpriced`` with switching off withholds only the models served without a price.
+    Switching on serves only the models that have a price and that the provider neither refused
+    nor delisted; the rest stay off and are counted as skipped. ``only_unpriced`` with switching off
+    withholds only the models served without a price.
     """
     switched = await service.switch_vendor_models(provider, body)
     await reindex()
@@ -367,8 +360,10 @@ async def refresh_hosted_models(
 ) -> HostedModelsRefreshPublic:
     """Ask the provider again and offer whatever is newly listed.
 
-    Nothing already offered is removed, even when the provider no longer lists
-    it. New models follow the offer rule, seeded with the community default
+    Nothing already offered is removed. A model the provider no longer lists
+    is flagged as delisted, and switched off when three listings in a row lack
+    it. When the provider lists it again the flag clears, and a model switched
+    off for that reason is served again. New models follow the offer rule, seeded with the community default
     price and off when nothing prices them. A seeded price nobody changed moves
     with the default. An offered model whose stored price has since been
     deleted is seeded again, or switched off where the default does not price
@@ -379,7 +374,21 @@ async def refresh_hosted_models(
     return refreshed
 
 
-@router.get("/{provider}/available-models")
+@router.post("/{provider}/models/remove-delisted")
+async def remove_delisted_hosted_models(
+    service: HostedProviderServiceDep, reindex: SelectorReindexDep, provider: str, body: HostedDelistedRemoveRequest
+) -> HostedDelistedRemovePublic:
+    """Stop offering every model the provider no longer lists, of one vendor or of all.
+
+    A model counts once a refresh found the provider's listing without it. Pricing history stays,
+    so a model offered again later is priced as it was.
+    """
+    removed = await service.remove_delisted(provider, body)
+    await reindex()
+    return removed
+
+
+@router.get("/{provider}/available-models", dependencies=[Depends(refuse_access_tokens)])
 async def list_available_models(service: HostedProviderServiceDep, provider: str) -> HostedAvailableModelsPublic:
     """Ask the provider what it serves on its credential.
 

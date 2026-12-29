@@ -17,7 +17,6 @@ import {
   oldPriceKey,
   rateOnly,
   sameOptions,
-  servesTheModel,
   splitOptions,
   suggestName,
   testOutcome,
@@ -73,6 +72,8 @@ const provider = (
 
 describe("listWebTools", () => {
   const tools: SearchToolsResponse = {
+    stored_total: 1,
+    has_more: false,
     stored: [
       {
         name: "exa",
@@ -125,6 +126,8 @@ describe("listWebTools", () => {
 
   it("marks the built-in fetcher apart from the config.yml tools", () => {
     const rows = listWebTools("fetch", {
+      stored_total: 0,
+      has_more: false,
       stored: [],
       config: [
         {
@@ -262,13 +265,6 @@ describe("options", () => {
     expect(
       buildOptions(provider({ options: null }), {}, '{"engines": "x"}'),
     ).toEqual({ ok: true, options: { engines: "x" } })
-  })
-})
-
-describe("servesTheModel", () => {
-  it("is false for a provider the search library has no adapter for", () => {
-    expect(servesTheModel(provider({ id: "searxng", tier: null }))).toBe(false)
-    expect(servesTheModel(provider())).toBe(true)
   })
 })
 

@@ -5,6 +5,7 @@ import {
   formatTurnCost,
   formatTurnDuration,
   formatTurnStats,
+  parseSettledCost,
 } from "./playgroundCost"
 import type { TurnUsage } from "./playgroundTypes"
 
@@ -17,6 +18,21 @@ const usage: TurnUsage = {
   ttftMs: 400,
   tokensPerSecond: 17.9,
 }
+
+describe("parseSettledCost", () => {
+  it("reads the gateway's six-decimal string", () => {
+    expect(parseSettledCost("0.000539")).toBe(0.000539)
+    expect(parseSettledCost("0.000000")).toBe(0)
+  })
+
+  it("is undefined when the request was not priced", () => {
+    expect(parseSettledCost(undefined)).toBeUndefined()
+    expect(parseSettledCost(null)).toBeUndefined()
+    expect(parseSettledCost("not a number")).toBeUndefined()
+    expect(parseSettledCost("")).toBeUndefined()
+    expect(parseSettledCost("  ")).toBeUndefined()
+  })
+})
 
 describe("formatTurnCost", () => {
   it("says $0 for a free model rather than a rounded figure", () => {
@@ -87,11 +103,17 @@ describe("formatTurnStats", () => {
   })
 
   it("shortens rather than showing a placeholder cost", () => {
-    // A deployment that prices nothing for a model still reports its tokens
-    // and its timing; an empty "$" slot would read as free.
     const line = formatTurnStats({ ...usage, costUsd: undefined })
     expect(line).not.toContain("$")
-    expect(line).toContain("34 out")
+    expect(line).not.toContain("price")
+    expect(line).toContain("34 out · 2.3s")
+  })
+
+  it("names the tool charges inside the cost", () => {
+    expect(formatTurnStats({ ...usage, toolCostUsd: 0.002 })).toContain(
+      "$0.0032 ($0.0020 for tools)",
+    )
+    expect(formatTurnStats({ ...usage, toolCostUsd: 0 })).not.toContain("tools")
   })
 
   it("omits the first-token figure when nothing streamed", () => {

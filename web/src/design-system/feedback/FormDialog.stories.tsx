@@ -192,6 +192,20 @@ export const DirtyGuard: Story = {
 }
 
 /**
+ * `isCloseBlocked`: something started from the body is still on its way, and
+ * its answer needs the dialog open. Close, Cancel and the submit wait, and so
+ * does Discard if the guard is showing.
+ */
+export const CloseBlocked: Story = {
+  args: { isCloseBlocked: true },
+  render: (args) => (
+    <FormDialog {...args}>
+      <KeyFields />
+    </FormDialog>
+  ),
+}
+
+/**
  * The success step is not a prop. The caller swaps the children and the submit
  * label once the mutation resolves; the frame stays mounted, so the secret
  * appears where the form was rather than in a second surface.
@@ -360,6 +374,25 @@ export const ResultWithoutCancel: Story = {
 }
 
 /**
+ * Nothing to choose from yet: a Save could only save an empty draft, so the
+ * footer offers Cancel alone and the body says how to get something to pick.
+ */
+export const NothingToChoose: Story = {
+  args: {
+    hideSubmit: true,
+    title: "Allowed providers",
+    submitLabel: "Save",
+  },
+  render: (args) => (
+    <FormDialog {...args}>
+      <p className="text-sm text-muted">
+        No providers to choose yet. Add a key under Providers.
+      </p>
+    </FormDialog>
+  ),
+}
+
+/**
  * Content that cannot be recovered once the frame closes, which is the one case
  * for taking the dismiss away: a key's plaintext secret is shown once. There is
  * no close control and no Cancel, because both are dismissals; the footer's one
@@ -403,4 +436,25 @@ export const FromTrigger: Story = {
       </div>
     )
   },
+}
+
+/**
+ * A notice pinned with the buttons: what submitting will do, kept in view
+ * while the body scrolls under the header. Scroll the body to see it stay.
+ */
+export const WithFooterNotice: Story = {
+  args: {
+    submitLabel: "Invite 2 people",
+    footerNotice:
+      "2 people are not in Acme yet. They will be invited to the organization as Members, with access to Platform only.",
+  },
+  render: (args) => (
+    <FormDialog {...args}>
+      {Array.from({ length: 12 }, (_, index) => (
+        <p key={index} className="text-body">
+          Row {index + 1} of a form long enough to scroll.
+        </p>
+      ))}
+    </FormDialog>
+  ),
 }

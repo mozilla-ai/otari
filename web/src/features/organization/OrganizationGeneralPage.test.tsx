@@ -3,11 +3,11 @@ import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ReactElement } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-
 import type { OrganizationContext } from "@/client"
 import { OrganizationGeneralPage } from "@/features/organization/OrganizationGeneralPage"
 import { API_ROOT } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
+import { ToastProvider } from "@/shared/hooks/useToast"
 import { bootstrap, organization, organizationContext } from "@/tests/fixtures"
 
 interface Request {
@@ -42,7 +42,9 @@ function renderPage(ui: ReactElement, deployment = bootstrap()) {
   })
   return render(
     <QueryClientProvider client={client}>
-      <DeploymentProvider value={deployment}>{ui}</DeploymentProvider>
+      <DeploymentProvider value={deployment}>
+        <ToastProvider>{ui}</ToastProvider>
+      </DeploymentProvider>
     </QueryClientProvider>,
   )
 }

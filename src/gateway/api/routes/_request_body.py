@@ -1,5 +1,3 @@
-"""Validate multipart form fields a route parses itself, after its auth check."""
-
 from typing import Literal, TypeVar, overload
 
 from fastapi.exceptions import RequestValidationError
@@ -49,7 +47,6 @@ def form_field(
     default: _T | None = None,
     required: bool = False,
 ) -> _T | None:
-    """Validate one parsed form value with the same body location FastAPI uses."""
     if name not in form or form.get(name) == "":
         if required:
             raise RequestValidationError(

@@ -718,3 +718,31 @@ async def test_the_middleware_reports_nothing_on_a_refused_response() -> None:
     assert sent[0]["status"] == 429
     assert b"otari-rate-limit-exceeded" not in dict(sent[0]["headers"])
     assert RATE_LIMIT_REPORTED.labels(rule="watch")._value.get() == before
+
+
+@pytest.mark.asyncio
+async def test_the_middleware_releases_concurrency_slots_when_cancelled_mid_request() -> None:
+    store = InMemoryRateLimitStore()
+    original_release = store.release
+
+    async def slow_release(key: str, lease: str) -> None:
+        await asyncio.sleep(0)
+        await original_release(key, lease)
+
+    store.release = slow_release  # type: ignore[method-assign]
+    rules = _rules(store, {"name": "inflight", "per": "deployment", "max_concurrent": 1})
+    admitted = asyncio.Event()
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await rules.admit(Request(scope), key_id=None, user_id=None, estimated_tokens=1)
+        admitted.set()
+        await asyncio.Future()
+
+    task = asyncio.create_task(RateLimitGrantMiddleware(app)({"type": "http", "headers": []}, _receive, _send))
+    await admitted.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    await _admit(rules)

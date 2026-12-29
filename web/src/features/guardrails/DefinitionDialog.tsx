@@ -22,6 +22,7 @@ import {
   buildCreateKwargs,
   definitionFieldSpecs,
   heldSecrets,
+  keepsSecretsBesideChanges,
   seedableArguments,
 } from "@/features/guardrails/definitionForm"
 import { GuardrailParameterFields } from "@/features/guardrails/GuardrailParameterFields"
@@ -111,6 +112,21 @@ export function DefinitionDialog({
 
   const scopeName = name.trim() || spec?.display_name || "the new guardrail"
   const isPending = create.isPending || update.isPending
+  const kwargs = buildCreateKwargs(specs, parameters.values, held)
+  // The arguments go only when they changed. Left out, the gateway neither
+  // rewrites nor reads the stored credentials, which is what lets a rename
+  // succeed on a deployment whose secret key has moved.
+  const argumentsChanged =
+    definition !== undefined &&
+    (definition.secrets_decryptable === false ||
+      JSON.stringify(kwargs) !==
+        JSON.stringify(
+          buildCreateKwargs(specs, seedParameters(specs, seed).values, held),
+        ))
+  const needsSecretsAgain =
+    definition !== undefined &&
+    argumentsChanged &&
+    keepsSecretsBesideChanges(specs, definition.create_kwargs, kwargs)
 
   const chooseGuardrail = (next: string) => {
     setGuardrailName(next)
@@ -121,7 +137,6 @@ export function DefinitionDialog({
 
   const submit = () => {
     if (!parameters.check()) return
-    const kwargs = buildCreateKwargs(specs, parameters.values, held)
     const trimmed = name.trim()
     const done = {
       onSuccess: (saved: OrganizationGuardrailDefinition) => {
@@ -136,17 +151,6 @@ export function DefinitionDialog({
       )
       return
     }
-    // The arguments go only when they changed. Left out, the gateway neither
-    // rewrites nor reads the stored credentials, which is what lets a rename
-    // succeed on a deployment whose secret key has moved.
-    const untouched = buildCreateKwargs(
-      specs,
-      seedParameters(specs, seed).values,
-      held,
-    )
-    const argumentsChanged =
-      definition.secrets_decryptable === false ||
-      JSON.stringify(kwargs) !== JSON.stringify(untouched)
     update.mutate(
       {
         definitionId: definition.id,
@@ -176,7 +180,9 @@ export function DefinitionDialog({
       submitLabel={isEdit ? "Save guardrail" : "Configure guardrail"}
       onSubmit={submit}
       isPending={isPending}
-      isSubmitDisabled={guardrailName === "" || name.trim() === ""}
+      isSubmitDisabled={
+        guardrailName === "" || name.trim() === "" || needsSecretsAgain
+      }
       isDirty={isDirty}
       error={create.error ?? update.error}
     >
@@ -185,6 +191,12 @@ export function DefinitionDialog({
           This gateway cannot read the stored credentials, so the guardrail is
           not running. Type them again, or restore the OTARI_SECRET_KEY they
           were saved under.
+        </InfoBanner>
+      ) : null}
+      {needsSecretsAgain ? (
+        <InfoBanner tone="warning">
+          This change edits the guardrail's settings beside its stored
+          credentials, so they are not kept. Type them again before saving.
         </InfoBanner>
       ) : null}
       {isEdit ? (

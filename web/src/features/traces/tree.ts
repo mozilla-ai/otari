@@ -1,5 +1,35 @@
 import type { Observation } from "./types"
 
+export function compareObservations(a: Observation, b: Observation): number {
+  if (a.timing === "unavailable" || b.timing === "unavailable") {
+    if (a.timing !== b.timing) return a.timing === "unavailable" ? 1 : -1
+    return (a.ordinal ?? 0) - (b.ordinal ?? 0) || a.id.localeCompare(b.id)
+  }
+  return a.startMs - b.startMs
+}
+
+/** Spans as one flat list: timed in start order, each untimed span right after its parent. */
+export function listOrder(observations: Observation[]): Observation[] {
+  const timed = observations
+    .filter((obs) => obs.timing !== "unavailable")
+    .sort(compareObservations)
+  const ids = new Set(timed.map((obs) => obs.id))
+  const under = new Map<string, Observation[]>()
+  const orphans: Observation[] = []
+  for (const obs of observations
+    .filter((obs) => obs.timing === "unavailable")
+    .sort(compareObservations)) {
+    const parent = obs.parentObservationId
+    if (parent && ids.has(parent)) {
+      under.set(parent, [...(under.get(parent) ?? []), obs])
+    } else orphans.push(obs)
+  }
+  return [
+    ...timed.flatMap((obs) => [obs, ...(under.get(obs.id) ?? [])]),
+    ...orphans,
+  ]
+}
+
 export interface TreeNode {
   obs: Observation
   children: TreeNode[]
@@ -25,7 +55,8 @@ export function buildTree(observations: Observation[]): TreeNode[] {
     if (parent) parent.children.push(node)
     else roots.push(node)
   }
-  const byStart = (a: TreeNode, b: TreeNode) => a.obs.startMs - b.obs.startMs
+  const byStart = (a: TreeNode, b: TreeNode) =>
+    compareObservations(a.obs, b.obs)
   const finish = (nodes: TreeNode[], depth: number) => {
     nodes.sort(byStart)
     for (const node of nodes) {

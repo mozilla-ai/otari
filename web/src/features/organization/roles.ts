@@ -24,8 +24,8 @@ import type {
   MembershipRole,
   OrganizationContext,
   OrganizationMember,
-  SettableMemberStatus,
 } from "@/client"
+import type { EndedReason } from "@/shared/api/organizations"
 
 /** Every role an organization or workspace membership can carry, most privileged first. */
 export const MEMBERSHIP_ROLES: readonly MembershipRole[] = [
@@ -33,23 +33,6 @@ export const MEMBERSHIP_ROLES: readonly MembershipRole[] = [
   "admin",
   "member",
   "viewer",
-]
-
-/**
- * The statuses a membership may be *given*, which is narrower than the set it
- * may *hold*.
- *
- * Not offered as a picker anywhere, and the roster page says why: suspending is
- * what Remove does, and a suspended membership leaves the roster, so neither
- * direction has a control. Kept because it is the shape of a rule worth not
- * rediscovering: "invited" is a stored status the invitation flow produces, the
- * gateway refuses it on the update request
- * (`OrganizationMemberSettableStatus`), and whatever control arrives with that
- * flow has to respect the same line.
- */
-export const SETTABLE_MEMBER_STATUSES: readonly SettableMemberStatus[] = [
-  "active",
-  "suspended",
 ]
 
 /**
@@ -62,12 +45,6 @@ export const SETTABLE_MEMBER_STATUSES: readonly SettableMemberStatus[] = [
  */
 export function asMembershipRole(value: string): MembershipRole | undefined {
   return MEMBERSHIP_ROLES.find((role) => role === value)
-}
-
-export function asSettableStatus(
-  value: string,
-): SettableMemberStatus | undefined {
-  return SETTABLE_MEMBER_STATUSES.find((status) => status === value)
 }
 
 /** A vocabulary value as it is shown: "owner" is a wire value, "Owner" is a label. */
@@ -85,11 +62,10 @@ export const MEMBERSHIP_ROLE_OPTIONS = MEMBERSHIP_ROLES.map((role) => ({
 export const MEMBERSHIP_ROLE_DESCRIPTIONS: Readonly<
   Record<MembershipRole, string>
 > = {
-  member:
-    "Creates their own API keys. Sees their workspace’s sessions and spend.",
-  viewer: "Sees their workspace’s sessions and spend. Cannot create API keys.",
+  member: "Creates their own API keys. Sees their own sessions and spend.",
+  viewer: "Sees their own sessions and spend. Cannot create API keys.",
   admin:
-    "Sees every workspace and manages people, limits, providers and billing.",
+    "A member of every workspace. Manages people, limits, providers and billing.",
   owner: "Everything an admin can do, and can make other people owners.",
 }
 
@@ -112,7 +88,7 @@ export function grantableRoleOptions(callerRole: string | undefined): readonly {
   label: string
   description: string
 }[] {
-  if (callerRole !== "owner" && callerRole !== "admin") return []
+  if (!isManagementRole(callerRole)) return []
   return GRANT_ORDER.filter(
     (role) => callerRole === "owner" || role !== "owner",
   ).map((role) => ({
@@ -130,9 +106,39 @@ export function isManagementRole(role: string | undefined): boolean {
   return role !== undefined && MANAGEMENT_ROLES.includes(role)
 }
 
+/**
+ * Whether giving someone holding `from` the role `to` raises them to managing
+ * the organization, or from admin to owner: the changes that reach every
+ * workspace, so a picker asks before making them.
+ */
+export function isPromotionToManager(
+  from: string,
+  to: MembershipRole,
+): boolean {
+  const rank = (role: string) =>
+    (MEMBERSHIP_ROLES as readonly string[]).indexOf(role)
+  return isManagementRole(to) && rank(to) < rank(from)
+}
+
+/**
+ * Whether giving someone holding `from` the role `to` takes away managing the
+ * organization, and with it every workspace they were not added to by name.
+ */
+export function isDemotionFromManager(
+  from: string,
+  to: MembershipRole,
+): boolean {
+  return isManagementRole(from) && !isManagementRole(to)
+}
+
+const NAMES = new Intl.ListFormat("en-US", { type: "conjunction" })
+
+/** "Design, Research, and Sales". */
+export const listNames = (names: readonly string[]) => NAMES.format(names)
+
 /** Whether the caller's standing in their organization lets them manage it. */
 export function canManage(context: OrganizationContext | undefined): boolean {
-  return context !== undefined && MANAGEMENT_ROLES.includes(context.role)
+  return context !== undefined && isManagementRole(context.role)
 }
 
 /**
@@ -147,10 +153,7 @@ export function canManageWorkspace(
   context: OrganizationContext | undefined,
   workspaceRole: string | undefined,
 ): boolean {
-  return (
-    canManage(context) ||
-    (workspaceRole !== undefined && MANAGEMENT_ROLES.includes(workspaceRole))
-  )
+  return canManage(context) || isManagementRole(workspaceRole)
 }
 
 /** Whether the caller owns their organization, which is what deleting it takes. */
@@ -165,6 +168,26 @@ export function activeOwnerCount(
   return members.filter(
     (member) => member.role === "owner" && member.status === "active",
   ).length
+}
+
+/** The rules that need the one row, so a caller holding no member list can ask them. */
+function rowChangeBlockedReason({
+  member,
+  context,
+}: {
+  member: OrganizationMember
+  context: OrganizationContext | undefined
+}): string | undefined {
+  if (!canManage(context)) {
+    return "Only organization owners and admins can change memberships."
+  }
+  if (!member.organization_member_id) {
+    return "This row has no membership to change."
+  }
+  if (member.role === "owner" && !isOwner(context)) {
+    return "Only an owner can change another owner's membership."
+  }
+  return undefined
 }
 
 /**
@@ -185,14 +208,9 @@ export function membershipChangeBlockedReason({
   context: OrganizationContext | undefined
   members: readonly OrganizationMember[]
 }): string | undefined {
-  if (!canManage(context)) {
-    return "Only organization owners and admins can change memberships."
-  }
-  if (!member.organization_member_id) {
-    return "This row is a pending invitation, which has no membership to change yet."
-  }
-  if (member.role === "owner" && !isOwner(context)) {
-    return "Only an owner can change another owner's membership."
+  const blocked = rowChangeBlockedReason({ member, context })
+  if (blocked) {
+    return blocked
   }
   if (
     member.role === "owner" &&
@@ -205,17 +223,68 @@ export function membershipChangeBlockedReason({
 }
 
 /**
+ * The words the member page shows for each way a membership ends: the word that
+ * names it, the sentence on a row, and what its tab says when it holds nobody.
+ *
+ * Keyed by the reason, so a reason added to the wire is a compile error here rather
+ * than a tab nobody can reach and rows no manager ever sees. Declaration order is
+ * the order the tabs appear in, the one an admin can act on first.
+ */
+export const ENDED_REASONS: Record<
+  EndedReason,
+  { label: string; caption: string; empty: string }
+> = {
+  removed_by_admin: {
+    label: "Removed",
+    caption: "Removed by an owner or admin",
+    empty: "Nobody has been removed.",
+  },
+  invitation_declined: {
+    label: "Declined",
+    caption: "They declined the invitation",
+    empty: "Nobody has declined an invitation.",
+  },
+  invitation_revoked: {
+    label: "Revoked",
+    caption: "Their invitation was revoked",
+    empty: "No invitation has been revoked.",
+  },
+}
+
+/**
+ * Why restoring a membership would be refused, or undefined if it
+ * would be allowed.
+ *
+ * The rules are the server's (`restore_active_organization_member_for_user`):
+ * only a removal by an owner or admin is theirs to undo, and an invited
+ * membership is its holder's to accept. Stated here as a sentence so the
+ * disabled control says why rather than just refusing.
+ */
+export function restoreBlockedReason(input: {
+  member: OrganizationMember
+  context: OrganizationContext | undefined
+}): string | undefined {
+  const blocked = rowChangeBlockedReason(input)
+  if (blocked) {
+    return blocked
+  }
+  const { member } = input
+  if (member.status === "active") {
+    return "They are still in the organization."
+  }
+  if (member.ended_reason !== "removed_by_admin") {
+    return "No owner or admin removed this member, so inviting them again is the way back."
+  }
+  return undefined
+}
+
+/**
  * The key a roster row is listed under: its own membership id, falling back to
- * the identity or the address a pending invitation names, since that row has no
- * membership yet.
+ * the identity or the address for a row the server sent without one.
  */
 export function memberRowKey(member: OrganizationMember): string {
   return (
-    member.organization_member_id ??
-    member.invitation_id ??
-    member.user_id ??
-    member.email ??
-    "unknown"
+    member.organization_member_id ?? member.user_id ?? member.email ?? "unknown"
   )
 }
 

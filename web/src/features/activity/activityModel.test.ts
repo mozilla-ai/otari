@@ -375,6 +375,7 @@ describe("indexGroupOutcomes", () => {
       servedBy: "openai:gpt-4o-mini",
       servedPosition: 2,
       spilledFrom: [],
+      failures: [{ selector: "openai:gpt-4o", statusCode: null }],
     })
   })
 
@@ -443,6 +444,7 @@ describe("indexGroupOutcomes", () => {
       servedBy: null,
       servedPosition: null,
       spilledFrom: [],
+      failures: [{ selector: "openai:gpt-4o", statusCode: null }],
     })
   })
 
@@ -542,6 +544,48 @@ describe("describeAttempt", () => {
     ).toBe("the policy's only target")
   })
 
+  it("says the primary was left out when a lone fallback served", () => {
+    expect(
+      describeAttempt(
+        attempt({
+          status: "success",
+          attempt_count: 1,
+          attempt_position: 1,
+          selection_reason: "on_failure",
+          routing_plan: {
+            same_model: false,
+            pinned: false,
+            dropped: [
+              {
+                selector: "openai:gpt-5",
+                reason: "not_allowed",
+                detail: "is not in allowed_models for this caller",
+              },
+            ],
+          },
+        }),
+        null,
+      ),
+    ).toBe("a fallback candidate; the primary was left out before dispatch")
+  })
+
+  it("keeps the plain fallback sentence when nothing was left out", () => {
+    // A pre-`routing_plan` row, or one whose plan really did have a single target:
+    // the sentence must not claim a drop that the row cannot evidence.
+    expect(
+      describeAttempt(
+        attempt({
+          status: "success",
+          attempt_count: 1,
+          attempt_position: 1,
+          selection_reason: "on_failure",
+          routing_plan: { same_model: false, pinned: false, dropped: [] },
+        }),
+        null,
+      ),
+    ).toBe("a fallback candidate")
+  })
+
   it("answers null for a row carrying neither a plan nor a reason", () => {
     expect(
       describeAttempt(
@@ -637,9 +681,6 @@ describe("sortChargeLines", () => {
 })
 
 describe("the row formatters", () => {
-  // These disagree with shared/helpers/format.ts on the absent-value spelling,
-  // which is the disagreement otari#1335 tracks; pin it so a later swap is a
-  // deliberate change rather than a silent one.
   it("spell an absent money or token value as an em dash", () => {
     expect(formatUSD(null)).toBe("—")
     expect(formatUSD(0)).toBe("$0.00")
@@ -653,8 +694,8 @@ describe("the row formatters", () => {
     expect(formatLatencyCell(-5)).toBe("0 ms")
   })
 
-  it("show a sub-cent charge rather than rounding it to free", () => {
-    expect(formatUSD(0.000001)).toBe("$0.000001")
+  it("show a tiny charge as under the floor rather than free", () => {
+    expect(formatUSD(0.000001)).toBe("under $0.0001")
     expect(formatUSD(0.0024)).toBe("$0.0024")
   })
 
@@ -679,10 +720,10 @@ describe("the row formatters", () => {
 describe("getActivityRowClassName", () => {
   it("tints an absorbed attempt as caution, not as a failure", () => {
     // A routing policy recovered from it, so the request succeeded.
-    expect(getActivityRowClassName(entry({ status: "absorbed" }))).toBe(
+    expect(getActivityRowClassName(entry({ status: "absorbed" }))).toContain(
       "bg-warning-subtle",
     )
-    expect(getActivityRowClassName(entry({ status: "error" }))).toBe(
+    expect(getActivityRowClassName(entry({ status: "error" }))).toContain(
       "bg-danger-subtle",
     )
     expect(

@@ -15,7 +15,7 @@ name: First-time contributor PR limit
 # safe because the workflow never checks out or executes code from the fork.
 
 on:
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] runs no PR code, see above
     types: [opened, reopened]
 
 permissions:

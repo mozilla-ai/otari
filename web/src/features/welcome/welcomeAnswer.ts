@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from "react"
 
 /**
- * How the operator answered the welcome's "where do models come from", kept in
- * this browser. A timestamp for Close or a completed Connect, `OWN_KEYS` for
- * Skip. Any other value (the e2e suite writes `"e2e"`) is an answer that chose
- * neither.
+ * Whether this browser has been through the first run (`features/firstRun/`),
+ * and how it left the question of where models come from. A timestamp for a
+ * run that finished, `OWN_KEYS` for the operator who chose their own keys and
+ * left it there. Any other value (the e2e suite writes `"e2e"`) is an answer
+ * that chose neither, and keeps the first run from opening all the same.
  */
 export const WELCOME_ANSWERED_KEY = "otari.welcome.answered"
 

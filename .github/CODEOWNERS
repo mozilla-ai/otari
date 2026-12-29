@@ -10,8 +10,9 @@
 /src/gateway/container.py       @mozilla-ai/otari-team
 /src/gateway/features.py        @mozilla-ai/otari-team
 
-# Workflows run with the repository's secrets and write token, and the
-# pull_request_target ones act on fork PRs; the /review prompt is the
-# instructions its Claude token acts on.
+# Workflows run with the repository's secrets and write token, and the local
+# actions they call hold the key proxy; the pull_request_target ones act on
+# fork PRs; the /review prompt is the instructions its otari.ai key acts on.
 /.github/workflows/  @mozilla-ai/otari-team
 /.github/prompts/    @mozilla-ai/otari-team
+/.github/actions/    @mozilla-ai/otari-team

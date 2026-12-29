@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner, Result
 
+import otari_agent.guardrails_cli as guardrails_cli
 import otari_agent.hook as hook_cli
 
 pytestmark = [
@@ -99,7 +100,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _invoke(*args: str) -> Result:
-    return CliRunner().invoke(hook_cli.guardrails, ["check", *args])
+    return CliRunner().invoke(guardrails_cli.guardrails, ["check", *args])
 
 
 def test_a_required_gate_failing_on_the_working_tree_exits_one(repo: Path) -> None:

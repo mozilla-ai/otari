@@ -12,7 +12,7 @@ name: Otari PR Title Check
 # refuses the merge before it can happen.
 
 on:
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] reads only the title, no checkout
     types: [opened, edited, synchronize, reopened]
 
 permissions:

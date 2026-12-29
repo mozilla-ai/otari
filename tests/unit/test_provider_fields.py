@@ -1,5 +1,3 @@
-"""Provider extras copied under ``provider_specific_fields``, where LiteLLM-era clients read them."""
-
 import json
 
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk

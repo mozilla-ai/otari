@@ -240,7 +240,7 @@ async def test_router_ranks_the_eligible_pool_and_retains_drop_reasons(config: G
     explained, shares = explain_router_ordering(config, spec, allowlist=[LOCAL, IMAGE])
     assert explained is not None
     assert explained.selectors == [LOCAL]
-    assert explained.dropped == tuple(plan.dropped)
+    assert explained.dropped == list(plan.dropped)
     if backend == "weighted":
         assert [(share.selector, share.share_pct) for share in shares] == [(LOCAL, 100.0)]
 

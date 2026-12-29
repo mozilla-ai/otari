@@ -96,10 +96,6 @@ describe("login background lifecycle", () => {
   })
 
   it("repaints in the frame that resizes the canvas", () => {
-    // Assigning width or height wipes the bitmap, so a resize that waited for
-    // the next budgeted paint left the background blank for up to a frame
-    // interval: the flash the sign-up card produced on every keystroke that
-    // changed its height (otari-ai#2146).
     const env = animationEnvironment()
     const bounds = vi.mocked(HTMLElement.prototype.getBoundingClientRect)
     render(<Harness />)

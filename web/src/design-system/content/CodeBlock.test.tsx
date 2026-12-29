@@ -14,6 +14,16 @@ describe("CodeBlock", () => {
     )
   })
 
+  it("keeps a horizontal swipe past its edge inside the block", () => {
+    // A trackpad swipe that outlives the code's own scroll must stop here; it
+    // would otherwise chain to the document and read as a back gesture.
+    render(<CodeBlock label="bash" value="uv run otari serve" />)
+
+    expect(screen.getByRole("region", { name: "bash code" })).toHaveClass(
+      "overscroll-x-contain",
+    )
+  })
+
   it("falls back to a neutral label when it is given no language", () => {
     // An unlabeled row would be a bar with a control and no subject.
     render(<CodeBlock value="plain" />)

@@ -12,7 +12,6 @@ import pytest
 
 import gateway.adapters
 import gateway.ports
-from gateway.adapters.file_storage_adapter import LocalDirFileStore
 
 
 def _adapter_classes() -> list[type]:
@@ -36,10 +35,3 @@ def _names_a_port(cls: type) -> bool:
 @pytest.mark.parametrize("adapter", _adapter_classes(), ids=lambda cls: cls.__qualname__)
 def test_adapter_names_its_port(adapter: type) -> None:
     assert _names_a_port(adapter), f"{adapter.__qualname__} names no port as a base"
-
-
-def test_a_class_that_inherits_its_port_through_an_adapter_does_not_name_it() -> None:
-    class Indirect(LocalDirFileStore):
-        pass
-
-    assert not _names_a_port(Indirect)

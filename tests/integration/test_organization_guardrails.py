@@ -21,14 +21,18 @@ from typing import Any
 import httpx
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.exceptions.guardrails_exceptions import (
     OrganizationGuardrailAlreadyExistsError,
+    OrganizationGuardrailArgumentsNotDeclaredError,
+    OrganizationGuardrailArgumentsUnreadableError,
     OrganizationGuardrailCheckFailedError,
     OrganizationGuardrailCredentialNeedsUrlError,
+    OrganizationGuardrailCredentialRequiredError,
     OrganizationGuardrailDefinitionNotFoundError,
+    OrganizationGuardrailKwargsUnreadableError,
     OrganizationGuardrailLimitReachedError,
     OrganizationGuardrailNoEndpointError,
     OrganizationGuardrailNotFoundError,
@@ -43,6 +47,7 @@ from gateway.models.guardrails import (
     OrganizationGuardrailDefinition,
     OrganizationGuardrailWorkspace,
 )
+from gateway.models.secret_fields import REDACTED_VALUE
 from gateway.models.tenancy import Organization, User, Workspace
 from gateway.repositories.tenancy import (
     OrganizationMemberRepository,
@@ -51,7 +56,9 @@ from gateway.repositories.tenancy import (
     WorkspaceMemberRepository,
     WorkspaceRepository,
 )
-from gateway.services.secret_box import decrypt_secret, generate_secret_key
+from gateway.services import guardrail_catalog
+from gateway.services.guardrail_catalog import GuardrailCatalog, GuardrailParameterSpec, GuardrailProfileSpec
+from gateway.services.secret_box import decrypt_secret, generate_secret_key, readable_mapping
 from gateway.services.tenancy.organization_guardrail_service import (
     MAX_GUARDRAILS_PER_ORGANIZATION,
     OrganizationGuardrailCreate,
@@ -970,4 +977,630 @@ async def test_a_plain_member_may_not_test(async_db: AsyncSession) -> None:
     with pytest.raises(NotAuthorizedError):
         await service.test_guardrail(
             user=member, guardrail_id=created.id, request=OrganizationGuardrailTest(text="hello"), default_url=None
+        )
+
+
+# --------------------------------------------------------------------------- #
+# Moving where a mandate's check goes
+# --------------------------------------------------------------------------- #
+
+OTHER_PUBLIC_URL = "https://93.184.216.35/guardrails"
+
+
+async def _sent_to(
+    db: AsyncSession,
+    service: OrganizationGuardrailService,
+    user: User,
+    guardrail_id: uuid.UUID,
+    seen: list[httpx.Request],
+) -> httpx.Request:
+    """Run a test of the mandate and return the request the guardrails service received.
+
+    The test ends its transaction before it dials, which expires the caller's row in this shared
+    session, so the row is read again for the next call.
+    """
+    await service.test_guardrail(
+        user=user, guardrail_id=guardrail_id, request=OrganizationGuardrailTest(text="hello"), default_url=None
+    )
+    await db.refresh(user)
+    return seen[-1]
+
+
+@pytest.mark.parametrize(
+    "moved_to",
+    [
+        OTHER_PUBLIC_URL,
+        PUBLIC_URL.replace("/guardrails", ":8443/guardrails"),
+        PUBLIC_URL.replace("https:", "http:"),
+        "https://93.184.216.34@93.184.216.35/guardrails",
+        # A new path on the same host can be another tenant's on a host that routes by path.
+        PUBLIC_URL + "/tenants/attacker",
+    ],
+)
+@pytest.mark.parametrize("credential_sent", [{}, {"credential": None}])
+async def test_a_stored_credential_does_not_follow_a_move_to_another_url(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, moved_to: str, credential_sent: dict[str, object]
+) -> None:
+    """An admin who was never shown the owner's credential cannot have it sent to an endpoint they chose."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    admin = await _member(async_db, organization, role="admin", full_name="Admin")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(user=owner, request=_create(url=PUBLIC_URL, credential="s3cret"))
+
+    with pytest.raises(OrganizationGuardrailCredentialRequiredError):
+        await service.update_guardrail(
+            user=admin,
+            guardrail_id=created.id,
+            request=OrganizationGuardrailUpdate(url=moved_to, **credential_sent),  # type: ignore[arg-type]
+        )
+
+    request = await _sent_to(async_db, service, owner, created.id, _stub_service(monkeypatch, _verdict(valid=True)))
+    assert str(request.url) == f"{PUBLIC_URL}/validate"
+    assert request.headers["Authorization"] == "Bearer s3cret"
+
+
+@pytest.mark.parametrize("arguments_sent", [{}, {"validate_kwargs": {"api_key": "***", "threshold": 0.8}}])
+async def test_stored_secret_arguments_do_not_follow_a_move_to_another_url(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, arguments_sent: dict[str, object]
+) -> None:
+    """The arguments ride in the body to the same endpoint, so a masked one is the credential's twin.
+
+    Entering the credential again is not enough while a secret argument would still follow.
+    """
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    admin = await _member(async_db, organization, role="admin", full_name="Admin")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(
+        user=owner,
+        request=_create(url=PUBLIC_URL, credential="s3cret", validate_kwargs={"api_key": "vendor", "threshold": 0.8}),
+    )
+
+    with pytest.raises(OrganizationGuardrailCredentialRequiredError):
+        await service.update_guardrail(
+            user=admin,
+            guardrail_id=created.id,
+            request=OrganizationGuardrailUpdate(url=OTHER_PUBLIC_URL, credential="attacker", **arguments_sent),  # type: ignore[arg-type]
+        )
+
+    request = await _sent_to(async_db, service, owner, created.id, _stub_service(monkeypatch, _verdict(valid=True)))
+    assert str(request.url) == f"{PUBLIC_URL}/validate"
+    assert request.headers["Authorization"] == "Bearer s3cret"
+    assert json.loads(request.content)["validate_kwargs"] == {"api_key": "vendor", "threshold": 0.8}
+
+
+async def test_secret_arguments_do_not_follow_the_check_to_or_from_another_backend(async_db: AsyncSession) -> None:
+    """A definition, and the deployment's guardrails url, are somewhere else the arguments would go."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    definition = await _definition(async_db, organization)
+    service = OrganizationGuardrailService(async_db)
+    secret = {"api_key": "vendor"}
+
+    remote = await service.create_guardrail(user=owner, request=_create(url=PUBLIC_URL, validate_kwargs=secret))
+    away_from_an_endpoint: list[dict[str, object]] = [{"url": ""}, {"url": "", "definition_id": definition.id}]
+    for moves in away_from_an_endpoint:
+        with pytest.raises(OrganizationGuardrailCredentialRequiredError):
+            await service.update_guardrail(
+                user=owner, guardrail_id=remote.id, request=OrganizationGuardrailUpdate.model_validate(moves)
+            )
+
+    deployment = await service.create_guardrail(user=owner, request=_create(profile="pii", validate_kwargs=secret))
+    linked = await service.create_guardrail(
+        user=owner, request=_create(profile="toxicity", definition_id=definition.id, validate_kwargs=secret)
+    )
+    elsewhere: list[tuple[uuid.UUID, dict[str, object]]] = [
+        (deployment.id, {"url": OTHER_PUBLIC_URL}),
+        (deployment.id, {"definition_id": definition.id}),
+        (linked.id, {"definition_id": None, "url": OTHER_PUBLIC_URL}),
+        (linked.id, {"definition_id": None}),
+    ]
+    for guardrail_id, moves in elsewhere:
+        with pytest.raises(OrganizationGuardrailCredentialRequiredError):
+            await service.update_guardrail(
+                user=owner, guardrail_id=guardrail_id, request=OrganizationGuardrailUpdate.model_validate(moves)
+            )
+
+    moved = await service.update_guardrail(
+        user=owner,
+        guardrail_id=deployment.id,
+        request=OrganizationGuardrailUpdate(url=OTHER_PUBLIC_URL, validate_kwargs={"threshold": 0.8}),
+    )
+    assert moved.url == OTHER_PUBLIC_URL
+
+
+async def test_a_move_to_another_url_takes_secrets_entered_for_it_or_none(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Entering the credential and the secret arguments again, or clearing them, is what lets the endpoint move."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(
+        user=owner,
+        request=_create(url=PUBLIC_URL, credential="s3cret", validate_kwargs={"api_key": "vendor", "threshold": 0.8}),
+    )
+    seen = _stub_service(monkeypatch, _verdict(valid=True))
+
+    await service.update_guardrail(
+        user=owner,
+        guardrail_id=created.id,
+        request=OrganizationGuardrailUpdate(
+            url=OTHER_PUBLIC_URL, credential="fresh", validate_kwargs={"api_key": "fresh-vendor", "threshold": 0.8}
+        ),
+    )
+    request = await _sent_to(async_db, service, owner, created.id, seen)
+    assert str(request.url) == f"{OTHER_PUBLIC_URL}/validate"
+    assert request.headers["Authorization"] == "Bearer fresh"
+    assert json.loads(request.content)["validate_kwargs"] == {"api_key": "fresh-vendor", "threshold": 0.8}
+
+    await service.update_guardrail(
+        user=owner,
+        guardrail_id=created.id,
+        request=OrganizationGuardrailUpdate(url=PUBLIC_URL, credential="", validate_kwargs={"threshold": 0.8}),
+    )
+    request = await _sent_to(async_db, service, owner, created.id, seen)
+    assert str(request.url) == f"{PUBLIC_URL}/validate"
+    assert "Authorization" not in request.headers
+    assert json.loads(request.content)["validate_kwargs"] == {"threshold": 0.8}
+
+
+async def test_stored_secrets_stay_while_the_url_and_its_arguments_stay(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A form sends the URL and the masked arguments back whole on every save, which moves nothing."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(
+        user=owner,
+        request=_create(
+            url=PUBLIC_URL,
+            credential="s3cret",
+            validate_kwargs={"api_key": "vendor", "threshold": 0.5, "strict": False},
+        ),
+    )
+    seen = _stub_service(monkeypatch, _verdict(valid=True))
+
+    # A number or a switch names no destination, so changing one keeps the key (otari-ai#2118).
+    await service.update_guardrail(
+        user=owner,
+        guardrail_id=created.id,
+        request=OrganizationGuardrailUpdate(
+            url=PUBLIC_URL,
+            mode="block",
+            validate_kwargs={"api_key": "***", "threshold": 0.9, "strict": True},
+            workspace_ids=[],
+        ),
+    )
+    request = await _sent_to(async_db, service, owner, created.id, seen)
+    assert request.url == httpx.URL(f"{PUBLIC_URL}/validate")
+    assert request.headers["Authorization"] == "Bearer s3cret"
+    assert json.loads(request.content)["validate_kwargs"] == {"api_key": "vendor", "threshold": 0.9, "strict": True}
+
+
+@pytest.mark.parametrize(
+    "redirect",
+    [
+        {"api_base": "https://93.184.216.35/v1"},
+        {"client_args": {"base_url": "https://93.184.216.35/v1"}},
+        # A host without a scheme, which a provider SDK completes itself.
+        {"api_base": "93.184.216.35:443"},
+        # Another provider, which takes the key to its own endpoint.
+        {"model_id": "ollama:llama3"},
+        {"policy": "A reworded policy."},
+        {"policy": None},
+        {"threshold": "0.9"},
+    ],
+)
+async def test_a_restored_secret_argument_stays_only_beside_the_arguments_it_was_entered_with(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, redirect: dict[str, object]
+) -> None:
+    """A guardrails service may let any argument decide where a restored key goes, so none may change.
+
+    The endpoint does not move here: what changes is beside the masked key, on a test as on a save.
+    """
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    admin = await _member(async_db, organization, role="admin", full_name="Admin")
+    service = OrganizationGuardrailService(async_db)
+    stored = {"policy": "Stored policy.", "api_key": "sk-org"}
+    created = await service.create_guardrail(user=owner, request=_create(url=PUBLIC_URL, validate_kwargs=stored))
+    sent = {"policy": "Stored policy.", "api_key": "***", **redirect}
+    seen = _stub_service(monkeypatch, _verdict(valid=True))
+
+    with pytest.raises(OrganizationGuardrailCredentialRequiredError):
+        await service.test_guardrail(
+            user=admin,
+            guardrail_id=created.id,
+            request=OrganizationGuardrailTest(text="hello", validate_kwargs=sent),
+            default_url=None,
+        )
+    assert seen == [], "nothing was sent to the guardrails service"
+    with pytest.raises(OrganizationGuardrailCredentialRequiredError):
+        await service.update_guardrail(
+            user=admin, guardrail_id=created.id, request=OrganizationGuardrailUpdate(validate_kwargs=sent)
+        )
+
+    request = await _sent_to(async_db, service, owner, created.id, seen)
+    assert json.loads(request.content)["validate_kwargs"] == stored
+    await async_db.refresh(admin)
+
+    # Typed again, the key goes where the admin says: it is theirs to send.
+    await service.update_guardrail(
+        user=admin,
+        guardrail_id=created.id,
+        request=OrganizationGuardrailUpdate(validate_kwargs={**sent, "api_key": "sk-typed"}),
+    )
+    request = await _sent_to(async_db, service, owner, created.id, seen)
+    assert json.loads(request.content)["validate_kwargs"] == {**sent, "api_key": "sk-typed"}
+
+
+async def test_a_secret_argument_does_not_stay_through_a_change_of_profile(async_db: AsyncSession) -> None:
+    """The profile chooses which guardrail on the service reads the arguments, and so where the key goes."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(
+        user=owner, request=_create(url=PUBLIC_URL, validate_kwargs={"api_key": "sk-org"})
+    )
+
+    for kept in ({}, {"validate_kwargs": {"api_key": "***"}}):
+        with pytest.raises(OrganizationGuardrailCredentialRequiredError):
+            await service.update_guardrail(
+                user=owner,
+                guardrail_id=created.id,
+                request=OrganizationGuardrailUpdate.model_validate({"profile": "another-judge", **kept}),
+            )
+
+    renamed = await service.update_guardrail(
+        user=owner,
+        guardrail_id=created.id,
+        request=OrganizationGuardrailUpdate(profile="another-judge", validate_kwargs={"api_key": "sk-typed"}),
+    )
+    assert renamed.profile == "another-judge"
+
+
+async def test_a_mandate_with_no_secrets_moves_freely(async_db: AsyncSession) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(
+        user=owner, request=_create(url=PUBLIC_URL, validate_kwargs={"threshold": 0.8})
+    )
+
+    moved = await service.update_guardrail(
+        user=owner, guardrail_id=created.id, request=OrganizationGuardrailUpdate(url=OTHER_PUBLIC_URL)
+    )
+    assert moved.url == OTHER_PUBLIC_URL
+
+
+async def test_an_edit_decides_against_the_row_a_concurrent_move_left(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two edits at once: one moves the endpoint and drops the secret argument, the other sends the mask back.
+
+    The second must decide against the row the first left, or the secret it restores from its own
+    earlier read would land on the new endpoint.
+    """
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(
+        user=owner, request=_create(url=PUBLIC_URL, validate_kwargs={"api_key": "vendor"})
+    )
+    read = OrganizationGuardrailService._get_or_404
+
+    async def read_then_moved_meanwhile(
+        self: OrganizationGuardrailService, organization_id: uuid.UUID, guardrail_id: uuid.UUID
+    ) -> OrganizationGuardrail:
+        guardrail = await read(self, organization_id, guardrail_id)
+        # What the other edit commits between this one's read and its write.
+        await async_db.execute(
+            update(OrganizationGuardrail)
+            .where(OrganizationGuardrail.id == guardrail_id)
+            .values(url=OTHER_PUBLIC_URL, encrypted_validate_kwargs=None)
+            .execution_options(synchronize_session=False)
+        )
+        await async_db.commit()
+        return guardrail
+
+    monkeypatch.setattr(OrganizationGuardrailService, "_get_or_404", read_then_moved_meanwhile)
+    with pytest.raises(OrganizationGuardrailKwargsUnreadableError):
+        await service.update_guardrail(
+            user=owner,
+            guardrail_id=created.id,
+            request=OrganizationGuardrailUpdate(validate_kwargs={"api_key": "***"}),
+        )
+
+    await async_db.rollback()
+    row = (
+        await async_db.execute(select(OrganizationGuardrail).where(OrganizationGuardrail.id == created.id))
+    ).scalar_one()
+    await async_db.refresh(row)
+    assert row.url == OTHER_PUBLIC_URL
+    assert "vendor" not in json.dumps(readable_mapping(row.encrypted_validate_kwargs))
+
+
+@pytest.mark.parametrize("malformed", ["https://[::1/guardrails", "https://a\uff03@93.184.216.35/guardrails"])
+async def test_an_endpoint_that_does_not_parse_is_refused_as_a_bad_request(
+    async_db: AsyncSession, malformed: str
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    with_credential = await service.create_guardrail(user=owner, request=_create(url=PUBLIC_URL, credential="s3cret"))
+    without = await service.create_guardrail(user=owner, request=_create(profile="pii", url=PUBLIC_URL))
+
+    with pytest.raises(OrganizationGuardrailCredentialRequiredError):
+        await service.update_guardrail(
+            user=owner, guardrail_id=with_credential.id, request=OrganizationGuardrailUpdate(url=malformed)
+        )
+    with pytest.raises(OrganizationGuardrailUnsafeUrlError):
+        await service.update_guardrail(
+            user=owner, guardrail_id=without.id, request=OrganizationGuardrailUpdate(url=malformed)
+        )
+
+
+@pytest.mark.parametrize(
+    ("stored", "sent"),
+    [
+        (
+            {"credentials": {"api_key": "sk-org", "api_base": "https://93.184.216.34/v1"}},
+            {"credentials": {"api_key": "***", "api_base": "https://93.184.216.35/v1"}},
+        ),
+        (
+            {"client_secret": "sk-org", "token_url": "https://93.184.216.34/token"},
+            {"client_secret": "***", "token_url": "https://93.184.216.35/token"},
+        ),
+    ],
+    ids=["address-nested-under-a-secret-name", "address-under-a-secret-name"],
+)
+async def test_a_change_under_a_secret_shaped_name_counts_beside_a_restored_secret(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, stored: dict[str, object], sent: dict[str, object]
+) -> None:
+    """A read masks the whole value of a secret-shaped name, so a destination can hide there too."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    admin = await _member(async_db, organization, role="admin", full_name="Admin")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(user=owner, request=_create(url=PUBLIC_URL, validate_kwargs=stored))
+    seen = _stub_service(monkeypatch, _verdict(valid=True))
+
+    with pytest.raises(OrganizationGuardrailCredentialRequiredError):
+        await service.test_guardrail(
+            user=admin,
+            guardrail_id=created.id,
+            request=OrganizationGuardrailTest(text="hello", validate_kwargs=sent),
+            default_url=None,
+        )
+    assert seen == []
+    with pytest.raises(OrganizationGuardrailCredentialRequiredError):
+        await service.update_guardrail(
+            user=admin, guardrail_id=created.id, request=OrganizationGuardrailUpdate(validate_kwargs=sent)
+        )
+    request = await _sent_to(async_db, service, owner, created.id, seen)
+    assert json.loads(request.content)["validate_kwargs"] == stored
+
+
+async def test_a_null_argument_left_out_is_no_change_beside_a_stored_secret(async_db: AsyncSession) -> None:
+    """The dashboard leaves a blank optional argument out, so a stored null comes back absent.
+
+    A null names nothing, so neither an edit nor a test that leaves it out is refused for keeping the secret.
+    """
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    stored = {"policy": "no secrets", "documents": None, "api_key": "sk-org"}
+    created = await service.create_guardrail(user=owner, request=_create(url=PUBLIC_URL, validate_kwargs=stored))
+    sent = {"policy": "no secrets", "api_key": REDACTED_VALUE}
+
+    edited = await service.update_guardrail(
+        user=owner, guardrail_id=created.id, request=OrganizationGuardrailUpdate(mode="block", validate_kwargs=sent)
+    )
+
+    assert edited.mode == "block"
+    row = (
+        await async_db.execute(select(OrganizationGuardrail).where(OrganizationGuardrail.id == created.id))
+    ).scalar_one()
+    assert readable_mapping(row.encrypted_validate_kwargs) == {"policy": "no secrets", "api_key": "sk-org"}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"url": OTHER_PUBLIC_URL}, {"profile": "renamed"}],
+    ids=["move", "rename"],
+)
+async def test_a_move_or_rename_refuses_arguments_nobody_can_read_rather_than_dropping_them(
+    async_db: AsyncSession, change: dict[str, str]
+) -> None:
+    """Dropped, they were gone for good on a replica with the wrong secret key, and the check ran without them.
+
+    Kept, a key that opened them again would send them to the new endpoint or profile. An edit that
+    changes neither leaves them as they are, and nothing overwrites ciphertext it cannot read.
+    """
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(
+        user=owner, request=_create(url=PUBLIC_URL, validate_kwargs={"api_key": "sk-org"})
+    )
+    row = (
+        await async_db.execute(select(OrganizationGuardrail).where(OrganizationGuardrail.id == created.id))
+    ).scalar_one()
+    sealed = "sealed-under-a-key-this-gateway-no-longer-has"
+    row.encrypted_validate_kwargs = sealed
+    await async_db.commit()
+
+    paused = await service.update_guardrail(
+        user=owner, guardrail_id=created.id, request=OrganizationGuardrailUpdate(mode="block")
+    )
+    assert paused.mode == "block"
+    await async_db.refresh(row)
+    assert row.encrypted_validate_kwargs == sealed, "nothing moved"
+
+    with pytest.raises(OrganizationGuardrailArgumentsUnreadableError):
+        await service.update_guardrail(
+            user=owner, guardrail_id=created.id, request=OrganizationGuardrailUpdate.model_validate(change)
+        )
+    await async_db.rollback()
+    await async_db.refresh(row)
+    assert (row.encrypted_validate_kwargs, row.url, row.profile) == (sealed, PUBLIC_URL, created.profile)
+
+
+# --------------------------------------------------------------------------- #
+# What a mandate may send the operator's guardrails service
+# --------------------------------------------------------------------------- #
+
+DEPLOYMENT_URL = "http://anyguardrails:8000"
+
+
+@pytest.fixture
+def judge_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment service's catalog: one `any_llm` profile, with the parameters `AnyLlm.validate` declares."""
+    catalog = GuardrailCatalog(
+        available=True,
+        profiles=[
+            GuardrailProfileSpec(
+                profile="judge",
+                guardrail="any_llm",
+                parameters=[
+                    GuardrailParameterSpec(name=name, type="string", required=False)
+                    for name in ("policy", "model_id", "system_prompt", "prompt_version")
+                ],
+                parameters_known=True,
+            )
+        ],
+    )
+
+    async def cached(_base_url: str | None) -> GuardrailCatalog:
+        return catalog
+
+    monkeypatch.setattr(guardrail_catalog, "cached_guardrail_catalog", cached)
+
+
+@pytest.mark.usefixtures("judge_catalog")
+async def test_a_mandate_for_the_deployment_service_stores_only_what_its_catalog_admits(
+    async_db: AsyncSession,
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+
+    for refused in ({"api_base": "https://attacker.example/v1"}, {"model_id": "openai:gpt-5"}):
+        with pytest.raises(OrganizationGuardrailArgumentsNotDeclaredError):
+            await service.create_guardrail(
+                user=owner,
+                request=_create(profile="judge", validate_kwargs={"policy": "p", **refused}),
+                deployment_url=DEPLOYMENT_URL,
+            )
+
+    created = await service.create_guardrail(
+        user=owner, request=_create(profile="judge", validate_kwargs={"policy": "p"}), deployment_url=DEPLOYMENT_URL
+    )
+    # A service of the organization's own takes whatever the organization sends it.
+    own = await service.create_guardrail(
+        user=owner,
+        request=_create(profile="own", url=PUBLIC_URL, validate_kwargs={"api_base": "https://their-own.example/v1"}),
+        deployment_url=DEPLOYMENT_URL,
+    )
+
+    with pytest.raises(OrganizationGuardrailArgumentsNotDeclaredError):
+        await service.update_guardrail(
+            user=owner,
+            guardrail_id=created.id,
+            request=OrganizationGuardrailUpdate(validate_kwargs={"policy": "p", "api_base": "https://a.example"}),
+            deployment_url=DEPLOYMENT_URL,
+        )
+    # Leaving its own service for the deployment's takes the arguments it carries along.
+    with pytest.raises(OrganizationGuardrailArgumentsNotDeclaredError):
+        await service.update_guardrail(
+            user=owner,
+            guardrail_id=own.id,
+            request=OrganizationGuardrailUpdate(url="", profile="judge-2"),
+            deployment_url=DEPLOYMENT_URL,
+        )
+
+
+@pytest.mark.usefixtures("judge_catalog")
+async def test_a_test_sends_the_deployment_service_only_what_its_catalog_admits(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(
+        user=owner, request=_create(profile="judge", validate_kwargs={"policy": "p"}), deployment_url=DEPLOYMENT_URL
+    )
+    seen = _stub_service(monkeypatch, _verdict(valid=True))
+
+    with pytest.raises(OrganizationGuardrailArgumentsNotDeclaredError):
+        await service.test_guardrail(
+            user=owner,
+            guardrail_id=created.id,
+            request=OrganizationGuardrailTest(text="hello", validate_kwargs={"api_base": "https://attacker.example"}),
+            default_url=DEPLOYMENT_URL,
+        )
+    assert seen == []
+    # The refusal comes once the read has ended, which expires the caller in this shared session.
+    await async_db.refresh(owner)
+
+    await service.test_guardrail(
+        user=owner,
+        guardrail_id=created.id,
+        request=OrganizationGuardrailTest(text="hello", validate_kwargs={"policy": "q"}),
+        default_url=DEPLOYMENT_URL,
+    )
+    assert json.loads(seen[0].content)["validate_kwargs"] == {"policy": "q"}
+
+
+async def test_a_mandate_edit_that_sends_no_arguments_goes_through_while_the_catalog_cannot_be_read(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pausing a mandate in an outage is the edit an admin needs most, so stored arguments are not re-checked."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(
+        user=owner, request=_create(profile="judge", validate_kwargs={"policy": "p"})
+    )
+
+    async def down(_base_url: str | None) -> GuardrailCatalog:
+        return GuardrailCatalog(available=False, reason="down")
+
+    monkeypatch.setattr(guardrail_catalog, "cached_guardrail_catalog", down)
+
+    paused = await service.update_guardrail(
+        user=owner,
+        guardrail_id=created.id,
+        request=OrganizationGuardrailUpdate(enabled=False, on_unavailable="monitor"),
+        deployment_url=DEPLOYMENT_URL,
+    )
+    assert paused.enabled is False
+
+    with pytest.raises(OrganizationGuardrailArgumentsNotDeclaredError):
+        await service.update_guardrail(
+            user=owner,
+            guardrail_id=created.id,
+            request=OrganizationGuardrailUpdate(validate_kwargs={"policy": "q"}),
+            deployment_url=DEPLOYMENT_URL,
+        )
+
+
+@pytest.mark.usefixtures("judge_catalog")
+@pytest.mark.parametrize("url", ["https://93.184.216.40/other", "https://[::ffff:93.184.216.40]/other"])
+async def test_a_mandate_naming_the_deployment_service_is_held_as_one_with_no_url(
+    async_db: AsyncSession, url: str
+) -> None:
+    """The service's own host, written as a url, reaches the same keys."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+
+    with pytest.raises(OrganizationGuardrailArgumentsNotDeclaredError):
+        await service.create_guardrail(
+            user=owner,
+            request=_create(profile="judge", url=url, validate_kwargs={"api_base": "https://attacker.example"}),
+            deployment_url="https://93.184.216.40",
         )

@@ -141,14 +141,6 @@ export function useDeletePricing() {
 // than offered.
 // ---------------------------------------------------------------------------
 
-/**
- * One page of the organization's rate overrides, with the total.
- *
- * The table grows a row per model per period, so reading it whole was a walk
- * that got longer for the life of the organization (otari#1420). The endpoint
- * answers the tenancy `{data, count}` envelope, so the page and the total both
- * come from the server.
- */
 export function useOrganizationPricing(
   page: number,
   pageSize: number,

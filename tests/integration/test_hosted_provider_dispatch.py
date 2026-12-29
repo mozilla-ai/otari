@@ -9,19 +9,31 @@ switched off or never offered is not. Model discovery is stubbed; the provider c
 at the any-llm boundary and never made.
 """
 
-from collections.abc import Callable, Iterator
+import asyncio
+import concurrent.futures
+from collections.abc import Callable, Collection, Iterator
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
-from any_llm.types.completion import ChatCompletion, ChatCompletionMessage, Choice, CompletionUsage
+from any_llm.types.completion import (
+    ChatCompletion,
+    ChatCompletionMessage,
+    Choice,
+    CompletionUsage,
+    CreateEmbeddingResponse,
+    Embedding,
+    Usage,
+)
 from any_llm.types.model import Model
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, DEPLOYMENT_PAID_HEADER, FALLBACK_HEADER, GatewayConfig
+from gateway.models.budgets import BudgetReservation
 from gateway.models.usage import UsageLog
+from gateway.repositories.providers import HostedProviderModelRepository
 from gateway.services.model_discovery_service import ProviderDiscovery
 from gateway.services.secret_box import generate_secret_key
 
@@ -334,3 +346,104 @@ def test_a_configured_instance_of_the_same_name_never_reaches_the_hosted_key(
     for model in ("openai:gpt-4o", "openai:o3", "openai:not-on-the-roster"):
         captured, _ = _post_chat_capture(client, headers, model)
         assert captured["api_key"] == "sk-config-instance", model
+
+
+@pytest.mark.parametrize("model", ["openai:text-embedding-3-small", "house-embedder"])
+def test_unavailable_embedding_names_only_the_requested_model(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+) -> None:
+    monkeypatch.setitem(test_config.aliases, "house-embedder", "openai:text-embedding-3-small")
+    _create_user(client, master_key_header)
+    _price(client, master_key_header, "openai:gpt-4o")
+    _hosted_openai(client, master_key_header)
+
+    with patch("gateway.api.routes.embeddings.aembedding", new_callable=AsyncMock) as called:
+        response = client.post(
+            f"{API_ROOT}/embeddings",
+            json={"model": model, "input": "hello", "user": "u1"},
+            headers=master_key_header,
+        )
+
+    called.assert_not_called()
+    assert response.status_code == 424, response.text
+    assert response.headers["Otari-Error-Code"] == "provider_not_configured"
+    assert response.json()["detail"] == f"Model '{model}' is not offered on this deployment."
+
+
+def test_a_configured_key_serves_an_embedding_missing_from_the_hosted_provider(
+    configured_openai_client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    client = configured_openai_client
+    _create_user(client, master_key_header)
+    _price(client, master_key_header, "openai:gpt-4o")
+    _hosted_openai(client, master_key_header)
+    result = CreateEmbeddingResponse(
+        data=[Embedding(embedding=[0.1], index=0, object="embedding")],
+        model="text-embedding-3-small",
+        object="list",
+        usage=Usage(prompt_tokens=1, total_tokens=1),
+    )
+    with patch("gateway.api.routes.embeddings.aembedding", new_callable=AsyncMock, return_value=result) as called:
+        response = client.post(
+            f"{API_ROOT}/embeddings",
+            json={"model": "openai:text-embedding-3-small", "input": "hello", "user": "u1"},
+            headers=master_key_header,
+        )
+
+    assert response.status_code == 200, response.text
+    assert called.call_args.kwargs["api_key"] == "sk-config-instance"
+
+
+def test_interrupted_hosted_listing_rollback_still_releases_the_embedding_budget(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 1}, headers=master_key_header)
+    assert budget.status_code == 200
+    user = client.post(
+        f"{API_ROOT}/users", json={"user_id": "u1", "budget_id": budget.json()["budget_id"]}, headers=master_key_header
+    )
+    assert user.status_code == 200
+    model = "openai:text-embedding-3-small"
+    _price(client, master_key_header, model)
+    _price(client, master_key_header, "openai:gpt-4o")
+    _hosted_openai(client, master_key_header)
+    list_models = HostedProviderModelRepository.enabled_models_for_providers
+    interrupted = False
+
+    async def interrupt_listing(repo: HostedProviderModelRepository, providers: Collection[str]) -> dict[str, set[str]]:
+        assert "openai" in providers
+        db = repo.db
+        rollback = db.rollback
+
+        async def interrupt_rollback() -> None:
+            nonlocal interrupted
+            monkeypatch.setattr(db, "rollback", rollback)
+            interrupted = True
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(db, "rollback", interrupt_rollback)
+        task = asyncio.current_task()
+        assert task is not None
+        asyncio.get_running_loop().call_soon(task.cancel)
+        return await list_models(repo, providers)
+
+    monkeypatch.setattr(HostedProviderModelRepository, "enabled_models_for_providers", interrupt_listing)
+    with pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)):
+        client.post(
+            f"{API_ROOT}/embeddings", json={"model": model, "input": "hello", "user": "u1"}, headers=master_key_header
+        )
+
+    assert interrupted
+    with db_session_factory() as db:
+        reservation = db.scalars(select(BudgetReservation).where(BudgetReservation.user_id == "u1")).one()
+        assert reservation.user_reserved and reservation.estimate > 0
+        assert reservation.status == "released"
+    row = client.get(f"{API_ROOT}/users/u1", headers=master_key_header).json()
+    assert (row["spend"], row["reserved"]) == (0, 0)

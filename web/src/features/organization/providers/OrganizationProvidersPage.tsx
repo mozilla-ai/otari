@@ -29,6 +29,8 @@ import { SecretField } from "@/design-system/forms/SecretField"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import { Dot } from "@/design-system/indicators/Dot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { servingFilterOf } from "@/features/models/OfferedModelFilters"
 import { kindFilterOf } from "@/features/models/offeredKinds"
@@ -78,6 +80,7 @@ import { formatRelative } from "@/shared/helpers/format"
 import { providerDisplayName } from "@/shared/helpers/providers"
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useHeldDialogTarget } from "@/shared/hooks/useHeldDialogTarget"
+import { useToast } from "@/shared/hooks/useToast"
 
 import { ProviderModelsPanel } from "./ProviderModelsPanel"
 
@@ -108,7 +111,7 @@ const URL_DEFAULTS = {
 // The organization's own upstream credentials: one BYO key per provider that
 // every workspace under the tenant inherits.
 //
-// Not the deployment rail's Hosted providers, the keys the process serves
+// Not the Deployment group's Hosted providers, the keys the process serves
 // every tenant on. The two pages look alike and are not the same thing.
 //
 // The per-workspace half of the same API (`/workspaces/{id}/provider-keys`:
@@ -470,14 +473,8 @@ function KeyForm({
 
 export function OrganizationProvidersPage() {
   const context = useOrganizationContext()
-  // One predicate for the whole page now that the list read is
-  // organization-management-gated on the server too (otari-ai#1944): a member
-  // cannot see these rows, not only leave them alone. Withheld rather than
-  // fired and refused, the way `OrganizationGuardrailsPage` gates its own reads
-  // and WorkspacesPage withholds the operator-only budget ones.
-  //
-  // Not widened to `useDeploymentOperator`: the server gates these rows on the
-  // organization role alone, and operating the deployment grants no role.
+  // The server gates the list and writes on the organization role alone;
+  // operating the deployment grants none.
   const canEdit = canManage(context.data)
   const keys = useOrgProviderKeys(canEdit)
   // Same gate the `/providers` page applies, for the same reason: without
@@ -486,6 +483,7 @@ export function OrganizationProvidersPage() {
   const secretKeyConfigured = useProviderKeyEncryption()
   const archive = useArchiveOrgProviderKey()
   const restore = useRestoreOrgProviderKey()
+  const toast = useToast()
   const remove = useDeleteOrgProviderKey()
   const setDefault = useSetOrgProviderKeyDefault()
   const unsetDefault = useUnsetOrgProviderKeyDefault()
@@ -525,7 +523,7 @@ export function OrganizationProvidersPage() {
   // exit: the dialog keeps its content while it animates out, so clearing on
   // the way out would blank the body in front of the operator. The mutation is
   // inside `KeyForm`, below the key, so a previous refusal's banner goes with
-  // it. See feedback.md, "A draft is fresh on every open and untouched through
+  // it. See dialogs.md, "A draft is fresh on every open and untouched through
   // the exit".
   const openAdd = () => {
     setEditingId(undefined)
@@ -745,11 +743,23 @@ export function OrganizationProvidersPage() {
                 confirmLabel="Archive"
                 isPending={archive.isPending}
                 onConfirm={() =>
-                  archive.mutate(row.id, {
-                    onSuccess: () => {
+                  // The call's own promise, which still settles after the page
+                  // is left, where a per-call `onSuccess` would not run.
+                  archive
+                    .mutateAsync(row.id)
+                    .then(() => {
                       if (editingId === row.id) setEditingId(undefined)
-                    },
-                  })
+                      // Archive clears the default and restore does not set it
+                      // back, so a default key's Undo would not undo it.
+                      if (row.is_org_default) return
+                      toast.show({
+                        title: "Key archived",
+                        description: row.name,
+                        actionLabel: "Undo",
+                        onAction: () => restore.mutate(row.id),
+                      })
+                    })
+                    .catch(() => {})
                 }
               />
             </>
@@ -760,7 +770,7 @@ export function OrganizationProvidersPage() {
   }
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro
         title="Inference providers"
         action={
@@ -887,10 +897,9 @@ export function OrganizationProvidersPage() {
           the row so a jump to another key remounts the panel rather than
           carrying the previous key's state over. */}
       {expandedKey ? (
-        <section
+        <Section
           key={expandedKey.id}
           aria-label={`Models on ${expandedKey.name}`}
-          className="mt-4 rounded-lg border border-border bg-surface"
         >
           <ProviderModelsPanel
             providerKey={expandedKey}
@@ -919,7 +928,7 @@ export function OrganizationProvidersPage() {
               url.patch({ models_q: next, models_page: "0" })
             }
           />
-        </section>
+        </Section>
       ) : null}
 
       <ConfirmDialog
@@ -979,6 +988,6 @@ export function OrganizationProvidersPage() {
           onSaved={() => url.patch({ override: "" })}
         />
       ) : null}
-    </div>
+    </PageStack>
   )
 }

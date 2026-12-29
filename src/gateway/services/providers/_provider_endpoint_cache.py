@@ -1,14 +1,5 @@
-"""The dispatch-path copy of the provider endpoints workspaces and users own.
-
-Selector resolution is synchronous and holds no session
-(``services/provider_kwargs``), so endpoints are held in a process-wide cache
-with their keys decrypted, refreshed on a TTL and right after a write, the same
-arrangement ``services/alias_service`` uses and for the same reason. A write
-reaches its own worker at once and every other worker within
-``PROVIDER_ENDPOINT_CACHE_TTL_SECONDS``.
-
-The layers mirror aliases: a workspace-wide layer per workspace, and a user
-layer per workspace and user that shadows it.
+"""Selector resolution is synchronous and holds no session, so endpoints are held in a process-wide
+cache refreshed on a TTL and after a write.
 """
 
 import asyncio
@@ -32,8 +23,6 @@ PROVIDER_ENDPOINT_CACHE_TTL_SECONDS = 30.0
 
 @dataclass(frozen=True)
 class OwnedEndpoint:
-    """What a dispatch needs from one endpoint, its key decrypted."""
-
     id: uuid.UUID
     provider: str
     api_base: str
@@ -41,14 +30,11 @@ class OwnedEndpoint:
     default_params: dict[str, Any] = field(default_factory=dict)
 
 
-# workspace_id -> name -> endpoint
 _shared: dict[uuid.UUID, dict[str, OwnedEndpoint]] = {}
-# workspace_id -> user_id -> name -> endpoint
 _per_user: dict[uuid.UUID, dict[str, dict[str, OwnedEndpoint]]] = {}
 
 
 def cached_owned_endpoint(name: str, *, workspace_id: uuid.UUID, user_id: str | None) -> OwnedEndpoint | None:
-    """The endpoint ``name`` reaches for this caller: their own first, then the workspace's."""
     if user_id is not None:
         own = _per_user.get(workspace_id, {}).get(user_id, {}).get(name)
         if own is not None:
@@ -57,7 +43,6 @@ def cached_owned_endpoint(name: str, *, workspace_id: uuid.UUID, user_id: str | 
 
 
 def _to_entry(row: ProviderEndpoint) -> OwnedEndpoint:
-    """Raises ``SecretBoxUnavailableError`` / ``SecretDecryptionError`` when a stored secret will not decrypt."""
     return OwnedEndpoint(
         id=row.id,
         provider=row.provider,
@@ -68,10 +53,8 @@ def _to_entry(row: ProviderEndpoint) -> OwnedEndpoint:
 
 
 async def refresh_provider_endpoint_cache(uow: UnitOfWork) -> None:
-    """Reload every endpoint in one query and swap the cache in one step.
-
-    A row whose stored secrets will not decrypt is skipped, so its name stops
-    resolving rather than dispatching without them.
+    """A row whose stored secrets will not decrypt is skipped, so its name stops resolving rather
+    than dispatching without them.
     """
     global _shared, _per_user  # noqa: PLW0603
 
@@ -98,7 +81,6 @@ async def refresh_provider_endpoint_cache(uow: UnitOfWork) -> None:
 
 
 def reset_provider_endpoint_cache() -> None:
-    """Drop the cache so the next load starts clean (startup and tests)."""
     global _shared, _per_user  # noqa: PLW0603
 
     _shared, _per_user = {}, {}
@@ -110,7 +92,6 @@ async def _refresh_on_a_session_of_its_own() -> None:
 
 
 async def load_provider_endpoints_at_startup() -> None:
-    """Prime the cache before the first request. A failure is logged, not raised."""
     reset_provider_endpoint_cache()
     try:
         await _refresh_on_a_session_of_its_own()
@@ -119,7 +100,6 @@ async def load_provider_endpoints_at_startup() -> None:
 
 
 async def run_provider_endpoint_refresher(interval: float = PROVIDER_ENDPOINT_CACHE_TTL_SECONDS) -> None:
-    """Reload the cache forever, so another worker's writes arrive. Every error is retried next tick."""
     while True:
         await asyncio.sleep(interval)
         try:

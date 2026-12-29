@@ -1,5 +1,3 @@
-"""Who runs the built-in tools on one provider, for a caller that leaves the choice to the deployment."""
-
 import pytest
 
 from gateway.core.config import GatewayConfig
@@ -34,7 +32,6 @@ def test_a_provider_without_its_own_tools_runs_none() -> None:
 def test_otari_runs_what_it_has_a_backend_for_on_a_provider_without_its_own() -> None:
     config = GatewayConfig(sandbox_url="http://sandbox.test")
     assert _CODE in provider_tools(config, "bedrock").claimed
-    # A provider that runs code itself keeps it under ``auto``.
     assert _CODE in provider_tools(config, "anthropic").native
 
 

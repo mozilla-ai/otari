@@ -176,6 +176,18 @@ def test_an_edit_gate_that_also_runs_at_read_still_warns_about_its_missing_backs
     assert any("no stop.working_tree beside it" in message for message in messages)
 
 
+def test_a_path_glob_phrase_token_clears_the_read_warning_for_its_glob() -> None:
+    """The starter's pairing: the command gate names the same glob the read gate does, and the linter sees it."""
+    gates = (
+        "  - id: g\n    type: path\n    runs: [pre_tool_use.read_target]\n"
+        '    enforcement: required\n    forbidden: [".env", "**/.env"]\n    message: m\n'
+        "  - id: shell\n    type: command\n    runs: [pre_tool_use.command]\n"
+        '    enforcement: required\n    forbidden: [".env", "**/.env"]\n    message: m\n'
+    )
+    codes = [finding.code for finding in _validate(gates)]
+    assert WarningCode.SHELL_READ_UNSEEN not in codes
+
+
 def test_a_read_gate_is_warned_about_the_shell_and_never_told_to_add_a_backstop() -> None:
     """A read leaves nothing in the tree, so `stop.working_tree` is not the repair.
 

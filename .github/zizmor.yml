@@ -1,0 +1,9 @@
+# Configuration for zizmor, the GitHub Actions linter run by otari-zizmor.yml.
+# Prefer fixing a finding, or an inline `# zizmor: ignore[rule]` with a reason
+# beside the line, to disabling a rule here.
+rules:
+  # A local `./` reference resolves against the checked-out tree. Every caller
+  # here checks out this repository's own trusted ref before using one, and
+  # actionlint does not yet read the `$/` form the rule asks for.
+  self-repository:
+    disable: true

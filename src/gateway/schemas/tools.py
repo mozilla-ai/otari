@@ -13,7 +13,7 @@ from typing import Any, Literal, Self
 import pydantic
 from sqlmodel import Field, SQLModel
 
-from gateway.core.settings.tools import ToolKind
+from gateway.core.settings.tools import ToolKind, normalized_fetch_tool
 from gateway.models.secret_fields import redact_secret_like_values
 from gateway.models.tools import OrgWebSearchKey, SearchToolCredential
 from gateway.schemas.mcp_catalog import McpCatalogServerPublic
@@ -49,10 +49,15 @@ class OrgWebSearchKeyCreateRequest(SQLModel):
     options: dict[str, Any] | None = Field(
         default=None, description="Provider options, under the names the provider catalog lists for the provider."
     )
+    fetch_tool: str | None = Field(
+        default=None,
+        max_length=255,
+        description="On a search key, none reads no page of its results. Refused on a fetch key.",
+    )
 
 
 class OrgWebSearchKeyUpdateRequest(SQLModel):
-    """A partial update: only what is set is applied, and ``null`` clears ``api_base`` or ``options``.
+    """A partial update: only what is set is applied, and ``null`` clears ``api_base``, ``options`` or ``fetch_tool``.
 
     ``kind`` is fixed once a key is created, so sending it is refused.
     """
@@ -61,6 +66,7 @@ class OrgWebSearchKeyUpdateRequest(SQLModel):
     api_key: str | None = Field(default=None, min_length=1)
     api_base: str | None = Field(default=None, max_length=1024)
     options: dict[str, Any] | None = None
+    fetch_tool: str | None = Field(default=None, max_length=255, description="none, on a search key; null clears it.")
 
     @pydantic.model_validator(mode="before")
     @classmethod
@@ -84,6 +90,7 @@ class OrgWebSearchKeyPublic(SQLModel):
     options: dict[str, Any] | None = Field(
         default=None, description="The key's provider options, with any value whose name looks like a secret masked."
     )
+    fetch_tool: str | None = Field(default=None, description="none on a search key that reads no page.")
     is_org_default: bool
     usable: bool = Field(
         description=(
@@ -111,6 +118,7 @@ class OrgWebSearchKeyPublic(SQLModel):
             last4=key.last4,
             api_base=key.api_base,
             options=redact_secret_like_values(options),
+            fetch_tool=key.fetch_tool,
             is_org_default=key.is_org_default,
             usable=usable,
             archived_at=key.archived_at,
@@ -247,10 +255,7 @@ class SearchProviderSchema(SQLModel):
     )
     options: list[SearchProviderOptionSchema] | None = Field(
         default=None,
-        description=(
-            "The native options a tool may set, under the provider's own names. "
-            "Null when there is no schema for the provider yet, so a tool's options are passed unchecked."
-        ),
+        description="The native options a tool may set, under the provider's own names.",
     )
     instances: list[str] = Field(
         default_factory=list,
@@ -291,7 +296,7 @@ class StoredSearchToolSchema(pydantic.BaseModel):
     provider: str
     fetch_tool: str | None = pydantic.Field(
         default=None,
-        description="A search instance's enrichment fetch instance. Null means the fetch default enriches it.",
+        description="A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.",
     )
     api_base: str | None = None
     last4: str | None = None
@@ -376,7 +381,7 @@ class ConfigSearchToolSchema(pydantic.BaseModel):
     provider: str
     fetch_tool: str | None = pydantic.Field(
         default=None,
-        description="A search instance's enrichment fetch instance. Null means the fetch default enriches it.",
+        description="A search instance's enrichment fetch instance, or none for no page. Null: the fetch default.",
     )
     api_base: str | None = None
     has_api_key: bool = pydantic.Field(
@@ -391,10 +396,12 @@ class ConfigSearchToolSchema(pydantic.BaseModel):
 
 
 class SearchToolsResponse(pydantic.BaseModel):
-    """Every search instance ``POST /api/v1/search`` can name, or every fetch instance, by where it came from."""
+    """A page of stored instances and all config instances for the requested kind."""
 
     stored: list[ListedSearchToolSchema]
     config: list[ConfigSearchToolSchema]
+    stored_total: int = pydantic.Field(description="Total number of stored instances of the requested kind.")
+    has_more: bool = pydantic.Field(description="Whether more stored instances follow this page.")
 
 
 class SearchToolCatalogEntry(pydantic.BaseModel):
@@ -453,7 +460,7 @@ class CreateSearchToolRequest(pydantic.BaseModel):
         default=None,
         description=(
             "For a search instance: the fetch instance that enriches its results, a configured or stored one "
-            "or builtin_fetch. Omit it for the fetch default."
+            "or builtin_fetch, or none to read no page. Omit it for the fetch default."
         ),
     )
     api_base: str | None = pydantic.Field(
@@ -471,7 +478,7 @@ class CreateSearchToolRequest(pydantic.BaseModel):
 
     def to_entry(self) -> dict[str, Any]:
         """The request as a configuration file entry, the shape the checks and the overlay read."""
-        fetch_tool = self.fetch_tool.strip() if self.fetch_tool is not None else None
+        fetch_tool = normalized_fetch_tool(self.fetch_tool) if self.fetch_tool is not None else None
         return {
             "provider": self.provider,
             "fetch_tool": fetch_tool,
@@ -491,7 +498,7 @@ class UpdateSearchToolRequest(pydantic.BaseModel):
     provider: str | None = None
     fetch_tool: str | None = pydantic.Field(
         default=None,
-        description="For a search instance: the fetch instance that enriches its results. Null clears it.",
+        description="For a search instance: the fetch instance that enriches its results, or none. Null clears it.",
     )
     api_base: str | None = None
     api_key: str | None = pydantic.Field(
@@ -581,8 +588,9 @@ class SearchRequest(pydantic.BaseModel):
         default=None,
         ge=1,
         description=(
-            "Maximum number of results to return; 10 when unset. Lowered to the workspace's ceiling "
-            "when it sets one, and to the provider's own maximum."
+            "Maximum number of results to return; when unset, the max_results of the tool or of the organization "
+            "key serving the call, else an Exa tool's numResults, else 10. Lowered to that max_results and to the "
+            "workspace's ceiling when either is set, and to the provider's own maximum."
         ),
     )
     search_domain_filter: list[str] | None = pydantic.Field(
@@ -628,7 +636,12 @@ class SearchResponse(pydantic.BaseModel):
     """A completed direct search."""
 
     object: Literal["search"] = "search"
-    search_tool: str = pydantic.Field(description="The configured search tool that served the request")
+    search_tool: str = pydantic.Field(
+        description=(
+            "The configured search tool that served the request, or web_search when the workspace's "
+            "organization search key served it"
+        )
+    )
     results: list[SearchResultItem]
     raw: dict[str, Any] | None = pydantic.Field(
         default=None,
@@ -683,7 +696,12 @@ class FetchResponse(pydantic.BaseModel):
     """A completed direct fetch: one page's text and where it came from."""
 
     object: Literal["fetch"] = "fetch"
-    fetch_tool: str = pydantic.Field(description="The configured fetch tool that served the request")
+    fetch_tool: str = pydantic.Field(
+        description=(
+            "The configured fetch tool that served the request, or web_fetch when the workspace's "
+            "organization fetch key served it"
+        )
+    )
     url: str = pydantic.Field(description="The URL fetched, as asked, in canonical form.")
     final_url: str = pydantic.Field(
         description=(
@@ -861,6 +879,107 @@ class OtariToolCall(pydantic.BaseModel):
     error: OtariToolCallError | None = pydantic.Field(default=None, description="Why a failed call failed, when known.")
 
 
+class OtariSearchTraceResult(pydantic.BaseModel):
+    """One page a search returned: where it is, never its text."""
+
+    position: int = pydantic.Field(description="The result's place, from 1, in the list this search returned.")
+    url: str
+    title: str | None = pydantic.Field(description="The page's title, as the search gave it.")
+    published_date: str | None = pydantic.Field(description="The page's date, as an absolute ISO 8601 date or time.")
+    published_date_text: str | None = pydantic.Field(
+        description="The page's date in the provider's own words, when it is not an absolute date."
+    )
+    cited: bool | None = pydantic.Field(description="Whether a citation of this answer points to this result.")
+
+
+class OtariSearchTraceSearch(pydantic.BaseModel):
+    """One web search made for an answer."""
+
+    id: str | None = pydantic.Field(description="The call's ID, as the answer reports the call.")
+    run_by: str = pydantic.Field(description="Who ran the search: otari, or the provider's name.")
+    called_from: Literal["model", "code"] | None = pydantic.Field(
+        description="model when the model asked for the search itself, code when code the model wrote did."
+    )
+    status: Literal["completed", "failed"]
+    error_code: str | None = pydantic.Field(description="Why a failed search failed, such as timeout or call_limit.")
+    queries: list[str] | None = pydantic.Field(description="The text sent to the search engine.")
+    results: list[OtariSearchTraceResult] | None = pydantic.Field(
+        description="What the search returned, in its order; empty when it returned nothing or failed."
+    )
+
+
+class OtariSearchTracePage(pydantic.BaseModel):
+    """One page opened for an answer: never its text."""
+
+    id: str | None = pydantic.Field(description="The call's ID, as the answer reports the call.")
+    run_by: str = pydantic.Field(description="Who opened the page: otari, or the provider's name.")
+    called_from: Literal["model", "code"] | None = pydantic.Field(
+        description="model when the model asked for the page itself, code when code the model wrote did."
+    )
+    status: Literal["completed", "failed"]
+    error_code: str | None = pydantic.Field(description="Why the page could not be read, such as timeout.")
+    url: str | None = pydantic.Field(
+        description="The URL the model asked to open. A fetch otari ran gives it without its query string and fragment."
+    )
+    title: str | None = pydantic.Field(description="The opened page's title.")
+    retrieved_at: str | None = pydantic.Field(description="When the page was read, as an ISO 8601 time.")
+    truncated: bool | None = pydantic.Field(description="Whether the model was given only part of the page's text.")
+    text_chars: int | None = pydantic.Field(
+        description="How many Unicode characters of the page's text the model was given."
+    )
+
+
+class OtariSearchTraceSpan(pydantic.BaseModel):
+    """A stretch of the answer's text, counted in Unicode characters from 0."""
+
+    start_index: int
+    end_index: int = pydantic.Field(description="The place right after the stretch's last character.")
+
+
+class OtariSearchTraceResultRef(pydantic.BaseModel):
+    """Which result of which search has a cited URL."""
+
+    search_index: int = pydantic.Field(description="The search's place, from 0, in searches.")
+    position: int = pydantic.Field(description="The result's position in that search.")
+
+
+class OtariSearchTraceCitation(pydantic.BaseModel):
+    """One place where the answer cites a page."""
+
+    url: str = pydantic.Field(
+        description="The address of the cited page, as the provider gives it or as the model wrote it."
+    )
+    title: str | None = pydantic.Field(description="The cited page's title.")
+    claim_span: OtariSearchTraceSpan | None = pydantic.Field(
+        description="The stretch of the answer the cited page supports."
+    )
+    marker_span: OtariSearchTraceSpan | None = pydantic.Field(
+        description="The stretch of the answer that holds the link the model wrote to the cited page."
+    )
+    quote: str | None = pydantic.Field(description="Text taken from the cited page.")
+    result: OtariSearchTraceResultRef | None = pydantic.Field(
+        description="The first result that has the cited URL, when a search returned it."
+    )
+    page_index: int | None = pydantic.Field(
+        description=(
+            "The place, from 0, in pages of the page with the cited URL that was read. The URL is the one "
+            "the model asked for or the one the page was served from. Null when no such page was read."
+        )
+    )
+
+
+class OtariSearchTrace(pydantic.BaseModel):
+    """The web searches behind an answer, the pages opened for it and its citations, as a response
+    reports them in ``otari_search_trace``.
+
+    Every field is always there. Null means the answer cannot tell; an empty list means there was none.
+    """
+
+    searches: list[OtariSearchTraceSearch] | None
+    pages: list[OtariSearchTracePage] | None
+    citations: list[OtariSearchTraceCitation] | None
+
+
 class SandboxCredentialPublic(pydantic.BaseModel):
     """Where the key a hosted sandbox provider leases with comes from. Never the key itself."""
 
@@ -888,7 +1007,7 @@ class McpConnectionStart(pydantic.BaseModel):
     return_to: str | None = pydantic.Field(
         default=None,
         max_length=2048,
-        description="A dashboard path to land on once signed in, such as /tools/mcp-servers. "
+        description="A dashboard path to land on once signed in, such as /mcp-servers. "
         "Anything that is not a path inside the dashboard is refused",
     )
 
@@ -929,8 +1048,15 @@ class McpConnectionCompleted(pydantic.BaseModel):
     """A finished sign-in: which server it connected, and where to land."""
 
     server_id: uuid.UUID
-    workspace_id: uuid.UUID
+    workspace_id: uuid.UUID | None = pydantic.Field(
+        description="The workspace the sign-in started from; null for an owner's sign-in to an organization's server"
+    )
     server_name: str
+    server_scope: Literal["workspace", "organization"] = pydantic.Field(
+        default="workspace",
+        description="Whose the server is: one workspace's own, or its organization's, which a member signs in to "
+        "from a workspace that reaches it",
+    )
     return_to: str | None = pydantic.Field(description="The dashboard path the sign-in was started with, if any")
     checked: bool = pydantic.Field(
         default=False,

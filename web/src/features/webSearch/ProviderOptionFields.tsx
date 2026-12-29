@@ -7,8 +7,8 @@ import { jsonOnlyOptions, typedOptions } from "./webTools"
 
 // A provider's options, from the catalog's schema: a field for each option the
 // form can type, and a JSON box for the rest. The box is never optional: an
-// object or array option has no field, a provider with no schema (`searxng`)
-// has none at all, and either way the tool must still be configurable.
+// object or array option has no field, and the tool must still be
+// configurable.
 
 /** What the provider does when the option is not set, for the "Default" choice. */
 function defaultLabel(option: SearchProviderOption): string {

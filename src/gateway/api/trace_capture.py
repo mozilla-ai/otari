@@ -1,12 +1,3 @@
-"""Opens a request's trace in the preamble and hands it to the trace writer once the response is sent.
-
-The middleware's ``finally`` is the one place every request passes exactly once:
-a streamed response outlives its route handler, and the settlement paths branch
-a dozen ways, which is why the in-flight registry drops its entries here too.
-The trace is closed with what the client actually got: the status line, and
-whether the body was sent in full.
-"""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
@@ -20,8 +11,8 @@ if TYPE_CHECKING:
     from starlette.requests import Request
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-# Namespaced ASGI scope key holding the request id whose trace is open.
 TRACE_SCOPE_KEY = "otari.trace_request_id"
+ANSWER_DELIVERED_SCOPE_KEY = "otari.answer_delivered"
 
 
 def _state(scope: MutableMapping[str, Any]) -> Any:
@@ -29,7 +20,6 @@ def _state(scope: MutableMapping[str, Any]) -> Any:
 
 
 def begin_request_trace(request: Request, trace: RequestTrace) -> None:
-    """Register ``trace`` as the open trace of ``request``. A no-op where nothing collects traces."""
     traces: RequestTraces | None = getattr(_state(request.scope), "request_traces", None)
     if traces is None:
         return
@@ -37,9 +27,11 @@ def begin_request_trace(request: Request, trace: RequestTrace) -> None:
     request.scope[TRACE_SCOPE_KEY] = trace.request_id
 
 
-class TraceCaptureMiddleware:
-    """Closes each request's trace after its response, and submits it to the writer."""
+def mark_answer_delivered(request: Request) -> None:
+    request.scope[ANSWER_DELIVERED_SCOPE_KEY] = True
 
+
+class TraceCaptureMiddleware:
     def __init__(self, app: ASGIApp, *, traces: RequestTraces) -> None:
         self.app = app
         self.traces = traces
@@ -68,6 +60,7 @@ class TraceCaptureMiddleware:
             if trace is not None and writer is not None:
                 # The response is already sent: nothing about its trace may raise out of here.
                 try:
-                    writer.submit(trace.finish(status_code=status_code, completed=completed), truncated=trace.dropped)
+                    delivered = completed or bool(mapping.get(ANSWER_DELIVERED_SCOPE_KEY))
+                    writer.submit(trace.finish(status_code=status_code, completed=delivered), truncated=trace.dropped)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Request trace not submitted (%s)", type(exc).__name__)

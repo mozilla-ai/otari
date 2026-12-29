@@ -13,6 +13,8 @@ from gateway.core.database import reset_db
 from gateway.main import create_app
 
 AUTH = {"Authorization": "Bearer sk-test-master"}
+# A search tool, so the deployment runs web search.
+SEARCH_TOOLS = {"searxng": {"provider": "searxng", "api_base": "http://searxng:8080"}}
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +53,7 @@ def test_lists_gateway_tools_with_schemas_and_examples(tmp_path: Path) -> None:
     with _client(tmp_path, web_fetch_enabled=True) as client:
         tools = _tools(client)
 
-    assert set(tools) == {"otari_web_search", "otari_web_fetch", "otari_code_execution"}
+    assert set(tools) == {"otari_web_search", "otari_web_fetch", "otari_code_execution", "otari_file_search"}
     web_search = tools["otari_web_search"]
     assert web_search["object"] == "tool"
     assert web_search["example"] == {"type": "otari_web_search"}
@@ -77,11 +79,31 @@ def test_unconfigured_tools_are_listed_as_unavailable(tmp_path: Path) -> None:
     assert "enum" not in tools["otari_code_execution"]["input_schema"]["properties"]["language"]
 
 
+@pytest.mark.parametrize(
+    ("files_api_enabled", "reason", "accepted"),
+    [(True, None, ["otari_file_search", "file_search"]), (False, "not_configured", ["otari_file_search"])],
+)
+def test_file_search_is_listed_with_the_function_the_model_is_given(
+    tmp_path: Path, files_api_enabled: bool, reason: str | None, accepted: list[str]
+) -> None:
+    with _client(tmp_path, files_api_enabled=files_api_enabled) as client:
+        file_search = _tools(client)["otari_file_search"]
+
+    assert (file_search["available"], file_search["reason"]) == (reason is None, reason)
+    # With Files off, OpenAI's file_search goes to the provider untouched.
+    assert file_search["accepted_types"] == accepted
+    assert file_search["input_schema"]["required"] == ["query"]
+    assert set(file_search["input_schema"]["properties"]) == {"query"}
+    assert file_search["example"]["type"] == "otari_file_search"
+    assert file_search["example"]["vector_store_ids"]
+    assert file_search["direct_available"] is None
+
+
 def test_configured_tools_report_available(tmp_path: Path) -> None:
     with _client(
         tmp_path,
         web_fetch_enabled=True,
-        web_search_url="http://searxng:8080",
+        search_tools=SEARCH_TOOLS,
         sandbox_url="http://sandbox:8000",
     ) as client:
         tools = _tools(client)
@@ -93,7 +115,7 @@ def test_configured_tools_report_available(tmp_path: Path) -> None:
 
 
 def test_accepted_types_are_canonical_only_by_default(tmp_path: Path) -> None:
-    with _client(tmp_path, web_search_url="http://searxng:8080") as client:
+    with _client(tmp_path, search_tools=SEARCH_TOOLS) as client:
         tools = _tools(client)
 
     assert tools["otari_web_search"]["accepted_types"] == ["otari_web_search"]
@@ -101,7 +123,7 @@ def test_accepted_types_are_canonical_only_by_default(tmp_path: Path) -> None:
 
 
 def test_interception_advertises_the_provider_named_keywords(tmp_path: Path) -> None:
-    with _client(tmp_path, web_search_url="http://searxng:8080", web_search_intercept=True) as client:
+    with _client(tmp_path, search_tools=SEARCH_TOOLS, web_search_intercept=True) as client:
         tools = _tools(client)
 
     assert tools["otari_web_search"]["accepted_types"] == [
@@ -123,7 +145,7 @@ def test_interception_advertises_nothing_extra_without_a_search(tmp_path: Path) 
 
 def test_interception_from_env_is_reflected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OTARI_WEB_SEARCH_INTERCEPT", "true")
-    with _client(tmp_path, web_search_url="http://searxng:8080") as client:
+    with _client(tmp_path, search_tools=SEARCH_TOOLS) as client:
         tools = _tools(client)
 
     assert "web_search" in tools["otari_web_search"]["accepted_types"]
@@ -155,7 +177,7 @@ def test_direct_availability_follows_what_the_deployment_runs(tmp_path: Path) ->
         unconfigured = _tools(client)
     reset_config()
     reset_db()
-    with _client(tmp_path, web_fetch_enabled=True, web_search_url="http://searxng:8080") as client:
+    with _client(tmp_path, web_fetch_enabled=True, search_tools=SEARCH_TOOLS) as client:
         configured = _tools(client)
 
     assert [unconfigured[t]["direct_available"] for t in ("otari_web_search", "otari_web_fetch")] == [False, False]

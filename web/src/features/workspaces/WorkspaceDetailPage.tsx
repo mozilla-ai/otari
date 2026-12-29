@@ -1,10 +1,9 @@
-import { Link } from "@tanstack/react-router"
-
 import type { CallerWorkspaceMembership } from "@/client"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { Tab, TabRow } from "@/design-system/navigation/TabRow"
 import { WorkspaceMemorySection } from "@/features/memory/WorkspaceMemorySection"
 import { useIsOrganizationManager } from "@/features/organization/access"
@@ -19,7 +18,9 @@ import {
 import { WorkspaceGeneralForm } from "@/features/workspaces/WorkspaceGeneralForm"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import { useWorkspaces } from "@/shared/api/workspaces"
+import { BackLink } from "@/shared/components/BackLink"
 import { useUrlState } from "@/shared/helpers/urlState"
+import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
 
 // Each capability is a tab of its own rather than a section of one long tab,
@@ -37,9 +38,10 @@ function asTab(value: string, tabs: readonly { id: string }[]): string {
 /**
  * One workspace's own page: its settings, and what it may use.
  *
- * Opened from the Workspaces list. The tab is held in the URL, so a link can
- * land on one capability directly. Which workspace is a prop rather than read
- * from the router, so a test can hand it one without a route tree.
+ * The switcher's workspace is reached from the settings rail, whose rows stand
+ * in for the tabs; any other is opened from the Workspaces list and keeps them.
+ * The tab is held in the URL either way. Which workspace is a prop rather than
+ * read from the router, so a test can hand it one without a route tree.
  */
 export function WorkspaceDetailPage({ workspaceId }: { workspaceId: string }) {
   const workspaces = useWorkspaces()
@@ -48,6 +50,8 @@ export function WorkspaceDetailPage({ workspaceId }: { workspaceId: string }) {
   const hasSurface = useSurfaces()
   const tabs = hasSurface("memory") ? [...TABS, MEMORY_TAB] : TABS
   const tab = asTab(url.get("tab"), tabs)
+  const { selected, isSettled } = useSelectedWorkspace()
+  const isSelected = selected?.workspace_id === workspaceId
   const workspace = (workspaces.data ?? []).find(
     (row) => row.id === workspaceId,
   )
@@ -56,17 +60,15 @@ export function WorkspaceDetailPage({ workspaceId }: { workspaceId: string }) {
   // which is an organization owner's or admin's.
   const isManager = useIsOrganizationManager()
   const back = isManager ? (
-    <nav aria-label="Breadcrumb" className="text-caption">
-      <Link to="/workspaces" className="text-link hover:text-link-hover">
-        ← Workspaces
-      </Link>
-    </nav>
+    <BackLink to="/workspaces" label="Workspaces" />
   ) : null
 
-  if (workspace === undefined) {
-    if (workspaces.isPending) return <PageLoading label="Loading workspace…" />
+  // Before the selection settles, neither mode is known.
+  if (workspace === undefined || !isSettled) {
+    if (workspaces.isPending || !isSettled)
+      return <PageLoading label="Loading workspace…" />
     return (
-      <div className="flex flex-col gap-6">
+      <PageStack>
         {back}
         <ErrorBanner error={workspaces.error} />
         {workspaces.error ? null : (
@@ -75,7 +77,7 @@ export function WorkspaceDetailPage({ workspaceId }: { workspaceId: string }) {
             description="It may have been deleted, or it belongs to an organization you are not acting in."
           />
         )}
-      </div>
+      </PageStack>
     )
   }
 
@@ -92,20 +94,33 @@ export function WorkspaceDetailPage({ workspaceId }: { workspaceId: string }) {
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      {back}
-      <PageIntro title={workspace.name} />
-      <TabRow>
-        {tabs.map((entry) => (
-          <Tab
-            key={entry.id}
-            isActive={tab === entry.id}
-            onPress={() => url.patch({ tab: entry.id })}
-          >
-            {entry.label}
-          </Tab>
-        ))}
-      </TabRow>
+    <PageStack>
+      {isSelected ? (
+        <PageIntro
+          title={
+            tab === "general"
+              ? workspace.name
+              : (tabs.find((entry) => entry.id === tab)?.label ??
+                workspace.name)
+          }
+        />
+      ) : (
+        <>
+          {back}
+          <PageIntro title={workspace.name} />
+          <TabRow>
+            {tabs.map((entry) => (
+              <Tab
+                key={entry.id}
+                isActive={tab === entry.id}
+                onPress={() => url.patch({ tab: entry.id })}
+              >
+                {entry.label}
+              </Tab>
+            ))}
+          </TabRow>
+        </>
+      )}
       {tab === "general" ? (
         <WorkspaceGeneralForm
           key={workspace.id}
@@ -125,6 +140,6 @@ export function WorkspaceDetailPage({ workspaceId }: { workspaceId: string }) {
           canManageOrganization={canManageOrganization(context.data)}
         />
       )}
-    </div>
+    </PageStack>
   )
 }

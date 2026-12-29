@@ -6,9 +6,10 @@ the route and its rules without a network: auth, which tool and which key, the
 workspace's policy and domain lists, the gateway's own URL checks, pricing, the
 provider's failure and the usage row that makes a fetch visible in Activity.
 The built-in fetcher, which would reach the network, is exercised only up to
-the checks that refuse a URL before it is called.
+the checks that refuse a URL: before it is called, or at its host lookup.
 """
 
+import ipaddress
 import uuid
 from collections.abc import AsyncIterator, Generator, Sequence
 from typing import Any
@@ -20,11 +21,12 @@ from fastapi.testclient import TestClient
 from gateway.api.deps import get_web_provider_client, get_workspace_web_search_policies
 from gateway.core.config import API_KEY_HEADER, API_ROOT, COST_USD_HEADER, PRICING_SOURCE_HEADER, GatewayConfig
 from gateway.core.error_codes import ERROR_CODE_HEADER, WEB_ACCESS_DISABLED
-from gateway.exceptions.tools_exceptions import WebAccessNotEnabledError
+from gateway.exceptions.tools_exceptions import DirectFetchUrlRefusedError, WebAccessNotEnabledError
 from gateway.models.tools import ResolvedWebSearchConfig, WebFetchCredential, WebTool
 from gateway.services.secret_box import generate_secret_key
+from gateway.services.web_retrieval_network import SystemAddressResolver
 
-from .conftest import ALL_KEY_SCOPES, build_test_client
+from .conftest import ALL_KEY_SCOPES, ALL_SERVICE_KEY_SCOPES, build_test_client
 
 FETCH_USAGE_LABEL = "/v1/fetch"
 URL = "https://example.com/article"
@@ -249,6 +251,32 @@ def test_a_url_the_gateway_refuses_is_a_400_before_the_tool_runs(
     (row,) = _fetch_rows(builtin_client, master_key_header, "bad-url-user")
     assert (row["model"], row["provider"], row["status_code"]) == ("builtin_fetch", "builtin", 400)
     assert url not in (row["error_message"] or "")
+
+
+@pytest.mark.parametrize("answer", [(), ("10.0.0.7",)], ids=["does not resolve", "resolves to a private address"])
+def test_a_host_the_builtin_fetcher_refuses_is_a_400_after_the_lookup(
+    builtin_client: TestClient,
+    master_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    answer: tuple[str, ...],
+) -> None:
+    """The caller's URL, not a failed fetch: no 502, and no provider failure's headers."""
+
+    async def resolve(self: SystemAddressResolver, host: str, port: int) -> tuple[Any, ...]:
+        return tuple(ipaddress.ip_address(address) for address in answer)
+
+    monkeypatch.setattr(SystemAddressResolver, "resolve", resolve)
+    headers = _keyed(builtin_client, master_key_header, "unresolved-user")
+    url = "https://nowhere.example/page"
+    resp = builtin_client.post(f"{API_ROOT}/fetch", json={"url": url}, headers=headers)
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"] == DirectFetchUrlRefusedError().message
+    assert "Otari-Error-Tag" not in resp.headers
+    assert "nowhere" not in resp.text
+    (row,) = _fetch_rows(builtin_client, master_key_header, "unresolved-user")
+    assert (row["model"], row["provider"], row["status_code"], row["cost"]) == ("builtin_fetch", "builtin", 400, None)
+    assert "nowhere" not in (row["error_message"] or "")
 
 
 class _StubPolicy:
@@ -516,7 +544,7 @@ def _add_org_fetch_key(client: TestClient, headers: dict[str, str]) -> None:
 def test_an_unnamed_call_runs_on_the_organizations_fetch_key_priced_as_web_fetch(
     keyed_client: TestClient, master_key_header: dict[str, str]
 ) -> None:
-    """The key serves in the default tool's place, under the tool's names, priced at otari:web_fetch."""
+    """The key serves in the default tool's place, as web_fetch on its own provider at the otari:web_fetch rate."""
     client = keyed_client
     headers = _keyed(client, master_key_header, "org-fetch-user")
     _add_org_fetch_key(client, master_key_header)
@@ -527,7 +555,7 @@ def test_an_unnamed_call_runs_on_the_organizations_fetch_key_priced_as_web_fetch
 
     assert resp.status_code == 200, resp.text
     assert (resp.json()["fetch_tool"], resp.json()["title"], resp.json()["text"]) == (
-        "fake-fetch",
+        "web_fetch",
         "From Exa",
         "Exa's text.",
     )
@@ -538,9 +566,30 @@ def test_an_unnamed_call_runs_on_the_organizations_fetch_key_priced_as_web_fetch
         "exa-org-secret",
     )
     (row,) = _fetch_rows(client, master_key_header, "org-fetch-user")
-    assert (row["model"], row["provider"]) == ("fake-fetch", "fake")
+    assert (row["model"], row["provider"]) == ("web_fetch", "exa")
     # No cost reported, so the key's rate, otari:web_fetch, bills the page.
     assert row["cost"] == pytest.approx(0.004)
+
+
+def test_a_failure_on_the_organizations_fetch_key_names_the_keys_provider(
+    keyed_client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    client = keyed_client
+    headers = _keyed(client, master_key_header, "org-fetch-failure")
+    _add_org_fetch_key(client, master_key_header)
+
+    async def web_provider_client() -> AsyncIterator[httpx.AsyncClient]:
+        unavailable = httpx.MockTransport(lambda _: httpx.Response(503, json={"error": "Unavailable."}))
+        async with httpx.AsyncClient(transport=unavailable) as answering:
+            yield answering
+
+    client.app.dependency_overrides[get_web_provider_client] = web_provider_client  # type: ignore[attr-defined]
+    resp = client.post(f"{API_ROOT}/fetch", json=PAYLOAD, headers=headers)
+
+    assert resp.status_code == 502, resp.text
+    assert (resp.headers["Otari-Error-Provider"], resp.headers["Otari-Error-Status"]) == ("exa", "503")
+    (row,) = _fetch_rows(client, master_key_header, "org-fetch-failure")
+    assert (row["model"], row["provider"], row["status"], row["status_code"]) == ("web_fetch", "exa", "error", 503)
 
 
 def test_a_named_call_runs_on_the_tools_own_key_though_the_workspace_has_one(
@@ -554,5 +603,50 @@ def test_a_named_call_runs_on_the_tools_own_key_though_the_workspace_has_one(
     resp = client.post(f"{API_ROOT}/fetch/fake-fetch", json=PAYLOAD, headers=headers)
 
     assert resp.status_code == 200, resp.text
-    assert resp.json()["text"] == "The page's text."
+    assert (resp.json()["fetch_tool"], resp.json()["text"]) == ("fake-fetch", "The page's text.")
     assert seen == []
+    (row,) = _fetch_rows(client, master_key_header, "named-fetch-user")
+    assert (row["model"], row["provider"]) == ("fake-fetch", "fake")
+
+
+def test_a_service_key_bills_fetch_to_the_end_user_it_names(
+    client: TestClient,
+    master_key_header: dict[str, str],
+) -> None:
+    """``user`` on a service key's fetch names an end user, created on the budget the key gives it."""
+    budget = client.post(
+        f"{API_ROOT}/budgets", json={"request_limit": 1, "budget_duration_sec": 86400}, headers=master_key_header
+    ).json()
+    key = client.post(
+        f"{API_ROOT}/keys",
+        json={
+            "scopes": ALL_SERVICE_KEY_SCOPES,
+            "key_name": "mlpa-fetch",
+            "user_id": "mlpa-fetch",
+            "is_service_key": True,
+            "end_user_budget_id": budget["budget_id"],
+        },
+        headers=master_key_header,
+    ).json()
+    headers = {API_KEY_HEADER: f"Bearer {key['key']}"}
+    body = {**PAYLOAD, "user": "fxa-123:fetch"}
+
+    first = client.post(f"{API_ROOT}/fetch/fake-fetch", json=body, headers=headers)
+    second = client.post(f"{API_ROOT}/fetch/fake-fetch", json=body, headers=headers)
+    other = client.post(f"{API_ROOT}/fetch/fake-fetch", json={**PAYLOAD, "user": "fxa-456:fetch"}, headers=headers)
+
+    assert first.status_code == 200, first.text
+    assert first.headers["Otari-End-User-Budget"] == budget["budget_id"]
+    # The end user's own one-request budget refuses its second fetch, not the key's.
+    assert second.status_code == 403, second.text
+    assert other.status_code == 200, other.text
+    users = client.get(f"{API_ROOT}/users", params={"parent_user_id": "mlpa-fetch"}, headers=master_key_header).json()
+    end_user = next(user for user in users if user["external_id"] == "fxa-123:fetch")
+    assert end_user["budget_id"] == budget["budget_id"]
+    assert len(_fetch_rows(client, master_key_header, end_user["user_id"])) >= 1
+    # The other end user's fetch is billed to that end user, not to the first one or the key.
+    other_user = next(user for user in users if user["external_id"] == "fxa-456:fetch")
+    assert other_user["budget_id"] == budget["budget_id"]
+    (other_row,) = _fetch_rows(client, master_key_header, other_user["user_id"])
+    assert other_row["status"] == "success"
+    assert other_row["cost"] == pytest.approx(0.002)

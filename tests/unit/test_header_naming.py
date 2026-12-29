@@ -30,20 +30,33 @@ INHERITED_HEADERS = {
     "x-api-key": "Anthropic's credential header, which its SDKs send.",
     "x-claude-code-agent-id": "Claude Code's own subagent header, which traces read so a subagent opens no turn.",
     "x-claude-code-session-id": "Claude Code's own session header, which traces read to group its requests.",
+    "x-deepseek-harness-session-id": "DeepSeek Harness's own session header, which traces read to group its requests.",
     "X-Content-Type-Options": "Browser security header, honored under this name only.",
     "X-Frame-Options": "Browser security header, honored under this name only.",
     "X-Forwarded-Proto": "Proxy convention, read and never sent.",
     "X-RateLimit-Limit": "Rate-limit convention clients already parse.",
     "X-RateLimit-Remaining": "Rate-limit convention clients already parse.",
     "X-RateLimit-Reset": "Rate-limit convention clients already parse.",
-    "X-Subscription-Token": "The Brave Search API's own header.",
     "x-opencode-session-id": "opencode's own session header, which traces read to group its requests.",
     "x-fern-language": "The language header Fern-generated SDKs (Cohere's) send, which traces read.",
     "x-litellm-session-id": "LiteLLM's session header, which OpenHands sends and traces read to group its requests.",
     "x-session-affinity": "A session header pi and OpenClaw send, read only beside the harness's own mark.",
-    "x-session-id": "The session header Kilo Code, Crush and pi send, read only beside the harness's own mark.",
+    "x-session-id": "A session header Kilo Code, Crush, pi and oh-my-pi send, read only beside the harness's own mark.",
+    "X-Proxy-Location": "Serply's own search header, which its API takes under this name.",
+    "X-User-Agent": "Serply's own search header, which its API takes under this name.",
     "x-goog-api-key": "The Gemini API's own credential header, which its Decisions API takes.",
     "x-should-retry": "The OpenAI and Anthropic SDKs' retry override, read under this name only.",
+    **{
+        name: "Tinfoil's proxy protocol, which its enclaves and SDKs speak under this name only."
+        for name in (
+            "X-Tinfoil-Completion-Count",
+            "X-Tinfoil-Enclave-Url",
+            "X-Tinfoil-Max-Output-Tokens",
+            "X-Tinfoil-Model",
+            "X-Tinfoil-Request-Usage-Metrics",
+            "X-Tinfoil-Usage-Metrics",
+        )
+    },
     **{
         f"x-stainless-{suffix}": "Sent by the OpenAI and Anthropic JS SDKs; allowed through CORS for browser apps."
         for suffix in (

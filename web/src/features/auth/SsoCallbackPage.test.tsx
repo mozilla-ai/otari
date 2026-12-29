@@ -277,6 +277,14 @@ describe("SsoCallbackPage", () => {
         /the password set on this account before then was removed/,
       ),
     ).toBeInTheDocument()
+    // No link to the account page: the connection is this account's way in now,
+    // so the password form there would refuse it.
+    expect(
+      screen.queryByRole("link", { name: "Set a new password" }),
+    ).toBeNull()
+    expect(
+      screen.getByText(/That connection is how you sign in to this account/),
+    ).toBeInTheDocument()
   })
 
   describe("on a deployment that publishes terms", () => {
@@ -337,11 +345,7 @@ describe("SsoCallbackPage", () => {
       const again = screen.getByRole("button", {
         name: "Continue signing in",
       })
-      expect(again).toBeDisabled()
-
-      await user.click(
-        screen.getByRole("checkbox", { name: "I accept the Terms of Service" }),
-      )
+      expect(screen.queryByRole("checkbox")).toBeNull()
       await user.click(again)
 
       await waitFor(() =>
@@ -391,9 +395,6 @@ describe("SsoCallbackPage", () => {
       await screen.findByRole("heading", {
         name: "Accept the terms to continue",
       })
-      await user.click(
-        screen.getByRole("checkbox", { name: "I accept the Terms of Service" }),
-      )
       await user.click(
         screen.getByRole("button", { name: "Continue signing in" }),
       )

@@ -4,7 +4,7 @@ description: Create a spending budget, then apply it with a ceiling.
 
 # Set a budget and ceiling
 
-A budget defines how much can be spent and over what period of time. On its own, it doesn’t limit spending. To enforce a budget, you need to create a **spend ceiling** and apply it to an organization or workspace.
+A budget defines how much can be spent and over what period of time. On its own, it doesn't limit spending. To enforce a budget, you need to create a **spend ceiling** and apply it to an organization or workspace.
 
 A budget does not block requests until you attach it to a spend ceiling.
 
@@ -12,7 +12,7 @@ For the model behind scopes and periods, see [Budgets](budgets.md).
 
 ## Create a budget
 
-1. From the dashboard, open **Organization** and select **Spend & budgets**.
+1. From the dashboard, open the account menu in the bottom-left corner and choose **Settings**, then **Organization** → **Spend & budgets**.
 2. Click **Add budget**.
 3. Fill in the dialog:
    1. **Name**: Give it a name (optional)

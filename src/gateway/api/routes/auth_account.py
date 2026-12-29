@@ -1,10 +1,3 @@
-"""Deleting the signed-in account, at its owner's request.
-
-``DELETE /api/v1/auth/account`` always acts on the caller's own identity. The
-caller types the account's address to confirm, so a stray click cannot delete
-it, and gives its password when it has one.
-"""
-
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
 from pydantic import BaseModel, Field
 

@@ -1,11 +1,3 @@
-"""The otari-router Claude Code plugin and the marketplace file that lists it.
-
-`claude plugin validate` and `claude plugin test` cover the plugin itself and
-run where Claude Code is installed. This pins what has no gate otherwise: that
-the repository's marketplace file, the plugin's manifest and its hooks file
-agree with each other, and that the manifest asks for what the module needs.
-"""
-
 import json
 from pathlib import Path
 

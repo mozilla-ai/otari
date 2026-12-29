@@ -7,9 +7,7 @@ import {
   gotoRoute,
   login,
   nav,
-  openAccountMenu,
   openDeployment,
-  openTab,
   pageHeading,
   pressRowAction,
   rowMenuItem,
@@ -58,6 +56,16 @@ async function showEveryState(page: Page): Promise<void> {
   await page.getByRole("option", { name: "Every state" }).click()
 }
 
+// It opens on the operator's own keys as well, and a key issued to someone else
+// through More options is one segment away. The radio itself is visually hidden
+// behind its label, which is what a person presses.
+async function showAllKeys(page: Page): Promise<void> {
+  await page
+    .getByRole("radiogroup", { name: "Whose keys" })
+    .getByText("All keys", { exact: true })
+    .click()
+}
+
 // A routing form's model pickers take any selector, so the value is typed rather
 // than chosen. Their popover has to be put away afterwards or it aria-hides the
 // controls below it, including the form's own submit.
@@ -88,10 +96,7 @@ test.describe("hosted provider setup", () => {
     page,
   }) => {
     await login(page)
-    // The deployment's own rail, entered from the account menu as an operator
-    // reaches it.
-    const menu = await openAccountMenu(page)
-    await menu.getByRole("link", { name: "Deployment" }).click()
+    await openDeployment(page)
     await openPage(page, "Hosted providers", "Hosted providers")
 
     await page.getByRole("button", { name: "Add provider" }).first().click()
@@ -172,8 +177,7 @@ test.describe("subagent router setup", () => {
     page,
   }) => {
     await login(page)
-    const menu = await openAccountMenu(page)
-    await menu.getByRole("link", { name: "Deployment" }).click()
+    await openDeployment(page)
     await openPage(page, "Subagent router", "Subagent router")
     await expect(page.getByText("No router added")).toBeVisible()
 
@@ -284,6 +288,7 @@ test.describe("api keys", () => {
     // region the announcement covers.
     await dialog.getByRole("button", { name: /saved this key/i }).click()
 
+    await showAllKeys(page)
     const key = row(page, "API keys", KEY_NAME)
     await expect(key).toContainText("Active")
     await expect(key).toContainText(PARITY.users.heavy)
@@ -328,6 +333,7 @@ test.describe("api keys", () => {
     await dialog.getByRole("button", { name: "Create API key" }).click()
     await dialog.getByRole("button", { name: /saved this key/i }).click()
 
+    await showAllKeys(page)
     const key = row(page, "API keys", SERVICE_KEY_NAME)
     await expect(key).toContainText("Service key")
     await pressRowAction(key, /^Edit/)
@@ -415,7 +421,7 @@ test.describe("budgets", () => {
     // Reset history is a per-budget panel, not a page: it opens under the table
     // and names the budget it belongs to.
     await pressRowAction(row(page, "Budgets", BUDGET), "History")
-    await expect(page.getByText(`Reset history — ${BUDGET}`)).toBeVisible()
+    await expect(page.getByText(`Reset history: ${BUDGET}`)).toBeVisible()
     await page.getByRole("button", { name: "Close" }).click()
 
     // The confirmation names the budget it is about to drop rather than asking
@@ -434,9 +440,8 @@ test.describe("budgets", () => {
 test.describe("fallback routing", () => {
   test("grows and shrinks a policy's failure chain", async ({ page }) => {
     await login(page)
-    await openTab(page, "Rules", "Routing")
-    // Routing is a tab of Rules, which titles the page.
-    await expect(pageHeading(page, "Rules")).toBeVisible()
+    await nav(page).getByRole("link", { name: "Routing", exact: true }).click()
+    await expect(pageHeading(page, "Routing")).toBeVisible()
 
     // `.first()` is the heading's action. An empty routing list also offers
     // the same words from its empty state, and a press has to name which.
@@ -480,7 +485,10 @@ test.describe("fallback routing", () => {
     )
     await page.getByRole("button", { name: "Save fallback chain" }).click()
     await expect(page.getByText("Unsaved changes")).toHaveCount(0)
-    await page.getByRole("link", { name: "← Routing" }).click()
+    await page
+      .getByRole("main")
+      .getByRole("link", { name: "Routing", exact: true })
+      .click()
     await expect(
       row(page, "Routing policies", POLICY)
         .getByRole("list", { name: "Backups" })
@@ -496,24 +504,25 @@ test.describe("fallback routing", () => {
 })
 
 // Two URL contracts the route table owes anyone holding an old link. Neither is
-// reachable from the UI, so nothing else in the suite would notice them
-// breaking, and both are one line in a route file: easy to drop in a refactor.
+// reachable from the UI, so nothing else in the suite would notice them breaking.
 test.describe("legacy routes", () => {
-  test("keeps the retired aliases path and unknown paths pointing somewhere real", async ({
+  test("redirects the retired aliases path and keeps a missing address visible", async ({
     page,
   }) => {
     await login(page)
+    await expect(pageHeading(page, "Activity")).toBeVisible()
 
     // Aliases were folded into Routing, which lists them as the one-target
     // policies they are; the old path is a bookmark that still has to land.
     await gotoRoute(page, "/aliases")
     await expect(page).toHaveURL(/\/routing$/)
-    // Routing is a tab of Rules, which titles the page.
-    await expect(pageHeading(page, "Rules")).toBeVisible()
+    await expect(pageHeading(page, "Routing")).toBeVisible()
 
-    // An unrecognised path is a stale link from a route that has since moved,
-    // so it lands on the overview rather than a dead end.
     await gotoRoute(page, "/no-such-page")
+    await expect(pageHeading(page, "Page not found")).toBeVisible()
+    await expect(page).toHaveURL(/\/no-such-page$/)
+    await expect(page.getByText("/no-such-page", { exact: true })).toBeVisible()
+    await page.getByRole("link", { name: "Back to dashboard" }).click()
     await expect(page).toHaveURL(/:\d+\/$/)
   })
 })

@@ -101,6 +101,7 @@ const DECIDED_BY: Record<string, string> = {
   mcp_user: "the user's rule on this MCP server",
   mcp_everyone: "this MCP server's default policy",
   mcp_server: "this MCP server's tool list",
+  mcp_organization: "the organization's limit for this workspace",
 }
 
 // Claude Code reports a user's decision as user_reject, user_temporary and so on.
@@ -205,6 +206,18 @@ function tool(
   apiKeyId: string | null,
   workspaceId: string | null,
 ): Explanation {
+  if (span.attributes["otari.tool.executor"] === "provider") {
+    return {
+      sentence: `The model invoked ${span.tool_name ?? "a tool"}, run by its provider.`,
+      facts: facts(
+        ["Tool", span.tool_name],
+        ["Executor", "provider-run"],
+        ["Provider", span.provider],
+        ["Outcome", span.outcome],
+        ["Timing", "Timing unavailable"],
+      ),
+    }
+  }
   const source = decisionSource(span)
   const decision = span.attributes["otari.tool.decision"]
   const decided =

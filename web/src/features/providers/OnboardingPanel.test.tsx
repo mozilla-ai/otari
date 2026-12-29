@@ -111,3 +111,15 @@ it("links the quickstart to the gateway's welcome page where no documentation is
   expect(link).toHaveAttribute("href", "/welcome")
   expect(link).toHaveAttribute("target", "_blank")
 })
+
+it("names the gateway's API root and an API key, never the master key from the logs", () => {
+  renderPanel({})
+
+  expect(
+    screen.getByText(`${window.location.origin}/api/v1`, { selector: "code" }),
+  ).toBeInTheDocument()
+  expect(
+    screen.getByText("API keys", { selector: "strong" }),
+  ).toBeInTheDocument()
+  expect(screen.queryByText(/server logs/)).toBeNull()
+})

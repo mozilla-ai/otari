@@ -7,6 +7,7 @@ import type {
 } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
+import { Skeleton } from "@/design-system/feedback/Skeleton"
 import { RadioGroup, type RadioOption } from "@/design-system/forms/RadioGroup"
 import { SettingRow } from "@/design-system/layout/SettingRow"
 import { ProviderOptionFields } from "@/features/webSearch/ProviderOptionFields"
@@ -181,12 +182,27 @@ export function WorkspaceWebSearchKeyChoice({
   canChoose: boolean
 }) {
   const listing = useWorkspaceWebSearchKeys(workspaceId)
-  if (!listing.data) {
-    return listing.error ? (
+  if (listing.error && !listing.data) {
+    return (
       <div className="px-4 py-3">
         <ErrorBanner error={listing.error} />
       </div>
-    ) : null
+    )
+  }
+  if (!listing.data) {
+    // One row per kind, labelled, until the listing says what each offers.
+    return WEB_TOOL_KINDS.map((kind) => (
+      <SettingRow
+        key={kind}
+        label={LABEL[kind]}
+        help={
+          <span className="flex h-[1.1875rem] items-center">
+            <Skeleton className="h-3 w-64 max-w-full" />
+          </span>
+        }
+        control={null}
+      />
+    ))
   }
   const { count, data } = listing.data
   return (

@@ -20,11 +20,12 @@ fi
 
 POSTGRES_CONTAINER="test-postgres"
 OTARI_CONTAINER="test-otari"
+WORKER_CONTAINER="test-otari-worker"
 CONFIG_FILE="/tmp/otari-config.yml"
 
 cleanup() {
     echo "Cleaning up containers..."
-    docker rm -f "$OTARI_CONTAINER" "$POSTGRES_CONTAINER" 2>/dev/null || true
+    docker rm -f "$WORKER_CONTAINER" "$OTARI_CONTAINER" "$POSTGRES_CONTAINER" 2>/dev/null || true
 }
 
 trap cleanup EXIT
@@ -78,9 +79,10 @@ EOF
 echo "Starting gateway container with image: $IMAGE_TAG"
 # Provider copies are on by default, and the gateway refuses to serve without a
 # pepper of its own. Generated per run, as a deployment would set one.
+PEPPER="$(openssl rand -base64 32)"
 docker run -d --name "$OTARI_CONTAINER" \
     --add-host=host.docker.internal:host-gateway \
-    -e OTARI_PROVIDER_ACCOUNT_PEPPER="$(openssl rand -base64 32)" \
+    -e OTARI_PROVIDER_ACCOUNT_PEPPER="$PEPPER" \
     -p 8000:8000 \
     -v "$CONFIG_FILE":/app/config.yml \
     "$IMAGE_TAG" \
@@ -133,5 +135,37 @@ if ! curl -sf http://localhost:8000/dashboard-build.json; then
     exit 1
 fi
 echo ""
+
+# Judged by the image's own HEALTHCHECK, which is what a deployment sees, on a
+# port of its own, which that check has to follow.
+echo "Starting a worker from the same image on the same database..."
+docker run -d --name "$WORKER_CONTAINER" \
+    --add-host=host.docker.internal:host-gateway \
+    -e OTARI_PROVIDER_ACCOUNT_PEPPER="$PEPPER" \
+    -e OTARI_PORT=8001 \
+    -p 8001:8001 \
+    -v "$CONFIG_FILE":/app/config.yml \
+    "$IMAGE_TAG" \
+    otari worker --config /app/config.yml
+
+for i in {1..90}; do
+    HEALTH="$(docker inspect --format '{{.State.Health.Status}}' "$WORKER_CONTAINER")"
+    if [[ "$HEALTH" == "healthy" ]]; then
+        echo "Worker is healthy"
+        break
+    fi
+    if [[ $i -eq 90 ]]; then
+        echo "Worker is $HEALTH after 90 seconds"
+        docker logs "$WORKER_CONTAINER"
+        exit 1
+    fi
+    sleep 1
+done
+
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8001/api/v1/bootstrap)"
+if [[ "$STATUS" != "404" ]]; then
+    echo "A worker serves no API, but /api/v1/bootstrap answered $STATUS"
+    exit 1
+fi
 
 echo "All liveness checks passed!"

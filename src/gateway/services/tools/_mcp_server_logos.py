@@ -1,13 +1,4 @@
-"""How a workspace shows its MCP servers: each server's logo, and an admin's own logo and tile choice.
-
-A server's logo is an admin's upload when there is one. Otherwise it is the one
-the mcp-catalog domain finds for the server's URL, which this service asks for
-through ``ServerLogoSource`` rather than importing it. The upload is kept apart
-from what the catalog fetches, so a fetch or a sync never replaces it.
-
-Any member who can see the workspace reads the logos, as they read the servers.
-Only someone who may manage the workspace changes one.
-"""
+"""The upload is kept apart from what the catalog fetches, so a fetch or a sync never replaces it."""
 
 import uuid
 from collections.abc import Sequence
@@ -31,16 +22,12 @@ _TILES: frozenset[str] = frozenset({"auto", "always", "never"})
 
 
 class WorkspaceChecks(Protocol):
-    """What this service needs of the tenancy domain: whether a caller sees or manages a workspace."""
-
     async def resolve_visible_workspace(self, *, user: User, workspace_id: uuid.UUID) -> Workspace: ...
 
     async def require_workspace_management_access(self, *, user: User, workspace: Workspace) -> None: ...
 
 
 class ServerLogoSource(Protocol):
-    """Where a server's own logo comes from when no admin uploaded one: the mcp-catalog domain."""
-
     async def logo_refs(self, urls: Sequence[str]) -> dict[str, LogoRef]: ...
 
     async def logo_for_url(self, url: str) -> Logo | None: ...
@@ -86,8 +73,6 @@ def _public(
 
 
 class McpServerLogoService:
-    """Reads each server's logo, and sets or removes an admin's own."""
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -103,9 +88,8 @@ class McpServerLogoService:
         self._source = source
 
     async def _server_url(self, workspace_id: uuid.UUID, server_id: uuid.UUID, *, lock: bool = False) -> str:
-        """The URL of a server in this workspace. Inside a block. A server of another workspace is not found.
-
-        ``lock`` holds the server's row until the block commits, so two first uploads store one after the other.
+        """``lock`` holds the server's row until the block commits, so two first uploads store one
+        after the other.
         """
         server = await self._servers.find(server_id, workspace_id=workspace_id, lock=lock)
         if server is None:
@@ -115,7 +99,6 @@ class McpServerLogoService:
     async def list_logos(
         self, *, user: User, workspace_id: uuid.UUID, skip: int = 0, limit: int = 100
     ) -> WorkspaceMcpServerLogosPublic:
-        """The logo of a page of the workspace's servers, paged as the server list is. Starts no look for one."""
         workspace = await self._workspaces.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         async with self._uow:
             urls = await self._servers.url_page(workspace.id, skip=skip, limit=limit)
@@ -128,7 +111,6 @@ class McpServerLogoService:
         )
 
     async def logo(self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID) -> Logo | None:
-        """The image a server shows: the admin's upload, else its own, looked for first if a look is due."""
         workspace = await self._workspaces.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         async with self._uow:
             url = await self._server_url(workspace.id, server_id)
@@ -138,11 +120,6 @@ class McpServerLogoService:
     async def set_logo(
         self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID, tile: str, content: bytes | None
     ) -> WorkspaceMcpServerLogoPublic:
-        """Set the tile choice, and replace the uploaded logo when ``content`` is given.
-
-        Raises:
-            McpLogoInvalidError: ``content`` is not a PNG the gateway can read, or ``tile`` is not a choice.
-        """
         if tile not in _TILES:
             raise McpLogoInvalidError
         uploaded: Logo | None = None
@@ -170,7 +147,6 @@ class McpServerLogoService:
     async def remove_upload(
         self, *, user: User, workspace_id: uuid.UUID, server_id: uuid.UUID
     ) -> WorkspaceMcpServerLogoPublic:
-        """Remove the uploaded logo, so the server shows its own again. The tile choice stays."""
         workspace = await self._workspaces.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         await self._workspaces.require_workspace_management_access(user=user, workspace=workspace)
         async with self._uow:

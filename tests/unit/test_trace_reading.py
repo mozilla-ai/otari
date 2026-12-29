@@ -1,5 +1,6 @@
 """How a read derives a turn's totals from its spans."""
 
+import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -8,11 +9,15 @@ from gateway.services.traces._reading import (
     _attach_gates,
     _fill_client_tool_starts,
     _gate_summaries,
+    _nearest_tool,
     _price_requests,
     _settle_tools,
     _turns,
+    counted_errors,
+    trace_view,
 )
-from gateway.types.traces import SpanRecord
+from gateway.types.traces import SpanRecord, TraceDetail, TraceSummary
+from native_tool_storage_cases import native
 
 _T0 = datetime(2026, 10, 7, 12, tzinfo=UTC)
 
@@ -29,6 +34,56 @@ def _span(span_id: str, kind: str, parent: str | None = None, **fields: object) 
         end_time=_T0 + timedelta(seconds=1),
         **fields,  # type: ignore[arg-type]
     )
+
+
+def test_native_tools_never_gate_match_or_receive_approximate_timing() -> None:
+    tool = replace(native(), tool_call_id="shared")
+    step = _span("step", "step")
+    gate = replace(_span("gate", "guardrail"), origin="otlp", tool_call_id="shared")
+    assert _nearest_tool([tool], gate) is None
+    assert _attach_gates([tool, gate], [step])[-1].parent_span_id == "step"
+    timed_tool = replace(_span("timed", "tool"), tool_call_id="shared")
+    assert _nearest_tool([tool, timed_tool], gate) == "timed"
+    filled, approximate = _fill_client_tool_starts([tool], [step])
+    assert filled == [tool]
+    assert not approximate
+
+
+def test_native_ancestry_counts_tools_without_adopting_exported_descendants() -> None:
+    spans = [
+        _span("step", "step", opens_turn=True),
+        _span("model", "llm", "step"),
+        _span("nested", "other", "model"),
+        native(parent="nested"),
+        _span("exported", "tool", "nested"),
+        _span("cycle-a", "other", "cycle-b"),
+        _span("cycle-b", "other", "cycle-a"),
+        native("cycle", parent="cycle-a"),
+        native("orphan", parent="missing"),
+    ]
+    [turn] = _turns(spans, now=_T0 + timedelta(hours=1), last_activity=_T0)
+    assert (turn.tool_calls, turn.errors, turn.state) == (1, 1, "completed")
+
+
+def test_native_tools_follow_their_attempts_order_not_their_attempt_ids() -> None:
+    first = replace(_span("zz-first", "llm", "step"), start_time=_T0, end_time=_T0 + timedelta(seconds=1))
+    later = replace(
+        _span("aa-later", "llm", "step"), start_time=_T0 + timedelta(seconds=5), end_time=_T0 + timedelta(seconds=6)
+    )
+    spans = (
+        _span("step", "step", opens_turn=True),
+        native("later-1", parent="aa-later", ordinal=1),
+        native("later-0", parent="aa-later", ordinal=0),
+        native("first-1", parent="zz-first", ordinal=1),
+        native("first-0", parent="zz-first", ordinal=0),
+        later,
+        first,
+    )
+    summary = TraceSummary(
+        uuid.uuid4(), "t", None, None, "none", None, None, None, None, _T0, _T0, 1, 7, 0, 0, 0, Decimal(0)
+    )
+    view = trace_view(TraceDetail(summary, spans, truncated=False), now=_T0)
+    assert [span.span_id for span in view.spans if span.kind == "tool"] == ["first-0", "first-1", "later-0", "later-1"]
 
 
 def test_each_round_of_a_tool_loop_is_an_llm_call_and_only_the_billed_span_is_counted_for_cost() -> None:
@@ -384,3 +439,31 @@ def test_a_call_reported_twice_keeps_the_rounds_its_uncounted_copy_holds() -> No
     [turn] = _turns(spans, now=_T0 + timedelta(hours=1), last_activity=_T0)
 
     assert (turn.llm_calls, turn.input_tokens) == (2, 900)
+
+
+def test_a_failed_request_counts_once_though_its_step_and_its_call_both_failed() -> None:
+    step = replace(_span("req-1", "step", error_class="status_402", request_id="req-1"), outcome="error")
+    call = replace(_span("call-1", "llm", "req-1", error_class="status_402", request_id="req-1"), outcome="error")
+    lone = replace(_span("req-2", "step", error_class="status_403", request_id="req-2"), outcome="error")
+
+    assert counted_errors([step, call, lone]) == [call, lone]
+
+
+def test_a_recovered_or_cancelled_call_counts_no_error_and_leaves_its_failed_step_to_count() -> None:
+    step = replace(_span("req-1", "step", error_class="status_502", request_id="req-1"), outcome="error")
+    absorbed = replace(_span("call-1", "llm", "req-1", recovered=True, request_id="req-1"), outcome="error")
+    cancelled = replace(_span("call-2", "llm", "req-1", request_id="req-1"), outcome="cancelled")
+
+    assert counted_errors([step, absorbed, cancelled]) == [step]
+
+
+def test_a_recent_turn_ends_when_the_last_step_fails_or_is_interrupted() -> None:
+    step = _span("turn", "step", opens_turn=True)
+    for outcome, error_class, state, errors in (
+        ("cancelled", "client_disconnected", "incomplete", 0),
+        ("error", "incomplete", "incomplete", 1),
+        ("error", "rate_limit", "failed", 1),
+    ):
+        last = replace(step, outcome=outcome, error_class=error_class)
+        [turn] = _turns([last], now=_T0 + timedelta(seconds=2), last_activity=_T0)
+        assert (turn.state, turn.errors) == (state, errors)

@@ -1,5 +1,3 @@
-"""Web fetch, as the tool registry lists it."""
-
 from gateway.services.tools import _web_fetch_chat, _web_fetch_messages
 from gateway.services.tools._builtin_tool import BuiltinTool
 from gateway.services.tools._native import Dialect

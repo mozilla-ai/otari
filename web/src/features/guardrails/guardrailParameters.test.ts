@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest"
 import type { GuardrailCatalog, GuardrailParameterSpec } from "@/client"
 import {
   buildValidateKwargs,
+  changesBesideSecrets,
   parameterErrors,
   parameterLabel,
   parseExtraJson,
   profileIdentity,
+  sameArguments,
   seedParameters,
 } from "@/features/guardrails/guardrailParameters"
 import { REDACTED_SECRET } from "@/shared/helpers/redaction"
@@ -312,5 +314,30 @@ describe("a stored secret parameter", () => {
     expect(buildValidateKwargs([booleanSecret], seeded.values, "")).toEqual({
       use_api_key: REDACTED_SECRET,
     })
+  })
+})
+
+describe("changesBesideSecrets", () => {
+  it("reads a null argument as none, as the gateway does", () => {
+    const stored = { policy: "p", documents: null, api_key: "***" }
+    expect(changesBesideSecrets(stored, { policy: "p", api_key: "***" })).toBe(
+      false,
+    )
+    expect(
+      changesBesideSecrets(
+        { api_base: null, api_key: "***" },
+        { api_base: "https://elsewhere.example", api_key: "***" },
+      ),
+    ).toBe(true)
+  })
+})
+
+describe("sameArguments", () => {
+  it("ignores the order of keys, nested ones included", () => {
+    expect(
+      sameArguments({ a: 1, b: { c: 2, d: 3 } }, { b: { d: 3, c: 2 }, a: 1 }),
+    ).toBe(true)
+    expect(sameArguments({ a: 1 }, null)).toBe(false)
+    expect(sameArguments(null, null)).toBe(true)
   })
 })

@@ -56,24 +56,8 @@ export function useNavVisibility(): (item: NavItem) => boolean {
   const isRouteVisible = useRouteVisibility()
   // A row's `to` is a declared path already, so it needs no router to resolve.
   const { context, selectedWorkspaceRole } = useCaller()
-  // The caller axis, and it rides on the organization context rather than on a
-  // query of its own: `GET /v1/organizations/me` carries `deployment_operator`,
-  // the same answer `/admin/access` gives from the same server-side
-  // predicate, and the shell reads that context anyway to decide whether to
-  // offer the way into the organization rail. So the answer is here when the
-  // chrome is, and no row is drawn on the strength of a question still in flight
-  // (#836). Read for every row rather than only the ones that declare the axis,
-  // because a hook cannot be called from inside the predicate; it is one cached
-  // read the rest of them ignore.
-  //
-  // It also needs no deployment gate of its own any more. The request this used
-  // to make had to be withheld from a gateway that does not host `/admin`, so
-  // its 404 could not become a second reading of `surfaces`; this read is not
-  // that request, and each operator-only row still declares the surface it
-  // needs, which `isRouteVisible` composes below.
-  //
-  // Through `useDeploymentOperator`, the one answer the pages read too, so a row
-  // and the page behind it cannot disagree about a failed read (otari#876).
+  // Called for every row since a hook cannot run inside the predicate; shared
+  // with the pages so a row and its page agree on a failed read.
   const { answer, isOperator } = useDeploymentOperator()
 
   return useMemo(() => {
@@ -137,6 +121,27 @@ export function useRouteVisibility(): (item: NavItem) => boolean {
 }
 
 /**
+ * A rail row that only the entitlement answer still withholds: every other
+ * axis already lets it through. The rail holds such a row's height until the
+ * answer lands, because the answer comes a moment after the rest of the rail
+ * is drawn, and a row arriving then pushes every row below it down. Held, not
+ * drawn: it is not a link until the deployment is known to be entitled.
+ */
+export function useHeldNavRow(): (item: NavItem) => boolean {
+  const isVisible = useNavVisibility()
+  const { isLoading } = useEntitlements()
+
+  return useMemo(
+    () => (item: NavItem) =>
+      isLoading &&
+      item.capability !== undefined &&
+      !isVisible(item) &&
+      isVisible({ ...item, capability: undefined }),
+    [isVisible, isLoading],
+  )
+}
+
+/**
  * The deployment half of that predicate, alone.
  *
  * For the one caller that has to tell the two axes apart rather than compose
@@ -173,7 +178,7 @@ export interface Caller {
   context: OrganizationContext | undefined
   /** How the context read went, as `useDeploymentOperator` reports it. */
   answer: DeploymentOperatorAnswer
-  /** The caller's role in the selected workspace: null in none, undefined while unknown. */
+  /** The caller's role in the selected workspace: null without a membership in it, undefined while unknown. */
   selectedWorkspaceRole: string | null | undefined
 }
 
@@ -206,7 +211,7 @@ export function targetOf(router: AnyRouter, pathname: string): Target {
 
 /**
  * What a route asks of the caller, read off the registry entry that governs
- * it: its `operatorOnly`, its `requires`, or the organization rail it sits in,
+ * it: its `operatorOnly`, its `requires`, or the organization context it sits in,
  * which is a manager's. One route asks less than its entry: a workspace's own
  * page opens to that workspace's owner or admin, who may not open the list.
  */
@@ -223,7 +228,7 @@ export function requirementFor(route: string): Requirement | undefined {
  * Whether `caller` may open what `target` serves. `pending` until what the
  * requirement asks about is known, so nobody is sent away from a page they may
  * open while their role is still loading. A failed read opens the page, as the
- * shell's Organization row fails open: the page then shows the server's own
+ * shell's Organization group fails open: the page then shows the server's own
  * answer.
  */
 export function routeAccess(target: Target, caller: Caller): Access {

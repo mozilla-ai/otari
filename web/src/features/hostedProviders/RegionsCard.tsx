@@ -9,10 +9,12 @@ import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Toggle } from "@/design-system/forms/Toggle"
 import { Badge } from "@/design-system/indicators/Badge"
+import { Section } from "@/design-system/layout/Section"
 import {
   useRemoveHostedProviderRegion,
   useUpdateHostedProviderRegion,
 } from "@/shared/api/hostedProviders"
+import { useToast } from "@/shared/hooks/useToast"
 
 import { dataLocationLabel, orderedRegions } from "./dataLocations"
 import { RegionFormDialog } from "./RegionFormDialog"
@@ -68,6 +70,7 @@ export function RegionsCard({
 }) {
   const update = useUpdateHostedProviderRegion(provider.name)
   const remove = useRemoveHostedProviderRegion(provider.name)
+  const toast = useToast()
   const [editingSlug, setEditingSlug] = useState("")
   const [editOpening, setEditOpening] = useState(0)
   const [removingSlug, setRemovingSlug] = useState("")
@@ -237,10 +240,7 @@ export function RegionsCard({
   ]
 
   return (
-    <section
-      aria-label={`Regions of ${provider.name}`}
-      className="flex flex-col gap-3"
-    >
+    <Section aria-label={`Regions of ${provider.name}`}>
       <div className="flex min-w-0 flex-col">
         <h2 className="text-title">Regions</h2>
         <p className="text-caption">
@@ -279,12 +279,25 @@ export function RegionsCard({
         confirmLabel="Switch off"
         isPending={update.isPending}
         error={update.error}
-        onConfirm={() =>
+        onConfirm={() => {
+          const slug = switchingOffSlug
+          const label = switchingOff?.label ?? slug
           update.mutate(
-            { slug: switchingOffSlug, body: { enabled: false } },
-            { onSuccess: () => setSwitchingOffSlug("") },
+            { slug, body: { enabled: false } },
+            {
+              onSuccess: () => {
+                setSwitchingOffSlug("")
+                toast.show({
+                  title: "Region switched off",
+                  description: label,
+                  actionLabel: "Undo",
+                  onAction: () =>
+                    update.mutate({ slug, body: { enabled: true } }),
+                })
+              },
+            },
           )
-        }
+        }}
       />
       <ConfirmDialog
         isOpen={removing !== undefined}
@@ -306,6 +319,6 @@ export function RegionsCard({
           })
         }
       />
-    </section>
+    </Section>
   )
 }

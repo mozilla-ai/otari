@@ -456,3 +456,116 @@ def test_an_admin_who_does_not_operate_the_deployment_is_still_refused(client: T
     for path in ("/budgets", "/scoped-budgets", "/usage", "/routing/policies", "/aliases", "/traces"):
         code, _ = _call(client, world, "alpha_admin", "GET", path)
         assert code == status.HTTP_403_FORBIDDEN, path
+
+
+# =============================================================================
+# Ceiling writes
+#
+# The read half is above. A write names a scope and a budget by id, and both are
+# bare values with nothing in them saying whose they are, so the same rule has to
+# hold on the way in: a row outside the caller's organization is not found.
+# =============================================================================
+
+
+def _fresh_workspace(world: _World, name: str, db_session_factory: Callable[[], Session]) -> str:
+    """Add a workspace to the same organization as one of the world's, and return its id."""
+    with db_session_factory() as session:
+        organization_id = session.scalar(
+            select(col(Workspace.organization_id)).where(col(Workspace.id) == world.workspaces[name])
+        )
+        assert organization_id is not None
+        workspace = Workspace(name=f"{name} fresh", organization_id=organization_id)
+        session.add(workspace)
+        session.commit()
+        return str(workspace.id)
+
+
+def test_an_operator_caps_a_scope_in_their_own_organization(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """The write the dashboard's member editor makes, on the surface it makes it on."""
+    scope_id = _fresh_workspace(world, "alpha", db_session_factory)
+    code, body = _call(
+        client,
+        world,
+        "alpha_operator",
+        "POST",
+        "/scoped-budgets",
+        json={"scope_type": "workspace", "scope_id": scope_id, "budget_id": "alpha-budget"},
+    )
+    assert code == status.HTTP_200_OK, body
+    assert body["scope_id"] == scope_id
+    assert body["budget_id"] == "alpha-budget"
+
+
+def test_a_ceiling_cannot_be_created_on_another_organizations_scope(client: TestClient, world: _World) -> None:
+    """A workspace id is a bare uuid, so an unresolved one is the whole of the risk."""
+    code, body = _call(
+        client,
+        world,
+        "alpha_operator",
+        "POST",
+        "/scoped-budgets",
+        json={"scope_type": "workspace", "scope_id": str(world.workspaces["beta"]), "budget_id": "alpha-budget"},
+    )
+    assert code == status.HTTP_404_NOT_FOUND, body
+
+
+def test_a_ceiling_cannot_be_created_on_the_deployments_own_scope(client: TestClient, world: _World) -> None:
+    """The default organization is another organization from Alpha's side, so its workspaces are out of reach."""
+    code, body = _call(
+        client,
+        world,
+        "alpha_operator",
+        "POST",
+        "/scoped-budgets",
+        json={"scope_type": "workspace", "scope_id": str(world.workspaces["default"]), "budget_id": "gateway-budget"},
+    )
+    assert code == status.HTTP_404_NOT_FOUND, body
+
+
+def test_a_ceiling_cannot_name_another_organizations_budget(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """Refused before the insert, so the answer is not the duplicate this scope would otherwise report.
+
+    A ceiling naming another tenant's budget would let that tenant move this
+    organization's cap by editing or deleting it.
+    """
+    scope_id = _fresh_workspace(world, "alpha", db_session_factory)
+    code, body = _call(
+        client,
+        world,
+        "alpha_operator",
+        "POST",
+        "/scoped-budgets",
+        json={"scope_type": "workspace", "scope_id": scope_id, "budget_id": "beta-budget"},
+    )
+    assert code == status.HTTP_404_NOT_FOUND, body
+
+
+def test_a_ceiling_cannot_be_repointed_at_another_organizations_budget(client: TestClient, world: _World) -> None:
+    """The ceiling is the operator's own; the budget it is moved to is not."""
+    code, body = _call(
+        client,
+        world,
+        "alpha_operator",
+        "PATCH",
+        f"/scoped-budgets/{world.ceilings['alpha-workspace']}",
+        json={"budget_id": "beta-budget"},
+    )
+    assert code == status.HTTP_404_NOT_FOUND, body
+
+
+def test_a_ceiling_may_name_a_budget_the_deployment_owns(client: TestClient, world: _World) -> None:
+    """A budget with no organization belongs to the deployment, and stays nameable, as it always has."""
+    code, body = _call(
+        client,
+        world,
+        "alpha_operator",
+        "PATCH",
+        f"/scoped-budgets/{world.ceilings['alpha-workspace']}",
+        json={"budget_id": "gateway-budget"},
+    )
+    assert code == status.HTTP_200_OK, body
+    assert body["budget_id"] == "gateway-budget"

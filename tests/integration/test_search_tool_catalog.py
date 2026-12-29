@@ -43,8 +43,7 @@ def test_config(postgres_url: str) -> GatewayConfig:
 
 
 @pytest.fixture(autouse=True)
-def _clean_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
+def _clean_cache() -> Iterator[None]:
     reset_search_tool_cache()
     yield
     reset_search_tool_cache()

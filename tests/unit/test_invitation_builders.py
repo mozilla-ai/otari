@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
 import gateway.models  # noqa: F401  (registers every table on the metadata)
+from _mail_support import MAIL_CONFIGURED
 from gateway.api.deps.invitations import (
     get_invitation_acceptance,
     get_invitation_link,
@@ -35,8 +36,7 @@ def _config() -> GatewayConfig:
         invitation_per_day=7,
         invitation_resend_limit=3,
         invitation_resend_wait_minutes=11,
-        mail_from_email="otari@example.com",
-        mail_transport="console",
+        **MAIL_CONFIGURED,  # type: ignore[arg-type]
         public_base_url="https://otari.example.com",
     )
 
@@ -72,9 +72,11 @@ async def test_the_link_reader_is_assembled(uow: UnitOfWork) -> None:
 async def test_the_invitation_service_carries_the_configured_limits(uow: UnitOfWork) -> None:
     """The limits reach the service through the builder, not only the policy function."""
     store = object()
-    service = get_invitations(uow, _config(), _Container(store))  # type: ignore[arg-type]
+    managers = object()
+    service = get_invitations(uow, _config(), _Container(store), managers)  # type: ignore[arg-type]
 
     assert isinstance(service, Invitations)
+    assert service._workspace_managers is managers
     assert service._policy.expires_after == timedelta(hours=48)
     assert service._policy.per_address_per_day == 2
     assert service._policy.per_day == 7

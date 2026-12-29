@@ -7,6 +7,7 @@ import {
   hasLanguageMark,
   hasMakerMark,
   hasProviderMark,
+  isProductMarkHarness,
   isProductMarkProvider,
   languageLabel,
 } from "@/shared/helpers/brandMarkKeys"
@@ -193,9 +194,8 @@ export function anyMakerMark(vendorSlugs: readonly string[]): boolean {
  * The mark of the client that sent a session: an agent harness's own mark, else
  * the language the client was written in, else a lettermark tile of its name.
  *
- * An SDK or an HTTP library (`openai`, `python-httpx`) is no harness, and what
- * tells two of them apart at a glance is their language, so the list draws that.
- * A session with neither a harness nor a known language keeps an empty slot.
+ * Otari SDKs take the product mark. A session with neither a harness nor a
+ * known language keeps an empty slot.
  */
 export function HarnessMark({
   harness,
@@ -208,6 +208,9 @@ export function HarnessMark({
   step?: BrandMarkStep
 }) {
   const box = BOX[step]
+  if (harness && isProductMarkHarness(harness)) {
+    return <ProductMark className={`${box} shrink-0`} />
+  }
   if (harness && hasHarnessMark(harness)) {
     return <Glyph markKey={harness} kind="harness" box={box} />
   }

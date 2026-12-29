@@ -96,6 +96,30 @@ def test_provider_health_counts_a_hosted_provider(
     assert KEY not in response.text
 
 
+def test_a_dial_reports_the_credentials_it_sent(
+    client: TestClient, master_key_header: dict[str, str], _dials: list[dict[str, Any]]
+) -> None:
+    """The dial knows what went on the wire, so an echoed key or header can be cut out of its error.
+
+    Neither value here has a credential shape for redaction to match.
+    """
+    key = "edge-gateway-token-9f"
+    client_args = {"default_headers": {"Fastly-Key": "edge-s3cret-header-value"}}
+    response = client.post(
+        f"{API_ROOT}/hosted-providers",
+        json={"provider": "openai", "api_key": key, "client_args": client_args},
+        headers=master_key_header,
+    )
+    assert response.status_code == 201, response.text
+    _dials.clear()
+
+    client.get(f"{API_ROOT}/models/discoverable", params={"refresh": True}, headers=master_key_header)
+
+    [call] = _dials
+    assert key in call["sent_values"]
+    assert "edge-s3cret-header-value" in call["sent_values"]
+
+
 def test_a_provider_switched_off_leaves_both_views(client: TestClient, master_key_header: dict[str, str]) -> None:
     _hosted(client, master_key_header, enabled=False)
 

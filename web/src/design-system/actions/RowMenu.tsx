@@ -99,3 +99,10 @@ export function RowMenu({
     </Dropdown>
   )
 }
+
+/** The trigger's empty box, so a loading row is as tall as a row with a menu. */
+export function RowMenuPlaceholder() {
+  return (
+    <span aria-hidden className="otari-row-menu-trigger pointer-events-none" />
+  )
+}

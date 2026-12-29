@@ -160,6 +160,9 @@ _UNGATED_ROUTERS: dict[str, str] = {
     "rerank.router": _DATA_PLANE,
     "responses.router": _DATA_PLANE,
     "search.router": _DATA_PLANE,
+    # Its attestation relay is public, as Tinfoil's SDKs fetch the bundle with no credential.
+    "tinfoil.router": _DATA_PLANE,
+    "vector_stores.router": _DATA_PLANE,
     "videos.router": _DATA_PLANE,
     "auth_oauth.router": _PUBLIC_AUTH,
     "auth_password_reset.router": _PUBLIC_AUTH,
@@ -170,10 +173,18 @@ _UNGATED_ROUTERS: dict[str, str] = {
     "identity.router": _PUBLIC_AUTH,
     "invitations.router": "the invitation token is the credential, and the invitee has no account yet",
     "oauth.router": "the identity token in the body is the credential, verified in the token exchange",
+    "identity_apps.registration_router": (
+        "dynamic client registration is public; a registered client gets nothing until a person approves it"
+    ),
     "identity_apps.public_router": "registered app metadata is public; exchanging a grant requires its S256 PKCE proof",
     "bootstrap.router": "unauthenticated on purpose: read before a browser knows whether to sign in",
     "health.router": "unauthenticated liveness and readiness",
+    "worker_health.router": "the same unauthenticated probes, on a process that only ingests",
     "retired_root.router": "a 404 naming the API root that replaced /v1; serves nothing",
+    "metrics.router": (
+        "the Prometheus scrape: open by default, and checked per route for the master key or a metrics:read key "
+        "where metrics_require_api_key is set"
+    ),
 }
 
 

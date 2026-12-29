@@ -1,5 +1,3 @@
-"""A usage breakdown's model rows, grouped into the models they are spellings of."""
-
 from collections.abc import Iterator
 
 import pytest
@@ -29,7 +27,6 @@ def _groups(rows: list[UsageGroupRow]) -> list[tuple[str | None, str | None, str
 
 
 def test_the_catalogs_model_wins_and_an_unserved_id_joins_it_by_its_key() -> None:
-    """The catalog files two ids the id alone reads apart under one model; an id it does not serve joins by key."""
     _index(
         [
             selectors.OfferingRow("fireworks:accounts/fireworks/models/foo-1p2", "fireworks", "fireworks", 0.5),
@@ -79,7 +76,6 @@ def test_two_catalog_models_whose_ids_read_alike_stay_two_and_take_no_stranger()
 
 
 def test_a_key_two_catalog_models_share_stays_ambiguous_when_only_one_has_usage() -> None:
-    """Which models a key could mean is the catalog's answer, not the window's."""
     _index(
         [
             selectors.OfferingRow("groq:llama-4-70b", "groq", "groq", 0.5),
@@ -118,7 +114,6 @@ def test_a_catalog_model_with_no_name_is_named_by_its_catalog_id() -> None:
 
 
 def test_ids_the_catalog_lacks_group_by_their_key_under_a_name_that_holds_still() -> None:
-    """The least of the names, so the row reads the same whichever spelling was busiest in the window."""
     expected = ("id:deepseekv41flash1017", "DeepSeek-V4.1-Flash-1017")
     for order in ((3.0, 1.0), (1.0, 3.0)):
         rows = grouped_models(
@@ -136,7 +131,6 @@ def test_ids_the_catalog_lacks_group_by_their_key_under_a_name_that_holds_still(
 
 
 def test_a_deployment_a_routing_profile_or_an_accounts_own_model_is_its_own_row_named_as_written() -> None:
-    """The id rung keeps only an id's last segment, which for these is not the whole model."""
     deployment = "accounts/fireworks/models/llama-v3p1-8b-instruct#accounts/northwind/deployments/k3x9a1"
     profile = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/k8x2m4p9q1z7"
     assert _groups(

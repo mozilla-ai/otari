@@ -5,13 +5,16 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from gateway.core.config import API_ROOT
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace
+from gateway.models.vector_stores import VectorStore
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
+from gateway.services.tenancy import organization_service as organization_service_module
 from gateway.services.tenancy.provisioning_service import DEFAULT_ORGANIZATION_NAME
 
 _ME = f"{API_ROOT}/organizations/me"
@@ -229,3 +232,57 @@ def test_everyone_pointed_at_a_deleted_organization_is_cleared(
 
     client.cookies.set(SESSION_COOKIE_NAME, stranded_token)
     assert client.get(_ME).status_code == 404
+
+
+def test_an_organization_holding_a_vector_store_says_so(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
+    created = _create_and_enter(client, master_key_header)
+    session = db_session_factory()
+    try:
+        workspace = Workspace(organization_id=uuid.UUID(created["id"]), name="Holds a store")
+        session.add(workspace)
+        session.flush()
+        session.add(
+            VectorStore(workspace_id=workspace.id, name="h", collection_name="otari_vs_h_v1", embedding_model="m")
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    response = client.delete(_ME, headers=master_key_header)
+
+    assert response.status_code == 409, response.text
+    assert "vector stores" in response.json()["detail"]
+    assert _organization_exists(db_session_factory, created["id"])
+
+
+def test_a_refusal_naming_no_constraint_still_looks_for_vector_stores(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # As SQLite reports it: no constraint name, so the stores are looked for after the rollback.
+    monkeypatch.setattr(
+        organization_service_module, "database_refusal", lambda _exc: ("SQLITE_CONSTRAINT_FOREIGNKEY", None)
+    )
+    created = _create_and_enter(client, master_key_header)
+    session = db_session_factory()
+    try:
+        workspace = Workspace(organization_id=uuid.UUID(created["id"]), name="Holds a store")
+        session.add(workspace)
+        session.flush()
+        session.add(
+            VectorStore(workspace_id=workspace.id, name="h", collection_name="otari_vs_h_v1", embedding_model="m")
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    response = client.delete(_ME, headers=master_key_header)
+
+    assert response.status_code == 409, response.text
+    assert "vector stores" in response.json()["detail"]

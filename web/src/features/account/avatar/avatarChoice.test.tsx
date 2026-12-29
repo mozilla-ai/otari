@@ -47,6 +47,7 @@ function mockApi(
     full_name: "Ada",
     has_password: true,
     claims_deployment: false,
+    signs_in_with_a_provider: false,
     ...(stored === undefined ? {} : { avatar_face: stored }),
   }
   vi.spyOn(apiClient, "apiFetch").mockImplementation(

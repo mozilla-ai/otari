@@ -33,7 +33,14 @@ const AUTHENTICATION_METHOD = "sso"
  * this way once skips straight to continuing with that organization. Any other
  * browser is asked for an address to resolve one from.
  */
-export function SsoEntry({ isDisabled = false }: { isDisabled?: boolean }) {
+export function SsoEntry({
+  isDisabled = false,
+  termsAccepted = false,
+}: {
+  isDisabled?: boolean
+  /** Whether the page shows the terms notice that this sign-in accepts. */
+  termsAccepted?: boolean
+}) {
   const { recordEvent } = useTelemetry()
   const [remembered, setRemembered] = useState<RememberedCompany | null>(() =>
     readRememberedCompany(),
@@ -59,6 +66,7 @@ export function SsoEntry({ isDisabled = false }: { isDisabled?: boolean }) {
       const started = await leaveForSsoConnection(slug, {
         organizationName,
         returnRoute: currentRoute(),
+        termsAccepted,
       })
       if (!started.isOk) {
         recordEvent(TELEMETRY_EVENTS.LOGIN_FAILED, {

@@ -166,13 +166,15 @@ jobs:
     # failures on stdout and exits 0 either way, so without the grep this step
     # passes over a catalog where every story threw.
     - name: Render every story in both themes
+      env:
+        REPO_NAME: ${{ github.event.repository.name }}
       run: |
         mkdir -p site
-        mv storybook-static "site/${{ github.event.repository.name }}"
+        mv storybook-static "site/$REPO_NAME"
         python3 -m http.server 6006 --directory site &
         curl -s --retry 60 --retry-delay 2 --retry-connrefused \
-          -o /dev/null "http://localhost:6006/${{ github.event.repository.name }}/index.json"
-        SMOKE_ORIGIN="http://localhost:6006/${{ github.event.repository.name }}" \
+          -o /dev/null "http://localhost:6006/$REPO_NAME/index.json"
+        SMOKE_ORIGIN="http://localhost:6006/$REPO_NAME" \
           pnpm exec node .storybook/smoke.mjs | tee smoke.log
         grep -q "ALL RENDERED CLEAN" smoke.log
 

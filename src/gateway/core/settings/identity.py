@@ -1,5 +1,3 @@
-"""Settings for identity: how a person signs in, and who their account belongs to."""
-
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -20,6 +18,14 @@ class OAuthAppConfig(BaseModel):
         min_length=1,
         description="The scopes of each key the app is issued. An app key is never a service key.",
     )
+    accept_client_user: bool = Field(
+        default=False,
+        description=(
+            "Issue each of the app's keys with reject_user_mismatch off, for an app that hands its "
+            "key to clients which name a user of their own on every request, as coding agents do. "
+            "Spend stays bound to the key's own user either way."
+        ),
+    )
 
     @field_validator("redirect_uris")
     @classmethod
@@ -35,7 +41,7 @@ class OAuthAppConfig(BaseModel):
     @field_validator("scopes")
     @classmethod
     def validate_scopes(cls, values: list[KeyScope]) -> list[KeyScope]:
-        return list(KeyScopeSet.checked(values, is_service_key=False))
+        return list(KeyScopeSet.checked(values, is_service_key=False).member_grantable())
 
 
 class IdentitySettings(BaseModel):
@@ -50,6 +56,14 @@ class IdentitySettings(BaseModel):
             "Let an app connect with OAuth without being registered in oauth_apps. Its client ID is "
             "the origin of its HTTPS (or loopback HTTP) callback, the consent screen names that site "
             "as unverified, and its keys hold the default scopes."
+        ),
+    )
+
+    mcp_server_enabled: Annotated[bool, Shown(SettingsGroup.GENERAL)] = Field(
+        default=True,
+        description=(
+            "Serve Otari's own MCP server at /mcp, where an agent holding a person's access token reads "
+            "what that person sees on the dashboard. Read only. Asked once at startup."
         ),
     )
 

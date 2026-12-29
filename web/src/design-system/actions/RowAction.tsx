@@ -65,36 +65,9 @@ export type RowActionProps = {
 )
 
 /**
- * A row's action: a glyph, or 13px of muted text, with no border, fill or box.
- *
- * A row has three or four of these and boxing each one turned the last lane
- * into a control panel, louder than the row it acts on.
- *
- * **Pass `icon` and `label` wherever a glyph says it.** A lane of words reads as
- * prose until the pointer is already on it, and four of them repeated down a
- * table is four words to re-read per row (otari-ai#2123). `label` is not
- * optional beside an icon: it is the accessible name and the tooltip, so the
- * word is still there for anyone who needs it, and a glyph with no name is
- * anonymous to a screen reader and unreachable by speech input.
- *
- * The text form stays for what no glyph says: the armed half of a confirm,
- * whose whole job is to name the consequence, and a lane whose actions have no
- * convention to borrow.
- *
- * `isDanger` is for the ARMED state and nothing else, which is worth spelling
- * out because it was got wrong at six sites on the first pass: a destructive
- * action at rest is the same muted ink as its neighbors, and the color arrives
- * only once the next click commits something. A row that paints Remove red
- * before anybody has touched it spends the color on a state nothing is in, and
- * by the time it means something the reader has stopped seeing it. Same rule
- * the spend figure follows: the color marks what you are about to do, never
- * the control that offers it.
- *
- * An action whose confirmation is a dialog rather than an inline arm stays
- * muted throughout: the dialog is where the danger lives.
- *
- * Shared once two pages had spelled it. Pair with `RowActionRow`, which sets the
- * 16px between them.
+ * `label` is required beside an icon: it is the accessible name and tooltip.
+ * `isDanger` is for the armed state only; a destructive action at rest takes
+ * the same muted ink as its neighbors.
  */
 function InlineRowAction({
   onPress,

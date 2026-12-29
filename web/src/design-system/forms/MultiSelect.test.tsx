@@ -275,4 +275,191 @@ describe("MultiSelect", () => {
       "true",
     )
   })
+
+  describe("with typed entries", () => {
+    function Typed({
+      onCreate,
+      onQueryChange,
+    }: {
+      onCreate?: (entries: string[]) => void
+      onQueryChange?: (query: string) => void
+    }) {
+      const [value, setValue] = useState<string[]>([])
+      return (
+        <MultiSelect
+          label={LABEL}
+          options={PEOPLE}
+          value={value}
+          onChange={setValue}
+          create={{
+            accepts: (query) => query.includes("@"),
+            label: (query) => `Invite ${query}`,
+            onCreate: (entries) => {
+              onCreate?.(entries)
+              setValue((current) => [...current, ...entries])
+            },
+          }}
+          renderChip={(id) => `${id} (typed)`}
+          onQueryChange={onQueryChange}
+        />
+      )
+    }
+
+    it("offers what was typed as a row, and takes it with Enter", async () => {
+      const user = userEvent.setup()
+      render(<Typed />)
+      await user.click(field())
+      await user.type(field(), "new@example.com")
+      expect(
+        screen.getByRole("option", { name: "Invite new@example.com" }),
+      ).toBeVisible()
+      await user.keyboard("{Enter}")
+      expect(chips()).toHaveTextContent("new@example.com (typed)")
+      expect(field()).toHaveValue("")
+    })
+
+    it("ends an entry at a comma", async () => {
+      const user = userEvent.setup()
+      render(<Typed />)
+      await user.click(field())
+      await user.type(field(), "a@example.com,")
+      expect(chips()).toHaveTextContent("a@example.com (typed)")
+    })
+
+    it("makes a chip of each address pasted at once", async () => {
+      const user = userEvent.setup()
+      const onCreate = vi.fn()
+      render(<Typed onCreate={onCreate} />)
+      await user.click(field())
+      await user.paste("a@example.com, b@example.com\nc@example.com")
+      expect(onCreate).toHaveBeenCalledWith([
+        "a@example.com",
+        "b@example.com",
+        "c@example.com",
+      ])
+      expect(within(chips()).getAllByRole("listitem")).toHaveLength(3)
+    })
+
+    it("pastes a single entry into the query like any text", async () => {
+      const user = userEvent.setup()
+      const onCreate = vi.fn()
+      render(<Typed onCreate={onCreate} />)
+      await user.click(field())
+      await user.paste("a@example.com")
+      expect(onCreate).not.toHaveBeenCalled()
+      expect(field()).toHaveValue("a@example.com")
+    })
+
+    describe("when members' addresses contain the typed one", () => {
+      const TEAM = [
+        { id: "dan", label: "Dan", hint: "dan@acme.com" },
+        { id: "jan", label: "jan@acme.com" },
+        { id: "an", label: "An", hint: "an@acme.com" },
+      ]
+      function Team({ options }: { options: typeof TEAM }) {
+        const [value, setValue] = useState<string[]>([])
+        return (
+          <MultiSelect
+            label={LABEL}
+            options={options}
+            value={value}
+            onChange={setValue}
+            create={{
+              accepts: (query) => query.includes("@"),
+              label: (query) => `Invite ${query}`,
+              onCreate: (entries) =>
+                setValue((current) => [...current, ...entries]),
+            }}
+            renderChip={(id) => `[${id}]`}
+          />
+        )
+      }
+      const strangers = TEAM.slice(0, 2)
+
+      it("creates the typed address with Enter, not the first match", async () => {
+        const user = userEvent.setup()
+        render(<Team options={strangers} />)
+        await user.type(field(), "an@acme.com")
+        expect(screen.getByRole("option", { name: /dan@/ })).toBeVisible()
+        expect(field()).toHaveAttribute(
+          "aria-activedescendant",
+          screen.getByRole("option", { name: "Invite an@acme.com" }).id,
+        )
+        // The list can open under a resting pointer.
+        await user.hover(screen.getByRole("option", { name: /dan@/ }))
+        await user.keyboard("{Enter}")
+        expect(chips()).toHaveTextContent("[an@acme.com]")
+        expect(within(chips()).getAllByRole("listitem")).toHaveLength(1)
+      })
+
+      it("takes the row the arrows moved to", async () => {
+        const user = userEvent.setup()
+        render(<Team options={strangers} />)
+        await user.type(field(), "an@acme.com")
+        await user.keyboard("{ArrowUp}{Enter}")
+        expect(chips()).toHaveTextContent("[jan]")
+      })
+
+      it("takes the member whose address it exactly is, and offers no new entry", async () => {
+        const user = userEvent.setup()
+        render(<Team options={TEAM} />)
+        await user.type(field(), "AN@acme.com")
+        expect(screen.queryByRole("option", { name: /^Invite/ })).toBeNull()
+        await user.keyboard("{Enter}")
+        expect(chips()).toHaveTextContent("[an]")
+        expect(within(chips()).getAllByRole("listitem")).toHaveLength(1)
+      })
+    })
+
+    it("pastes text with fewer than two entries in it as text", async () => {
+      const user = userEvent.setup()
+      const onCreate = vi.fn()
+      render(<Typed onCreate={onCreate} />)
+      await user.click(field())
+      await user.paste("Jane Doe")
+      expect(field()).toHaveValue("Jane Doe")
+      await user.clear(field())
+      await user.paste("Jane jane@example.com")
+      expect(field()).toHaveValue("Jane jane@example.com")
+      expect(onCreate).not.toHaveBeenCalled()
+    })
+
+    it("leaves the pieces it does not take in the field", async () => {
+      const user = userEvent.setup()
+      render(<Typed />)
+      await user.click(field())
+      await user.paste("a@example.com, bob, c@example.com")
+      expect(within(chips()).getAllByRole("listitem")).toHaveLength(2)
+      expect(field()).toHaveValue("bob")
+    })
+
+    it("tells the form what is typed, and leaves it there when focus leaves", async () => {
+      const user = userEvent.setup()
+      const onCreate = vi.fn()
+      const onQueryChange = vi.fn()
+      render(<Typed onCreate={onCreate} onQueryChange={onQueryChange} />)
+      await user.click(field())
+      await user.paste("new@example.com")
+      expect(onQueryChange).toHaveBeenLastCalledWith("new@example.com")
+      await user.tab()
+      expect(onCreate).not.toHaveBeenCalled()
+      expect(field()).toHaveValue("new@example.com")
+      await user.click(field())
+      await user.keyboard("{Enter}")
+      expect(onQueryChange).toHaveBeenLastCalledWith("")
+    })
+
+    it("removes a typed chip from the keyboard", async () => {
+      const user = userEvent.setup()
+      render(<Typed />)
+      await user.click(field())
+      await user.paste("a@example.com b@example.com")
+      await user.tab()
+      expect(
+        screen.getByRole("button", { name: "Remove a@example.com" }),
+      ).toHaveFocus()
+      await user.keyboard("{Enter}")
+      expect(within(chips()).getAllByRole("listitem")).toHaveLength(1)
+    })
+  })
 })

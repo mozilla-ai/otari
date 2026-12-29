@@ -1,4 +1,3 @@
-import { Link } from "@tanstack/react-router"
 import { FiPlus, FiTrash2 } from "react-icons/fi"
 
 import type { PolicyGuardrail } from "@/client"
@@ -8,15 +7,16 @@ import { Field } from "@/design-system/forms/Field"
 import { FieldAction } from "@/design-system/forms/FieldAction"
 import { ControlField } from "@/design-system/forms/FieldMessages"
 import { GuardrailReadsField } from "@/features/guardrails/GuardrailReadsField"
+import { OrganizationGuardrailsLink } from "@/features/guardrails/OrganizationGuardrailsLink"
 import { useIsOrganizationManager } from "@/features/organization/access"
 
 import { ModeToggle } from "./ModeToggle"
 
 function GuardrailsPageLink() {
   return (
-    <Link to="/tools/guardrails" className="text-link hover:underline">
+    <OrganizationGuardrailsLink className="text-link hover:underline">
       Guardrails page
-    </Link>
+    </OrganizationGuardrailsLink>
   )
 }
 

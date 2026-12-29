@@ -58,8 +58,7 @@ function runPlugin(options?: Parameters<typeof pwaManifest>[0]) {
   return { emitted: JSON.parse(emitted), served: JSON.parse(served) }
 }
 
-// Resolved from the Vitest root (web/) rather than import.meta.url, which the
-// jsdom environment reports as an http URL. Same reason as src/routes.test.ts.
+// The Vitest root (web/).
 const WEB = process.cwd()
 
 describe("the generated web app manifest", () => {

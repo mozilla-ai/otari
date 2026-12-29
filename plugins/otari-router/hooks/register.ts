@@ -1,9 +1,10 @@
 import type { Register } from 'claude-code'
 
-// Otari decides every subagent's model. This module only carries the question
-// there and the answer back. Where Otari listens and the key the request
-// carries are the plugin's two options; the manifest requires both, so
-// Claude Code collects them at install time and loads nothing without them.
+// Otari decides the model of every subagent that was not given one. This
+// module only carries the question there and the answer back. Where Otari
+// listens and the key the request carries are the plugin's two options; the
+// manifest requires both, so Claude Code collects them at install time and
+// loads nothing without them.
 const RECOMMEND_PATH = '/api/v1/routing/recommend'
 const DEADLINE_MS = 3000
 // What a routed subagent consumed goes back to Otari, which works out what the
@@ -61,6 +62,9 @@ export const register: Register = (on, options) => {
     // Claude Code ignores `model` for a fork, which always inherits the
     // parent's model along with its context. Asking would change nothing.
     if (e.subagentType === 'fork') return next(e)
+    // A model the caller or the agent definition chose is configuration, not a
+    // default to improve on: the subagent starts on it and Otari is not asked.
+    if (typeof e.model === 'string' && e.model !== '') return next(e)
     if (transportProblem !== undefined) throw new Error(transportProblem)
 
     const question = $.http.fetch(`${base}${RECOMMEND_PATH}`, {

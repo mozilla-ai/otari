@@ -1,22 +1,28 @@
-import { Button, buttonVariants } from "@heroui/react"
+import { buttonVariants } from "@heroui/react"
 import { Link, useLocation, useNavigate } from "@tanstack/react-router"
 import type { ReactNode } from "react"
 import { useState } from "react"
 import type { SortDescriptor } from "react-aria-components"
 import { FiCheck, FiEdit2, FiMinus, FiTag } from "react-icons/fi"
 
-import type { CatalogOffering } from "@/client"
+import type { CatalogModelDetail, CatalogOffering } from "@/client"
+import { Button } from "@/design-system/actions/Button"
 import { CopyableValue } from "@/design-system/actions/CopyField"
 import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
+import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { Badge } from "@/design-system/indicators/Badge"
 import { Dot } from "@/design-system/indicators/Dot"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
+import { KpiStrip } from "@/design-system/metrics/KpiStrip"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { Segmented } from "@/design-system/navigation/Segmented"
 import { Tooltip } from "@/design-system/overlays/Tooltip"
+import { ChangeFiltersLink } from "@/features/models/ChangeFiltersLink"
 import {
   CAPABILITY_LABELS,
   credentialLabel,
@@ -38,11 +44,18 @@ import {
 } from "@/features/models/publicCatalog"
 import { UseModelDrawer } from "@/features/models/UseModelDrawer"
 import { canManage } from "@/features/organization/roles"
+import {
+  countOf,
+  storedFilters,
+} from "@/features/workspaces/access/providerFilters"
 import { useCatalogModel, useSetModelOverride } from "@/shared/api/models"
 import {
   useDeploymentOperator,
   useOrganizationContext,
+  useOrganizationProviderFilters,
 } from "@/shared/api/organizations"
+import { useWorkspaceProviderFilters } from "@/shared/api/workspaces"
+import { BackAnchor, BackLink } from "@/shared/components/BackLink"
 import { ProviderMark } from "@/shared/components/marks/BrandMark"
 import { followInAppLink, routeHref } from "@/shared/helpers/appLocation"
 import {
@@ -57,24 +70,99 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
+import {
+  FILTERED_INK,
+  filterRule,
+  filterTag,
+  type LevelFilters,
+} from "./filterNotes"
 import { providerModelId } from "./modelKey"
 
-// One model, on a page of its own: the header with its facts, then every
-// offering of the model this viewer may call, cheapest first, with the price
-// they would be charged and where it came from. "Use this model" opens a
-// drawer beside the table with the request to send; ahead of a session, where
-// there is no key to send it with, it starts an account instead.
-//
-// Read-only for everyone (otari-ai#2095, #2096): a rate is edited on
-// Providers, which an offering's Set your rate… opens, so the page that
-// compares prices never becomes the page that changes them.
-
-function Stat({ label, value }: { label: string; value: ReactNode }) {
+function Stat({
+  label,
+  value,
+  caption,
+}: {
+  label: string
+  value: ReactNode
+  caption?: string
+}) {
   return (
-    <div className="flex flex-col gap-1 border border-border bg-surface px-4 py-3">
+    <div className="flex flex-col gap-1">
       <span className="text-overline">{label}</span>
       <span className="text-body tabular-nums">{value}</span>
+      {caption ? <span className="text-caption">{caption}</span> : null}
     </div>
+  )
+}
+
+/** The cheapest base token rate among `offerings` on one side, and who offers it. */
+function cheapest(
+  offerings: readonly CatalogOffering[],
+  side: "input" | "output",
+): { rate: number; provider: string } | undefined {
+  let best: { rate: number; provider: string } | undefined
+  for (const offering of offerings) {
+    if (pricingUnitOf(offering.pricing?.unit) !== "token") continue
+    const rate =
+      side === "input"
+        ? offering.pricing?.input_price_per_million
+        : offering.pricing?.output_price_per_million
+    if (rate == null) continue
+    if (best === undefined || rate < best.rate) {
+      best = { rate, provider: offering.provider }
+    }
+  }
+  return best
+}
+
+function isFilteredByWorkspace(offering: CatalogOffering): boolean {
+  return offering.filtered_by === "workspace"
+}
+
+/**
+ * What the filters leave of a model: the cheapest rates among the offerings it
+ * may call, and how many providers those are. "—" where none is left.
+ */
+function FilteredStats({
+  offerings,
+}: {
+  offerings: readonly CatalogOffering[]
+}) {
+  const allowed = offerings.filter((offering) => !offering.provider_filtered)
+  const providers = (list: readonly CatalogOffering[]) =>
+    new Set(list.map((offering) => offering.provider)).size
+  const narrowed = offerings.some(isFilteredByWorkspace)
+  const stat = (label: string, side: "input" | "output") => {
+    const best = cheapest(allowed, side)
+    return (
+      <Stat
+        label={label}
+        value={best ? formatRate(best.rate) : "—"}
+        caption={
+          best
+            ? `per 1M tokens, on ${providerDisplayName(best.provider)}`
+            : allowed.length === 0
+              ? "no allowed provider"
+              : "no token price"
+        }
+      />
+    )
+  }
+  return (
+    <KpiStrip isEmpty={false} columns={3}>
+      {stat("Input from", "input")}
+      {stat("Output from", "output")}
+      <Stat
+        label="Providers"
+        value={`${providers(allowed)} of ${providers(offerings)}`}
+        caption={
+          narrowed
+            ? "allowed in this workspace"
+            : "allowed for your organization"
+        }
+      />
+    </KpiStrip>
   )
 }
 
@@ -130,18 +218,41 @@ function RateCell({
   )
 }
 
-function percent(value: number | null): string {
-  return value == null ? "—" : `${Math.round(value * 100)}%`
-}
-
-/** Whether any offering carries the organization's own last-30-day figures. */
-function hasUsage(offerings: readonly CatalogOffering[]): boolean {
-  return offerings.some((offering) => offering.usage_30d != null)
-}
-
 /** Whether any offering carries how fast it answered the organization lately. */
 function hasSpeed(offerings: readonly CatalogOffering[]): boolean {
   return offerings.some((offering) => offering.speed_7d != null)
+}
+
+/**
+ * `model` with the measured speed carried over from a read that asked for it.
+ *
+ * The speed comes from a second read of the same model, and the two invalidate
+ * and expire apart: that read can outlive its request, as it does when the page
+ * is left and returned to with the cache still warm, and it is stale for as
+ * long as a write takes to refresh the other. So it is never the model: every
+ * detail stays the one the page is rendering, and only `speed_7d` is taken,
+ * offering by offering. A detail change saved while measured speed is on show
+ * therefore lands at once, and the offerings here are the ones it just
+ * described, so an offering it dropped takes no speed with it.
+ */
+function withMeasuredSpeed(
+  model: CatalogModelDetail,
+  measured: CatalogModelDetail | undefined,
+): CatalogModelDetail {
+  if (!measured) return model
+  const speed = new Map(
+    measured.offerings.map((offering) => [
+      offering.selector,
+      offering.speed_7d,
+    ]),
+  )
+  return {
+    ...model,
+    offerings: model.offerings.map((offering) => ({
+      ...offering,
+      speed_7d: speed.get(offering.selector) ?? offering.speed_7d,
+    })),
+  }
 }
 
 /** The typical request, or the slow tail every 20th request falls into. */
@@ -263,16 +374,19 @@ function compareOfferings(
 function offeringColumns({
   canOverride,
   isOperator,
-  withUsage,
   withSpeed,
   percentile,
   withSource,
+  filters,
+  vendor,
   onEditDetails,
   onSetRate,
 }: {
+  /** The lists that name the rule which set an offering aside. */
+  filters: LevelFilters
+  vendor: string | null
   canOverride: boolean
   isOperator: boolean
-  withUsage: boolean
   withSpeed: boolean
   percentile: Percentile
   withSource: boolean
@@ -319,6 +433,13 @@ function offeringColumns({
             <code className="text-caption font-mono max-md:[overflow-wrap:anywhere]">
               {providerModelId(row.selector)}
             </code>
+            {row.provider_filtered ? (
+              <span className="pt-1">
+                <Badge tone="muted">
+                  {filterTag(filterRule(filters, row, vendor), row)}
+                </Badge>
+              </span>
+            ) : null}
           </span>
         </span>
       ),
@@ -414,49 +535,19 @@ function offeringColumns({
       },
     },
   ]
-  if (withUsage) {
-    // What the organization was charged for this offering, after cache reads
-    // and tiers: the number that says whether the sticker price is the one
-    // that matters.
-    columns.push({
-      id: "usage",
-      header: "Yours, 30d",
-      align: "end",
-      cell: ({ offering: row }) =>
-        row.usage_30d ? (
-          <span className="flex flex-col items-end">
-            <Tooltip
-              content={
-                <span className="break-normal">
-                  Blended input and output price you paid over 30 days.
-                </span>
-              }
-            >
-              <span className="text-mono-caption whitespace-nowrap underline decoration-dotted decoration-control-border underline-offset-4">
-                {row.usage_30d.effective_price_per_million == null
-                  ? "—"
-                  : `${formatPricedRate(row.usage_30d.effective_price_per_million, "token")} effective`}
-              </span>
-            </Tooltip>
-            <span className="whitespace-nowrap text-caption text-subtle">
-              {row.usage_30d.requests}{" "}
-              {row.usage_30d.requests === 1 ? "request" : "requests"} · cache{" "}
-              {percent(row.usage_30d.cache_hit_rate)}
-            </span>
-          </span>
-        ) : (
-          <span className="text-mono-caption text-subtle">—</span>
-        ),
-    })
+  // On the subtle ink rung rather than faded, so its prices stay readable
+  // beside its tag.
+  for (const column of columns) {
+    const cell = column.cell
+    column.cell = (row) =>
+      row.offering.provider_filtered ? (
+        <span className={`contents ${FILTERED_INK}`}>{cell(row)}</span>
+      ) : (
+        cell(row)
+      )
   }
   if (canOverride || isOperator) {
-    // An organization admin cannot touch the deployment's price, but may set
-    // what their own organization is billed for a model it supplies the key
-    // for. An offering on one of the deployment's own instances is not one of
-    // those: the deployment settles that upstream bill, and the gateway refuses
-    // an override for it (otari#1164), so no action is offered rather than one
-    // that ends in a disabled dialog. The details follow the same line: the
-    // organization's for its own keys, the operator's for everything else.
+    // The gateway refuses a rate override on a deployment instance.
     columns.push({
       id: "actions",
       header: "Actions",
@@ -501,15 +592,7 @@ function CatalogBackLink() {
   const search = useLocation({
     select: (location) => location.state.catalogSearch,
   })
-  return (
-    <Link
-      to="/models"
-      search={search ?? {}}
-      className="text-link hover:text-link-hover"
-    >
-      ← Models
-    </Link>
-  )
+  return <BackLink to="/models" search={search ?? {}} label="Models" />
 }
 
 export function ModelDetailView({
@@ -539,6 +622,29 @@ export function ModelDetailView({
     workspace.selected?.workspace_id ?? "",
     workspace.isSettled,
   )
+  // The model the viewer asked to see measured speed for; the page stays
+  // mounted from one model to the next, and a click covers only the one it was on.
+  const [speedFor, setSpeedFor] = useState<string | undefined>(undefined)
+  const isSpeedRequested = speedFor === modelId
+  // The same model with how fast each offering answered the organization, read
+  // only once asked for: it comes from the organization's usage rows, which a
+  // busy organization takes seconds to read, so the page does not wait on it.
+  const measured = useCatalogModel(
+    modelId,
+    workspace.selected?.workspace_id ?? "",
+    workspace.isSettled && isSpeedRequested && !publicView,
+    true,
+  )
+  const orgFilters = useOrganizationProviderFilters(
+    !publicView && canManage(organization.data),
+  )
+  const workspaceFilters = useWorkspaceProviderFilters(
+    publicView ? null : (workspace.selected?.workspace_id ?? null),
+  )
+  const filters = {
+    organization: storedFilters(orgFilters.data),
+    workspace: storedFilters(workspaceFilters.data),
+  }
   const [quantization, setQuantization] = useState("all")
   const [useModel, setUseModel] = useState(false)
   const [editing, setEditing] = useState<CatalogOffering | undefined>(undefined)
@@ -550,7 +656,12 @@ export function ModelDetailView({
   }>({ column: "input", direction: "asc" })
   const [percentile, setPercentile] = useState<Percentile>("p50")
 
+  // A disabled query still hands back what it cached, so the speed is taken
+  // only once this visit asked for it.
+  const requestedSpeed = isSpeedRequested ? measured.data : undefined
   const model = selected.data
+    ? withMeasuredSpeed(selected.data, requestedSpeed)
+    : requestedSpeed
   const recordUseModel = (id: string) =>
     recordEvent(TELEMETRY_EVENTS.USE_MODEL_CLICKED, {
       model: id,
@@ -559,7 +670,22 @@ export function ModelDetailView({
   // Only a failure with nothing to show replaces the page. A background
   // refetch that fails (every pricing, provider, alias and settings write
   // invalidates this key) keeps the rendered model and says so above it.
-  if (selected.isError && !model) return <ErrorBanner error={selected.error} />
+  if (selected.isError && !model) {
+    return (
+      <PageStack>
+        {publicView ? (
+          <BackAnchor
+            href={publicCatalogHref()}
+            onClick={followInAppLink}
+            label="Models"
+          />
+        ) : (
+          <CatalogBackLink />
+        )}
+        <ErrorBanner error={selected.error} />
+      </PageStack>
+    )
+  }
   if (selected.isPending || !model) {
     return <PageLoading label="Loading model…" />
   }
@@ -571,7 +697,6 @@ export function ModelDetailView({
         .filter((query): query is string => !!query),
     ),
   ]
-  const withUsage = !publicView && hasUsage(model.offerings)
   const withSpeed = !publicView && hasSpeed(model.offerings)
   // A refetch can drop the speed columns while one of them is the sort.
   const activeSort =
@@ -599,30 +724,42 @@ export function ModelDetailView({
       ? "—"
       : list.map((model) => MODALITY_LABELS[model] ?? model).join(", ")
   const title = model.vendor ? `${model.vendor}: ${model.name}` : model.name
+  const isHidden = !publicView && model.hidden_by_provider_filters
+  const allowedCount = model.offerings.filter(
+    (offering) => !offering.provider_filtered,
+  ).length
+  const isFiltered =
+    !publicView && (isHidden || allowedCount < model.offerings.length)
+  const narrowed = model.offerings.some(isFilteredByWorkspace)
+  const filteredFor = narrowed ? "this workspace" : "your organization"
   const sortDescriptor: SortDescriptor = {
     column: activeSort.column,
     direction: activeSort.direction === "asc" ? "ascending" : "descending",
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      <nav aria-label="Breadcrumb" className="text-caption">
-        {publicView ? (
-          <a
-            href={publicCatalogHref()}
-            onClick={followInAppLink}
-            className="text-link hover:text-link-hover"
-          >
-            ← Models
-          </a>
-        ) : (
-          <CatalogBackLink />
-        )}
-      </nav>
+    <PageStack>
+      {publicView ? (
+        <BackAnchor
+          href={publicCatalogHref()}
+          onClick={followInAppLink}
+          label="Models"
+        />
+      ) : (
+        <CatalogBackLink />
+      )}
 
       {selected.isError ? <ErrorBanner error={selected.error} /> : null}
+      {isHidden && workspace.selected ? (
+        <InfoBanner>
+          No provider {filteredFor} allows serves this model.{" "}
+          <ChangeFiltersLink
+            workspaceId={narrowed ? workspace.selected.workspace_id : undefined}
+          />
+        </InfoBanner>
+      ) : null}
 
-      <header className="flex flex-col gap-3">
+      <header className="otari-page-intro flex flex-col gap-3 pb-4 md:pb-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 flex-col gap-2">
             <h1 className="text-display break-words">{title}</h1>
@@ -645,7 +782,7 @@ export function ModelDetailView({
                 Providers
               </Link>
             ) : null}
-            {model.offerings.length === 0 ? null : publicView ? (
+            {model.offerings.length === 0 || isHidden ? null : publicView ? (
               // Signup where the deployment offers it, sign-in otherwise; the
               // model is reopened once the new session starts.
               <a
@@ -677,37 +814,34 @@ export function ModelDetailView({
             {model.description}
           </p>
         ) : null}
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-          <Stat
-            label="Modalities"
-            value={`${modalities(model.input_modalities)} → ${modalities(model.output_modalities)}`}
-          />
-          <Stat
-            label="Context"
-            value={
-              model.context_window == null
-                ? "—"
-                : `up to ${formatContext(model.context_window)}`
-            }
-          />
-          <Stat
-            label="Max output"
-            value={
-              model.max_output_tokens == null
-                ? "—"
-                : `up to ${formatContext(model.max_output_tokens)}`
-            }
-          />
-          <Stat
-            label="Released"
-            value={formatReleaseDate(model.release_date)}
-          />
-          <Stat label="Knowledge" value={model.knowledge_cutoff ?? "—"} />
-        </div>
-        <section
-          aria-labelledby="model-capabilities"
-          className="flex flex-wrap items-center gap-x-5 gap-y-2"
-        >
+      </header>
+      {isFiltered ? <FilteredStats offerings={model.offerings} /> : null}
+      <KpiStrip isEmpty={false}>
+        <Stat
+          label="Modalities"
+          value={`${modalities(model.input_modalities)} → ${modalities(model.output_modalities)}`}
+        />
+        <Stat
+          label="Context"
+          value={
+            model.context_window == null
+              ? "—"
+              : `up to ${formatContext(model.context_window)}`
+          }
+        />
+        <Stat
+          label="Max output"
+          value={
+            model.max_output_tokens == null
+              ? "—"
+              : `up to ${formatContext(model.max_output_tokens)}`
+          }
+        />
+        <Stat label="Released" value={formatReleaseDate(model.release_date)} />
+        <Stat label="Knowledge" value={model.knowledge_cutoff ?? "—"} />
+      </KpiStrip>
+      <Section aria-labelledby="model-capabilities">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           <h2 id="model-capabilities" className="text-overline">
             Capabilities
           </h2>
@@ -747,109 +881,119 @@ export function ModelDetailView({
               No capability metadata for this model.
             </span>
           )}
-        </section>
-      </header>
+        </div>
+      </Section>
 
-      <div className="border-t border-border" />
-
-      <div className="flex min-w-0 flex-col gap-10">
-        <section
-          id="providers"
-          aria-labelledby="providers-title"
-          className="flex scroll-mt-4 flex-col gap-3"
-        >
-          <div className="flex flex-col gap-1">
-            <h2 id="providers-title" className="text-heading">
-              Providers
-            </h2>
-            <p className="max-w-prose text-sm text-muted">
-              Several providers serve the same model. Each row is one offering:
-              {publicView
-                ? " what it costs. "
-                : ` what you pay and where that price comes from. "Use this model" has the request to send, to the gateway's pick or a provider you pin. `}
-              {model.offering_count} on {model.provider_count}{" "}
-              {model.provider_count === 1 ? "provider" : "providers"}, cheapest
-              first.
-              {withUsage
-                ? " Yours, 30d is the blended input and output price you paid over 30 days."
-                : null}
-              {withSpeed
-                ? " Latency (time to first token) and throughput are your own requests over 7 days."
-                : null}
-            </p>
-          </div>
-          {/* No card: the table sits on the canvas, bounded by its own rules
-              (design/data.md). */}
-          <div className="flex min-w-0 flex-col gap-4">
-            {quantizations.length > 0 || withSpeed ? (
-              <div className="otari-toolbar flex flex-wrap items-center gap-2">
-                {quantizations.length > 0 ? (
-                  <FilterSelect
-                    ariaLabel="Filter quantization"
-                    value={quantization}
-                    onChange={setQuantization}
-                    options={[
-                      { value: "all", label: "Any quantization" },
-                      ...quantizations.map((query) => ({
-                        value: query,
-                        label: query,
-                      })),
-                    ]}
-                  />
-                ) : null}
-                {withSpeed ? (
-                  <Segmented
-                    label="Latency and throughput percentile"
-                    options={PERCENTILES}
-                    value={percentile}
-                    onChange={(next) =>
-                      setPercentile(next === "p95" ? "p95" : "p50")
-                    }
-                  />
-                ) : null}
-              </div>
-            ) : null}
-            <TableScrollFrame className="otari-offerings-table">
-              <DataTable
-                ariaLabel={`Offerings of ${model.name}`}
-                columns={offeringColumns({
-                  canOverride,
-                  isOperator,
-                  withUsage,
-                  withSpeed,
-                  percentile,
-                  withSource: !publicView,
-                  onEditDetails: setEditing,
-                  onSetRate: (offering) =>
-                    void navigate({
-                      to: "/organization/provider-keys",
-                      search: { override: offering.selector },
-                    }),
-                })}
-                rows={rows}
-                getRowKey={(row) => row.offering.selector}
-                sortDescriptor={sortDescriptor}
-                onSortChange={(descriptor) =>
-                  setSort({
-                    column: String(descriptor.column) as OfferingSortColumn,
-                    direction:
-                      descriptor.direction === "ascending" ? "asc" : "desc",
-                  })
-                }
-                emptyContent="No provider you can use serves this model."
+      <Section id="providers" aria-labelledby="providers-title">
+        <div className="flex flex-col gap-1">
+          <h2 id="providers-title" className="text-heading">
+            Providers
+          </h2>
+          <p className="max-w-prose text-sm text-muted">
+            Several providers serve the same model. Each row is one offering:
+            {publicView
+              ? " what it costs. "
+              : ` what you pay and where that price comes from. "Use this model" has the request to send, to the gateway's pick or a provider you pin. `}
+            {isFiltered
+              ? `${countOf(allowedCount, "offering")} ${filteredFor} can use, of ${model.offerings.length}; ${narrowed ? "provider filters" : "its filters"} set aside the rest. Cheapest first.`
+              : `${model.offering_count} on ${countOf(model.provider_count, "provider")}, cheapest first.`}
+            {withSpeed
+              ? " Latency (time to first token) and throughput are your own requests over 7 days."
+              : null}
+          </p>
+        </div>
+        {quantizations.length > 0 || withSpeed || !publicView ? (
+          <div className="otari-toolbar flex flex-wrap items-center gap-2">
+            {quantizations.length > 0 ? (
+              <FilterSelect
+                ariaLabel="Filter quantization"
+                value={quantization}
+                onChange={setQuantization}
+                options={[
+                  { value: "all", label: "Any quantization" },
+                  ...quantizations.map((query) => ({
+                    value: query,
+                    label: query,
+                  })),
+                ]}
               />
-            </TableScrollFrame>
+            ) : null}
+            {withSpeed ? (
+              <Segmented
+                label="Latency and throughput percentile"
+                options={PERCENTILES}
+                value={percentile}
+                onChange={(next) =>
+                  setPercentile(next === "p95" ? "p95" : "p50")
+                }
+              />
+            ) : null}
+            {/* Asked for, not merely answered: a cached read stays successful
+                    while the query it belongs to is off again, and the button is
+                    what asks for it. It stays on show until the request this
+                    visit made lands, so a failed one can be asked again. */}
+            {publicView || (isSpeedRequested && measured.isSuccess) ? null : (
+              <Button
+                size="sm"
+                variant="ghost"
+                isPending={measured.isFetching}
+                onPress={() =>
+                  isSpeedRequested
+                    ? void measured.refetch()
+                    : setSpeedFor(modelId)
+                }
+              >
+                Show measured speed
+              </Button>
+            )}
+            {isSpeedRequested && measured.isSuccess && !withSpeed ? (
+              <span className="text-caption">
+                Not enough of your requests in the last 7 days to measure.
+              </span>
+            ) : null}
           </div>
-          {unpriced > 0 && defaultPricing === false ? (
-            <p className="text-caption">
-              Default pricing is off, so an offering with no stored rate is
-              unpriced.
-              {isOperator ? " Both switches live on Settings." : ""}
-            </p>
-          ) : null}
-        </section>
-        <OfferingPriceRules offerings={model.offerings} />
-      </div>
+        ) : null}
+        {measured.isError ? <ErrorBanner error={measured.error} /> : null}
+        <TableScrollFrame className="otari-offerings-table">
+          <DataTable
+            ariaLabel={`Offerings of ${model.name}`}
+            columns={offeringColumns({
+              canOverride,
+              isOperator,
+              withSpeed,
+              percentile,
+              withSource: !publicView,
+              filters,
+              vendor: model.vendor,
+              onEditDetails: setEditing,
+              onSetRate: (offering) =>
+                void navigate({
+                  to: "/organization/provider-keys",
+                  search: { override: offering.selector },
+                }),
+            })}
+            rows={rows}
+            getRowKey={(row) => row.offering.selector}
+            sortDescriptor={sortDescriptor}
+            onSortChange={(descriptor) =>
+              setSort({
+                column: String(descriptor.column) as OfferingSortColumn,
+                direction:
+                  descriptor.direction === "ascending" ? "asc" : "desc",
+              })
+            }
+            emptyContent="No provider you can use serves this model."
+          />
+        </TableScrollFrame>
+        {unpriced > 0 && defaultPricing === false ? (
+          <p className="text-caption">
+            Default pricing is off, so an offering with no stored rate is
+            unpriced.
+            {isOperator ? " Both switches live on Settings." : ""}
+          </p>
+        ) : null}
+      </Section>
+      <OfferingPriceRules offerings={model.offerings} />
       {editing === undefined ? null : (
         <ModelDetailsDialog
           key={editing.selector}
@@ -881,11 +1025,12 @@ export function ModelDetailView({
       {publicView ? null : (
         <UseModelDrawer
           model={model}
+          filters={filters}
           isOpen={useModel}
           onOpenChange={setUseModel}
         />
       )}
-    </div>
+    </PageStack>
   )
 }
 

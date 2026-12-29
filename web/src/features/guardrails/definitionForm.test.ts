@@ -5,6 +5,7 @@ import {
   buildCreateKwargs,
   definitionFieldSpecs,
   heldSecrets,
+  keepsSecretsBesideChanges,
   seedableArguments,
 } from "@/features/guardrails/definitionForm"
 import {
@@ -123,5 +124,63 @@ describe("buildCreateKwargs", () => {
     expect(buildCreateKwargs([endpoint], { endpoint: "" }, new Set())).toEqual(
       {},
     )
+  })
+})
+
+describe("keepsSecretsBesideChanges", () => {
+  const specs = [
+    apiKey,
+    endpoint,
+    spec({ name: "project_id" }),
+    spec({ name: "threshold", type: "number" }),
+    spec({ name: "breakdown", type: "boolean" }),
+  ]
+  const stored = {
+    endpoint: "https://api.lakera.ai/v2/guard",
+    project_id: "proj-1",
+    threshold: 0.5,
+    breakdown: false,
+  }
+
+  it("lets a held secret stay beside the same arguments, or a changed number or switch", () => {
+    for (const changed of [{}, { threshold: 0.9 }, { breakdown: true }]) {
+      expect(
+        keepsSecretsBesideChanges(specs, stored, {
+          ...stored,
+          api_key: REDACTED_SECRET,
+          ...changed,
+        }),
+      ).toBe(false)
+    }
+  })
+
+  it("refuses a held secret beside any other change", () => {
+    const { endpoint: _dropped, ...withoutEndpoint } = stored
+    for (const kwargs of [
+      { ...stored, endpoint: "https://eu.api.lakera.ai/v2/guard" },
+      { ...stored, endpoint: "https://api.lakera.ai/v2/other" },
+      { ...stored, endpoint: "api.lakera.ai.evil.example:443" },
+      { ...stored, project_id: "proj-2" },
+      { ...stored, threshold: "0.9" },
+      { ...stored, base_url: "https://elsewhere.example/v1" },
+      withoutEndpoint,
+    ]) {
+      expect(
+        keepsSecretsBesideChanges(specs, stored, {
+          ...kwargs,
+          api_key: REDACTED_SECRET,
+        }),
+      ).toBe(true)
+    }
+  })
+
+  it("lets anything change once every secret is typed again", () => {
+    expect(
+      keepsSecretsBesideChanges(specs, stored, {
+        ...stored,
+        endpoint: "https://eu.api.lakera.ai/v2/guard",
+        api_key: "typed",
+      }),
+    ).toBe(false)
   })
 })

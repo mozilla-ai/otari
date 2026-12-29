@@ -23,7 +23,10 @@ import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { SearchField } from "@/design-system/forms/SearchField"
 import { Dot } from "@/design-system/indicators/Dot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
+import { Toolbar } from "@/design-system/layout/Toolbar"
 import {
   useDeploymentAdminAccess,
   useDeploymentUsers,
@@ -33,6 +36,7 @@ import {
 import { formatRelative } from "@/shared/helpers/format"
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useDebounced } from "@/shared/hooks/useDebounced"
+import { useToast } from "@/shared/hooks/useToast"
 
 import {
   accountLabel,
@@ -103,6 +107,7 @@ export function DeploymentAccountsPage() {
   const search = useDebounced(url.get("q").trim().slice(0, MAX_SEARCH_LENGTH))
   const accounts = useDeploymentUsers({ page, pageSize, search }, isGranted)
   const update = useUpdateDeploymentUser()
+  const toast = useToast()
   const isBootstrapOperator = useIsBootstrapOperator().data === true
   const [deactivating, setDeactivating] = useState<DeploymentUser>()
   const [handingTo, setHandingTo] = useState<DeploymentUser>()
@@ -225,12 +230,31 @@ export function DeploymentAccountsPage() {
                     ? `Remove operator access from ${accountLabel(account)}${blocked ? ` (${blocked})` : ""}`
                     : `Grant operator access to ${accountLabel(account)}`
                 }
-                onPress={() =>
-                  update.mutate({
-                    id: account.id,
-                    body: { is_superuser: !account.is_superuser },
-                  })
-                }
+                onPress={() => {
+                  const { id } = account
+                  if (account.is_superuser) {
+                    const label = accountLabel(account)
+                    // The call's own promise: a toast's Undo would otherwise
+                    // take over the `onSuccess` of a call still in flight.
+                    update
+                      .mutateAsync({ id, body: { is_superuser: false } })
+                      .then(() =>
+                        toast.show({
+                          title: "Operator access removed",
+                          description: label,
+                          actionLabel: "Undo",
+                          onAction: () =>
+                            update.mutate({
+                              id,
+                              body: { is_superuser: true },
+                            }),
+                        }),
+                      )
+                      .catch(() => {})
+                    return
+                  }
+                  update.mutate({ id, body: { is_superuser: true } })
+                }}
               />
               <RowAction
                 // The same strike the roster's Block wears, because it is
@@ -264,7 +288,7 @@ export function DeploymentAccountsPage() {
         },
       },
     ],
-    [update, isBootstrapOperator],
+    [update, toast, isBootstrapOperator],
   )
 
   if (access.isLoading) {
@@ -280,10 +304,10 @@ export function DeploymentAccountsPage() {
   // the registry already answers.
   if (access.isError) {
     return (
-      <div className="flex flex-col">
+      <PageStack>
         <PageIntro title="Accounts" />
         <ErrorBanner error={access.error} />
-      </div>
+      </PageStack>
     )
   }
 
@@ -293,18 +317,18 @@ export function DeploymentAccountsPage() {
   // URL or whose access was taken away while the page was open.
   if (!isGranted) {
     return (
-      <div className="flex flex-col">
+      <PageStack>
         <PageIntro title="Accounts" />
         <EmptyState
           title="Accounts is not available to you"
           description="Managing the deployment's accounts is for its operators. Ask one of them if you need access here."
         />
-      </div>
+      </PageStack>
     )
   }
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro title="Accounts" />
 
       <ErrorBanner error={accounts.error ?? update.error} />
@@ -316,37 +340,43 @@ export function DeploymentAccountsPage() {
         bootstrap operator can hand that role to another operator.
       </InfoBanner>
 
-      <SearchField
-        label="Search accounts"
-        placeholder="Search by name or email"
-        value={url.get("q")}
-        onChange={(value) => url.patch({ q: value, page: 0 })}
-        className="mb-3 md:w-80"
-      />
+      <Section>
+        <Toolbar>
+          <SearchField
+            label="Search accounts"
+            placeholder="Search by name or email"
+            value={url.get("q")}
+            onChange={(value) => url.patch({ q: value, page: 0 })}
+            className="md:w-80"
+          />
+        </Toolbar>
 
-      <TableScrollFrame className="otari-accounts-table">
-        <DataTable
-          mobileLayout="cards"
-          ariaLabel="Deployment accounts"
-          columns={columns}
-          rows={rows}
-          getRowKey={(account) => account.id}
-          isLoading={accounts.isLoading}
-          emptyContent={
-            search ? "No accounts match this search." : "No accounts yet."
-          }
+        <TableScrollFrame className="otari-accounts-table">
+          <DataTable
+            mobileLayout="cards"
+            ariaLabel="Deployment accounts"
+            columns={columns}
+            rows={rows}
+            getRowKey={(account) => account.id}
+            isLoading={accounts.isLoading}
+            // The caller's own account is always listed, until a search.
+            loadingRows={search ? undefined : 1}
+            emptyContent={
+              search ? "No accounts match this search." : "No accounts yet."
+            }
+          />
+        </TableScrollFrame>
+        <TablePagination
+          page={page}
+          pageSize={pageSize}
+          total={accounts.data?.count ?? null}
+          rowsOnPage={rows.length}
+          onPageChange={(next) => url.patch({ page: next })}
+          onPageSizeChange={(size) => url.patch({ size, page: 0 })}
+          isFetching={accounts.isFetching}
+          label="accounts"
         />
-      </TableScrollFrame>
-      <TablePagination
-        page={page}
-        pageSize={pageSize}
-        total={accounts.data?.count ?? null}
-        rowsOnPage={rows.length}
-        onPageChange={(next) => url.patch({ page: next })}
-        onPageSizeChange={(size) => url.patch({ size, page: 0 })}
-        isFetching={accounts.isFetching}
-        label="accounts"
-      />
+      </Section>
 
       <BlockedEmailsSection />
 
@@ -372,10 +402,21 @@ export function DeploymentAccountsPage() {
         error={update.error}
         onConfirm={() => {
           if (deactivating) {
-            update.mutate(
-              { id: deactivating.id, body: { is_active: false } },
-              { onSuccess: () => setDeactivating(undefined) },
-            )
+            const { id } = deactivating
+            const label = accountLabel(deactivating)
+            update
+              .mutateAsync({ id, body: { is_active: false } })
+              .then(() => {
+                setDeactivating(undefined)
+                toast.show({
+                  title: "Account deactivated",
+                  description: label,
+                  actionLabel: "Undo",
+                  onAction: () =>
+                    update.mutate({ id, body: { is_active: true } }),
+                })
+              })
+              .catch(() => {})
           }
         }}
       />
@@ -392,6 +433,6 @@ export function DeploymentAccountsPage() {
         account={linkFor}
         onClose={() => setLinkFor(undefined)}
       />
-    </div>
+    </PageStack>
   )
 }

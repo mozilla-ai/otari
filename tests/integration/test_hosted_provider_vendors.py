@@ -152,6 +152,7 @@ def test_each_model_names_its_vendor_and_each_vendor_is_counted(
         "serving": 2,
         "unpriced": 0,
         "unavailable": 0,
+        "delisted": 0,
         "custom_differs": 0,
     }
     assert vendors["black-forest-labs"]["unpriced"] == 1
@@ -236,6 +237,7 @@ def test_a_switch_stored_under_a_name_no_model_goes_by_is_listed_and_can_be_clea
         "serving": 0,
         "unpriced": 0,
         "unavailable": 0,
+        "delisted": 0,
         "custom_differs": 0,
     }
     assert cleared["enabled"] is True
@@ -266,8 +268,8 @@ def test_a_vendors_models_are_switched_together_and_an_unpriced_one_stays_off(
         f"{PATH}/models/switch", json={"vendor": "black-forest-labs", "enabled": True}, headers=master_key_header
     )
 
-    assert withheld.json() == {"changed": 2, "skipped_unpriced": 0, "skipped_unavailable": 0}
-    assert served.json() == {"changed": 0, "skipped_unpriced": 1, "skipped_unavailable": 0}
+    assert withheld.json() == {"changed": 2, "skipped_unpriced": 0, "skipped_unavailable": 0, "skipped_delisted": 0}
+    assert served.json() == {"changed": 0, "skipped_unpriced": 1, "skipped_unavailable": 0, "skipped_delisted": 0}
     rows = {row["model"]: row for row in _models(client, master_key_header)["data"]}
     assert rows[QWEN]["enabled"] is False
     assert rows[QWEN]["disabled_reason"] == "operator"
@@ -275,7 +277,7 @@ def test_a_vendors_models_are_switched_together_and_an_unpriced_one_stays_off(
 
     again = client.post(f"{PATH}/models/switch", json={"vendor": "Alibaba", "enabled": True}, headers=master_key_header)
 
-    assert again.json() == {"changed": 2, "skipped_unpriced": 0, "skipped_unavailable": 0}
+    assert again.json() == {"changed": 2, "skipped_unpriced": 0, "skipped_unavailable": 0, "skipped_delisted": 0}
 
 
 @pytest.mark.usefixtures("together")
@@ -295,7 +297,7 @@ def test_serving_all_of_a_vendor_leaves_a_model_its_provider_refused_off(
         f"{PATH}/models/switch", json={"vendor": "Alibaba", "enabled": True}, headers=master_key_header
     )
 
-    assert served.json() == {"changed": 1, "skipped_unpriced": 0, "skipped_unavailable": 1}
+    assert served.json() == {"changed": 1, "skipped_unpriced": 0, "skipped_unavailable": 1, "skipped_delisted": 0}
     rows = {row["model"]: row for row in _models(client, master_key_header)["data"]}
     assert rows[QWEN]["enabled"] is False
     assert rows[CODER]["enabled"] is True
@@ -329,7 +331,7 @@ def test_serving_all_of_a_vendor_sees_a_refusal_recorded_while_it_ran(
         f"{PATH}/models/switch", json={"vendor": "Alibaba", "enabled": True}, headers=master_key_header
     )
 
-    assert served.json() == {"changed": 1, "skipped_unpriced": 0, "skipped_unavailable": 1}
+    assert served.json() == {"changed": 1, "skipped_unpriced": 0, "skipped_unavailable": 1, "skipped_delisted": 0}
 
 
 @pytest.mark.usefixtures("together")
@@ -356,7 +358,7 @@ def test_serving_all_of_a_vendor_skips_a_model_whose_price_went_while_it_ran(
         f"{PATH}/models/switch", json={"vendor": "Alibaba", "enabled": True}, headers=master_key_header
     )
 
-    assert served.json() == {"changed": 1, "skipped_unpriced": 1, "skipped_unavailable": 0}
+    assert served.json() == {"changed": 1, "skipped_unpriced": 1, "skipped_unavailable": 0, "skipped_delisted": 0}
     with db_session_factory() as db:
         states = dict(
             db.execute(
@@ -418,6 +420,51 @@ def test_a_dry_run_names_what_a_reset_would_change_and_writes_nothing(
     assert body["skipped_no_default"] == [DEEPSEEK]
     rows = {row["model"]: row for row in _models(client, master_key_header)["data"]}
     assert rows[QWEN]["price_source"] == "deployment"
+
+
+@pytest.mark.usefixtures("together")
+def test_a_dry_run_does_not_call_a_price_that_differs_only_in_its_block_a_match(
+    client: TestClient, master_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every token rate agrees, so only the block tells the operator's search price from the default's."""
+    table: dict[str, dict[str, Any]] = {
+        QWEN: {"text": {"input": {"price": 0.15}, "output": {"price": 0.2}}, "web_search": {"price": 10}},
+        CODER: {"text": {"input": {"price": 2.0}, "output": {"price": 2.0}}, "web_search": {"price": 10}},
+    }
+
+    async def _defaults_for(
+        self: HostedOffers, provider: str, models: Any, *, implementation: str | None = None
+    ) -> dict[str, ModelPricing]:
+        return {
+            model: ModelPricing(
+                model_key=f"{provider}:{model}",
+                input_price_per_million=block["text"]["input"]["price"],
+                output_price_per_million=block["text"]["output"]["price"],
+                origin=SEED_ORIGIN,
+                rates=block,
+            )
+            for model, block in table.items()
+            if model in models
+        }
+
+    monkeypatch.setattr(HostedOffers, "defaults_for", _defaults_for)
+    for model in (QWEN, CODER):
+        response = client.post(
+            f"{API_ROOT}/pricing",
+            json={"model_key": f"together:{model}", "rates": table[model]},
+            headers=master_key_header,
+        )
+        assert response.status_code == 200, response.text
+    response = client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": f"together:{QWEN}", "rates": {**table[QWEN], "web_search": {"price": 4}}},
+        headers=master_key_header,
+    )
+    assert response.status_code == 200, response.text
+
+    body = client.post(f"{PATH}/models/reset-prices", json={"dry_run": True}, headers=master_key_header).json()
+
+    assert {change["model"]: change["matches"] for change in body["changes"]} == {CODER: True, QWEN: False}
 
 
 @pytest.mark.usefixtures("together", "defaults")

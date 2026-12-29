@@ -1,33 +1,5 @@
-"""Spans an instrumented agent sends to the OTLP receiver, projected into trace documents.
-
-Every span is kept, not only the ones that carry token usage: an agent's own
-spans (``invoke_agent``, ``execute_tool``) are what the gateway cannot see for
-itself. A span's session is the Claude session or the conversation it names
-(``anthropic.session.id``, ``gen_ai.conversation.id``), or its OTel trace when it names none.
-
-Claude Code's own spans follow neither the GenAI conventions nor the Agent SDK's
-names: each says what it is in ``span.type`` and names its session in
-``session.id``. Every interaction is the root of an OTel trace of its own, so
-without that session a conversation would read as one trace per turn.
-
-``otari hook`` reports each gate it checked the same way, on the session the
-harness named, as a guardrail span: required gates block, advisory ones only
-flag. A gate span names the tool call it checked, and a read attaches it there.
-A gate that fired is the guardrail working, so neither it nor the tool call it
-stopped is an error: only a gate that could not decide is. A judge whose calls
-ran on a second model reports that model's tokens on a child usage span, which
-the usage ledger prices and a trace leaves out.
-
-What a Claude Code model request cost is not on its span: the usage ledger
-prices it from the ``api_request`` event on the logs signal. That ingest hands
-each priced request back as a usage span, keyed by the request's id so a retried
-export counts once, and a read folds its cost onto the request it priced.
-
-Nothing is passed through verbatim. Each name and value is projected the way the
-gateway's own spans are, so text an agent put in a span name or attribute never
-reaches the store, and the original OTLP body is never kept. Numbers and times
-are clamped to what the store holds, and a span that cannot be projected is
-dropped and counted, never allowed to fail the export that carried it.
+"""Claude Code spans name their session in session.id and each interaction roots its own OTel trace,
+so a conversation would read as one trace per turn.
 """
 
 import hashlib
@@ -42,7 +14,7 @@ from typing import Any
 from gateway.log_config import logger
 from gateway.services.external_usage_service import PricedEvent
 from gateway.services.traces._collector import call_id_digest, identifier_or_none
-from gateway.services.traces._identity import SessionRef
+from gateway.services.traces._identity import SessionRef, unreserved_harness
 from gateway.services.traces._writer import SPANS_DROPPED, TraceWriter
 from gateway.types.traces import (
     GATE_USAGE_SEPARATOR,
@@ -58,7 +30,6 @@ from gateway.types.traces import (
     is_identifier_list,
 )
 
-# ``gen_ai.operation.name`` values, by the span kind they are.
 _LLM_OPERATIONS = frozenset({"chat", "text_completion", "generate_content", "embeddings"})
 _AGENT_OPERATIONS = frozenset({"invoke_agent", "create_agent", "invoke_workflow", "plan"})
 _TOOL_OPERATIONS = frozenset({"execute_tool"})
@@ -67,18 +38,16 @@ _CLAUDE_CODE_SCOPE_PREFIX = "com.anthropic.claude_code"
 _CLAUDE_CODE_HARNESS = "claude-code"
 _MANAGED_AGENTS_MODEL_REQUEST = "anthropic.model_request"
 _CLAUDE_CODE_KINDS = {"interaction": "step", "llm_request": "llm", "tool": "tool"}
-# The child of a tool span that records whether it was allowed to run, and by
-# whom: ``source`` is ``hook`` when a hook refused it.
+# source is hook when a hook refused the tool.
 _CLAUDE_CODE_DECISION = "tool.blocked_on_user"
 _CLAUDE_CODE_EXECUTION = "tool.execution"
 
 HOOK_SCOPE = "otari.hook"
 _HOOK_USAGE_SPAN = "otari.gate.usage"
-# The usage sources a session's cost is imported from: Claude Code's model requests and a judge gate's.
 CLAUDE_CODE_USAGE_SOURCE = "claude_code"
 HOOK_USAGE_SOURCE = "otari-hook"
 _SESSION_USAGE_SOURCES = frozenset({CLAUDE_CODE_USAGE_SOURCE, HOOK_USAGE_SOURCE})
-# A gate that could not decide, which reads like a guardrail that could not run.
+# A gate that could not decide reads like a guardrail that could not run.
 _UNDECIDED_GATE = frozenset({"unknown", "error", "not_run"})
 _GATE_ATTRIBUTES = (
     "otari.gate.type",
@@ -88,12 +57,10 @@ _GATE_ATTRIBUTES = (
     "otari.policy.digest",
 )
 
-# Instrumentation scopes known to count the cache outside ``gen_ai.usage.input_tokens``, as
-# Anthropic's API does: OpenLIT passes Anthropic's counts through, and ``otari hook`` reports its
-# judge's the same way. OpenLLMetry counts it in, as the GenAI conventions say it should.
+# OpenLIT passes Anthropic's counts through and otari hook reports its judge's the same way;
+# OpenLLMetry counts the cache in.
 _ADDITIVE_CACHE_SCOPES = frozenset({"openlit.instrumentation.anthropic", HOOK_SCOPE})
 _INCLUSIVE_CACHE_SCOPES = frozenset({"opentelemetry.instrumentation.anthropic"})
-# The cache-write count's names: the GenAI registry's, the one OpenLLMetry and OpenLIT send, and ``otari hook``'s.
 CACHE_WRITE_ATTRIBUTES = (
     "gen_ai.usage.cache_write.input_tokens",
     "gen_ai.usage.cache_creation.input_tokens",
@@ -102,18 +69,15 @@ CACHE_WRITE_ATTRIBUTES = (
 
 # Token counts and durations are stored as 32-bit integers.
 _INT32_MAX = 2_147_483_647
-# Digits a numeric string attribute may have: anything longer is past the clamp anyway.
 _MAX_INT_DIGITS = 19
-# How far ahead of the gateway's clock an exporter's clock may run.
 _FUTURE_SKEW = timedelta(minutes=5)
 
-# Spans of one export that are kept. Well under the writer's queue, so one export
-# can never fill it and starve every other request's trace.
+# Kept well under the writer's queue, so one export can never fill it and starve every other
+# request's trace.
 MAX_SPANS_PER_EXPORT = 1_000
 
-# Sessions one export may write. Each is a trace row of its own, so the span cap
-# alone does not bound how many traces an export creates; kept well under it, so it
-# binds.
+# Each session is a trace row, so the span cap alone does not bound how many traces an export
+# creates.
 MAX_TRACES_PER_EXPORT = 100
 
 
@@ -131,21 +95,17 @@ class OtlpSpan:
 
     @property
     def claude_code_type(self) -> str | None:
-        """The ``span.type`` of a span Claude Code sent, or None for any other exporter's."""
         if not self.scope.startswith(_CLAUDE_CODE_SCOPE_PREFIX):
             return None
         return _str(self.attributes, "span.type")
 
     @property
     def names_harness_session(self) -> bool:
-        """Whether ``session.id`` is the harness's session: on Claude Code's spans and ``otari hook``'s."""
         return self.scope == HOOK_SCOPE or self.claude_code_type is not None
 
 
 @dataclass(frozen=True)
 class _ToolFacts:
-    """What a Claude Code tool span's children say about it: who decided, and whether it ran."""
-
     decision: str | None = None
     source: str | None = None
     failed: bool = False
@@ -171,20 +131,14 @@ class _Window:
 
 
 def _request_id(attributes: Mapping[str, Any]) -> str | None:
-    """A model request's provider id, which the usage ledger prices it by.
-
-    It is an id, so it is held to the id pattern rather than a name's: a name
-    refuses anything shaped like a credential, which a request id often is.
+    """Held to the id pattern rather than a name's, since a name refuses anything shaped like a
+    credential, which a request id often is.
     """
     value = _str(attributes, "request_id")
     return value if value is not None and ID_PATTERN.fullmatch(value) else None
 
 
 def usage_event_id(span: OtlpSpan) -> str | None:
-    """The id the usage ledger prices a GenAI span's call by: its response id, or the span's own.
-
-    Held to the id pattern, like a Claude Code request's: a span carries only an id it can fold a cost onto.
-    """
     if span.name == _MANAGED_AGENTS_MODEL_REQUEST and _str(span.attributes, "anthropic.session.id"):
         value = f"{span.trace_id}:{span.span_id}"  # a Managed Agents turn is priced by its own span
     else:
@@ -201,7 +155,6 @@ def _str(attributes: Mapping[str, Any], *keys: str) -> str | None:
 
 
 def _int(attributes: Mapping[str, Any], key: str) -> int | None:
-    """A non-negative count, clamped to what the store holds, or None when the value is not one."""
     value = attributes.get(key)
     if isinstance(value, bool):
         return None
@@ -220,10 +173,6 @@ def _int(attributes: Mapping[str, Any], key: str) -> int | None:
 
 
 def _joined(attributes: Mapping[str, Any], key: str) -> str | None:
-    """An array-of-strings attribute joined for storage, or None unless every element is an identifier.
-
-    A bare string is read as an array of one.
-    """
     value = attributes.get(key)
     items = (value,) if isinstance(value, str) else value
     if not isinstance(items, list | tuple) or not items or not all(isinstance(item, str) for item in items):
@@ -269,13 +218,8 @@ def _named_session(span: OtlpSpan) -> str | None:
 
 
 def otlp_sessions(spans: Iterable[OtlpSpan]) -> dict[tuple[str, str], SessionRef]:
-    """Each span's session, keyed by its OTel trace and span id.
-
-    A span that names no session is in its nearest ancestor's that does, failing
-    that in the first one its OTel trace names, and failing that in the OTel
-    trace's own. An emitter names its conversation on the root span alone, so
-    only spans of one export are seen: one whose trace's session arrives in
-    another export is grouped by its OTel trace.
+    """An emitter names its conversation on the root span alone, so only spans of one export are
+    seen; others group by their OTel trace.
     """
     spans = [span for span in spans if span.trace_id and span.span_id]
     named = {(span.trace_id, span.span_id): _named_session(span) for span in spans}
@@ -284,7 +228,6 @@ def otlp_sessions(spans: Iterable[OtlpSpan]) -> dict[tuple[str, str], SessionRef
     for (trace_id, _), name in named.items():
         if name is not None:
             traces.setdefault(trace_id, name)
-    # Each span's resolved name, kept for every span a walk passes so no chain is walked twice.
     resolved: dict[tuple[str, str], str | None] = {}
     sessions: dict[tuple[str, str], SessionRef] = {}
     for span in spans:
@@ -306,10 +249,8 @@ def otlp_sessions(spans: Iterable[OtlpSpan]) -> dict[tuple[str, str], SessionRef
 
 
 def _tool_facts(spans: Iterable[OtlpSpan]) -> dict[tuple[str, str], _ToolFacts]:
-    """Each Claude Code tool span's decision and execution outcome, keyed by its OTel trace and span id.
-
-    Only children in the same export are seen. One the batch exporter sent apart
-    from its tool is still stored with its own decision; the tool then reads as run.
+    """A child the batch exporter sent apart from its tool is stored with its own decision; the tool
+    then reads as run.
     """
     facts: dict[tuple[str, str], _ToolFacts] = {}
     for span in spans:
@@ -330,21 +271,16 @@ def _tool_facts(spans: Iterable[OtlpSpan]) -> dict[tuple[str, str], _ToolFacts]:
 
 
 def _span_id(otel_trace_id: str, otel_span_id: str) -> str:
-    """A received span's id: unique per OTel trace, since spans of several share one session.
-
-    Hashed rather than concatenated, so it stays identifier-shaped and within the
-    id length whatever the exporter sent, and apart from the gateway's own ids.
+    """Hashed so it stays identifier-shaped and within the id length whatever the exporter sent, and
+    apart from the gateway's own ids.
     """
     digest = hashlib.sha256(f"{otel_trace_id}\x00{otel_span_id}".encode()).hexdigest()[:32]
     return f"otlp-{digest}"
 
 
 def cache_in_input(scope: str, input_tokens: int, cached: int) -> bool:
-    """Whether a GenAI span's ``input_tokens`` already count its ``cached`` reads and writes.
-
-    By the emitter where its scope is known. Otherwise by the GenAI conventions,
-    which count cached tokens inside ``input_tokens``, so cached tokens that
-    outnumber it were reported on top of it instead.
+    """GenAI conventions count cached tokens inside input_tokens, so cached tokens that outnumber it
+    were reported on top of it.
     """
     if scope in _ADDITIVE_CACHE_SCOPES:
         return False
@@ -354,20 +290,17 @@ def cache_in_input(scope: str, input_tokens: int, cached: int) -> bool:
 
 
 def _first_int(attributes: Mapping[str, Any], *keys: str) -> int | None:
-    """The first of ``keys`` that holds a count, keeping a reported zero."""
     return next((count for key in keys if (count := _int(attributes, key)) is not None), None)
 
 
-# Where content lives on the spans that carry it, by the key it is kept under.
-# Claude Code sends its keys only with OTEL_LOG_TOOL_DETAILS / OTEL_LOG_USER_PROMPTS,
-# and otari hook its own only with OTARI_HOOK_REPORT_CONTENT.
+# Claude Code sends its keys only with OTEL_LOG_TOOL_DETAILS / OTEL_LOG_USER_PROMPTS, and otari hook
+# only with OTARI_HOOK_REPORT_CONTENT.
 _CLAUDE_CODE_CONTENT = {"prompt": "user_prompt", "command": "full_command", "file_path": "file_path"}
 _HOOK_CONTENT = {"gate.evidence": "otari.gate.evidence", "gate.detail": "otari.gate.detail"}
 _REDACTED = "<REDACTED>"
 
 
 def _content(span: OtlpSpan) -> dict[str, str]:
-    """What the span says it was about, cut to what the store keeps."""
     if span.scope == HOOK_SCOPE:
         sources = _HOOK_CONTENT
     elif span.claude_code_type is not None:
@@ -474,10 +407,8 @@ def _times(span: OtlpSpan, window: _Window) -> tuple[datetime | None, datetime |
 
 
 def _claude_code_prompt(attributes: Mapping[str, Any]) -> tuple[int | None, int | None, int | None]:
-    """A Claude Code request's whole prompt and the part of it the cache read and wrote.
-
-    Claude Code counts cache reads and writes outside ``input_tokens``, where a
-    span's input tokens count them in.
+    """Claude Code counts cache reads and writes outside input_tokens, where a span's input tokens
+    count them in.
     """
     fresh = _int(attributes, "input_tokens")
     cache_read = _int(attributes, "cache_read_tokens")
@@ -488,7 +419,6 @@ def _claude_code_prompt(attributes: Mapping[str, Any]) -> tuple[int | None, int 
 
 
 def _llm_attributes(attributes: Mapping[str, Any]) -> dict[str, str | int]:
-    """What a Claude Code model request says about itself beyond its tokens: why it stopped and how fast."""
     kept: dict[str, str | int] = {}
     if reason := identifier_or_none(_str(attributes, "stop_reason")):
         kept["gen_ai.response.finish_reasons"] = reason
@@ -498,15 +428,8 @@ def _llm_attributes(attributes: Mapping[str, Any]) -> dict[str, str | int]:
 
 
 def _claude_code_record(span: OtlpSpan, span_type: str, window: _Window, tool: _ToolFacts) -> SpanRecord:
-    """Project one of Claude Code's own spans.
-
-    An interaction is the user's turn, so it opens one as a step, unless it is
-    nested under another span (a subagent's). A tool something refused (a hook,
-    the user, a permission rule) was blocked, not failed: it never ran. A tool
-    that returned an error, such as a command exiting non-zero, ran too: the
-    agent reads the error like any other result, so it is not a session error.
-    The decision and the run under a tool are facts about it, not outcomes of
-    their own.
+    """A tool something refused was blocked, not failed; a tool that returned an error ran, and the
+    agent reads it like any other result.
     """
     attributes = span.attributes
     kind = _CLAUDE_CODE_KINDS.get(span_type, "other")
@@ -570,10 +493,8 @@ def _claude_code_record(span: OtlpSpan, span_type: str, window: _Window, tool: _
 
 
 def _judge_prompt(attributes: Mapping[str, Any]) -> tuple[int | None, int | None, int | None]:
-    """A judge's whole prompt and the part of it the cache read and wrote.
-
-    ``otari hook`` reports its judge's tokens the way Claude counts them, the
-    cache outside ``gen_ai.usage.input_tokens``.
+    """otari hook reports its judge's cache outside gen_ai.usage.input_tokens, the way Claude counts
+    them.
     """
     fresh = _int(attributes, "gen_ai.usage.input_tokens")
     cache_read = _int(attributes, "gen_ai.usage.cache_read_tokens")
@@ -584,13 +505,9 @@ def _judge_prompt(attributes: Mapping[str, Any]) -> tuple[int | None, int | None
 
 
 def _gate_record(span: OtlpSpan, window: _Window) -> SpanRecord:
-    """Project one gate ``otari hook`` checked: a guardrail span, labeled by the gate's id.
-
-    A judge gate also carries the model its calls ran on and the tokens they used.
-    """
     attributes = span.attributes
-    # Held to the rule a guardrail declares its ids by, so a gate such as
-    # ``api-key-in-diff`` keeps the id its definition and counts are keyed on.
+    # Held to the rule a guardrail declares its ids by, so a gate keeps the id its definition and
+    # counts are keyed on.
     sent = _str(attributes, "otari.gate.id")
     gate_id = sent if is_gate_id(sent) else None
     undecided = _str(attributes, "otari.gate.outcome") in _UNDECIDED_GATE
@@ -622,7 +539,6 @@ def _gate_record(span: OtlpSpan, window: _Window) -> SpanRecord:
         duration_ms=duration,
         model=model,
         provider=identifier_or_none(_str(attributes, "gen_ai.provider.name")) if model else None,
-        # The id its model calls were priced under, so a read can fold their cost onto it.
         request_id=span.span_id if model and ID_PATTERN.fullmatch(span.span_id) else None,
         input_tokens=prompt,
         output_tokens=_int(attributes, "gen_ai.usage.output_tokens") if model else None,
@@ -636,12 +552,11 @@ def _gate_record(span: OtlpSpan, window: _Window) -> SpanRecord:
 
 
 def otlp_harness(span: OtlpSpan) -> str | None:
-    """The harness a received span names, or None."""
-    named = identifier_or_none(_str(span.attributes, "otari.client_name"))
+    named = unreserved_harness(identifier_or_none(_str(span.attributes, "otari.client_name")))
     if named:
         return named
     if span.scope == HOOK_SCOPE:
-        return identifier_or_none(_str(span.attributes, "otari.harness"))
+        return unreserved_harness(identifier_or_none(_str(span.attributes, "otari.harness")))
     return _CLAUDE_CODE_HARNESS if span.claude_code_type is not None else None
 
 
@@ -719,12 +634,6 @@ def project_otlp_spans(
     captured_at: datetime | None = None,
     sessions: Mapping[tuple[str, str], SessionRef] | None = None,
 ) -> OtlpProjection:
-    """Group received spans by session and project each one, attributed to the exporting key.
-
-    Total: a span that cannot be projected is dropped and counted, and so is every
-    span past the export's ``max_traces``-th session. Times are clamped to the
-    window a trace can live in, from ``retention`` ago to a few minutes from ``now``.
-    """
     now = now or datetime.now(UTC)
     window = _Window(floor=now - retention, ceiling=now + _FUTURE_SKEW)
     try:
@@ -760,16 +669,8 @@ def record_otlp_export(
     content_generation: int | None = None,
     admitted_at: datetime | None = None,
 ) -> None:
-    """Hand one export's spans to the trace writer, attributed to the exporting key.
-
-    Keeps the first :data:`MAX_SPANS_PER_EXPORT` of the export's ``total`` spans and
-    counts the rest as dropped, each kept span in the session the whole export gives it.
-    Never raises: the export has already been answered for.
-
-    Only a key that may import is traced (``budget_exempt``), the rule the usage
-    import holds it to, whatever the export carries: an export of agent spans
-    alone never reaches that import's own check. What a span was about is kept
-    only where ``content_enabled``, and the writer drops it where no key seals it.
+    """Only a key that may import (budget_exempt) is traced, the rule the usage import holds it to,
+    since agent-span-only exports skip that check.
     """
     if not budget_exempt:
         return
@@ -801,23 +702,18 @@ def record_otlp_export(
 
 @dataclass(frozen=True)
 class PricedRequest:
-    """A model request the usage ledger priced: its id, the session it names and what it cost."""
-
     request_id: str
     session_key: str
     at: datetime
     cost: Decimal
     source: str
-    # USD per million tokens on each of :data:`RATE_METERS`, where the request was priced by the token.
+    # USD per million tokens, where the request was priced by the token.
     rates: Mapping[str, Decimal] = field(default_factory=dict)
-    # Whether the session was read off the spans the request was exported with, which the trace store has
-    # whatever the source; and the harness those spans name.
     traced: bool = False
     harness: str | None = _CLAUDE_CODE_HARNESS
 
 
 def gate_usage_event_id(scope: str, name: str, span_id: str, parent_span_id: str) -> str | None:
-    """The ledger id a judge's further-model usage span is priced under, or None for any other span."""
     if scope != HOOK_SCOPE or name != _HOOK_USAGE_SPAN or not parent_span_id:
         return None
     return f"{parent_span_id}{GATE_USAGE_SEPARATOR}{span_id}"
@@ -849,10 +745,8 @@ def priced_requests(
     spans: list[OtlpSpan],
     event_spans: Mapping[tuple[str, str], tuple[str, str]],
 ) -> list[PricedRequest]:
-    """Each priced event in the session of the span it was read from, or else the session it names.
-
-    Those read off a span the export stores come first, so a cap on what one export
-    records never leaves a stored span without its cost.
+    """Those read off a span the export stores come first, so a cap never leaves a stored span
+    without its cost.
     """
     sessions = otlp_sessions(spans)
     by_key = {(span.trace_id, span.span_id): span for span in spans}
@@ -886,12 +780,6 @@ def record_priced_requests(
     api_key_id: str | None,
     retention: timedelta,
 ) -> None:
-    """Hand what each priced model request cost to its session. Never raises.
-
-    Only for a key that may import (``budget_exempt``), as :func:`record_otlp_export` holds its spans to,
-    and only usage whose session the trace store has: read off the spans it was exported with, or from
-    Claude Code's or a judge gate's.
-    """
     if not budget_exempt:
         return
     now = datetime.now(UTC)
@@ -899,7 +787,8 @@ def record_priced_requests(
     try:
         by_session: dict[SessionRef, list[SpanRecord]] = {}
         harness: dict[SessionRef, str | None] = {}
-        # A request read off an exported span first, so a session that holds spans is never the one capped.
+        # A request read off an exported span goes first, so a session that holds spans is never the
+        # one capped.
         ordered = sorted(itertools.islice(requests, MAX_SPANS_PER_EXPORT), key=lambda request: not request.traced)
         for request in ordered:
             # A ledger id a span cannot carry could never fold onto one, and would fail the whole export.

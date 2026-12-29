@@ -1,9 +1,5 @@
-"""Pinned networking primitives for gateway-managed web retrieval.
-
-The transport in this module never resolves a request hostname itself. Callers
-first create a :class:`ValidatedTarget`, then attach it to an HTTPX request. Each
-canonical origin and admitted IP has an isolated HTTPX transport that dials the
-IP while preserving the canonical hostname for TLS and HTTP authority.
+"""The transport never resolves a hostname itself; it dials the validated IP while keeping the
+canonical hostname for TLS and HTTP authority.
 """
 
 from __future__ import annotations
@@ -55,43 +51,32 @@ class _PoolEntry:
     active_responses: int = 0
 
 
-class RetrievalTargetError(ValueError):
-    """Raised when a URL cannot become an admitted pinned target."""
+class RetrievalTargetError(ValueError): ...
 
 
-class RetrievalDomainPolicyError(RetrievalTargetError):
-    """Raised when workspace policy denies a retrieval destination."""
+class RetrievalDomainPolicyError(RetrievalTargetError): ...
 
 
-class RetrievalAddressError(RetrievalTargetError):
-    """Raised when DNS or address safety checks deny a target."""
+class RetrievalAddressError(RetrievalTargetError): ...
 
 
-class PinnedTransportError(httpx.TransportError):
-    """Raised when a pinned request violates its validated-target contract."""
+class PinnedTransportError(httpx.TransportError): ...
 
 
-class RedirectValidationError(ValueError):
-    """Raised when a manual redirect walk cannot safely continue."""
+class RedirectValidationError(ValueError): ...
 
 
-class NetworkDeadlineExceeded(TimeoutError):
-    """Raised when the one wall-clock retrieval deadline expires."""
+class NetworkDeadlineExceeded(TimeoutError): ...
 
 
-class ContentDecodingError(ValueError):
-    """Raised when a response encoding is unsupported, malformed, or incomplete."""
+class ContentDecodingError(ValueError): ...
 
 
 class AddressResolver(Protocol):
-    """Resolve a canonical authority without blocking the event loop."""
-
     async def resolve(self, host: str, port: int) -> Sequence[IPAddress]: ...
 
 
 class SystemAddressResolver:
-    """The default async system resolver used before any connection is opened."""
-
     async def resolve(self, host: str, port: int) -> Sequence[IPAddress]:
         loop = asyncio.get_running_loop()
         try:
@@ -120,8 +105,6 @@ class SystemAddressResolver:
 
 @dataclass(frozen=True, slots=True)
 class ValidatedTarget:
-    """Canonical request URL plus every address admitted for this DNS result."""
-
     canonical_url: CanonicalWebURL
     addresses: tuple[IPAddress, ...]
 
@@ -139,7 +122,6 @@ class ValidatedTarget:
 
 
 def blocked_address_reason(address: IPAddress) -> str | None:
-    """Why the retrieval clients may not reach ``address``, or ``None`` for a public one."""
     if address.is_unspecified:
         return "unspecified"
     if address.is_loopback:
@@ -158,8 +140,6 @@ def blocked_address_reason(address: IPAddress) -> str | None:
 
 
 class NetworkDeadline:
-    """One absolute wall-clock deadline shared by every network operation."""
-
     def __init__(self, seconds: float = NETWORK_DEADLINE_SECONDS, *, now: Callable[[], float] = monotonic) -> None:
         if seconds <= 0:
             raise ValueError("network deadline must be positive")
@@ -174,7 +154,6 @@ class NetworkDeadline:
         return remaining
 
     async def run(self, operation: Callable[[], Awaitable[T]]) -> T:
-        """Create and run one operation within the remaining shared deadline."""
         remaining = self.remaining
         try:
             async with asyncio.timeout(remaining):
@@ -191,11 +170,8 @@ async def validate_retrieval_target(
     deadline: NetworkDeadline | None = None,
     allow_private: bool = False,
 ) -> ValidatedTarget:
-    """Canonicalize, resolve, and admit a destination before connection setup.
-
-    If any DNS answer is unsafe, the whole target is rejected. This prevents a
-    hostname with mixed public and internal answers from selecting the internal
-    address through retry or address ordering.
+    """If any DNS answer is unsafe the whole target is rejected, so mixed public and internal
+    answers cannot select the internal address.
     """
     try:
         canonical_url = value if isinstance(value, CanonicalWebURL) else canonicalize_web_url(value)
@@ -235,8 +211,6 @@ async def validate_retrieval_target(
 
 
 class RedirectTracker:
-    """State for a bounded, equivalence-aware manual redirect walk."""
-
     def __init__(self, initial: CanonicalWebURL, *, max_redirects: int = MAX_WEB_REDIRECTS) -> None:
         if max_redirects < 0:
             raise ValueError("max_redirects cannot be negative")
@@ -254,7 +228,6 @@ class RedirectTracker:
         return self._redirects_followed
 
     def advance(self, location: str | None) -> CanonicalWebURL:
-        """Validate and record one redirect target without resolving or dialing it."""
         if location is None:
             raise RedirectValidationError("redirect response is missing Location")
         if self._redirects_followed >= self._max_redirects:
@@ -289,8 +262,6 @@ def is_redirect_status(status_code: int) -> bool:
 
 
 class _LeasedAsyncResponseStream(httpx.AsyncByteStream):
-    """Release one transport pool lease when its response stream closes."""
-
     def __init__(
         self,
         stream: httpx.AsyncByteStream,
@@ -315,15 +286,8 @@ class _LeasedAsyncResponseStream(httpx.AsyncByteStream):
 
 
 class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
-    """HTTPX transport with pools isolated by canonical origin and pinned IP.
-
-    Each address has its own HTTPX transport. A later validation may reuse a
-    connection only when that exact address remains in the target's admitted
-    address set. Idle pools are evicted in least-recently-used order at the
-    configured bound; if every retained pool is active, a new origin fails fast
-    rather than closing an in-use connection or growing without limit. Connect
-    failures retry only the remaining validated addresses; no retry performs
-    fresh DNS resolution.
+    """Idle pools are evicted LRU and, if all are active, a new origin fails fast; connect failures
+    retry only validated addresses, never fresh DNS.
     """
 
     allowed_methods: ClassVar[frozenset[str]] = frozenset({"GET"})
@@ -473,11 +437,8 @@ class PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
 
 
 class TrustedProxyAsyncHTTPTransport(PinnedAsyncHTTPTransport):
-    """Use operator-trusted environment proxies, retaining pinning for direct traffic.
-
-    Local target validation still applies, but the proxy resolves the hostname
-    again and must enforce address safety at connection time. Proxy routing is
-    snapshotted at construction and evaluated separately for every redirect hop.
+    """The proxy resolves the hostname again and must enforce address safety itself; routing is
+    snapshotted at construction and evaluated per redirect hop.
     """
 
     def __init__(self) -> None:
@@ -541,21 +502,16 @@ class TrustedProxyAsyncHTTPTransport(PinnedAsyncHTTPTransport):
 
 
 class PinnedFederationTransport(PinnedAsyncHTTPTransport):
-    """Validate and pin a federation request's destination, whatever its method.
-
-    Federation reads a discovery document and a key set with GET and spends an authorization code at
-    the token endpoint with POST, so both are admitted.
-    Address validation and pinning are unchanged.
+    """Federation reads discovery and key sets with GET and spends an authorization code with POST,
+    so both methods are admitted.
     """
 
     allowed_methods = frozenset({"GET", "POST"})
 
 
 class CheckedFederationTransport(httpx.AsyncBaseTransport):
-    """Send a discovery or key set request only to a URL that passes the outbound checks.
-
-    With private hosts refused, the connection goes to the address the check admitted rather than to a second
-    resolution of the hostname, so a name that answers with a public address and then a private one cannot pass.
+    """The connection goes to the address the check admitted, not a second resolution, so a name
+    answering public then private cannot pass.
     """
 
     def __init__(self, *, allow_private_hosts: bool) -> None:
@@ -599,11 +555,8 @@ class FederationResponseEncodedError(httpx.TransportError):
 
 
 class CappedFederationStream(httpx.AsyncByteStream):
-    """Stop iterating a federation response body once it passes the configured byte ceiling.
-
-    The ceiling bounds what is read, not what was read: a chunk that would
-    cross it is never retained, so a response that never stops streaming
-    cannot be buffered into memory first and rejected after.
+    """A chunk that would cross the ceiling is never retained, so a never-ending response is not
+    buffered into memory before rejection.
     """
 
     def __init__(self, stream: httpx.AsyncByteStream, *, max_bytes: int) -> None:
@@ -623,12 +576,8 @@ class CappedFederationStream(httpx.AsyncByteStream):
 
 
 class BoundedFederationTransport(httpx.AsyncBaseTransport):
-    """Wrap a transport so the federation response it returns is capped in size as it streams.
-
-    The request asks for an uncompressed body and the response is refused if it declares an
-    encoding anyway, so the byte ceiling below bounds the response itself and not a decoder's
-    unbounded output: a compressed reply would otherwise grow past the ceiling after decoding
-    while the capped bytes on the wire stayed well inside it.
+    """The request asks for an uncompressed body and a declared encoding is refused, so the ceiling
+    bounds the response and not a decoder's output.
     """
 
     def __init__(self, transport: httpx.AsyncBaseTransport, *, max_bytes: int) -> None:
@@ -651,9 +600,8 @@ class BoundedFederationTransport(httpx.AsyncBaseTransport):
             raise httpx.TransportError("federation transport returned a synchronous stream")
         encoding = response.headers.get("content-encoding", "identity").strip().lower()
         if encoding not in ("", "identity"):
-            # Closed before refusing, because nothing else will: the connection the wrapped
-            # transport leased is released by the stream, and closing the transport does not
-            # reach a response whose body no caller ever read.
+            # Closed before refusing because closing the transport does not reach a response whose
+            # body no caller read; the stream releases the leased connection.
             await stream.aclose()
             raise FederationResponseEncodedError("federation response declares a content encoding other than identity")
         return httpx.Response(
@@ -678,7 +626,6 @@ async def _iter_bounded_decoded_chunks(
     *,
     chunk_size: int,
 ) -> AsyncIterator[bytes]:
-    """Decode a streamed body without allowing one decoder call to inflate freely."""
     encodings = [
         encoding.strip().lower()
         for value in response.headers.get_list("content-encoding")
@@ -724,12 +671,8 @@ async def read_capped_decoded_body(
     max_bytes: int = MAX_DECODED_BODY_BYTES,
     chunk_size: int = 65536,
 ) -> CappedBody:
-    """Read at most ``max_bytes`` decoded response bytes under the deadline.
-
-    One byte beyond the cap is observed, but never retained, so a body exactly at
-    the ceiling is distinguishable from a truncated body. Compressed streams are
-    decoded incrementally with a hard output bound on every decoder call, before
-    any decoded chunk reaches the retained-body buffer.
+    """One byte beyond the cap is observed but not retained, so a body exactly at the ceiling is
+    distinguishable from a truncated one.
     """
     if max_bytes < 0:
         raise ValueError("max_bytes cannot be negative")
@@ -768,7 +711,6 @@ class UTF8Truncation:
 
 
 def truncate_utf8(value: str, max_bytes: int, *, suffix: str = "") -> UTF8Truncation:
-    """Return a valid UTF-8 head within ``max_bytes``, optionally ending in a suffix."""
     if max_bytes < 0:
         raise ValueError("max_bytes cannot be negative")
     encoded = value.encode("utf-8")

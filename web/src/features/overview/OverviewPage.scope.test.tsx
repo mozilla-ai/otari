@@ -85,12 +85,12 @@ function renderSessions(url: string) {
 const REMOVE_USER_FILTER = { name: "Remove User filter", hidden: true }
 
 describe("Sessions scope", () => {
-  it("opens a member on everyone's requests, narrowed by the User filter", async () => {
+  it("opens Requests without adding a user filter to the server’s scope", async () => {
     mockGateway({ deployment_operator: false, role: "member" })
     renderSessions("/requests")
 
     await screen.findByRole("navigation", {
-      name: "Sessions views",
+      name: "Traces views",
       hidden: true,
     })
     expect(screen.queryByText("Mine")).toBeNull()

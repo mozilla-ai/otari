@@ -1,5 +1,3 @@
-"""The pepper that names provider accounts, without which a deployment makes no provider copies."""
-
 import uuid
 from pathlib import Path
 
@@ -87,7 +85,6 @@ def test_a_distinct_pepper_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_an_app_serves_without_a_pepper_with_copies_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The first run needs no pepper: the app serves, and provider copies stay off."""
     monkeypatch.delenv("OTARI_PROVIDER_ACCOUNT_PEPPER", raising=False)
     config = GatewayConfig(database_url=f"sqlite:///{tmp_path / 'no-pepper.db'}")
 

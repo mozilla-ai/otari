@@ -86,3 +86,26 @@ export const GhostEdgeDropped: Story = {
     </div>
   ),
 }
+
+/**
+ * `align="end"` sets the row on its bottom edge, so a count at the end of the
+ * row sits level with the controls' text rather than their middle.
+ */
+export const AlignedToTheEnd: Story = {
+  render: () => {
+    const [query, setQuery] = useState("")
+    return (
+      <Toolbar align="end">
+        <SearchField
+          label="Search keys"
+          value={query}
+          onChange={setQuery}
+          className="w-56"
+        />
+        <span className="ml-auto pb-1.5 text-caption tabular-nums">
+          3 active of 5
+        </span>
+      </Toolbar>
+    )
+  },
+}

@@ -5,9 +5,8 @@
 # Schema:    https://coderabbit.ai/integrations/schema.v2.json
 #
 # Philosophy: start small. The repo's review guidance lives in AGENTS.md
-# (CLAUDE.md is a one-line `@AGENTS.md` import of it, not a symlink) and the instruction files under
-# .github/instructions; CodeRabbit reads those via
-# knowledge_base.code_guidelines below, so we do not restate their rules here.
+# (CLAUDE.md is a one-line `@AGENTS.md` import of it, not a symlink); CodeRabbit reads it via
+# knowledge_base.code_guidelines below, so we do not restate its rules here.
 # Pre-merge gates start at `warning` and only graduate to `error` once real PR
 # traffic shows they catch real problems. Tools that CI already runs (ruff,
 # mypy, pytest) are left to CI to avoid duplicate signal.
@@ -74,10 +73,9 @@ reviews:
     - "!docs/public/openapi.json"
     - "!**/uv.lock"
 
-  # Intentionally empty. AGENTS.md, CLAUDE.md, and the files under
-  # .github/instructions are loaded as knowledge_base.code_guidelines below;
-  # restating rules here would create two sources of truth that drift. Add
-  # entries only when CodeRabbit needs signal those files cannot express.
+  # Intentionally empty. AGENTS.md is loaded as knowledge_base.code_guidelines
+  # below; restating rules here would create two sources of truth that drift.
+  # Add entries only when CodeRabbit needs signal AGENTS.md cannot express.
   path_instructions: []
 
   abort_on_close: true
@@ -104,9 +102,9 @@ reviews:
   # one is a "click to accept" suggestion; nothing lands without approval.
   finishing_touches:
     docstrings:
-      enabled: true
+      enabled: false
     unit_tests:
-      enabled: true
+      enabled: false
     simplify:
       enabled: true
 
@@ -114,7 +112,7 @@ reviews:
   # observe real PR traffic before promoting any of these to `error`.
   pre_merge_checks:
     docstrings:
-      mode: warning
+      mode: "off"
       threshold: 80
     issue_assessment:
       mode: warning
@@ -175,16 +173,10 @@ knowledge_base:
     enabled: true
   code_guidelines:
     enabled: true
-    # AGENTS.md is the canonical rule set. CLAUDE.md is not a symlink to it, it
-    # is a one-line `@AGENTS.md` import (AGENTS.md says why: Git for Windows
-    # checks symlinks out as plain text). Listing both is still right, and for a
-    # better reason than the one this comment used to give: a scanner reading
-    # CLAUDE.md gets the import line rather than the rules. The
-    # files under .github/instructions carry scoped review guidance.
+    # AGENTS.md is the canonical rule set (CLAUDE.md is a one-line `@AGENTS.md`
+    # import of it, not a symlink).
     filePatterns:
-      - "**/AGENTS.md"
-      - "**/CLAUDE.md"
-      - ".github/instructions/*.instructions.md"
+      - "AGENTS.md"
   learnings:
     scope: auto
   issues:

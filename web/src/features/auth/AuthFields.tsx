@@ -5,7 +5,7 @@ import { Button } from "@/design-system/actions/Button"
 import { FieldMessages } from "@/design-system/forms/FieldMessages"
 
 /**
- * The three fields the pages in front of a session are built from.
+ * The fields the pages in front of a session are built from.
  *
  * `shared/components/Field` is the general one and does not fit here: it caps
  * itself at `max-w-md` for a settings page and offers no `type="password"` or
@@ -115,11 +115,8 @@ export function AuthPasswordField({
    */
   canReveal?: boolean
   /**
-   * Why the password cannot be used yet, taking the description's line rather
-   * than one of its own. The card these forms sit in is what the animated
-   * background measures its bar grid from, so a message that changes the
-   * card's height moves the whole field behind it (otari-ai#2146). Give this
-   * to a field that carries a description, or it takes a line after all.
+   * Replaces the description, because a height change moves the animated
+   * background. Pass only to a field that has a description.
    */
   errorMessage?: string
 }) {
@@ -182,36 +179,6 @@ export function AuthPasswordField({
           ) : (
             <Description className="text-muted">{description}</Description>
           )}
-        </FieldMessages>
-      ) : null}
-    </TextField>
-  )
-}
-
-export function AuthTextField({
-  label,
-  value,
-  onChange,
-  autoComplete,
-  description,
-}: {
-  label: string
-  value: string
-  onChange: (next: string) => void
-  autoComplete?: string
-  description?: string
-}) {
-  return (
-    <TextField
-      value={value}
-      onChange={onChange}
-      className="flex flex-col gap-1"
-    >
-      <Label className="text-body">{label}</Label>
-      <Input autoComplete={autoComplete} />
-      {description ? (
-        <FieldMessages>
-          <Description className="text-muted">{description}</Description>
         </FieldMessages>
       ) : null}
     </TextField>

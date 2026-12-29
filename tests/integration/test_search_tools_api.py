@@ -8,6 +8,7 @@ read-only, and a tool added at runtime is immediately dispatchable.
 """
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,6 +26,7 @@ import any_search
 from gateway.api.deps import build_search_tool_service, get_web_provider_client
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.settings.tools import (
+    MAX_LIST_SEARCH_TOOLS,
     ToolInstance,
     effective_fetch_instances,
     effective_search_instances,
@@ -73,13 +75,6 @@ def _clean_cache() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
-
-
-@pytest.fixture(autouse=True)
-def _no_legacy_search_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The legacy in-loop settings decide the in-loop default before a single
-    # instance does, so one left in the shell would stop every pin below.
-    monkeypatch.delenv("OTARI_WEB_SEARCH_URL", raising=False)
 
 
 def _create(client: TestClient, headers: dict[str, str], **body: Any) -> Any:
@@ -302,6 +297,100 @@ def test_list_reports_config_tools_and_shadowing(client: TestClient, master_key_
     assert after["stored"][0]["shadows_config"] is True
 
 
+@pytest.mark.parametrize("truncated", [False, True])
+def test_list_keeps_config_shadowed_if_a_returned_tool_is_deleted_between_reads(
+    client: TestClient,
+    db_session: Session,
+    master_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    truncated: bool,
+) -> None:
+    assert _create(client, master_key_header, name="from-file").status_code == 201
+    row = db_session.get(SearchToolCredential, "from-file")
+    assert row is not None
+    monkeypatch.setattr(SearchToolRepository, "list_by_kind", AsyncMock(return_value=([row], truncated)))
+    name_lookup = AsyncMock(return_value=set())
+    monkeypatch.setattr(SearchToolRepository, "stored_names_among", name_lookup)
+
+    listed = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
+
+    assert listed["stored"][0]["shadows_config"] is True
+    assert listed["config"][0]["shadowed"] is True
+    if not truncated:
+        name_lookup.assert_not_awaited()
+
+
+def test_the_listing_is_capped_and_a_stored_tool_past_the_cap_still_shadows_config(
+    client: TestClient,
+    db_session: Session,
+    master_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(logging.getLogger("gateway"), "propagate", True)
+    warning = f"Listing the first {MAX_LIST_SEARCH_TOOLS} stored search tools by name; additional tools were omitted"
+    names = [f"entry-{index:04d}" for index in range(MAX_LIST_SEARCH_TOOLS)]
+    db_session.add_all(
+        SearchToolCredential(name=name, kind="search", provider="searxng", api_base="http://searxng:8080")
+        for name in names
+    )
+    db_session.commit()
+
+    at_cap = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
+    assert [tool["name"] for tool in at_cap["stored"]] == names
+    assert at_cap["stored_total"] == len(names)
+    assert at_cap["has_more"] is False
+    assert warning not in caplog.messages
+
+    assert _create(client, master_key_header, name="from-file", provider="exa", api_base=None, api_key="k").json()[
+        "shadows_config"
+    ]
+
+    listed = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
+
+    assert [tool["name"] for tool in listed["stored"]] == names
+    assert listed["stored_total"] == len(names) + 1
+    assert listed["has_more"] is True
+    assert warning in caplog.messages
+    assert listed["config"][0]["name"] == "from-file"
+    assert listed["config"][0]["shadowed"] is True
+
+    second = client.get(f"{API_ROOT}/search-tools", headers=master_key_header, params={"skip": 1, "limit": 1}).json()
+    assert [tool["name"] for tool in second["stored"]] == names[1:2]
+    assert second["stored_total"] == len(names) + 1
+    assert second["has_more"] is True
+    assert second["config"] == listed["config"]
+
+    tail = client.get(
+        f"{API_ROOT}/search-tools",
+        headers=master_key_header,
+        params={"skip": len(names), "limit": 1},
+    ).json()
+    assert [tool["name"] for tool in tail["stored"]] == ["from-file"]
+    assert tail["stored_total"] == len(names) + 1
+    assert tail["has_more"] is False
+    assert tail["config"] == listed["config"]
+
+    empty = client.get(
+        f"{API_ROOT}/search-tools",
+        headers=master_key_header,
+        params={"skip": len(names) + 1, "limit": 1},
+    ).json()
+    assert empty == {
+        "stored": [],
+        "config": listed["config"],
+        "stored_total": len(names) + 1,
+        "has_more": False,
+    }
+
+
+@pytest.mark.parametrize("params", [{"skip": -1}, {"limit": 0}, {"limit": MAX_LIST_SEARCH_TOOLS + 1}])
+def test_list_rejects_invalid_paging(
+    client: TestClient, master_key_header: dict[str, str], params: dict[str, int]
+) -> None:
+    assert client.get(f"{API_ROOT}/search-tools", headers=master_key_header, params=params).status_code == 422
+
+
 def test_provider_catalog_reports_what_each_provider_needs(
     client: TestClient, master_key_header: dict[str, str]
 ) -> None:
@@ -460,11 +549,14 @@ def test_search_catalog_serves_the_library_metadata(
         "brave",
         "deepseek",
         "exa",
+        "firecrawl",
         "keenable",
         "mojeek",
         "perplexity",
+        "searchapi",
         "searxng",
         "serply",
+        "specstream",
         "synthetic",
         "tavily",
         "youdotcom",
@@ -545,7 +637,7 @@ def test_searxng_is_listed_from_its_adapter(catalog_client: TestClient, master_k
 def test_fetch_catalog_serves_any_fetch(catalog_client: TestClient, master_key_header: dict[str, str]) -> None:
     catalog = _catalog(catalog_client, "fetch", headers=master_key_header)
     # builtin serves only the implicit builtin_fetch tool, and fake exists for tests.
-    assert list(catalog) == ["deepseek", "exa", "tabstack", "youdotcom"]
+    assert list(catalog) == ["deepseek", "exa", "firecrawl", "tabstack", "youdotcom"]
     exa = catalog["exa"]
     metadata = any_fetch.AnyFetch.get_provider_metadata("exa")
     assert exa["kind"] == "fetch"
@@ -558,6 +650,9 @@ def test_fetch_catalog_serves_any_fetch(catalog_client: TestClient, master_key_h
     assert exa["reports_final_url"] is False
     assert catalog["tabstack"]["reports_final_url"] is False
     assert catalog["youdotcom"]["reports_final_url"] is False
+    # Firecrawl answers with the URL it found the page at, after redirects, which Otari checks.
+    assert catalog["firecrawl"]["reports_final_url"] is True
+    assert catalog["firecrawl"]["renders_javascript"] is True
     assert exa["options"] == [option.model_dump() for option in metadata.options]
     assert exa["instances"] == ["exa-fetch"]
     assert exa["max_results"] is None
@@ -880,6 +975,32 @@ def test_fetch_tool_names_a_fetch_instance_and_only_a_search_instance_has_one(
     assert client.patch(url, json={"fetch_tool": None}, headers=master_key_header).json()["fetch_tool"] is None
 
 
+def test_a_search_instances_fetch_tool_may_be_none_in_any_case(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    created = _create(client, master_key_header, name="s", provider="fake", api_base=None, fetch_tool="None")
+    assert created.status_code == 201, created.text
+    assert created.json()["fetch_tool"] == "none"
+    assert effective_search_instances(_config(client))["s"].fetch_tool == "none"
+
+    url = f"{API_ROOT}/search-tools/s"
+    assert client.patch(url, json={"fetch_tool": None}, headers=master_key_header).json()["fetch_tool"] is None
+    assert client.patch(url, json={"fetch_tool": " NONE "}, headers=master_key_header).json()["fetch_tool"] == "none"
+    on_fetch = _create(
+        client, master_key_header, name="f", kind="fetch", provider="fake", api_base=None, fetch_tool="none"
+    )
+    assert on_fetch.status_code == 422
+
+
+def test_a_config_search_tool_lists_its_fetch_tool_of_none_as_it_reads_it(
+    test_config: GatewayConfig, clean_database: None, master_key_header: dict[str, str]
+) -> None:
+    tools = {"file-search": {"provider": "fake", "fetch_tool": "NONE"}}
+    for client in build_test_client(test_config.model_copy(update={"search_tools": tools})):
+        listed = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
+        assert [tool["fetch_tool"] for tool in listed["config"]] == ["none"]
+
+
 # --------------------------------------------------------------------------- #
 # The pin: a second search instance names the first as the default
 # --------------------------------------------------------------------------- #
@@ -1046,6 +1167,33 @@ def test_a_tool_whose_cost_tier_the_provider_refuses_is_refused_a_test(
         "Search tool 'from-file' does not run: fake does not take the value of its option 'depth', "
         "which sets the price of each call."
     )
+
+
+@pytest.fixture
+def refused_count_client(test_config: GatewayConfig, clean_database: None) -> Iterator[TestClient]:
+    """A client whose config-file search tool sets its own count as text."""
+    file_tool = {"provider": "fake", "options": {"max_results": "10"}}
+    yield from build_test_client(test_config.model_copy(update={"search_tools": {"from-file": file_tool}}))
+
+
+def test_a_tool_whose_own_count_is_refused_runs_no_search_and_is_refused_a_test(
+    refused_count_client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    client = refused_count_client
+    tested = client.post(f"{API_ROOT}/search-tools/from-file/test", json={"query": "q"}, headers=master_key_header)
+    assert tested.status_code == 422
+    assert tested.json()["detail"] == (
+        "Search tool 'from-file' does not run: its option 'max_results', the most results a search on it "
+        "returns, is not a whole number of at least 1."
+    )
+    assert client.post(f"{API_ROOT}/users", json={"user_id": "capped"}, headers=master_key_header).status_code == 200
+    searched = client.post(
+        f"{API_ROOT}/search/from-file",
+        json={"query": "q", "user": "capped", "max_results": 50},
+        headers=master_key_header,
+    )
+    assert searched.status_code == 400
+    assert searched.json()["detail"] == "Search tool 'from-file' is not configured correctly."
 
 
 @pytest.mark.parametrize("trusted", [False, True])

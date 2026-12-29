@@ -1,5 +1,3 @@
-"""The wording of a budget refusal, which tells a spent allowance from a hold that does not fit."""
-
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 

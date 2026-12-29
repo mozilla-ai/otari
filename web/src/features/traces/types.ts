@@ -1,11 +1,21 @@
 // Shapes after Langfuse's trace and observation records (see
 // LANGFUSE-LICENSE.md), filled from the trace API by `fromApi.ts`.
 
-import type { TraceGateSummary, TraceToolCost } from "@/client"
+import type {
+  TraceGateSummary,
+  TraceSearchCharge,
+  TraceSearchChargeLine,
+  TraceToolCost,
+} from "@/client"
+
+import type { ChipTone } from "@/design-system/indicators/Chip"
 
 import type { ContextWeights, SessionRequests } from "./contextMap"
 import type { Explanation, NoInput } from "./explain"
+import type { FailureFacts } from "./failure"
 import type { GatewayEvent, GuardrailVerdict } from "./gateway"
+import type { PromptCacheData } from "./promptCache"
+import type { ServedBy, SpanRouting } from "./routing"
 import type { SessionStats } from "./sessionStats"
 import type { ToolCostBreakdown } from "./toolCostBreakdown"
 
@@ -20,18 +30,29 @@ export type ObservationType =
 
 export type ObservationLevel = "DEFAULT" | "WARNING" | "ERROR"
 
-export interface Observation {
+export type ObservationTiming =
+  | { timing?: "measured"; startMs: number; endMs: number }
+  | { timing: "unavailable"; startMs?: never; endMs?: never }
+
+export type Observation = ObservationFields & ObservationTiming
+
+interface ObservationFields {
   id: string
   parentObservationId: string | null
   type: ObservationType
   name: string
-  /** Milliseconds from the trace's start. */
-  startMs: number
-  endMs: number
+  /** Provider execution and response order, independent of timing. */
+  executor?: string
+  ordinal?: number
   level: ObservationLevel
   /** A tool call that returned an error to the agent, which read it like any other result. */
   returnedError?: boolean
   statusMessage?: string
+  turnNumber?: number
+  /** A gateway call that failed or was cut: what Otari recorded of why. */
+  failure?: FailureFacts
+  /** Names the failure in the tree and the timeline, in place of the level's chip. */
+  chip?: { label: string; tone: ChipTone }
   // GENERATION only, the fields a gateway request carries.
   model?: string
   provider?: string
@@ -48,6 +69,16 @@ export interface Observation {
   cost?: number
   /** A gateway LLM call's request group: every attempt the request made. */
   requestGroupId?: string
+  /** A gateway request served inside an attested enclave, encrypted for it by the client. */
+  isPrivate?: boolean
+  /** How a served model request left its plan's first choice, where that cost more or cannot be compared. */
+  routing?: SpanRouting
+  /** A request whose served call fell back, marked on the request's own row. */
+  fellBack?: boolean
+  /** Why a recovered attempt failed, in a word or two ("HTTP 503"). */
+  recoveredLabel?: string
+  /** A served request with no price on file, which reads "no price", never as free. */
+  noPrice?: boolean
   input?: unknown
   output?: unknown
   /** Why there is no input, for a span or turn that has none. */
@@ -61,6 +92,10 @@ export interface Observation {
   isRollup?: boolean
   /** A tool call's estimated cost, read off the model requests either side of it. */
   estimate?: TraceToolCost
+  /** What settlement charged for this one search, at its line's per-search rate. Never part of a total. */
+  searchCharge?: TraceSearchCharge
+  /** A model request's web search charge lines, as its usage row settled them. */
+  searchChargeLines?: TraceSearchChargeLine[]
   /** A detail of the row above it (a permission decision, a run, a group of gates), not work of its own. */
   detail?: boolean
 }
@@ -94,6 +129,7 @@ export interface JudgeCalls {
 }
 
 export interface Trace {
+  workspaceId?: string
   id: string
   name: string
   /** The agent that ran it, where the gateway recognized one. */
@@ -104,6 +140,13 @@ export interface Trace {
   clientVersion?: string | null
   timestamp: string
   observations: Observation[]
+  /** The list row's own totals, which the panel shows until the spans arrive. */
+  listed?: {
+    latencyMs: number
+    cost: number
+    promptTokens: number
+    completionTokens: number
+  }
   /** Absent until the session's spans have loaded. */
   gateway?: {
     events: GatewayEvent[]
@@ -117,8 +160,11 @@ export interface Trace {
     /** What each tool cost, estimated; null when no call could be. */
     toolCosts: ToolCostBreakdown | null
     stats: SessionStats
+    /** Who answered the session's requests, against the first choice; null with no answered request. */
+    servedBy: ServedBy | null
     /** Its last model request with any input, and its fullest, which the context map is read from. */
     context?: SessionRequests
+    promptCache: PromptCacheData
   }
 }
 
@@ -142,7 +188,7 @@ export function summarizeTrace(trace: Trace): TraceTotals {
   let totalCost = 0
   const models = new Set<string>()
   for (const o of trace.observations) {
-    latencyMs = Math.max(latencyMs, o.endMs)
+    if (o.timing !== "unavailable") latencyMs = Math.max(latencyMs, o.endMs)
     // A turn repeats its generations' tokens as its own, so only generations count.
     if (o.type === "GENERATION") {
       promptTokens += o.promptTokens ?? 0

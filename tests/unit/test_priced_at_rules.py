@@ -191,6 +191,28 @@ def test_a_cache_line_names_the_rules_that_changed_its_cache_price() -> None:
     assert rules == {"input": [tier], "cache_read": [long], "output": None}
 
 
+def test_an_image_output_line_names_the_rules_that_changed_the_image_output_price() -> None:
+    long = {"context": {"gt": 10}}
+    image = _row(
+        {
+            "text": {"input": {"price": 1, "overrides": [{"when": long, "price": 2}]}, "output": {"price": 1.5}},
+            "image": {"output": {"price": 30, "overrides": [{"when": _NEW_YEAR, "price": 60}]}},
+        }
+    )
+    usage = CompletionUsage(
+        prompt_tokens=100,
+        completion_tokens=50,
+        total_tokens=150,
+        completion_tokens_details={"image_tokens": 40},  # type: ignore[arg-type]
+    )
+
+    priced = price_completion(image, usage, succeeded=True, facts=PriceFacts(at=_AFTER))
+
+    assert priced is not None
+    rules = {line["meter"]: line.get("rules") for line in priced[2]}
+    assert rules == {"input": [long], "output": None, "image_output": [_NEW_YEAR]}
+
+
 def test_a_line_no_rule_changed_carries_no_rules() -> None:
     priced = price_completion(
         _LONG_CONTEXT,

@@ -82,7 +82,7 @@ describe("SpendMeter", () => {
     render(<SpendMeter spent={140} allocated={100} ariaLabel="Spend" />)
     const bar = screen.getByRole("progressbar")
     expect(bar).toHaveAttribute("aria-valuenow", "100")
-    expect(bar).toHaveAttribute("aria-valuetext", "140% of limit — over budget")
+    expect(bar).toHaveAttribute("aria-valuetext", "140% of limit, over budget")
   })
 
   it("names the share in words below the limit too", () => {
@@ -90,6 +90,35 @@ describe("SpendMeter", () => {
     expect(screen.getByRole("progressbar")).toHaveAttribute(
       "aria-valuetext",
       "31% of limit",
+    )
+  })
+
+  it("announces the caller's reading in place of the share", () => {
+    render(
+      <SpendMeter
+        spent={52}
+        allocated={100}
+        ariaLabel="Otari Go used"
+        valueText="52% used, $14.39 left"
+      />,
+    )
+    const bar = screen.getByRole("progressbar")
+    expect(bar).toHaveAttribute("aria-valuetext", "52% used, $14.39 left")
+    expect(bar).toHaveAttribute("aria-valuenow", "52")
+  })
+
+  it("still says over budget beside the caller's reading", () => {
+    render(
+      <SpendMeter
+        spent={120}
+        allocated={100}
+        ariaLabel="Otari Go used"
+        valueText="$120 used"
+      />,
+    )
+    expect(screen.getByRole("progressbar")).toHaveAttribute(
+      "aria-valuetext",
+      "$120 used, over budget",
     )
   })
 })

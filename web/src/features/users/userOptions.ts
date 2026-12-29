@@ -16,15 +16,8 @@ export interface UserOptionText {
 }
 
 /**
- * Names a picker row from the organization roster, falling back to the id.
- *
- * Shared by the two user pickers rather than written in each: they sit in the
- * same forms, and somebody who reads as a name in one and as a UUID in the
- * other reads as two different people (otari-ai#2101).
- *
- * The second line is the person's email. A member with no address gets none:
- * the id is an internal UUID, shown only to tell apart rows that would read the
- * same (`userOptionTexts`).
+ * A member with no email gets no hint: the UUID is shown only to tell apart
+ * rows that would read the same (`userOptionTexts`).
  */
 export function userOptionText(
   user: User,

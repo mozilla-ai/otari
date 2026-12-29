@@ -1,16 +1,9 @@
-"""Which core routers the gateway mounts.
-
-A router moving in or out changes what the product serves, so the paths are named
-here rather than left to be discovered.
-"""
-
 from fastapi import APIRouter
 from fastapi.routing import iter_route_contexts
 
 from gateway.api import main as api_main
 from gateway.core.config import GatewayConfig
 
-# Inference paths that read management state too.
 _INFERENCE_READING_MANAGEMENT = {
     "/batches",
     "/decisions",
@@ -20,7 +13,6 @@ _INFERENCE_READING_MANAGEMENT = {
     "/systemone",
 }
 
-# The pass-through paths, served with the deployment's own provider credentials.
 _PASSTHROUGH = {
     "/audio/speech",
     "/audio/transcriptions",
@@ -33,7 +25,6 @@ _PASSTHROUGH = {
 
 
 def _served(config: GatewayConfig) -> set[str]:
-    """The paths ``config``'s deployment mounts, without path parameters."""
     api = APIRouter()
     api_main._register_core_routers(api, config, ())
     served = set()

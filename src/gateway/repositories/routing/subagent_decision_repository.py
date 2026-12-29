@@ -1,8 +1,3 @@
-"""Data access for the subagent model recommendations the gateway answered.
-
-Built on the Unit of Work. Flushes, never commits.
-"""
-
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -14,11 +9,10 @@ from sqlalchemy import case, func, select
 
 from gateway.core.sql import (
     BucketGrain,
-    WorkspaceIds,
+    UsageScope,
     bucket_expr,
     canonical_bucket,
     dialect_name,
-    in_workspaces,
     utc_bound,
 )
 from gateway.core.unit_of_work import UnitOfWork
@@ -28,9 +22,7 @@ from gateway.repositories.base_repository import BaseRepository
 
 @dataclass(frozen=True)
 class DecisionWindow:
-    """The decisions a read covers. ``workspaces`` comes from the caller's scope, never from a client filter."""
-
-    workspaces: WorkspaceIds
+    scope: UsageScope
     start: datetime
     end: datetime
     user_ids: Sequence[str] | None = None
@@ -38,13 +30,6 @@ class DecisionWindow:
 
 @dataclass(frozen=True)
 class DecisionSums:
-    """What a group of decisions comes to.
-
-    ``measured`` and ``estimated`` count the decisions whose outcome carries
-    both costs, which are the ones ``baseline_cost`` and ``actual_cost`` sum.
-    ``router_cost`` sums every decision in the group.
-    """
-
     key: tuple[Any, ...]
     decisions: int
     with_outcome: int
@@ -75,18 +60,14 @@ _SUMS = (
     _total(SubagentDecision.actual_cost, _PRICED),
     _total(SubagentDecision.router_cost),
 )
-# Largest net saving first: the baseline less what was spent on the subagents and on the router.
 _BY_SAVING = (_SUMS[4] - _SUMS[5] - _SUMS[6]).desc()
 
 
 class SubagentDecisionRepository(BaseRepository[SubagentDecision, Never, Never]):
-    """Repository for `subagent_decisions` rows."""
-
     def __init__(self, uow: UnitOfWork):
         super().__init__(uow, SubagentDecision)
 
     async def insert(self, **fields: Any) -> SubagentDecision:
-        """Add a row from the fields the service chose. Flushed, not committed."""
         row = SubagentDecision(**fields)
         self.db.add(row)
         await self.db.flush()
@@ -100,9 +81,8 @@ class SubagentDecisionRepository(BaseRepository[SubagentDecision, Never, Never])
         workspace_id: uuid.UUID | None,
         api_key_id: str | None = None,
     ) -> SubagentDecision | None:
-        """One decision by id, or None. A user, a workspace or a key given narrows it to that caller's own.
-
-        The row is locked until the transaction ends, so a read-then-write on it does not interleave.
+        """The row is locked until the transaction ends, so a read-then-write on it does not
+        interleave.
         """
         statement = select(SubagentDecision).where(SubagentDecision.id == decision_id).with_for_update()
         if user_id is not None:
@@ -114,44 +94,35 @@ class SubagentDecisionRepository(BaseRepository[SubagentDecision, Never, Never])
         return (await self.db.execute(statement)).scalar_one_or_none()
 
     async def save(self, row: SubagentDecision) -> None:
-        """Flush the changes made to ``row``."""
         await self.db.flush()
 
     async def totals(self, window: DecisionWindow) -> DecisionSums:
-        """What every decision in the window comes to."""
         (sums,) = await self._sums(window)
         return sums
 
     async def by_outcome_kind(self, window: DecisionWindow) -> list[DecisionSums]:
-        """The window's decisions, grouped by how much is known of their outcome."""
         return await self._sums(window, SubagentDecision.outcome_kind)
 
     async def by_agent_type(self, window: DecisionWindow, *, limit: int) -> list[DecisionSums]:
-        """The subagent types that saved the most, largest saving first."""
         return await self._sums(window, SubagentDecision.agent_type, limit=limit)
 
     async def by_swap(self, window: DecisionWindow, *, limit: int) -> list[DecisionSums]:
-        """The reported outcomes by baseline model and model run on, largest saving first.
-
-        The baseline is the priced model it was read as, or the harness's own
-        name for it where it was read as none.
-        """
         baseline = func.coalesce(SubagentDecision.baseline_model_key, SubagentDecision.baseline_model)
         return await self._sums(
             window, baseline, SubagentDecision.ran_on, where=SubagentDecision.outcome_at.is_not(None), limit=limit
         )
 
     async def series(self, window: DecisionWindow, bucket: BucketGrain) -> dict[str, DecisionSums]:
-        """The window's decisions per time bucket, by canonical bucket start. Empty buckets are absent."""
         expr = bucket_expr(dialect_name(self.db), bucket, SubagentDecision.created_at)
         return {canonical_bucket(sums.key[0], bucket): sums for sums in await self._sums(window, expr)}
 
     async def _sums(
         self, window: DecisionWindow, *groups: Any, where: Any = None, limit: int | None = None
     ) -> list[DecisionSums]:
-        """The sums of the window's decisions per distinct value of ``groups``, or one row for none."""
         statement = select(*groups, *_SUMS).where(
-            in_workspaces(SubagentDecision.workspace_id, window.workspaces),
+            *window.scope.conditions(
+                SubagentDecision.workspace_id, SubagentDecision.user_id, SubagentDecision.api_key_id
+            ),
             SubagentDecision.created_at >= utc_bound(window.start),
             SubagentDecision.created_at < utc_bound(window.end),
         )
@@ -171,5 +142,4 @@ class SubagentDecisionRepository(BaseRepository[SubagentDecision, Never, Never])
 
 
 def _number(value: Any) -> Any:
-    """A sum as the driver returned it: a count as an int, a money total as a Decimal."""
     return value if isinstance(value, int) else Decimal(str(value))

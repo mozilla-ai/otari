@@ -70,6 +70,11 @@ SCENARIOS: dict[str, dict[Case, Scenario]] = {
         "empty": Scenario(handler=_replay("exa", "empty")),
         "error": Scenario(handler=_replay("exa", "error")),
     },
+    "firecrawl": {
+        "normal": Scenario(handler=_replay("firecrawl", "normal")),
+        "empty": Scenario(handler=_replay("firecrawl", "empty")),
+        "error": Scenario(handler=_replay("firecrawl", "error")),
+    },
     "fake": {
         "normal": Scenario(),
         "empty": Scenario({"hits": []}),
@@ -94,6 +99,11 @@ SCENARIOS: dict[str, dict[Case, Scenario]] = {
         "empty": Scenario(handler=_replay("perplexity", "empty")),
         "error": Scenario(handler=_replay("perplexity", "error")),
     },
+    "searchapi": {
+        "normal": Scenario(handler=_replay("searchapi", "normal")),
+        "empty": Scenario(handler=_replay("searchapi", "empty")),
+        "error": Scenario(handler=_replay("searchapi", "error")),
+    },
     "searxng": {
         "normal": Scenario(handler=_replay("searxng", "normal")),
         "empty": Scenario(handler=_replay("searxng", "empty")),
@@ -104,6 +114,11 @@ SCENARIOS: dict[str, dict[Case, Scenario]] = {
         "normal": Scenario(handler=_replay("serply", "normal")),
         "empty": Scenario(handler=_replay("serply", "empty")),
         "error": Scenario(handler=_replay("serply", "error")),
+    },
+    "specstream": {
+        "normal": Scenario(handler=_replay("specstream", "normal")),
+        "empty": Scenario(handler=_replay("specstream", "empty")),
+        "error": Scenario(handler=_replay("specstream", "error")),
     },
     "tavily": {
         "normal": Scenario(handler=_replay("tavily", "normal")),

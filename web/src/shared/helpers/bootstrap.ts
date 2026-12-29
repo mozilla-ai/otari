@@ -1,19 +1,6 @@
 /**
- * The bootstrap as an older deployment can actually send it, how to read one,
- * and the questions its mail state answers.
- *
- * `DeploymentBootstrap` describes the gateway this dashboard was built beside,
- * where every field is present. A gateway built before a field was added does
- * not send it, and nothing on the wire says so: the generated type promises
- * `oauth_providers: string[]`, the payload carries no `oauth_providers`, and
- * the first `.filter` on it throws (otari#806). Version skew is a normal
- * condition while developing and an ordinary one in production, where the
- * dashboard is served by whichever gateway an operator has deployed.
- *
- * So the payload is read as the possibly older shape it is and completed once,
- * here, rather than guarded at each call site that would otherwise have to
- * remember. The alternative was tried and is what #806 is about: a guard added
- * where the crash was seen leaves the same field unguarded three lines up.
+ * An older gateway omits fields the generated type promises, so the payload is
+ * completed once here rather than guarded at each call site.
  */
 
 import type { DeploymentBootstrap, MailReadiness } from "@/client"
@@ -53,6 +40,8 @@ export function normalizeBootstrap(wire: WireBootstrap): DeploymentBootstrap {
     // screen already has a sentence for a deployment offering none.
     sign_in_methods: wire.sign_in_methods ?? [],
     oauth_providers: wire.oauth_providers ?? [],
+    // Empty: a gateway old enough to omit this held no provider to IP consent.
+    ip_consent_providers: wire.ip_consent_providers ?? [],
     docs_url: wire.docs_url ?? null,
     terms_url: wire.terms_url ?? null,
     privacy_url: wire.privacy_url ?? null,
@@ -68,12 +57,9 @@ export function normalizeBootstrap(wire: WireBootstrap): DeploymentBootstrap {
     // had no way to turn organization SSO off, so reading absence as off would
     // hide the option from a deployment that serves it.
     organization_oidc_enabled: wire.organization_oidc_enabled ?? true,
-    // Not "sends_only", though that is the narrower reading of the retired
-    // flag. A deployment old enough to omit `mail` gated both questions on that
-    // one flag, so this is the mapping under which it behaves exactly as it did
-    // before `mail` existed. Reading it as the weaker state would tell everyone
-    // on a delivering deployment to go and ask for a link already in their
-    // inbox, which is a worse answer than the one being replaced.
+    // A gateway old enough to omit `mail` gated every mail question on
+    // `mail_ready`, so this is the mapping under which it behaves as it did
+    // before `mail` existed.
     mail: wire.mail ?? (wire.mail_ready === true ? "delivers" : "none"),
     feedback_enabled: wire.feedback_enabled ?? false,
     platform_connect: wire.platform_connect ?? false,
@@ -83,11 +69,6 @@ export function normalizeBootstrap(wire: WireBootstrap): DeploymentBootstrap {
     public_catalog: wire.public_catalog ?? false,
     open_signup: wire.open_signup ?? false,
   }
-}
-
-/** Whether a flow that only sends a message can run on this deployment. */
-export function mailCanSend(mail: MailReadiness): boolean {
-  return mail !== "none"
 }
 
 /** Whether a recipient's mailbox receives what this deployment sends. */

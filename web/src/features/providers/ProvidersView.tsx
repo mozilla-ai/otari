@@ -4,6 +4,7 @@ import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { ProviderPolicyLinks } from "@/features/providers/ProviderPolicyLinks"
 import {
   catalogPage,
@@ -17,14 +18,8 @@ import { ProviderMark } from "@/shared/components/marks/BrandMark"
 import { followInAppLink } from "@/shared/helpers/appLocation"
 import { formatNumber } from "@/shared/helpers/format"
 
-// Every provider the deployment serves, one card each: its mark and name, how
-// many models it offers, and the operator's links to its terms. A card opens the
-// provider's own page.
-//
-// Rendered ahead of a session (`PublicProvidersPage`), where links are plain
-// anchors because there is no router and the page lives in component state.
-
 function modelCountLabel(count: number): string {
+  if (count === 0) return "No models visible"
   return `${formatNumber(count)} ${count === 1 ? "model" : "models"}`
 }
 
@@ -71,7 +66,7 @@ export function ProvidersView({
   useClampedPage(list, onListChange, count, providers.isPlaceholderData)
 
   return (
-    <div className="flex flex-col gap-5">
+    <PageStack>
       <PageIntro title="Providers" />
       {providers.isError ? <ErrorBanner error={providers.error} /> : null}
       {!rows ? (
@@ -79,7 +74,7 @@ export function ProvidersView({
           <PageLoading label="Loading providers…" />
         )
       ) : rows.length === 0 ? (
-        <EmptyMessage>No provider serves models here yet.</EmptyMessage>
+        <EmptyMessage>No providers to show.</EmptyMessage>
       ) : (
         <ul
           aria-label="Providers"
@@ -101,6 +96,6 @@ export function ProvidersView({
           onPageSizeChange={(pageSize) => onListChange({ page: 0, pageSize })}
         />
       ) : null}
-    </div>
+    </PageStack>
   )
 }

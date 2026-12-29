@@ -1,12 +1,3 @@
-"""Password recovery: request a reset link, then complete it.
-
-A separate router from ``auth_password.py`` sharing its URL prefix on purpose:
-that router carries a router-wide ``Depends(verify_master_key)``, and both
-routes here are for a caller who holds neither the master key nor a session,
-the same "the request's own token is the whole proof" shape as
-``invitations.py`` and ``auth_signup.py``.
-"""
-
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
@@ -22,23 +13,20 @@ from gateway.api.deps import (
     get_config,
     get_db,
 )
-from gateway.api.routes._public_auth import mail_unavailable, throttle_public_auth
+from gateway.api.routes._public_auth import client_origin, mail_unavailable, throttle_public_auth
 from gateway.core.addresses import MAX_STORED_ADDRESS_LENGTH
 from gateway.core.config import GatewayConfig
+from gateway.models.tenancy import IP_CONSENT_FIELD_DESCRIPTION
 from gateway.services.mail import MailNotConfiguredError
 from gateway.services.tenancy import report_new_account
 from gateway.services.tenancy.user_service import request_password_reset, reset_password
 
 router = APIRouter(prefix="/auth/password", tags=["auth"])
 
-# Same reasoning as ``auth_signup``'s bounds: a sanity ceiling on the request
-# body, not the policy, which is enforced (and whose message is preserved) in
-# the service.
 _MAX_SUBMITTED_PASSWORD = 1024
 _MAX_SUBMITTED_TOKEN = 512
 
-# One wording for both cases a link is mailed for, a forgotten password and a
-# first one, so the response says nothing about which applies to the address.
+# One wording for both mailed cases so the response does not reveal which applies to the address.
 _RESET_REQUEST_MESSAGE = (
     "If this address has an account here, an email with a link to set or reset its password is on its way."
 )
@@ -66,6 +54,7 @@ class ResetPasswordRequest(BaseModel):
             "terms_url and the account has not accepted them yet."
         ),
     )
+    ip_consent: bool = Field(default=False, description=IP_CONSENT_FIELD_DESCRIPTION)
 
 
 @router.post("/reset")
@@ -99,6 +88,7 @@ async def request_reset(
 @router.post("/reset/confirm", status_code=status.HTTP_204_NO_CONTENT)
 async def confirm_reset(
     body: ResetPasswordRequest,
+    request: Request,
     background_tasks: BackgroundTasks,
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
@@ -121,6 +111,8 @@ async def confirm_reset(
         token=body.token,
         new_password=body.new_password,
         terms_accepted=body.terms_accepted,
+        ip_consent=body.ip_consent,
+        origin=client_origin(request, config),
     )
     await report_new_account(growth, claimed, background_tasks=background_tasks)
 

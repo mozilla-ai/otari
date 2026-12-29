@@ -22,11 +22,6 @@ export default meta
 
 type Story = StoryObj<typeof meta>
 
-/**
- * Controlled and open. This is the dialog for every delete of a record, one row
- * or a selection of them (otari-ai#2110). `ConfirmButton`'s two-click arming is
- * what is left, for a destructive action that deletes nothing.
- */
 export const Danger: Story = {}
 
 /** A non-destructive confirmation, for a change that is merely significant. */

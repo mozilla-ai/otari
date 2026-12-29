@@ -15,11 +15,8 @@ from gateway.types.key_scope import KeyScopeSet
 
 
 async def bootstrap_first_api_key(config: GatewayConfig, db: AsyncSession, key_format: ApiKeyFormatPort) -> None:
-    """Create a first API key for new installations, in this build's format.
-
-    Not where the gateway generated its own master key, unless ``bootstrap_api_key``
-    was set explicitly: that deployment starts from the setup link, and its
-    operator creates the first key in the dashboard.
+    """Not run where the gateway generated its own master key unless ``bootstrap_api_key`` was set:
+    that deployment starts from the setup link.
     """
 
     if not config.bootstrap_api_key:
@@ -34,22 +31,16 @@ async def bootstrap_first_api_key(config: GatewayConfig, db: AsyncSession, key_f
     api_key = key_format.mint()
     key_id = str(uuid.uuid4())
 
-    # The bootstrap key has no explicit owner, so it lands on the shared "default"
-    # user like any other no-user key, rather than a per-key virtual user.
     user = await get_or_create_default_user(db)
 
     db_key = APIKey(
         id=key_id,
-        # The deployment's default workspace: the bootstrap key has no owner and
-        # no workspace to be chosen for it, and it is created before anyone could
-        # have picked one.
         workspace_id=await default_workspace_id(db),
         key_hash=hash_key(api_key),
         key_prefix=key_format.fingerprint(api_key),
         key_suffix=key_suffix(api_key),
         key_name="bootstrap",
         user_id=user.user_id,
-        # The key a new deployment is tried out with, so it reaches what any key could before scopes existed.
         scopes=KeyScopeSet.unscoped(is_service_key=False),
         metadata_={"bootstrap": True},
     )

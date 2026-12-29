@@ -70,6 +70,7 @@ const GLM_DETAIL: CatalogModelDetail = {
       provider_type: "nebius",
       credential: "deployment",
       discovered: true,
+      provider_filtered: false,
       zero_data_retention: false,
       context_window: 200_000,
       max_output_tokens: 128_000,
@@ -92,6 +93,7 @@ const GLM_DETAIL: CatalogModelDetail = {
       provider_type: "fireworks",
       credential: "deployment",
       discovered: true,
+      provider_filtered: false,
       zero_data_retention: false,
       context_window: 131_072,
       max_output_tokens: 16_384,
@@ -101,6 +103,7 @@ const GLM_DETAIL: CatalogModelDetail = {
       price_reference: null,
     },
   ],
+  hidden_by_provider_filters: false,
   also_available_from: [],
 }
 
@@ -108,6 +111,7 @@ const CATALOG: CatalogResponse = {
   default_pricing: true,
   defaults_as_of: null,
   metadata_available: true,
+  hidden_by_provider_filters: 0,
   count: 1,
   models: [GLM],
 }
@@ -219,10 +223,10 @@ describe("PublicCatalogPage", () => {
     expect(rowMenuTriggers(grid)).toHaveLength(0)
     expect(screen.queryByRole("link", { name: /route across/ })).toBeNull()
     expect(screen.queryByText(/Your effective price/)).toBeNull()
-    expect(screen.getByRole("link", { name: "← Models" })).toHaveAttribute(
-      "href",
-      "/models",
-    )
+    // The page's own back link, beside the navbar's Models link.
+    expect(
+      within(screen.getByRole("main")).getByRole("link", { name: "Models" }),
+    ).toHaveAttribute("href", "/models")
   })
 
   it("starts an account from Use this model, sign-in while signup is closed", async () => {
@@ -271,9 +275,10 @@ describe("PublicCatalogPage", () => {
       "href",
       "/",
     )
-    expect(
-      within(nav).getByRole("link", { name: "Documentation" }),
-    ).toHaveAttribute("href", "https://docs.otari.ai/")
+    expect(within(nav).getByRole("link", { name: "Docs" })).toHaveAttribute(
+      "href",
+      "https://docs.otari.ai/",
+    )
     expect(within(nav).getByRole("link", { name: "GitHub" })).toHaveAttribute(
       "href",
       "https://github.com/mozilla-ai/otari",
@@ -303,9 +308,10 @@ describe("PublicCatalogPage", () => {
       "href",
       "/signup",
     )
-    expect(
-      within(nav).getByRole("link", { name: "Documentation" }),
-    ).toHaveAttribute("href", "https://docs.example.com/")
+    expect(within(nav).getByRole("link", { name: "Docs" })).toHaveAttribute(
+      "href",
+      "https://docs.example.com/",
+    )
     await screen.findByRole("list", { name: "Models" })
   })
 
@@ -317,7 +323,7 @@ describe("PublicCatalogPage", () => {
     await user.click(screen.getByRole("button", { name: "Open menu" }))
 
     const menu = await screen.findByRole("dialog", { name: "Menu" })
-    for (const name of ["Models", "Documentation", "GitHub", "Log in"]) {
+    for (const name of ["Models", "Docs", "GitHub", "Log in"]) {
       expect(within(menu).getByRole("link", { name })).toBeInTheDocument()
     }
     expect(within(menu).getByRole("link", { name: "Models" })).toHaveAttribute(

@@ -1,5 +1,3 @@
-"""What each pass-through endpoint reads off its provider result as billable."""
-
 from decimal import Decimal
 
 import pytest
@@ -79,6 +77,24 @@ def test_an_image_reports_the_images_returned() -> None:
     assert image_usage(result) == ReportedUsage(
         input_tokens=0, output_tokens=0, total_tokens=0, units={"images": 2}, quantities={"image": 2}
     )
+
+
+def test_an_image_reports_the_image_tokens_among_its_output() -> None:
+    result = ImagesResponse.model_validate(
+        {
+            "created": 0,
+            "data": [{"b64_json": "aGk="}],
+            "usage": {
+                "input_tokens": 20,
+                "output_tokens": 1_440,
+                "total_tokens": 1_460,
+                "input_tokens_details": {"image_tokens": 0, "text_tokens": 20},
+                "output_tokens_details": {"image_tokens": 1_120, "text_tokens": 320},
+            },
+        }
+    )
+
+    assert image_usage(result).image_output_tokens == 1_120
 
 
 @pytest.mark.parametrize("data", [None, []])

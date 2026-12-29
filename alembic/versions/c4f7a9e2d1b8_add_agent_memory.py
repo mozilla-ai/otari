@@ -19,7 +19,7 @@ unset nothing is. SQLite has no row-level security, so there the repositories'
 workspace filter and the sealed content's associated data are the bound.
 
 Revision ID: c4f7a9e2d1b8
-Revises: c6e8a0b2d4f1
+Revises: b4d6f8a0c2e3
 Create Date: 2026-11-10
 """
 
@@ -30,7 +30,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c4f7a9e2d1b8"
-down_revision: str | Sequence[str] | None = "c6e8a0b2d4f1"
+down_revision: str | Sequence[str] | None = "b4d6f8a0c2e3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

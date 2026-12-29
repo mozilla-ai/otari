@@ -3,12 +3,8 @@ import { dirname, join, relative, resolve, sep } from "node:path"
 
 import { describe, expect, it } from "vitest"
 
-// Resolved from the Vitest root (web/) rather than import.meta.url, which the
-// jsdom environment reports as an http URL. Same reason as src/routes.test.ts.
+// The Vitest root (web/).
 const SRC = join(process.cwd(), "src")
-
-// The name `architecture.test.ts` plants its throwaway modules under.
-const PROBE_DIR = "__boundary_probe__"
 
 // Both suffixes `vitest.config` collects.
 const TEST_FILE = /\.(test|spec)\.tsx?$/
@@ -26,11 +22,12 @@ const SEAM_MODULES = [
   "app/nav/overlayLabelOverrides.ts",
   "app/nav/overlayWalletSlot.tsx",
   "app/nav/overlayMobileWalletSlot.tsx",
+  "app/nav/overlaySidebarFooterSlot.tsx",
   "app/nav/overlayAccountBadge.tsx",
-  "app/nav/overlayAccountMenuRows.tsx",
   "app/overlayEntitlementResolver.tsx",
   "app/overlayPostSignInGate.tsx",
   "app/overlayShellBanner.tsx",
+  "features/account/overlayAccountSections.tsx",
   "features/auth/overlayAuthShellSlot.tsx",
   "features/auth/overlayLoginRefusalHint.tsx",
   "features/auth/overlayPublicAuthFields.tsx",
@@ -43,26 +40,8 @@ const SEAM_MODULES = [
 
 const seamPaths = new Set(SEAM_MODULES.map((module) => join(SRC, module)))
 
-/**
- * Every file under `src/`, retried once if the walk loses a race.
- *
- * `architecture.test.ts` plants throwaway modules under `__boundary_probe__` to
- * ask Biome what the real config says about a real path, and `rmSync`s each one
- * an assertion later. Vitest runs the two files in parallel, so a directory can
- * vanish between the parent listing and the recursion into it, which throws
- * rather than yielding a short list. Skipping the probe directory by name keeps
- * its files from being read; the retry covers the walk itself.
- */
 function walkSrc(): string[] {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return readdirSync(SRC, { recursive: true })
-        .map(String)
-        .filter((name) => !name.split(sep).includes(PROBE_DIR))
-    } catch (error) {
-      if (attempt > 0) throw error
-    }
-  }
+  return readdirSync(SRC, { recursive: true }).map(String)
 }
 
 const allFiles = walkSrc()

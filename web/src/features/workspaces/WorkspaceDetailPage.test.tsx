@@ -10,6 +10,7 @@ import type {
 } from "@/client"
 import { WorkspaceDetailPage } from "@/features/workspaces/WorkspaceDetailPage"
 import { API_ROOT } from "@/shared/api/client"
+import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import {
   bootstrap,
@@ -108,6 +109,9 @@ function renderPage(
   url = `/workspaces/${WORKSPACE}`,
   workspaceId = WORKSPACE,
   surfaces: string[] = [],
+  // Whether the page is rendered under the switcher's selection, which makes
+  // this workspace the selected one.
+  { withSelection = false } = {},
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -117,7 +121,13 @@ function renderPage(
       <DeploymentProvider
         value={bootstrap({ surfaces: [...bootstrap().surfaces, ...surfaces] })}
       >
-        <WorkspaceDetailPage workspaceId={workspaceId} />
+        {withSelection ? (
+          <SelectedWorkspaceProvider>
+            <WorkspaceDetailPage workspaceId={workspaceId} />
+          </SelectedWorkspaceProvider>
+        ) : (
+          <WorkspaceDetailPage workspaceId={workspaceId} />
+        )}
       </DeploymentProvider>
     </QueryClientProvider>,
     { wrapper: withRouter({ url }) },
@@ -142,7 +152,7 @@ describe("WorkspaceDetailPage", () => {
     )
     expect(screen.getByLabelText("Name")).toHaveValue("Default Workspace")
     expect(
-      await screen.findByRole("link", { name: "← Workspaces" }),
+      await screen.findByRole("link", { name: "Workspaces" }),
     ).toHaveAttribute("href", "/workspaces")
   })
 
@@ -165,7 +175,7 @@ describe("WorkspaceDetailPage", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Save" })).toBeEnabled(),
     )
-    expect(screen.queryByRole("link", { name: "← Workspaces" })).toBeNull()
+    expect(screen.queryByRole("link", { name: "Workspaces" })).toBeNull()
   })
 
   it("offers a Memory tab only where the deployment offers memory", async () => {
@@ -216,8 +226,6 @@ describe("WorkspaceDetailPage", () => {
   })
 
   it("confirms before removing a per-provider budget default", async () => {
-    // otari-ai#2110: this Remove used to delete on the click, with no
-    // confirmation of any kind.
     const requests = mockApi({
       budgets: [budget({ budget_id: "bud-team", name: "Team standard" })],
       budgetDefaults: [
@@ -300,20 +308,66 @@ describe("WorkspaceDetailPage", () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(await screen.findByRole("button", { name: "Providers" }))
-
-    expect(screen.getByRole("button", { name: "Providers" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
+    await user.click(
+      await screen.findByRole("button", { name: "Model & provider access" }),
     )
+
+    expect(
+      screen.getByRole("button", { name: "Model & provider access" }),
+    ).toHaveAttribute("aria-pressed", "true")
     expect(screen.queryByLabelText("Name")).toBeNull()
+  })
+
+  describe("for the switcher's workspace", () => {
+    const context = organizationContext({
+      workspace_memberships: [
+        { workspace_id: WORKSPACE, name: "Default Workspace", role: "owner" },
+      ],
+    })
+
+    it.each([
+      ["", "Default Workspace"],
+      ["?tab=providers", "Model & provider access"],
+    ])(
+      "leaves its pages to the rail, titled for the page (%s)",
+      async (search, title) => {
+        mockApi({ context })
+        renderPage(`/workspaces/${WORKSPACE}${search}`, WORKSPACE, [], {
+          withSelection: true,
+        })
+
+        expect(
+          await screen.findByRole("heading", { level: 1, name: title }),
+        ).toBeInTheDocument()
+        expect(screen.queryByRole("button", { name: "General" })).toBeNull()
+        expect(screen.queryByRole("link", { name: "Workspaces" })).toBeNull()
+      },
+    )
+  })
+
+  it("names the access page once", async () => {
+    const name = "Model & provider access"
+    mockApi({
+      context: organizationContext({
+        workspace_memberships: [
+          { workspace_id: WORKSPACE, name: "Default Workspace", role: "owner" },
+        ],
+      }),
+    })
+    renderPage(`/workspaces/${WORKSPACE}?tab=providers`, WORKSPACE, [], {
+      withSelection: true,
+    })
+
+    expect(await screen.findByText("Restriction mode")).toBeInTheDocument()
+    expect(screen.getAllByRole("heading", { name })).toHaveLength(1)
+    expect(screen.getAllByRole("region", { name })).toHaveLength(1)
   })
 
   it("offers only its settings and its providers", async () => {
     mockApi()
     renderPage(`/workspaces/${WORKSPACE}?tab=providers`)
 
-    expect(await screen.findByText("gemini")).toBeInTheDocument()
+    expect(await screen.findByText("Google Gemini")).toBeInTheDocument()
     for (const name of ["Members", "Web search", "Code execution"]) {
       expect(screen.queryByRole("button", { name })).toBeNull()
     }

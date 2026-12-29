@@ -45,10 +45,15 @@ def _prime(
     Adds one workspace's layers, so calling it twice builds a two-workspace
     cache.
     """
-    alias_service._cache.setdefault(workspace_id, {}).update(aliases)
+    snap = alias_service._store.snapshot
+    workspace = {k: dict(v) for k, v in snap.workspace.items()}
+    workspace.setdefault(workspace_id, {}).update(aliases)
+    user = {ws: {u: dict(n) for u, n in per.items()} for ws, per in snap.user.items()}
     for user_id, names in (per_user or {}).items():
-        alias_service._user_cache.setdefault(workspace_id, {}).setdefault(user_id, {}).update(names)
-    alias_service._default_workspace = default_workspace
+        user.setdefault(workspace_id, {}).setdefault(user_id, {}).update(names)
+    alias_service._store.replace(
+        alias_service._AliasSnapshot(workspace=workspace, user=user, default_workspace=default_workspace)
+    )
 
 
 def test_config_aliases_resolve_without_any_stored_ones() -> None:

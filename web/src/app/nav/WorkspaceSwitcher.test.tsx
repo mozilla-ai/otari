@@ -6,10 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { WorkspaceSwitcher } from "@/app/nav/WorkspaceSwitcher"
 import { Provider } from "@/app/provider"
-import type {
-  CallerOrganizationMembership,
-  PendingOrganizationInvitation,
-} from "@/client"
+import type { CallerOrganizationMembership } from "@/client"
 import * as apiClient from "@/shared/api/client"
 import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
@@ -18,7 +15,6 @@ import {
   callerOrganizationMembership,
   organization,
   organizationContext,
-  pendingOrganizationInvitation,
   workspace,
 } from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
@@ -58,8 +54,7 @@ function mockApi(
     // Holds the switch in flight, so the created step's pending line can be
     // read before the refusal lands.
     switchGate?: Promise<unknown>
-    pendingInvitations?: PendingOrganizationInvitation[]
-    pendingInvitationsFail?: boolean
+    contextGate?: Promise<unknown>
     /** The caller belongs to no organization, so the context read 404s. */
     noOrganization?: boolean
   } = {},
@@ -86,29 +81,22 @@ function mockApi(
       return workspace({ id: CREATED_WORKSPACE_ID, name: "Staging" }) as never
     }
     if (url === "/organizations/me") {
+      if (options.contextGate) await options.contextGate
       if (options.noOrganization) {
         throw new apiClient.ApiError(404, "Organization not found")
       }
       const base = organizationContext(options.context)
       if (!createdWorkspace) return base as never
+      const created = {
+        workspace_id: CREATED_WORKSPACE_ID,
+        name: "Staging",
+        role: "owner",
+      }
       return {
         ...base,
-        workspace_memberships: [
-          ...(base.workspace_memberships ?? []),
-          {
-            workspace_id: CREATED_WORKSPACE_ID,
-            name: "Staging",
-            role: "owner",
-          },
-        ],
+        workspace_memberships: [...(base.workspace_memberships ?? []), created],
+        workspaces: [...(base.workspaces ?? []), created],
       } as never
-    }
-    if (url.startsWith("/organizations/me/pending-memberships")) {
-      if (options.pendingInvitationsFail) {
-        throw new apiClient.ApiError(404, "Not found")
-      }
-      const pending = options.pendingInvitations ?? []
-      return { data: pending, count: pending.length } as never
     }
     if (url.startsWith("/organizations/me/memberships")) {
       return { data: memberships, count: memberships.length } as never
@@ -169,10 +157,6 @@ describe("the product mark in the scope switcher", () => {
   })
 
   it("sits in its lane with nothing painted behind it", async () => {
-    // The lane used to carry `bg-surface-subtle`, which is the fill a SELECTED
-    // nav row wears, so the mark read as a logo on a gray box and as the one
-    // row in the rail that was chosen (otari-ai#2123). The 28px lane stays,
-    // because that is what keeps the mark where a nav row's icon sits.
     mockApi()
     await renderSwitcher()
 
@@ -183,6 +167,56 @@ describe("the product mark in the scope switcher", () => {
     expect(lane).toBeTruthy()
     expect([...lane.classList]).toContain("h-7")
     expect(lane.className).not.toContain("bg-")
+  })
+})
+
+describe("the workspace heading of the scope switcher", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  it("counts no workspaces until the list has loaded", async () => {
+    let answer = () => {}
+    const gate = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    mockApi({ contextGate: gate })
+    await renderSwitcher()
+
+    const { menu } = await openMenu()
+    expect(within(menu).getByText("Loading workspaces…")).toBeVisible()
+    expect(within(menu).getByText("Workspaces")).toBeVisible()
+
+    answer()
+
+    expect(await within(menu).findByText("Workspaces (0)")).toBeVisible()
+    expect(
+      within(menu).getByText("You do not belong to a workspace yet."),
+    ).toBeVisible()
+  })
+
+  it("keeps a long workspace name to one line, with the whole name in its title", async () => {
+    const longName =
+      "Platform engineering, inference and evaluation for the EMEA region"
+    mockApi({
+      context: {
+        workspace_memberships: [
+          {
+            workspace_id: "44444444-4444-4444-4444-444444444444",
+            name: longName,
+            role: "owner",
+          },
+        ],
+      },
+    })
+    await renderSwitcher()
+
+    const name = await within(
+      await screen.findByRole("button", { name: /^Switch workspace/ }),
+    ).findByText(longName)
+    expect(name).toHaveClass("truncate")
+    expect(name).toHaveAttribute("title", longName)
   })
 })
 
@@ -406,8 +440,6 @@ describe("the organization half of the scope switcher", () => {
   })
 
   it("offers Create organization in the organization group, above the workspaces", async () => {
-    // Below the workspace list it read as a workspace action, and people made an
-    // organization when they meant a workspace (#1386).
     mockApi()
     await renderSwitcher()
 
@@ -460,10 +492,7 @@ function renderSwitcherOnAPage(
   )
   return renderWithRouter(<div>USAGE PAGE</div>, {
     url: "/usage",
-    routes: [
-      { path: "/", element: <div>OVERVIEW PAGE</div> },
-      { path: "/invitations", element: <div>INVITATIONS PAGE</div> },
-    ],
+    routes: [{ path: "/", element: <div>OVERVIEW PAGE</div> }],
     // StrictMode remounts every component once, which is what development does
     // and what the guard inside the create form has to survive.
     shell: options.strict ? <StrictMode>{shell}</StrictMode> : shell,
@@ -530,16 +559,51 @@ describe("the workspace half of the scope switcher", () => {
     ],
   }
 
-  // The form is shared with the Workspaces page, which frames it in a band.
-  // `.otari-bleed` sizes itself off `<main>`, and this modal is portalled out of
-  // `<main>`, so a band that travelled here measured a viewport wide and the
-  // dialog's `overflow-clip` cropped it to an empty modal (otari-ai#2107). jsdom
-  // computes no layout, so what is pinned is the class that causes it.
+  const openMenu = async (
+    context: Parameters<typeof organizationContext>[0],
+  ) => {
+    mockApi({ context })
+    const user = userEvent.setup()
+    await renderSwitcherOnAPage({})
+    await user.click(
+      await screen.findByRole("button", { name: /^Switch workspace/ }),
+    )
+    return { user, menu: await screen.findByRole("dialog") }
+  }
+  it("lists every workspace of an organization owner together, the ones they were not added to included", async () => {
+    const { user, menu } = await openMenu({
+      workspaces: [
+        {
+          workspace_id: workspace().id,
+          name: "Mine",
+          role: "admin",
+          inherited: false,
+        },
+        {
+          workspace_id: "other-1",
+          name: "Theirs",
+          role: "admin",
+          inherited: true,
+        },
+      ],
+    })
+
+    expect(within(menu).getByText("Workspaces (2)")).toBeInTheDocument()
+    const mine = within(menu).getByRole("button", { name: /^Mine/ })
+    const theirs = within(menu).getByRole("button", { name: "Theirs" })
+    expect(theirs.closest("ul")).toBe(mine.closest("ul"))
+    await user.click(theirs)
+
+    expect(
+      await screen.findByRole("button", {
+        name: /^Switch workspace, currently Theirs/,
+      }),
+    ).toBeInTheDocument()
+  })
+
+  // `.otari-bleed` sizes off `<main>`, which this portalled modal is outside.
+  // jsdom has no layout, so the class is what is pinned.
   it("opens the same dialog the workspaces page opens", async () => {
-    // The same form once had two frames, a bleeding band on the page and a
-    // Modal here, and this asserted it was not the band. There is one frame and
-    // neither entry point owns it, so the fact worth holding is that this is
-    // the shared dialog.
     mockApi({ context: startedInAWorkspace })
     const user = userEvent.setup()
     await renderSwitcherOnAPage({})
@@ -711,16 +775,13 @@ describe("the scope switcher for a caller with no organization", () => {
     window.localStorage.clear()
   })
 
-  it("points at the inbox instead of a create the server would refuse", async () => {
+  it("offers no create the server would refuse", async () => {
     mockApi({ noOrganization: true, memberships: [] })
     await renderSwitcher(bootstrap({ open_signup: false }))
 
     const { menu } = await openMenu()
 
     expect(within(menu).getByText("No organization")).toBeVisible()
-    expect(
-      within(menu).getByRole("button", { name: "Invitations" }),
-    ).toBeVisible()
     expect(
       within(menu).queryByRole("button", { name: "Create organization" }),
     ).toBeNull()
@@ -734,92 +795,6 @@ describe("the scope switcher for a caller with no organization", () => {
 
     expect(
       within(menu).getByRole("button", { name: "Create organization" }),
-    ).toBeVisible()
-  })
-})
-
-/**
- * The invitee-side entry point (otari-ai#1999).
- *
- * The inbox is a chrome destination with no sidebar row, so this menu is the
- * only thing in the shell that leads to it. Its absence when nothing is
- * waiting is as much the contract as its presence when something is: a
- * permanent row for an almost-always-empty list would read as a section of the
- * product.
- */
-describe("the invitations row in the scope switcher", () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    window.localStorage.clear()
-  })
-
-  afterEach(() => {
-    vi.restoreAllMocks()
-    window.localStorage.clear()
-  })
-
-  it("offers nothing when no invitation is waiting", async () => {
-    mockApi()
-    await renderSwitcher()
-
-    const { menu } = await openMenu()
-
-    expect(within(menu).queryByText(/invitation/i)).toBeNull()
-  })
-
-  it("names how many are waiting and opens the inbox", async () => {
-    mockApi({ pendingInvitations: [pendingOrganizationInvitation()] })
-    const onNavigate = vi.fn()
-    const user = userEvent.setup()
-    await renderSwitcherOnAPage({ onNavigate })
-
-    await user.click(
-      await screen.findByRole("button", { name: /^Switch workspace/ }),
-    )
-    const menu = await screen.findByRole("dialog")
-    await user.click(
-      within(menu).getByRole("button", { name: "1 invitation waiting" }),
-    )
-
-    expect(await screen.findByText("INVITATIONS PAGE")).toBeInTheDocument()
-    // So the shell can close the mobile drawer over the page it opened.
-    expect(onNavigate).toHaveBeenCalledTimes(1)
-  })
-
-  it("counts more than one in the plural", async () => {
-    mockApi({
-      pendingInvitations: [
-        pendingOrganizationInvitation(),
-        pendingOrganizationInvitation({
-          organization_member_id: "66666666-6666-6666-6666-666666666666",
-        }),
-      ],
-    })
-    await renderSwitcher()
-
-    const { menu } = await openMenu()
-
-    expect(
-      await within(menu).findByRole("button", {
-        name: "2 invitations waiting",
-      }),
-    ).toBeVisible()
-  })
-
-  it("stays silent when the read fails, rather than breaking the chrome", async () => {
-    // A gateway older than this bundle does not serve the route. The switcher
-    // still has to switch.
-    mockApi({
-      memberships: twoOrganizations(),
-      pendingInvitationsFail: true,
-    })
-    await renderSwitcher()
-
-    const { menu } = await openMenu()
-
-    expect(within(menu).queryByText(/invitation/i)).toBeNull()
-    expect(
-      await within(menu).findByRole("button", { name: /Research/ }),
     ).toBeVisible()
   })
 })

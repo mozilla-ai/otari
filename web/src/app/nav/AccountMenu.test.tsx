@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { AccountMenu } from "@/app/nav/AccountMenu"
+import type { SettingsTarget } from "@/app/nav/navigationHistory"
 import type { CallerIdentity, DeploymentBootstrap } from "@/client"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
@@ -65,14 +66,14 @@ function CallerProbe() {
 // The menu holds a router Link, so it needs a real router; `renderWithRouter`
 // mounts it at "/" and resolves the first location before the assertions run.
 type MenuOptions = Partial<DeploymentBootstrap> & {
-  deploymentLanding?: string
+  settingsTarget?: SettingsTarget
   onOpenFeedback?: () => void
-  onOpenDeploymentLevel?: () => void
+  onOpenSettingsLevel?: () => void
 }
 
 async function renderMenu({
-  deploymentLanding,
-  onOpenDeploymentLevel,
+  settingsTarget = { to: "/account" },
+  onOpenSettingsLevel,
   onOpenFeedback,
   ...overrides
 }: MenuOptions = {}) {
@@ -81,8 +82,8 @@ async function renderMenu({
       <DeploymentProvider value={bootstrap(overrides)}>
         <AccountMenu
           isCollapsed={false}
-          deploymentLanding={deploymentLanding as never}
-          onOpenDeploymentLevel={onOpenDeploymentLevel}
+          settingsTarget={settingsTarget}
+          onOpenSettingsLevel={onOpenSettingsLevel}
           onOpenFeedback={onOpenFeedback}
         />
         <CallerProbe />
@@ -110,37 +111,6 @@ afterEach(() => {
 })
 
 describe("AccountMenu", () => {
-  it("ends the appearance row in an empty chevron-width slot, so its value lines up with a row that ends in a chevron", async () => {
-    // A guard on the structure: the row an edition adds under the account (the
-    // data region) ends in a 16px chevron, and the value of this row has to stop
-    // where that one does. jsdom measures nothing, so the slot is what is pinned.
-    mockCaller(OPERATOR)
-    await openMenu()
-
-    const row = await screen.findByRole("button", { name: /^Appearance:/ })
-    const slot = row.lastElementChild
-    expect(slot).toHaveAttribute("aria-hidden", "true")
-    expect(slot).toHaveClass("size-4", "shrink-0", "-ml-0.5")
-    expect(slot).toBeEmptyDOMElement()
-    expect(row).toHaveTextContent(/Light|Dark/)
-  })
-
-  it("draws the icon of the theme the row names, and swaps it with the value", async () => {
-    mockCaller(OPERATOR)
-    await openMenu()
-
-    const row = await screen.findByRole("button", { name: /^Appearance:/ })
-    // Sun is the only one of the two with a circle in it.
-    const isSun = () => row.querySelector("svg circle") !== null
-    const wasLight = /Light/.test(row.textContent ?? "")
-    expect(isSun()).toBe(wasLight)
-
-    await userEvent.setup().click(row)
-    const after = await screen.findByRole("button", { name: /^Appearance:/ })
-    expect(/Light/.test(after.textContent ?? "")).toBe(!wasLight)
-    expect(after.querySelector("svg circle") !== null).toBe(!wasLight)
-  })
-
   it("keeps Playground reachable on mobile before Documentation", async () => {
     mockCaller(OPERATOR)
     await openMenu()
@@ -148,7 +118,7 @@ describe("AccountMenu", () => {
     expect(link).toHaveAttribute("href", "/playground")
     expect(link).toHaveClass("md:hidden")
     expect(link.nextElementSibling).toBe(
-      screen.getByRole("link", { name: "Documentation" }),
+      screen.getByRole("link", { name: "Docs" }),
     )
   })
 
@@ -160,19 +130,50 @@ describe("AccountMenu", () => {
     ).not.toBeInTheDocument()
   })
 
-  it("opens the account page, rather than naming a destination it cannot reach", async () => {
+  it("offers one Settings row in place of the account, organization and deployment rows", async () => {
     mockCaller(OPERATOR)
     await openMenu()
 
-    const link = await screen.findByRole("link", { name: "Account settings" })
-    expect(link).toHaveAttribute("href", "/account")
+    const row = await screen.findByRole("link", { name: "Settings" })
+    expect(row).toHaveAttribute("href", "/account")
+    for (const name of [
+      /Account settings/,
+      /Organization settings/,
+      /Deployment/,
+      /Appearance/,
+    ]) {
+      expect(screen.queryByRole("link", { name })).toBeNull()
+      expect(screen.queryByRole("button", { name })).toBeNull()
+    }
+  })
+
+  it("goes to the page the shell remembered", async () => {
+    mockCaller(OPERATOR)
+    await openMenu({ settingsTarget: { to: "/budgets" } })
+
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute(
+      "href",
+      "/budgets",
+    )
+  })
+
+  it("opens a level instead of navigating when the shell asks it to", async () => {
+    const onOpen = vi.fn()
+    mockCaller(OPERATOR)
+    await openMenu({ onOpenSettingsLevel: onOpen })
+
+    expect(screen.queryByRole("link", { name: "Settings" })).toBeNull()
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Settings" }))
+    expect(onOpen).toHaveBeenCalledTimes(1)
   })
 
   it("points the phone's Documentation row at docs.otari.ai when no docs site is configured", async () => {
     mockCaller(OPERATOR)
     await openMenu()
 
-    const link = await screen.findByRole("link", { name: "Documentation" })
+    const link = await screen.findByRole("link", { name: "Docs" })
     expect(link).toHaveAttribute("href", "https://docs.otari.ai/")
     expect(link).toHaveAttribute("target", "_blank")
   })
@@ -230,7 +231,7 @@ describe("AccountMenu", () => {
     mockCaller(OPERATOR)
     await openMenu({ docs_url: "https://docs.example.com/" })
 
-    const link = await screen.findByRole("link", { name: "Documentation" })
+    const link = await screen.findByRole("link", { name: "Docs" })
     expect(link).toHaveAttribute("href", "https://docs.example.com/")
     expect(link).toHaveAttribute("target", "_blank")
     // Still the row the top bar hands off to below `md`, not a second entry
@@ -239,9 +240,6 @@ describe("AccountMenu", () => {
     expect(link).toHaveClass("md:hidden")
   })
 
-  // #832: the trigger names a person rather than a standing, read off the
-  // caller rather than off the bootstrap, which describes the deployment and
-  // not who is signed in to it.
   it("names the person signed in, not a role", async () => {
     mockCaller({
       user_id: "44444444-4444-4444-4444-444444444444",
@@ -263,7 +261,7 @@ describe("AccountMenu", () => {
     expect(await screen.findByText("Operator")).toBeInTheDocument()
   })
 
-  // A member added to the roster by address has no name until they claim the
+  // A member invited by address has no name until they claim the
   // identity, so the address is what identifies them.
   it("falls back to the address of a member who has not claimed a name", async () => {
     mockCaller({
@@ -295,8 +293,6 @@ describe("AccountMenu", () => {
     expect(within(trigger).queryByText("AL")).not.toBeInTheDocument()
   })
 
-  // The label is the visible half of #832's fix; this is the half a screen
-  // reader gets, and on the collapsed rail it is the only half there is.
   it("names the person in the trigger's accessible name too", async () => {
     mockCaller({
       user_id: "88888888-8888-8888-8888-888888888888",
@@ -354,53 +350,6 @@ describe("AccountMenu", () => {
       .mock.calls.filter(([input]) => String(input).endsWith("/auth/profile"))
     expect(profileReads).toHaveLength(0)
   })
-  describe("the Deployment row", () => {
-    it("offers one row that opens the deployment rail, with the mark it opens", async () => {
-      mockCaller(OPERATOR)
-      await openMenu({ deploymentLanding: "/settings" })
-      await settled()
-
-      const row = screen.getByRole("link", { name: "Deployment" })
-      expect(row).toHaveAttribute("href", "/settings")
-      // Not the pages themselves: the row changes which rail is showing, the
-      // way the Organization row in the footer does.
-      expect(screen.queryByRole("link", { name: "Accounts" })).toBeNull()
-    })
-
-    it("shows no row when that rail has nothing for this caller", async () => {
-      // The shell resolves the landing through the same predicate the rail runs,
-      // so a caller who operates nothing there gets no control into a rail with
-      // no rows. Absent, not disabled: a disabled row would tell them a place
-      // exists that the deployment declines to admit exists.
-      mockCaller(OPERATOR)
-      await openMenu()
-      await settled()
-
-      expect(screen.queryByRole("link", { name: "Deployment" })).toBeNull()
-      expect(
-        screen.getByRole("link", { name: "Account settings" }),
-      ).toBeInTheDocument()
-    })
-
-    it("opens a level instead of navigating when the shell asks it to", async () => {
-      // Below `md` the rail opens it as a level inside the drawer, so the row is
-      // a button: the page behind the drawer has not moved and a link would
-      // claim it had.
-      const onOpen = vi.fn()
-      mockCaller(OPERATOR)
-      await openMenu({
-        deploymentLanding: "/settings",
-        onOpenDeploymentLevel: onOpen,
-      })
-      await settled()
-
-      expect(screen.queryByRole("link", { name: "Deployment" })).toBeNull()
-      await userEvent
-        .setup()
-        .click(screen.getByRole("button", { name: "Deployment" }))
-      expect(onOpen).toHaveBeenCalledTimes(1)
-    })
-  })
 })
 
 it("opens Contact from a phone-only row right after Documentation", async () => {
@@ -411,7 +360,7 @@ it("opens Contact from a phone-only row right after Documentation", async () => 
   // From md up the top bar carries it, as it carries Documentation.
   expect(trigger).toHaveClass("md:hidden")
   expect(trigger.previousElementSibling).toBe(
-    screen.getByRole("link", { name: "Documentation" }),
+    screen.getByRole("link", { name: "Docs" }),
   )
   await userEvent.setup().click(trigger)
   expect(onOpenFeedback).toHaveBeenCalledOnce()

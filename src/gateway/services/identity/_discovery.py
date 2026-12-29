@@ -1,11 +1,5 @@
-"""Discover a customer's own OpenID Connect issuer configuration.
-
-The issuer is a URL an organization administrator typed into a form, so it
-names a host this deployment does not control and may not trust. The fetch
-goes through the checked federation transport, with the response stream
-capped in size and the request bounded by this deployment's own timeout
-policy, so a hostile, slow, or oversized provider cannot exhaust memory or
-hang the caller.
+"""The issuer is typed by an administrator, so a hostile, slow or oversized provider is held by a
+capped stream and a timeout.
 """
 
 from __future__ import annotations
@@ -37,23 +31,12 @@ DISCOVERY_TTL = timedelta(hours=12)
 
 @dataclass(frozen=True)
 class DiscoveredProvider:
-    """A provider's configuration, read once and ready to store for ``DISCOVERY_TTL``."""
-
     resolved_issuer: str
     document: dict[str, Any]
     discovered_at: datetime
 
 
 async def discover_connection_metadata(issuer: str, *, allow_private_hosts: bool) -> DiscoveredProvider:
-    """Read and validate the configuration an organization's own OIDC issuer publishes.
-
-    The document is fetched once, through the checked federation transport, and refused if it
-    names a different issuer, advertises a code-challenge method set that excludes ``S256``, grows
-    past ``DISCOVERY_MAX_BYTES``, or the exchange runs past ``DISCOVERY_TIMEOUT_SECONDS``.
-
-    Raises:
-        OIDCDiscoveryError: If the issuer could not be read into a usable configuration.
-    """
 
     def transport_factory(_url: str) -> httpx.AsyncBaseTransport:
         return BoundedFederationTransport(
@@ -67,8 +50,8 @@ async def discover_connection_metadata(issuer: str, *, allow_private_hosts: bool
         logger.warning("OIDC issuer discovery failed for issuer %s", issuer, exc_info=True)
         raise OIDCDiscoveryError from None
 
-    # NOTE: This refuses a provider naming no S256 method, including one that omits the field,
-    # which RFC 8414 allows.
+    # This refuses a provider naming no S256 method, including one that omits the field, which RFC
+    # 8414 allows.
     if "S256" not in metadata.code_challenge_methods:
         logger.warning("OIDC issuer discovery refused issuer %s: no S256 code-challenge method advertised", issuer)
         raise OIDCDiscoveryError from None

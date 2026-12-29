@@ -1,46 +1,16 @@
-"""Route-side helpers for the gateway-managed tools of a request.
-
-Stripping gateway-only fields, resolving purpose hints, retargeting ``tool_choice``
-and building the web retrieval backend. They are shared by the Chat-Completions,
-Anthropic Messages, and OpenAI Responses endpoints, so ``otari_code_execution`` /
-``otari_web_search`` requests get identical handling regardless of wire shape.
-
-The explicit ``otari_*`` tool types always trigger gateway-side execution.
-Which web-search keywords the gateway claims is decided in ``services/tools/_web_declarations.py``,
-and which code-execution keywords in ``services/tools/_code_execution_declarations.py``.
-"""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from gateway.core.config import parse_bool_env
 from gateway.core.env import otari_env
 from gateway.core.provider_params import SENSITIVE_PARAM_FIELDS
-from gateway.core.settings.tools import enrichment_enabled
-from gateway.services.tool_usage import ToolUsageTally
-from gateway.services.tools import (
-    build_web_fetch_backend,
-    builtin_fetch_resolved,
-    resolve_fetch,
-    retargeted_tool_choice,
-    web_search_max_results_baseline,
-)
-from gateway.services.traces import RequestTrace
-from gateway.services.web_retrieval_backend import WebRetrievalBackend, WebRetrievalCounter
-from gateway.services.web_retrieval_policy import DomainPolicy
+from gateway.services.tools import retargeted_tool_choice
 
 if TYPE_CHECKING:
-    import httpx
-
     from gateway.core.config import GatewayConfig
-    from gateway.models.tools import WebSearchCredential
-    from gateway.services.tools import ResolvedFetch
 
-# Gateway-internal fields the provider SDKs (any-llm, anthropic, openai, …)
-# don't accept as ``acompletion`` kwargs. Strip these from the model_dump
-# before forwarding to upstream — Anthropic in particular rejects unknown
-# kwargs with a hard error.
+# Anthropic rejects unknown kwargs with a hard error, so gateway-internal fields are stripped before
+# forwarding upstream.
 _GATEWAY_INTERNAL_FIELDS = (
     "mcp_servers",
     "mcp_server_ids",
@@ -59,24 +29,8 @@ def _strip_gateway_fields(
     remaining_user_tools: list[dict[str, Any]] | None = None,
     web_search_declared_name: str | None = None,
 ) -> dict[str, Any]:
-    """Strip gateway-internal fields from a ``request.model_dump(...)`` payload.
-
-    Mutates ``fields`` in place and returns it for chaining. When the caller
-    extracted any gateway-managed tool entry from ``tools`` (sandbox /
-    web_search / future), pass ``tools_extracted=True`` and the remaining
-    user-supplied tools; the original ``tools`` list is replaced (or popped
-    entirely if none remain).
-
-    ``web_search_declared_name`` is the ``name`` on an extracted web-search entry.
-    When the caller forced that name with ``tool_choice``, the choice is retargeted
-    to the backend's canonical tool name (see ``retargeted_tool_choice``).
-
-    Sensitive provider-call fields (credentials, ``provider`` selection, ...) are
-    also stripped: the request schemas never derive them (see
-    ``provider_params.SENSITIVE_PARAM_FIELDS``), but the Responses request allows
-    extra fields, so a client could still smuggle one in. The gateway resolves
-    these itself, and the provider-call merge spreads request fields last, so a
-    client value would otherwise override the operator-controlled one.
+    """The Responses request allows extra fields and request fields are merged last, so a client
+    could override operator-controlled credentials.
     """
     for k in _GATEWAY_INTERNAL_FIELDS:
         fields.pop(k, None)
@@ -96,12 +50,6 @@ def _resolve_sandbox_purpose_hint(
     sandbox_tool_entry: dict[str, Any] | None,
     config: GatewayConfig | None = None,
 ) -> str | None:
-    """Resolve the per-tool ``purpose_hint`` for the sandbox.
-
-    Priority: tool entry's ``purpose_hint`` → the effective config value
-    (dashboard override / ``OTARI_SANDBOX_PURPOSE_HINT`` env / YAML) → ``None``
-    (SandboxBackend falls back to its built-in default).
-    """
     return (
         (sandbox_tool_entry.get("purpose_hint") if sandbox_tool_entry else None)
         or (config.sandbox_purpose_hint if config is not None else None)
@@ -114,125 +62,9 @@ def _resolve_web_search_purpose_hint(
     tool_entry: dict[str, Any] | None,
     config: GatewayConfig | None = None,
 ) -> str | None:
-    """Per-tool entry → effective config (override / env / YAML) → ``None`` (backend default)."""
     return (
         (tool_entry.get("purpose_hint") if tool_entry else None)
         or (config.web_search_purpose_hint if config is not None else None)
         or otari_env("WEB_SEARCH_PURPOSE_HINT")
         or None
     )
-
-
-def _fetch_default(config: GatewayConfig | None) -> ResolvedFetch:
-    """The fetch tool's instance with no workspace policy: the fetch default, or ``builtin_fetch`` without a config."""
-    return (
-        resolve_fetch(config, None, requested=None, for_search=None) if config is not None else builtin_fetch_resolved()
-    )
-
-
-def _build_web_retrieval_backend(
-    *,
-    base_url: str | None,
-    search_tool_entry: dict[str, Any] | None,
-    fetch_tool_entry: dict[str, Any] | None = None,
-    fetch_policy: DomainPolicy | None = None,
-    counter: WebRetrievalCounter | None = None,
-    credential: WebSearchCredential | None = None,
-    config: GatewayConfig | None = None,
-    tally: ToolUsageTally | None = None,
-    trace: RequestTrace | None = None,
-    web_provider_client: httpx.AsyncClient | None = None,
-    fetch: ResolvedFetch | None = None,
-) -> WebRetrievalBackend:
-    """Construct a WebRetrievalBackend honoring env-level + per-tool config.
-
-    Per-tool entry fields (``max_results``, ``allowed_domains``,
-    ``blocked_domains``, ``purpose_hint``) override env-level defaults.
-    Operator-level env knobs:
-
-      * ``OTARI_WEB_SEARCH_ENGINES`` — comma-separated SearXNG engine list
-      * ``OTARI_WEB_SEARCH_MAX_RESULTS`` — default cap on returned hits
-      * ``OTARI_WEB_SEARCH_EXTRACT``: "0"/"false" disables local result-page
-        extraction (snippet-only mode).
-      * ``OTARI_WEB_SEARCH_PURPOSE_HINT`` — per-deployment hint override.
-
-    ``base_url`` may be ``None`` when the deployment configured a licensed
-    search provider instead, which the backend then calls directly.
-
-    A declared fetch tool runs on the fetch backend the tools domain builds on
-    ``fetch``, the instance resolved when the request was admitted, or, for a
-    caller that resolved none, on the fetch default; the old backend delegates
-    its fetch calls to it. A provider instance sends through
-    ``web_provider_client``, the app's.
-    """
-    kwargs: dict[str, Any] = {
-        "base_url": base_url,
-        "tally": tally,
-        "trace": trace,
-        "trust_env_proxy": (
-            config.web_retrieval_trust_env_proxy
-            if config is not None
-            else parse_bool_env(otari_env("WEB_RETRIEVAL_TRUST_ENV_PROXY", "false"))
-        ),
-    }
-
-    # A workspace's own key wins over the deployment's search, so its organization's account pays.
-    # Otherwise a licensed provider this deployment holds the key for wins over the URL,
-    # and is how a deployment searches with no backend service in front of it.
-    if credential is not None:
-        kwargs["provider"] = credential.provider
-        kwargs["provider_api_key"] = credential.api_key
-        kwargs["on_credential"] = True
-    elif config is not None and config.web_search_provider_configured():
-        kwargs["provider"] = config.web_search_provider
-        kwargs["provider_api_key"] = config.web_search_provider_api_key
-
-    # Operator knobs resolve from the effective config value (dashboard override /
-    # env / YAML) first, falling back to the env var so pure-env deployments are
-    # unchanged. A dashboard override mutates ``config``, so it hot-applies here.
-    engines_str = (config.web_search_engines if config is not None else None) or otari_env("WEB_SEARCH_ENGINES")
-    if engines_str:
-        engines = tuple(e.strip() for e in engines_str.split(",") if e.strip())
-        if engines:
-            kwargs["engines"] = engines
-
-    kwargs["max_results"] = web_search_max_results_baseline(config)
-    tool_entry = search_tool_entry or {}
-    req_max = tool_entry.get("max_results")
-    if isinstance(req_max, int) and req_max > 0:
-        kwargs["max_results"] = req_max
-
-    if config is not None:
-        kwargs["extract_content"] = enrichment_enabled(config)
-
-    allowed = tool_entry.get("allowed_domains")
-    if isinstance(allowed, list) and allowed:
-        kwargs["allowed_domains"] = tuple(str(d) for d in allowed)
-    blocked = tool_entry.get("blocked_domains")
-    if isinstance(blocked, list) and blocked:
-        kwargs["blocked_domains"] = tuple(str(d) for d in blocked)
-
-    purpose_hint = _resolve_web_search_purpose_hint(tool_entry, config)
-    if purpose_hint:
-        kwargs["purpose_hint"] = purpose_hint
-
-    # Provider-specific knobs (e.g. Tavily's search_depth / topic). The gateway
-    # forwards these to the search backend as-is; the adapter interprets them.
-    provider_options = tool_entry.get("provider_options")
-    if isinstance(provider_options, dict) and provider_options:
-        kwargs["provider_options"] = provider_options
-
-    kwargs["enable_search"] = search_tool_entry is not None
-    kwargs["enable_fetch"] = fetch_tool_entry is not None
-    kwargs["counter"] = counter
-    if fetch_tool_entry is not None:
-        kwargs["fetch_backend"] = build_web_fetch_backend(
-            fetch if fetch is not None else _fetch_default(config),
-            policy=fetch_policy,
-            trust_env_proxy=kwargs["trust_env_proxy"],
-            web_provider_client=web_provider_client,
-            tally=tally,
-            trace=trace,
-        )
-
-    return WebRetrievalBackend(**kwargs)

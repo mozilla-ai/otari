@@ -2,14 +2,10 @@
 
 Unit rather than integration, the same reasoning ``test_password_sign_in.py``
 gives: everything under test is route, service and identity behavior that runs
-unchanged on the SQLite file each test stands up. Mail runs on the console
-transport, which logs the rendered message (including the verification link)
-rather than delivering it, the same pattern ``test_invitations_api.py`` uses to
-observe an emailed link without a real SMTP server.
+unchanged on the SQLite file each test stands up. Mail is recorded rather than
+delivered, so an emailed link is read from the message the deployment sent.
 """
 
-import logging
-import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,12 +16,15 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 from sqlalchemy import create_engine, text
 
+from _mail_support import MAIL_CONFIGURED, RecordingTransport, token_in
+from _roster_support import SeededMember, invited_identity_for_the_operator, seed_member_for_the_operator
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.exceptions.identity_exceptions import ResetTokenInvalidError
-from gateway.log_config import logger as gateway_logger
 from gateway.main import create_app
-from gateway.models.tenancy import User
-from gateway.services.password_service import hash_password_async
+from gateway.models.tenancy import OrganizationMemberRole, User
+from gateway.repositories.tenancy.user_repository import UserRepository
+from gateway.services.password_service import hash_password_async, verify_absent_password_async
+from gateway.services.tenancy import user_service
 from gateway.services.tenancy.organization_service import OrganizationService, _default_organization_name
 from gateway.services.tenancy.provisioning_service import (
     DEFAULT_ORGANIZATION_SLUG,
@@ -35,17 +34,19 @@ from gateway.services.tenancy.provisioning_service import (
 MASTER_KEY = "sk-test-master"
 PASSWORD = "a-real-password"  # pragma: allowlist secret
 
-_TOKEN_IN_LINK = re.compile(r"token=([\w-]+)")
 
-
-def _config(tmp_path: Path, *, mail_ready: bool = True, open_signup: bool = False) -> GatewayConfig:
+def _config(
+    tmp_path: Path, *, mail_ready: bool = True, open_signup: bool = False, client_country_header: str | None = None
+) -> GatewayConfig:
+    mail: dict[str, object] = dict(MAIL_CONFIGURED) if mail_ready else {"mail_transport": "none"}
     return GatewayConfig(
         database_url=f"sqlite:///{tmp_path / 'signup-test.db'}",
         master_key=MASTER_KEY,
         require_pricing=False,
-        mail_transport="console" if mail_ready else "none",
         public_base_url="https://gw.example.com" if mail_ready else None,
         open_signup=open_signup,
+        client_country_header=client_country_header,
+        **mail,  # type: ignore[arg-type]
     )
 
 
@@ -67,14 +68,21 @@ def _sign_in_with_master_key(client: TestClient) -> None:
     assert client.post(f"{API_ROOT}/auth/session", json={"master_key": MASTER_KEY}).status_code == 200
 
 
-def _add_member(client: TestClient, *, email: str, role: str = "member") -> None:
-    """Put a password-less, unclaimed identity on the roster, as an admin would."""
-    response = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": email, "role": role},
-        headers={"Otari-Key": MASTER_KEY},
+def _seed_member(
+    client: TestClient, tmp_path: Path, *, email: str, role: OrganizationMemberRole = "member"
+) -> SeededMember:
+    """Put a member in the operator's organization, holding the address and no way to sign in.
+
+    That is the state signup claims, and the one every admission leaves behind
+    until somebody proves the address.
+    """
+    return seed_member_for_the_operator(
+        client,
+        {"Otari-Key": MASTER_KEY},
+        f"sqlite:///{tmp_path / 'signup-test.db'}",
+        email=email,
+        role=role,
     )
-    assert response.status_code == 201, response.text
 
 
 def _signup(client: TestClient, *, email: str, password: str = PASSWORD, **extra: object) -> Response:
@@ -114,27 +122,36 @@ def _credentials(tmp_path: Path, *, email: str) -> tuple[str | None, str | None]
     return (row[0], row[1])
 
 
-def _captured_verification_link(caplog: pytest.LogCaptureFixture, client: TestClient, **kwargs: object) -> str:
-    """Sign up, expecting success, and pull the emailed link's token out of the console log."""
-    gateway_logger.addHandler(caplog.handler)
-    caplog.set_level(logging.INFO, logger="gateway")
-    try:
-        response = _signup(client, **kwargs)  # type: ignore[arg-type]
-    finally:
-        gateway_logger.removeHandler(caplog.handler)
+def _captured_verification_link(mail: RecordingTransport, client: TestClient, **kwargs: object) -> str:
+    """Sign up, expecting success, and return the token of the link it sent."""
+    before = len(mail.sent)
+    response = _signup(client, **kwargs)  # type: ignore[arg-type]
     assert response.status_code == 200, response.text
-    match = _TOKEN_IN_LINK.search(caplog.text)
-    assert match, caplog.text
-    return match.group(1)
+    assert len(mail.sent) == before + 1, f"expected one message, got {len(mail.sent) - before}"
+    return token_in(mail.last)
+
+
+def test_a_captured_link_is_the_token_of_the_signup_that_was_just_made(
+    tmp_path: Path, recorded_mail: RecordingTransport
+) -> None:
+    """A second capture in one test answers for its own signup, not the first one's.
+
+    Each send is recorded as its own envelope, so the second capture reads the second message.
+    """
+    with _client(tmp_path, open_signup=True) as client:
+        first = _captured_verification_link(recorded_mail, client, email="ada@example.com")
+        second = _captured_verification_link(recorded_mail, client, email="grace@example.com")
+
+        assert second != first
 
 
 def test_signup_claims_a_roster_identity_and_sends_a_verification_link(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
 
-        token = _captured_verification_link(caplog, client, email="ada@example.com", full_name="Ada Lovelace")
+        token = _captured_verification_link(recorded_mail, client, email="ada@example.com", full_name="Ada Lovelace")
 
         # Unverified: the hard-block refuses the very password just set.
         response = client.post(f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": PASSWORD})
@@ -149,10 +166,10 @@ def test_signup_claims_a_roster_identity_and_sends_a_verification_link(
 
 
 def test_signup_preserves_the_existing_membership_and_organization(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _add_member(client, email="grace@example.com", role="admin")
+        _seed_member(client, tmp_path, email="grace@example.com", role="admin")
         headers = {"Otari-Key": MASTER_KEY}
 
         def _roster_row() -> dict[str, object]:
@@ -160,42 +177,37 @@ def test_signup_preserves_the_existing_membership_and_organization(
             return next(row for row in members if row["email"] == "grace@example.com")
 
         before = _roster_row()
-        _captured_verification_link(caplog, client, email="grace@example.com")
+        _captured_verification_link(recorded_mail, client, email="grace@example.com")
         after = _roster_row()
 
         assert after["role"] == before["role"] == "admin"
         assert after["organization_member_id"] == before["organization_member_id"]
 
 
-def test_signup_on_an_untouched_address_is_enumeration_safe(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_signup_on_an_untouched_address_is_enumeration_safe(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     """An earlier version answered 404 here, letting a caller enumerate the roster."""
     with _client(tmp_path) as client:
-        gateway_logger.addHandler(caplog.handler)
-        caplog.set_level(logging.INFO, logger="gateway")
-        try:
-            response = _signup(client, email="nobody@example.com")
-        finally:
-            gateway_logger.removeHandler(caplog.handler)
+        response = _signup(client, email="nobody@example.com")
 
         assert response.status_code == 200
-        assert "mail:console" not in caplog.text
+        assert recorded_mail.sent == []
 
 
 def test_signup_on_an_already_completed_address_is_enumeration_safe(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """An earlier version answered 409 here, letting a caller enumerate signup progress."""
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
-        _captured_verification_link(caplog, client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
+        _captured_verification_link(recorded_mail, client, email="ada@example.com")
+        already_sent = len(recorded_mail.sent)
 
-        caplog.clear()
         again = _signup(client, email="ada@example.com", password="a-different-password")
 
         assert again.status_code == 200
         assert again.json() == _signup(client, email="nobody@example.com").json()
         # Nothing was re-sent, and the original password is untouched.
-        assert "mail:console" not in caplog.text
+        assert len(recorded_mail.sent) == already_sent
         assert (
             client.post(
                 f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": "a-different-password"}
@@ -204,7 +216,7 @@ def test_signup_on_an_already_completed_address_is_enumeration_safe(
         )
 
 
-def test_signup_on_a_deactivated_identity_writes_nothing(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_signup_on_a_deactivated_identity_writes_nothing(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     """A deactivated identity is not claimable, the same way its token is not redeemable.
 
     ``verify_email`` and ``reset_password`` both refuse a deactivated identity,
@@ -214,26 +226,21 @@ def test_signup_on_a_deactivated_identity_writes_nothing(tmp_path: Path, caplog:
     the moment an operator reactivated the identity.
     """
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
         _deactivate(tmp_path, email="ada@example.com")
 
-        gateway_logger.addHandler(caplog.handler)
-        caplog.set_level(logging.INFO, logger="gateway")
-        try:
-            response = _signup(client, email="ada@example.com")
-        finally:
-            gateway_logger.removeHandler(caplog.handler)
+        response = _signup(client, email="ada@example.com")
 
         assert response.status_code == 200
         assert response.json() == _signup(client, email="nobody@example.com").json()
-        assert "mail:console" not in caplog.text
+        assert recorded_mail.sent == []
 
     assert _credentials(tmp_path, email="ada@example.com") == (None, None)
 
 
-def test_signup_cannot_set_a_password_on_a_verified_identity(tmp_path: Path) -> None:
+def test_signup_cannot_set_a_password_on_a_verified_identity(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
         _mark_verified_by_a_provider(tmp_path, email="ada@example.com")
 
         assert _signup(client, email="ada@example.com").status_code == 200
@@ -243,74 +250,67 @@ def test_signup_cannot_set_a_password_on_a_verified_identity(tmp_path: Path) -> 
 
 
 def test_signup_on_a_verified_identity_writes_nothing_and_tells_the_owner_how_it_signs_in(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """The response is the one any address gets; the mailbox learns it already has an account."""
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
         _mark_verified_by_a_provider(tmp_path, email="ada@example.com")
 
-        gateway_logger.addHandler(caplog.handler)
-        caplog.set_level(logging.INFO, logger="gateway")
-        try:
-            response = _signup(client, email="ada@example.com")
-        finally:
-            gateway_logger.removeHandler(caplog.handler)
+        response = _signup(client, email="ada@example.com")
 
         assert response.status_code == 200
         assert response.json() == _signup(client, email="nobody@example.com").json()
-        assert "You already have an Otari account" in caplog.text
-        assert "signs in with Google" in caplog.text
-        assert "token=" not in caplog.text
+        assert "You already have an Otari account" in recorded_mail.last.message.text
+        assert "signs in with Google" in recorded_mail.last.message.text
+        assert "token=" not in recorded_mail.last.message.text
 
     assert _credentials(tmp_path, email="ada@example.com") == (None, None)
 
 
 def test_signup_on_a_verified_password_account_mails_its_owner_a_notice(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
-        token = _captured_verification_link(caplog, client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
+        token = _captured_verification_link(recorded_mail, client, email="ada@example.com")
         assert (
             client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
         )
 
-        caplog.clear()
-        gateway_logger.addHandler(caplog.handler)
-        caplog.set_level(logging.INFO, logger="gateway")
-        try:
-            again = _signup(client, email="ada@example.com", password="a-different-password")
-        finally:
-            gateway_logger.removeHandler(caplog.handler)
+        again = _signup(client, email="ada@example.com", password="a-different-password")
 
         assert again.json() == _signup(client, email="nobody@example.com").json()
-        assert "You already have an Otari account" in caplog.text
-        assert "Forgot your password?" in caplog.text
-        assert "token=" not in caplog.text
+        assert "You already have an Otari account" in recorded_mail.last.message.text
+        assert "Forgot your password?" in recorded_mail.last.message.text
+        assert "token=" not in recorded_mail.last.message.text
 
 
-def test_signup_writes_nothing_when_the_address_is_verified_after_its_check(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+def test_signup_writes_nothing_when_a_provider_verifies_the_address_before_the_lock(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def verify_then_hash(password: str) -> str:
+    """A provider sign-in committing before signup locks the identity still leaves the address unclaimed.
+
+    Signup provisions tenancy for the claim in a block that commits, which releases any lock it
+    held, and locks the identity after that. Two rules refuse the claim that follows, the
+    claimability rule read under the lock and the condition on the write itself, so what this proves
+    is the outcome rather than either rule.
+    """
+    provision = OrganizationService.provision_tenancy_for_claim
+
+    async def provision_then_verify(self: OrganizationService, identity: User, **kwargs: Any) -> bool:
+        settled = await provision(self, identity, **kwargs)
         _mark_verified_by_a_provider(tmp_path, email="ada@example.com")
-        return await hash_password_async(password)
+        return settled
 
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
-        # Signup hashes the password between its check and its write.
-        monkeypatch.setattr("gateway.services.tenancy.user_service.hash_password_async", verify_then_hash)
+        _seed_member(client, tmp_path, email="ada@example.com")
+        monkeypatch.setattr(OrganizationService, "provision_tenancy_for_claim", provision_then_verify)
 
-        gateway_logger.addHandler(caplog.handler)
-        caplog.set_level(logging.INFO, logger="gateway")
-        try:
-            response = _signup(client, email="ada@example.com")
-        finally:
-            gateway_logger.removeHandler(caplog.handler)
+        response = _signup(client, email="ada@example.com")
 
         assert response.status_code == 200
-        assert "mail:console" not in caplog.text
+        assert recorded_mail.sent == []
 
     assert _credentials(tmp_path, email="ada@example.com") == (None, None)
 
@@ -328,7 +328,7 @@ def test_signup_password_policy_is_enforced_before_any_enumeration_check(tmp_pat
         unknown = _signup(client, email="nobody@example.com", password=too_long)
         assert unknown.status_code == 400
 
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
         known = _signup(client, email="ada@example.com", password=too_long)
         assert known.status_code == 400
         assert known.json() == unknown.json()
@@ -336,7 +336,7 @@ def test_signup_password_policy_is_enforced_before_any_enumeration_check(tmp_pat
 
 def test_signup_without_mail_configured_is_refused_and_writes_nothing(tmp_path: Path) -> None:
     with _client(tmp_path, mail_ready=False) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
 
         response = _signup(client, email="ada@example.com")
         assert response.status_code == 503
@@ -359,7 +359,7 @@ def test_signup_without_mail_configured_is_refused_and_writes_nothing(tmp_path: 
 
 
 # =============================================================================
-# Open signup: registering an address nobody put on the roster
+# Open signup: registering an address no organization invited
 # =============================================================================
 
 
@@ -380,87 +380,81 @@ def test_closed_signup_creates_no_identity_for_an_unknown_address(tmp_path: Path
         assert _identity_count(tmp_path) == before
 
 
-def _invite(client: TestClient, *, email: str) -> dict[str, object]:
-    response = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": email, "role": "member"},
-        headers={"Otari-Key": MASTER_KEY},
+def _invited_identity(client: TestClient, tmp_path: Path, *, email: str) -> str:
+    """Leave an unclaimed identity an invitation wants, and return the invitation's id."""
+    return invited_identity_for_the_operator(
+        client, {"Otari-Key": MASTER_KEY}, f"sqlite:///{tmp_path / 'signup-test.db'}", email=email
     )
-    assert response.status_code == 201, response.text
-    return response.json()  # type: ignore[no-any-return]
+
+
+def _cancel(client: TestClient, invitation_id: str) -> None:
+    """Cancel an invitation as the operator."""
+    response = client.delete(
+        f"{API_ROOT}/organizations/me/member-invitations/{invitation_id}", headers={"Otari-Key": MASTER_KEY}
+    )
+    assert response.status_code == 204, response.text
 
 
 def _lapse_invitations(tmp_path: Path) -> None:
     """Put every invitation's deadline in the past without anyone presenting its token, as an unopened link."""
     engine = create_engine(f"sqlite:///{tmp_path / 'signup-test.db'}")
     with engine.begin() as connection:
-        connection.execute(text("UPDATE invitation SET expires_at = '2000-01-01 00:00:00'"))
+        connection.execute(text("UPDATE organization_invitation SET expires_at = '2000-01-01 00:00:00'"))
     engine.dispose()
 
 
 def test_closed_signup_claims_an_identity_with_a_pending_invitation(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _invite(client, email="ada@example.com")
+        _invited_identity(client, tmp_path, email="ada@example.com")
 
-        token = _captured_verification_link(caplog, client, email="ada@example.com")
+        token = _captured_verification_link(recorded_mail, client, email="ada@example.com")
 
         assert (
             client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
         )
 
 
-@pytest.mark.parametrize("ending", ["revoked", "lapsed", "removed"])
-def test_closed_signup_refuses_an_identity_the_roster_no_longer_holds(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, ending: str
+@pytest.mark.parametrize("ending", ["canceled", "lapsed", "removed"])
+def test_closed_signup_refuses_an_identity_no_organization_still_wants(
+    tmp_path: Path, recorded_mail: RecordingTransport, ending: str
 ) -> None:
-    """Inviting or adding an address creates its identity, and ending that leaves the identity behind.
+    """Ending a membership or an invitation leaves the identity behind, wanted by nobody.
 
-    Claiming it would let somebody an admin revoked or removed sign in to a
+    Claiming it would let somebody an admin canceled or removed sign in to a
     deployment that keeps signup closed, and from there create an organization.
     """
     headers = {"Otari-Key": MASTER_KEY}
     with _client(tmp_path) as client:
         if ending == "removed":
-            added = client.post(
-                f"{API_ROOT}/organizations/me/members",
-                json={"email": "eve@example.com", "role": "member"},
-                headers=headers,
-            )
-            assert added.status_code == 201, added.text
+            seeded = _seed_member(client, tmp_path, email="eve@example.com")
             removed = client.delete(
-                f"{API_ROOT}/organizations/me/members/{added.json()['organization_member_id']}", headers=headers
+                f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}", headers=headers
             )
             assert removed.status_code == 200, removed.text
         else:
-            invitation = _invite(client, email="eve@example.com")
-            if ending == "revoked":
-                revoked = client.delete(
-                    f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}", headers=headers
-                )
-                assert revoked.status_code == 200, revoked.text
+            invitation_id = _invited_identity(client, tmp_path, email="eve@example.com")
+            if ending == "canceled":
+                _cancel(client, invitation_id)
             else:
                 _lapse_invitations(tmp_path)
 
-        gateway_logger.addHandler(caplog.handler)
-        caplog.set_level(logging.INFO, logger="gateway")
-        try:
-            response = _signup(client, email="eve@example.com")
-        finally:
-            gateway_logger.removeHandler(caplog.handler)
+        already_sent = len(recorded_mail.sent)
+
+        response = _signup(client, email="eve@example.com")
 
         assert response.status_code == 200
         assert response.json() == _signup(client, email="nobody@example.com").json()
-        assert "mail:console" not in caplog.text
+        assert len(recorded_mail.sent) == already_sent
         assert _credentials(tmp_path, email="eve@example.com") == (None, None)
 
 
 def test_open_signup_registers_an_unknown_address_and_verification_lets_it_sign_in(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path, open_signup=True) as client:
-        token = _captured_verification_link(caplog, client, email="ada@example.com", full_name="Ada Lovelace")
+        token = _captured_verification_link(recorded_mail, client, email="ada@example.com", full_name="Ada Lovelace")
 
         # Unverified, so the hard-block refuses the password that was just set,
         # exactly as it does on the claim path.
@@ -478,7 +472,7 @@ def test_open_signup_registers_an_unknown_address_and_verification_lets_it_sign_
 
 
 def test_open_signup_lands_the_new_account_in_an_organization_it_owns(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """A tenant of its own, with the workspace every organization needs to hold anything.
 
@@ -487,7 +481,7 @@ def test_open_signup_lands_the_new_account_in_an_organization_it_owns(
     closed default exists to prevent.
     """
     with _client(tmp_path, open_signup=True) as client:
-        token = _captured_verification_link(caplog, client, email="ada@example.com", full_name="Ada Lovelace")
+        token = _captured_verification_link(recorded_mail, client, email="ada@example.com", full_name="Ada Lovelace")
         assert (
             client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
         )
@@ -509,10 +503,10 @@ def test_open_signup_lands_the_new_account_in_an_organization_it_owns(
 
 
 def test_open_signup_names_the_organization_from_the_address_when_no_name_is_given(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path, open_signup=True) as client:
-        token = _captured_verification_link(caplog, client, email="ada@example.com")
+        token = _captured_verification_link(recorded_mail, client, email="ada@example.com")
         assert (
             client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
         )
@@ -526,7 +520,7 @@ def test_open_signup_names_the_organization_from_the_address_when_no_name_is_giv
 
 
 def test_open_signup_fits_a_long_name_into_the_organization_name_column(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """A 255-character name plus the suffix would overflow a 255-character column.
 
@@ -535,7 +529,7 @@ def test_open_signup_fits_a_long_name_into_the_organization_name_column(
     row: untruncated, a perfectly valid signup fails its flush.
     """
     with _client(tmp_path, open_signup=True) as client:
-        token = _captured_verification_link(caplog, client, email="ada@example.com", full_name="A" * 255)
+        token = _captured_verification_link(recorded_mail, client, email="ada@example.com", full_name="A" * 255)
         assert (
             client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
         )
@@ -550,20 +544,20 @@ def test_open_signup_fits_a_long_name_into_the_organization_name_column(
 
 
 def test_open_signup_claims_a_roster_address_rather_than_registering_a_second_tenant(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """The setting widens what an *unknown* address does and changes nothing else.
 
-    An address an admin added is still claimed in place, keeping the membership
+    An address an admission recorded is still claimed in place, keeping the membership
     and the organization they were added to. Registering a fresh tenant for them
     instead would quietly undo the admin's act.
     """
     with _client(tmp_path, open_signup=True) as client:
-        _add_member(client, email="grace@example.com", role="admin")
+        _seed_member(client, tmp_path, email="grace@example.com", role="admin")
         headers = {"Otari-Key": MASTER_KEY}
         before = client.get(f"{API_ROOT}/organizations/me/members", headers=headers).json()["data"]
 
-        _captured_verification_link(caplog, client, email="grace@example.com")
+        _captured_verification_link(recorded_mail, client, email="grace@example.com")
 
         after = client.get(f"{API_ROOT}/organizations/me/members", headers=headers).json()["data"]
         assert [row["organization_member_id"] for row in after] == [row["organization_member_id"] for row in before]
@@ -571,21 +565,15 @@ def test_open_signup_claims_a_roster_address_rather_than_registering_a_second_te
 
 
 def test_open_signup_on_an_already_registered_address_is_enumeration_safe(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """Registration does not become an oracle for which addresses are taken."""
     with _client(tmp_path, open_signup=True) as client:
-        _captured_verification_link(caplog, client, email="ada@example.com")
+        _captured_verification_link(recorded_mail, client, email="ada@example.com")
         before = _identity_count(tmp_path)
 
-        caplog.clear()
-        gateway_logger.addHandler(caplog.handler)
-        caplog.set_level(logging.INFO, logger="gateway")
-        try:
-            again = _signup(client, email="ada@example.com", password="a-different-password")
-            unknown = _signup(client, email="nobody-else@example.com", password=PASSWORD)
-        finally:
-            gateway_logger.removeHandler(caplog.handler)
+        again = _signup(client, email="ada@example.com", password="a-different-password")
+        unknown = _signup(client, email="nobody-else@example.com", password=PASSWORD)
 
         assert again.status_code == 200
         assert again.json() == unknown.json()
@@ -598,6 +586,22 @@ def test_open_signup_on_an_already_registered_address_is_enumeration_safe(
             ).status_code
             == 401
         )
+
+
+def test_a_signup_without_mail_answers_alike_whether_the_address_is_taken(tmp_path: Path) -> None:
+    """The refusal cannot depend on the address, or its status code says which addresses exist.
+
+    An address the deployment already holds is refused before anything looks at the mail
+    configuration, so the two refusals have to be the same one.
+    """
+    with _client(tmp_path, mail_ready=False) as client:
+        _seed_member(client, tmp_path, email="ada@example.com")
+        _deactivate(tmp_path, email="ada@example.com")
+
+        taken = _signup(client, email="ada@example.com")
+        free = _signup(client, email="nobody@example.com")
+
+        assert (taken.status_code, free.status_code) == (503, 503)
 
 
 def test_open_signup_without_mail_configured_registers_nobody(tmp_path: Path) -> None:
@@ -616,18 +620,13 @@ def test_open_signup_without_mail_configured_registers_nobody(tmp_path: Path) ->
         assert _identity_count(tmp_path) == before
 
 
-def _signed_in_member(client: TestClient, caplog: pytest.LogCaptureFixture, *, email: str) -> str:
-    """Add, claim, verify and sign in a member; return their organization membership id."""
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": email, "role": "member"},
-        headers={"Otari-Key": MASTER_KEY},
-    )
-    assert added.status_code == 201, added.text
-    token = _captured_verification_link(caplog, client, email=email)
+def _signed_in_member(client: TestClient, tmp_path: Path, mail: RecordingTransport, *, email: str) -> str:
+    """Seed, claim, verify and sign in a member; return their organization membership id."""
+    seeded = _seed_member(client, tmp_path, email=email)
+    token = _captured_verification_link(mail, client, email=email)
     assert client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
     assert client.post(f"{API_ROOT}/auth/session", json={"email": email, "password": PASSWORD}).status_code == 200
-    return str(added.json()["organization_member_id"])
+    return str(seeded.organization_member_id)
 
 
 def _remove(client: TestClient, organization_member_id: str) -> None:
@@ -642,10 +641,10 @@ def _remove(client: TestClient, organization_member_id: str) -> None:
 
 
 def test_a_member_can_create_an_organization_where_signup_is_closed(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _signed_in_member(client, caplog, email="ada@example.com")
+        _signed_in_member(client, tmp_path, recorded_mail, email="ada@example.com")
 
         created = client.post(f"{API_ROOT}/organizations", json={"name": "Ada Corp"})
 
@@ -653,7 +652,7 @@ def test_a_member_can_create_an_organization_where_signup_is_closed(
 
 
 def test_a_removed_member_cannot_create_an_organization_where_signup_is_closed(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """Removal ends the membership but not the identity or its password, so the session still signs in.
 
@@ -661,7 +660,7 @@ def test_a_removed_member_cannot_create_an_organization_where_signup_is_closed(
     that admits nobody it was not invited into.
     """
     with _client(tmp_path) as client:
-        membership_id = _signed_in_member(client, caplog, email="eve@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="eve@example.com")
         _remove(client, membership_id)
 
         created = client.post(f"{API_ROOT}/organizations", json={"name": "Eve Corp"})
@@ -673,11 +672,11 @@ def test_a_removed_member_cannot_create_an_organization_where_signup_is_closed(
 
 
 def test_a_removed_member_can_create_an_organization_where_signup_is_open(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """Open signup already gives any address an organization of its own, so refusing here would protect nothing."""
     with _client(tmp_path, open_signup=True) as client:
-        membership_id = _signed_in_member(client, caplog, email="eve@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="eve@example.com")
         _remove(client, membership_id)
 
         created = client.post(f"{API_ROOT}/organizations", json={"name": "Eve Corp"})
@@ -685,7 +684,9 @@ def test_a_removed_member_can_create_an_organization_where_signup_is_open(
         assert created.status_code == 201, created.text
 
 
-def test_signup_requires_the_terms_where_the_deployment_publishes_them(tmp_path: Path) -> None:
+def test_signup_requires_the_terms_where_the_deployment_publishes_them(
+    tmp_path: Path, recorded_mail: RecordingTransport
+) -> None:
     config = _config(tmp_path, open_signup=True).model_copy(update={"terms_url": "https://example.com/terms"})
     with TestClient(create_app(config)) as client:
         _sign_in_with_master_key(client)
@@ -723,10 +724,10 @@ def _name_and_organization(tmp_path: Path, *, email: str) -> tuple[str | None, s
     ids=["blank", "padded"],
 )
 def test_open_signup_stores_the_name_the_way_the_account_page_does(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, submitted: str, stored: str | None, organization: str
+    tmp_path: Path, recorded_mail: RecordingTransport, submitted: str, stored: str | None, organization: str
 ) -> None:
     with _client(tmp_path, open_signup=True) as client:
-        _captured_verification_link(caplog, client, email="ada@example.com", full_name=submitted)
+        _captured_verification_link(recorded_mail, client, email="ada@example.com", full_name=submitted)
 
     assert _name_and_organization(tmp_path, email="ada@example.com") == (stored, organization)
 
@@ -752,28 +753,16 @@ def _organization_ids(tmp_path: Path, *, email: str) -> tuple[str | None, str | 
     )
 
 
-@pytest.mark.parametrize("ending", ["revoked", "removed"])
 def test_open_signup_gives_an_identity_nobody_still_wants_an_organization_of_its_own(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, ending: str
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """What a new address gets, rather than an account pointed at an organization that let it go."""
     with _client(tmp_path, open_signup=True) as client:
-        if ending == "revoked":
-            invitation = _invite(client, email="ada@example.com")
-            client.delete(
-                f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}",
-                headers={"Otari-Key": MASTER_KEY},
-            )
-        else:
-            added = client.post(
-                f"{API_ROOT}/organizations/me/members",
-                json={"email": "ada@example.com", "role": "member"},
-                headers={"Otari-Key": MASTER_KEY},
-            )
-            _remove(client, str(added.json()["organization_member_id"]))
+        seeded = _seed_member(client, tmp_path, email="ada@example.com")
+        _remove(client, str(seeded.organization_member_id))
         inviting_organization = _master_key_organization_id(client)
 
-        token = _captured_verification_link(caplog, client, email="ada@example.com")
+        token = _captured_verification_link(recorded_mail, client, email="ada@example.com")
         assert (
             client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD}).status_code == 200
         )
@@ -790,28 +779,18 @@ def test_open_signup_gives_an_identity_nobody_still_wants_an_organization_of_its
 
 
 def test_open_signup_gives_an_identity_nobody_still_wants_its_own_organization_through_a_reset_too(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """The third way to claim an address follows the same rule as the signup form and a provider."""
     with _client(tmp_path, open_signup=True) as client:
-        invitation = _invite(client, email="ada@example.com")
-        client.delete(
-            f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}",
-            headers={"Otari-Key": MASTER_KEY},
-        )
+        _cancel(client, _invited_identity(client, tmp_path, email="ada@example.com"))
         inviting_organization = _master_key_organization_id(client)
-        gateway_logger.addHandler(caplog.handler)
-        caplog.set_level(logging.INFO, logger="gateway")
-        try:
-            requested = client.post(f"{API_ROOT}/auth/password/reset", json={"email": "ada@example.com"})
-        finally:
-            gateway_logger.removeHandler(caplog.handler)
+        requested = client.post(f"{API_ROOT}/auth/password/reset", json={"email": "ada@example.com"})
         assert requested.status_code == 200, requested.text
-        match = _TOKEN_IN_LINK.search(caplog.text)
-        assert match, caplog.text
 
         confirmed = client.post(
-            f"{API_ROOT}/auth/password/reset/confirm", json={"token": match.group(1), "new_password": PASSWORD}
+            f"{API_ROOT}/auth/password/reset/confirm",
+            json={"token": token_in(recorded_mail.last), "new_password": PASSWORD},
         )
         assert confirmed.status_code == 204, confirmed.text
         signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "ada@example.com", "password": PASSWORD})
@@ -825,7 +804,7 @@ def test_open_signup_gives_an_identity_nobody_still_wants_its_own_organization_t
 
 
 def test_a_reset_claim_whose_link_expires_while_its_organization_is_founded_is_refused(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The link is checked in full again once the organization's commit has released the lock."""
     real = OrganizationService.provision_tenancy_for_claim
@@ -838,22 +817,14 @@ def test_a_reset_claim_whose_link_expires_while_its_organization_is_founded_is_r
 
     monkeypatch.setattr(OrganizationService, "provision_tenancy_for_claim", provision_then_expire)
     with _client(tmp_path, open_signup=True) as client:
-        invitation = _invite(client, email="ada@example.com")
-        client.delete(
-            f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}",
-            headers={"Otari-Key": MASTER_KEY},
+        _cancel(client, _invited_identity(client, tmp_path, email="ada@example.com"))
+        _, reset_mail = recorded_mail.sent_during(
+            lambda: client.post(f"{API_ROOT}/auth/password/reset", json={"email": "ada@example.com"})
         )
-        gateway_logger.addHandler(caplog.handler)
-        caplog.set_level(logging.INFO, logger="gateway")
-        try:
-            client.post(f"{API_ROOT}/auth/password/reset", json={"email": "ada@example.com"})
-        finally:
-            gateway_logger.removeHandler(caplog.handler)
-        match = _TOKEN_IN_LINK.search(caplog.text)
-        assert match, caplog.text
 
         confirmed = client.post(
-            f"{API_ROOT}/auth/password/reset/confirm", json={"token": match.group(1), "new_password": PASSWORD}
+            f"{API_ROOT}/auth/password/reset/confirm",
+            json={"token": token_in(reset_mail), "new_password": PASSWORD},
         )
 
         assert confirmed.status_code == 400, confirmed.text
@@ -863,20 +834,20 @@ def test_a_reset_claim_whose_link_expires_while_its_organization_is_founded_is_r
 
 
 def test_open_signup_leaves_a_pending_invitee_where_the_invitation_is(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path, open_signup=True) as client:
-        _invite(client, email="ada@example.com")
+        _invited_identity(client, tmp_path, email="ada@example.com")
         before = _organization_ids(tmp_path, email="ada@example.com")
 
-        _captured_verification_link(caplog, client, email="ada@example.com")
+        _captured_verification_link(recorded_mail, client, email="ada@example.com")
 
         assert _organization_ids(tmp_path, email="ada@example.com") == before
 
 
-def test_signing_in_after_removal_names_no_organization(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_signing_in_after_removal_names_no_organization(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        membership_id = _signed_in_member(client, caplog, email="eve@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="eve@example.com")
         _remove(client, membership_id)
         client.cookies.clear()
 
@@ -887,10 +858,10 @@ def test_signing_in_after_removal_names_no_organization(tmp_path: Path, caplog: 
 
 
 def test_signing_in_moves_a_stale_pointer_to_an_organization_the_member_still_belongs_to(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        membership_id = _signed_in_member(client, caplog, email="ada@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="ada@example.com")
         created = client.post(f"{API_ROOT}/organizations", json={"name": "Ada Corp"})
         assert created.status_code == 201, created.text
         _remove(client, membership_id)
@@ -917,35 +888,22 @@ def test_a_default_organization_name_is_one_line_however_the_name_was_typed(full
     assert _default_organization_name("ada@example.com", full_name) == expected
 
 
-def _reset_token(client: TestClient, caplog: pytest.LogCaptureFixture, *, email: str) -> str:
-    """Ask for a reset link and pull its token out of the console log."""
-    caplog.clear()
-    gateway_logger.addHandler(caplog.handler)
-    caplog.set_level(logging.INFO, logger="gateway")
-    try:
-        requested = client.post(f"{API_ROOT}/auth/password/reset", json={"email": email})
-    finally:
-        gateway_logger.removeHandler(caplog.handler)
+def _reset_token(client: TestClient, mail: RecordingTransport, *, email: str) -> str:
+    """Ask for a reset link and return the token it was sent."""
+    requested = client.post(f"{API_ROOT}/auth/password/reset", json={"email": email})
     assert requested.status_code == 200, requested.text
-    match = _TOKEN_IN_LINK.search(caplog.text)
-    assert match, caplog.text
-    return match.group(1)
+    return token_in(mail.last)
 
 
 def test_open_signup_gives_an_identity_whose_invitation_was_revoked_before_verifying_its_own_organization(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """Signup claimed the address while the invitation waited; verifying it is when nobody wants it any more."""
     with _client(tmp_path, open_signup=True) as client:
-        invitation = _invite(client, email="ada@example.com")
+        invitation_id = _invited_identity(client, tmp_path, email="ada@example.com")
         inviting_organization = _master_key_organization_id(client)
-        token = _captured_verification_link(caplog, client, email="ada@example.com")
-        assert _organization_ids(tmp_path, email="ada@example.com")[0] == inviting_organization
-        revoked = client.delete(
-            f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}",
-            headers={"Otari-Key": MASTER_KEY},
-        )
-        assert revoked.status_code == 200, revoked.text
+        token = _captured_verification_link(recorded_mail, client, email="ada@example.com")
+        _cancel(client, invitation_id)
 
         verified = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
         assert verified.status_code == 200, verified.text
@@ -959,21 +917,17 @@ def test_open_signup_gives_an_identity_whose_invitation_was_revoked_before_verif
 
 
 def test_open_signup_gives_a_removed_unproved_member_its_own_organization_when_a_reset_proves_the_address(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
-    """A password chosen from an invitation link does not prove the address; the reset is what claims it."""
+    """A password chosen at signup does not prove the address; the reset is what claims it."""
     with _client(tmp_path, open_signup=True) as client:
-        invitation = _invite(client, email="ada@example.com")
-        # The console transport reaches no mailbox, so the link comes back for the inviter to pass on.
-        accept_link = str(invitation["accept_link"])
-        match = _TOKEN_IN_LINK.search(accept_link)
-        assert match, accept_link
-        accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": match.group(1), "password": PASSWORD})
-        assert accepted.status_code == 200, accepted.text
+        seeded = _seed_member(client, tmp_path, email="ada@example.com")
+        signed_up = client.post(f"{API_ROOT}/auth/signup", json={"email": "ada@example.com", "password": PASSWORD})
+        assert signed_up.status_code == 200, signed_up.text
         inviting_organization = _master_key_organization_id(client)
-        _remove(client, str(invitation["organization_member_id"]))
+        _remove(client, str(seeded.organization_member_id))
 
-        token = _reset_token(client, caplog, email="ada@example.com")
+        token = _reset_token(client, recorded_mail, email="ada@example.com")
         confirmed = client.post(
             f"{API_ROOT}/auth/password/reset/confirm", json={"token": token, "new_password": "another-password"}
         )
@@ -989,11 +943,11 @@ def test_open_signup_gives_a_removed_unproved_member_its_own_organization_when_a
 
 
 def test_open_signup_leaves_a_proven_member_who_was_removed_without_an_organization(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """An address is claimed once; afterwards the person creates an organization from the empty state."""
     with _client(tmp_path, open_signup=True) as client:
-        membership_id = _signed_in_member(client, caplog, email="eve@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="eve@example.com")
         _remove(client, membership_id)
         client.cookies.clear()
 
@@ -1004,16 +958,16 @@ def test_open_signup_leaves_a_proven_member_who_was_removed_without_an_organizat
 
 
 def test_a_reset_that_takes_back_a_squatted_address_drops_the_strangers_name_and_renames_their_organization(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path, open_signup=True) as client:
-        _captured_verification_link(caplog, client, email="ada@example.com", full_name="Mallory Squat")
+        _captured_verification_link(recorded_mail, client, email="ada@example.com", full_name="Mallory Squat")
         assert _name_and_organization(tmp_path, email="ada@example.com") == (
             "Mallory Squat",
             "Mallory Squat's organization",
         )
 
-        token = _reset_token(client, caplog, email="ada@example.com")
+        token = _reset_token(client, recorded_mail, email="ada@example.com")
         confirmed = client.post(
             f"{API_ROOT}/auth/password/reset/confirm", json={"token": token, "new_password": "owner-password"}
         )
@@ -1023,10 +977,10 @@ def test_a_reset_that_takes_back_a_squatted_address_drops_the_strangers_name_and
 
 
 def test_the_context_of_a_caller_in_no_organization_says_so_without_naming_one(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        membership_id = _signed_in_member(client, caplog, email="eve@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="eve@example.com")
         former, _ = _organization_ids(tmp_path, email="eve@example.com")
         assert former is not None
         _remove(client, membership_id)
@@ -1039,14 +993,14 @@ def test_the_context_of_a_caller_in_no_organization_says_so_without_naming_one(
 
 
 def test_removal_clears_the_active_organization_and_the_next_read_chooses(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """Cleared rather than moved, because a removal cannot ask whether another organization admits them.
 
     Reading their context is what chooses, so the member still lands on the one they kept.
     """
     with _client(tmp_path) as client:
-        membership_id = _signed_in_member(client, caplog, email="ada@example.com")
+        membership_id = _signed_in_member(client, tmp_path, recorded_mail, email="ada@example.com")
         created = client.post(f"{API_ROOT}/organizations", json={"name": "Ada Corp"})
         assert created.status_code == 201, created.text
 
@@ -1056,3 +1010,170 @@ def test_removal_clears_the_active_organization_and_the_next_read_chooses(
         context = client.get(f"{API_ROOT}/organizations/me")
         assert context.status_code == 200, context.text
         assert context.json()["organization"]["id"] == created.json()["id"]
+
+
+def _ip_consent(tmp_path: Path, *, email: str) -> tuple[bool, str | None, str | None, str | None, str | None]:
+    """Whether the account holds IP consent, the address and country it records, and the signup columns."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'signup-test.db'}")
+    with engine.begin() as connection:
+        row = connection.execute(
+            text(
+                "SELECT ip_consented_at, consent_ip, consent_country, signup_ip, signup_country "
+                'FROM "user" WHERE email = :email'
+            ),
+            {"email": email},
+        ).one()
+    engine.dispose()
+    return row.ip_consented_at is not None, row.consent_ip, row.consent_country, row.signup_ip, row.signup_country
+
+
+def _client_at(tmp_path: Path, host: str) -> TestClient:
+    """An open deployment behind a proxy that names the country, reached from ``host``."""
+    app = create_app(_config(tmp_path, open_signup=True, client_country_header="CF-IPCountry"))
+    return TestClient(app, client=(host, 50000))
+
+
+def test_signup_with_ip_consent_records_the_address_and_country(
+    tmp_path: Path, recorded_mail: RecordingTransport
+) -> None:
+    with _client_at(tmp_path, "203.0.113.7") as client:
+        response = client.post(
+            f"{API_ROOT}/auth/signup",
+            json={"email": "ada@example.com", "password": PASSWORD, "ip_consent": True},
+            headers={"CF-IPCountry": "de"},
+        )
+        assert response.status_code == 200, response.text
+
+    assert _ip_consent(tmp_path, email="ada@example.com") == (True, "203.0.113.7", "DE", None, None)
+
+
+def test_signup_without_ip_consent_stores_no_address(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+    with _client_at(tmp_path, "203.0.113.7") as client:
+        response = client.post(
+            f"{API_ROOT}/auth/signup",
+            json={"email": "ada@example.com", "password": PASSWORD},
+            headers={"CF-IPCountry": "de"},
+        )
+        assert response.status_code == 200, response.text
+
+    assert _ip_consent(tmp_path, email="ada@example.com") == (False, None, None, None, None)
+
+
+def test_signup_with_ip_consent_records_no_origin_it_cannot_read(
+    tmp_path: Path, recorded_mail: RecordingTransport
+) -> None:
+    """No country source, and a client the server names by something other than an IP address."""
+    with _client(tmp_path, open_signup=True) as client:
+        response = client.post(
+            f"{API_ROOT}/auth/signup",
+            json={"email": "ada@example.com", "password": PASSWORD, "ip_consent": True},
+        )
+        assert response.status_code == 200, response.text
+
+    assert _ip_consent(tmp_path, email="ada@example.com") == (True, None, None, None, None)
+
+
+def test_a_refused_repeat_signup_keeps_the_first_consent(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+    for host in ("203.0.113.7", "198.51.100.9"):
+        with _client_at(tmp_path, host) as client:
+            client.post(
+                f"{API_ROOT}/auth/signup",
+                json={"email": "ada@example.com", "password": PASSWORD, "ip_consent": True},
+            )
+
+    assert _ip_consent(tmp_path, email="ada@example.com")[1] == "203.0.113.7"
+
+
+def test_signup_hashes_the_password_before_it_takes_the_identity_lock(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claiming an identity must not hash a password while holding the identity's row lock.
+
+    The KDF is slow by design, and on SQLite that row lock is the engine's one write lock, so
+    hashing under it holds every other writer in the deployment off for the length of a hash and
+    a waiter can exhaust the driver's busy timeout. The hash is therefore taken before the
+    transaction that locks the row, as ``set_password`` and ``verify_email`` already do.
+    """
+    events: list[str] = []
+    take_the_lock = UserRepository.lock
+
+    async def record_the_hash(password: str) -> str:
+        events.append("hash")
+        return await hash_password_async(password)
+
+    async def record_the_lock(self: UserRepository, user_id: uuid.UUID) -> None:
+        events.append("lock")
+        await take_the_lock(self, user_id)
+
+    monkeypatch.setattr(user_service, "hash_password_async", record_the_hash)
+    monkeypatch.setattr(UserRepository, "lock", record_the_lock)
+
+    with _client(tmp_path) as client:
+        _seed_member(client, tmp_path, email="ada@example.com")
+        claimed = _signup(client, email="ada@example.com", full_name="Ada Lovelace")
+
+    assert claimed.status_code == 200, claimed.text
+    assert "hash" in events, f"the claim did not hash a password: {events}"
+    assert "lock" in events, f"the claim did not lock the identity: {events}"
+    assert events.index("hash") < events.index("lock"), (
+        f"the password was hashed while the identity's lock was held: {events}"
+    )
+
+
+def test_a_refused_signup_pays_for_exactly_one_password_hash(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal costs one KDF, the same as a claim, so wall-clock time does not reveal the answer.
+
+    Moving the claim's hash above the transaction put it on the refusal path too, so the refusal
+    stopped paying a second time. One either way is the property; two would make a refusal the
+    slower answer and a refusal nobody can time is the point.
+    """
+    paid: list[str] = []
+
+    async def record_the_hash(password: str) -> str:
+        paid.append("hash")
+        return await hash_password_async(password)
+
+    async def record_the_dummy(password: str) -> bool:
+        paid.append("absent")
+        return await verify_absent_password_async(password)
+
+    monkeypatch.setattr(user_service, "hash_password_async", record_the_hash)
+    monkeypatch.setattr(user_service, "verify_absent_password_async", record_the_dummy)
+
+    with _client(tmp_path) as client:
+        refused = _signup(client, email="nobody@example.com")
+
+    assert refused.status_code == 200
+    assert recorded_mail.sent == []
+    assert len(paid) == 1, f"a refusal must cost one KDF, the same as a claim: {paid}"
+
+
+def test_a_lapsed_verification_link_is_refused_without_proving_the_password(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Proving the password is the slow step, so a link that cannot succeed must not pay for one.
+
+    The proof sits above the identity's lock because on SQLite that lock is the engine's one
+    write lock, and holding it across the proof would hold every other writer off. Above the
+    lock it is also above the refusals the row alone decides, so this holds the expiry check to
+    its place in front of the proof.
+    """
+
+    async def refuse_to_prove(_password: str, _hashed: str) -> bool:
+        raise AssertionError("a lapsed link is refused before the password is proved")
+
+    with _client(tmp_path) as client:
+        _seed_member(client, tmp_path, email="ada@example.com")
+        token = _captured_verification_link(recorded_mail, client, email="ada@example.com", full_name="Ada Lovelace")
+
+        engine = create_engine(f"sqlite:///{tmp_path / 'signup-test.db'}")
+        with engine.begin() as connection:
+            connection.execute(text("UPDATE \"user\" SET email_verification_token_expires_at = '2000-01-01 00:00:00'"))
+        engine.dispose()
+
+        monkeypatch.setattr(user_service, "verify_password_async", refuse_to_prove)
+        refused = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
+
+    assert refused.status_code == 400, refused.text

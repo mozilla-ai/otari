@@ -289,8 +289,6 @@ describe("OrganizationBudgetsPage", () => {
   })
 
   it("says what an unnamed budget will be called, before it is saved", async () => {
-    // The name is optional, and a budget saved without one is handed out under
-    // what it caps (#2130) rather than under the head of its id.
     mockApi({ budgets: [] })
     const user = userEvent.setup()
     renderPage()
@@ -534,10 +532,22 @@ describe("OrganizationBudgetsPage", () => {
     expect(within(table).getByText(/held/)).toBeInTheDocument()
   })
 
+  it("shows nothing spent once a ceiling's period has ended", async () => {
+    mockApi({
+      ceilings: [
+        spendCeiling({ current_spend: 95, period_end: "2026-01-01T00:00:00Z" }),
+      ],
+    })
+    renderPage()
+
+    const table = await screen.findByRole("grid", {
+      name: "Organization spend ceilings",
+    })
+    expect(await within(table).findByText("$0.00")).toBeInTheDocument()
+    expect(within(table).queryByText("$95.00")).not.toBeInTheDocument()
+  })
+
   it("asks for a page of ceilings rather than walking them", async () => {
-    // otari#1420. The Overview used to read this collection too, for a
-    // worst-case aggregate, and a second reader wanting every row is what kept
-    // it a walk; that reader moved to the summary endpoint in otari#1425.
     const requests = mockApi({
       ceilings: Array.from({ length: 30 }, (_, index) =>
         spendCeiling({
@@ -692,10 +702,6 @@ describe("OrganizationBudgetsPage", () => {
         request.method === "POST" &&
         request.url.includes(`${API_ROOT}/organizations/me/spend-ceilings`),
     )
-    // The scope an admin reaches this page to set, held to the organization's
-    // own first budget. `scope_id` is asserted because the endpoint resolves it
-    // as a uuid: a word standing in for "the organization" is refused, and the
-    // scope type alone cannot tell the two apart (otari-ai#2147).
     expect(posted?.body).toMatchObject({
       scope_type: "organization",
       scope_id: organization().id,
@@ -813,8 +819,6 @@ describe("OrganizationBudgetsPage", () => {
   })
 
   it("offers an unnamed budget by what it caps, without saying the figure twice", async () => {
-    // The head of a uuid is not something an admin can pick by (#2130), and the
-    // option already carries the limit, so a derived label must not repeat it.
     mockApi({
       budgets: [
         organizationBudget({
@@ -1067,7 +1071,6 @@ describe("SpendAndBudgetsPage", () => {
   }
 
   it("gives an operator who manages the organization its budgets, not the deployment's", async () => {
-    // otari#2099: an operator who is also an owner or admin.
     const requests = renderRoute(() =>
       jsonResponse(organizationContext({ deployment_operator: true })),
     )

@@ -1,4 +1,5 @@
 import { type ReactNode, useState } from "react"
+import { FiChevronRight } from "react-icons/fi"
 
 import type { ManagedTool } from "@/client"
 import { CopyableValue } from "@/design-system/actions/CopyField"
@@ -87,6 +88,42 @@ function statusOf(
     : { label: `Off in ${inWorkspace.workspace}`, isOn: false }
 }
 
+/**
+ * A tool's row before the tool list answers: its id and help, which the page
+ * knows up front, and the status still being read. Laid out as
+ * `DisclosureRow`'s button is, without one, since there is no panel to open.
+ */
+export function PendingToolStatusRow({
+  toolId,
+  help,
+}: {
+  toolId: string
+  help?: ReactNode
+}) {
+  return (
+    <div className="flex min-h-11 w-full items-center gap-x-6 otari-gutter py-3 max-sm:flex-wrap max-sm:gap-y-1">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-emphasis">
+          <code className="text-mono-caption">{toolId}</code>
+        </span>
+        {help ? <span className="text-caption text-subtle">{help}</span> : null}
+      </span>
+      <span className="flex shrink-0 items-center gap-3 max-sm:contents">
+        <span className="flex items-center max-sm:order-last max-sm:basis-full">
+          <span className="flex items-center gap-2.5 text-mono-overline text-subtle">
+            <Dot className="bg-text-subtle" />
+            <span>…</span>
+          </span>
+        </span>
+        <FiChevronRight
+          aria-hidden="true"
+          className="h-4 w-4 shrink-0 text-subtle"
+        />
+      </span>
+    </div>
+  )
+}
+
 /** The status row alone, for a group that carries more rows under it. */
 export function ToolStatusRow({
   tool,
@@ -106,89 +143,91 @@ export function ToolStatusRow({
   const isOffHere = tool.available && inWorkspace?.enabled === false
 
   return (
-    <DisclosureRow
-      label={<code className="text-mono-caption">{tool.id}</code>}
-      help={help ?? tool.description}
-      isOpen={isOpen}
-      onToggle={() => setIsOpen((open) => !open)}
-      trailing={
-        <span className="flex items-center gap-2.5 text-mono-overline text-subtle">
-          <Dot className={status.isOn ? "bg-success" : "bg-text-subtle"} />
-          {/* A workspace name can be long, and this lane does not shrink. */}
-          <span className="max-w-48 truncate" title={status.label}>
-            {status.label}
+    <div>
+      <DisclosureRow
+        label={<code className="text-mono-caption">{tool.id}</code>}
+        help={help ?? tool.description}
+        isOpen={isOpen}
+        onToggle={() => setIsOpen((open) => !open)}
+        trailing={
+          <span className="flex items-center gap-2.5 text-mono-overline text-subtle">
+            <Dot className={status.isOn ? "bg-success" : "bg-text-subtle"} />
+            {/* A workspace name can be long, and this lane does not shrink. */}
+            <span className="max-w-48 truncate" title={status.label}>
+              {status.label}
+            </span>
           </span>
-        </span>
-      }
-    >
-      <div className="flex flex-col divide-y divide-border-subtle">
-        {isOffHere ? (
-          <SettingRow
-            isNested
-            label={`Why off in ${inWorkspace?.workspace}`}
-            help={
-              inWorkspace?.reason ??
-              "This workspace's requests may not declare it."
-            }
-            control={null}
-          />
-        ) : null}
-        {/* Absent rather than empty when the tool is available: there is no
+        }
+      >
+        <div className="flex flex-col divide-y divide-border-subtle border-t border-border-subtle">
+          {isOffHere ? (
+            <SettingRow
+              isNested
+              label={`Why off in ${inWorkspace?.workspace}`}
+              help={
+                inWorkspace?.reason ??
+                "This workspace's requests may not declare it."
+              }
+              control={null}
+            />
+          ) : null}
+          {/* Absent rather than empty when the tool is available: there is no
               reason to give. */}
-        {tool.available ? null : (
+          {tool.available ? null : (
+            <SettingRow
+              isNested
+              label="Why unavailable"
+              help={unavailableHelp}
+              control={
+                urlFieldKey ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      // The field's own `scroll-mt-16` keeps it clear of the
+                      // top bar; focus moves separately so the smooth scroll is
+                      // not cut short by the browser's own scroll-into-view.
+                      const input = document.getElementById(
+                        settingInputId(urlFieldKey),
+                      )
+                      input?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "start",
+                      })
+                      input?.focus({ preventScroll: true })
+                    }}
+                    // The only control in this row's lane, so it carries the
+                    // 44px floor itself; a bare `<button>` also keeps Tailwind's
+                    // reset cursor without this.
+                    className="inline-flex min-h-11 cursor-pointer items-center text-caption text-link transition-colors duration-150 ease-out hover:text-link-hover focus-visible:otari-focus-ring motion-reduce:transition-none"
+                  >
+                    Set backend URL ↓
+                  </button>
+                ) : (
+                  (setUp ?? null)
+                )
+              }
+            />
+          )}
           <SettingRow
             isNested
-            label="Why unavailable"
-            help={unavailableHelp}
-            control={
-              urlFieldKey ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    // The field's own `scroll-mt-16` keeps it clear of the
-                    // top bar; focus moves separately so the smooth scroll is
-                    // not cut short by the browser's own scroll-into-view.
-                    const input = document.getElementById(
-                      settingInputId(urlFieldKey),
-                    )
-                    input?.scrollIntoView({
-                      behavior: "smooth",
-                      block: "start",
-                    })
-                    input?.focus({ preventScroll: true })
-                  }}
-                  // The only control in this row's lane, so it carries the
-                  // 44px floor itself; a bare `<button>` also keeps Tailwind's
-                  // reset cursor without this.
-                  className="inline-flex min-h-11 cursor-pointer items-center text-caption text-link transition-colors duration-150 ease-out hover:text-link-hover focus-visible:otari-focus-ring motion-reduce:transition-none"
-                >
-                  Set backend URL ↓
-                </button>
-              ) : (
-                (setUp ?? null)
-              )
+            label="Declare in a request"
+            help={
+              <>
+                Goes in <code className="font-mono">tools[].type</code>.{" "}
+                {alsoAccepted.length > 0 ? (
+                  <>
+                    This deployment also routes{" "}
+                    <code className="font-mono">{alsoAccepted.join(", ")}</code>{" "}
+                    to it.{" "}
+                  </>
+                ) : null}
+                <DocsLink href={docsHref}>Developer docs</DocsLink>
+              </>
             }
+            control={<DeclarationChip tool={tool} />}
           />
-        )}
-        <SettingRow
-          isNested
-          label="Declare in a request"
-          help={
-            <>
-              Goes in <code className="font-mono">tools[].type</code>.{" "}
-              {alsoAccepted.length > 0 ? (
-                <>
-                  This deployment also routes{" "}
-                  <code className="font-mono">{alsoAccepted.join(", ")}</code>{" "}
-                  to it.{" "}
-                </>
-              ) : null}
-              <DocsLink href={docsHref}>Developer docs</DocsLink>
-            </>
-          }
-          control={<DeclarationChip tool={tool} />}
-        />
-      </div>
-    </DisclosureRow>
+        </div>
+      </DisclosureRow>
+    </div>
   )
 }

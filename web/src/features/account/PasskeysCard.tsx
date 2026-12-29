@@ -7,6 +7,8 @@ import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { FieldMessages } from "@/design-system/forms/FieldMessages"
+import { allowsFieldAutoFocus } from "@/design-system/helpers/autoFocus"
+import { Collection } from "@/design-system/layout/Collection"
 import { Section } from "@/design-system/layout/Section"
 import {
   useDeletePasskey,
@@ -14,7 +16,6 @@ import {
   useRegisterPasskey,
   useRenamePasskey,
 } from "@/shared/api/auth"
-import { allowsFieldAutoFocus } from "@/shared/helpers/autoFocus"
 import { formatDateTime } from "@/shared/helpers/format"
 import {
   MAX_PASSKEY_NAME_LENGTH,
@@ -46,7 +47,7 @@ function PasskeyRow({
   isBusy: boolean
 }) {
   return (
-    <li className="flex flex-col gap-3 border-b border-border py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between">
+    <li className="otari-gutter flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
       <div className="flex min-w-0 items-start gap-3">
         {/* Which icon is a hint, not a claim: "backed up" is what the
             authenticator reported about syncing, and it is the difference
@@ -127,13 +128,8 @@ function PasskeyRow({
  *   broke.
  */
 export function PasskeysCard() {
-  // Two independent conditions, and the card says something different for each.
-  // `passkeys_ready` is the deployment's (it has a relying-party ID at all),
-  // read off the bootstrap rather than discovered from a 503, which is the same
-  // rule otari#648 settled for mail-dependent surfaces. Deliberately not
-  // `sign_in_methods.includes("passkey")`: that one is narrower and also
-  // requires a passkey to already exist, so gating on it would hide this card
-  // from the person about to register the first one.
+  // Not `sign_in_methods.includes("passkey")`: that also requires an existing
+  // passkey, so it would hide this card from whoever registers the first one.
   const { passkeys_ready } = useDeployment()
   const canUsePasskeys = supportsPasskeys()
   const passkeys = usePasskeys()
@@ -221,10 +217,7 @@ export function PasskeysCard() {
 
   return (
     <>
-      <Section
-        className="border-t border-border pt-6 pb-5"
-        contentClassName="flex flex-col gap-4"
-      >
+      <Section>
         <h2 className="text-title">Passkeys</h2>
 
         <p className="max-w-3xl text-sm text-muted">
@@ -258,7 +251,7 @@ export function PasskeysCard() {
             Loading passkeys…
           </p>
         ) : rows.length > 0 ? (
-          <ul className="flex flex-col">
+          <Collection as="ul">
             {rows.map((passkey) => (
               <PasskeyRow
                 key={passkey.id}
@@ -275,7 +268,7 @@ export function PasskeysCard() {
                 }}
               />
             ))}
-          </ul>
+          </Collection>
         ) : passkeys.isSuccess && passkeys_ready ? (
           <p className="text-sm text-muted">You have no passkeys yet.</p>
         ) : null}

@@ -24,8 +24,13 @@ registration named when the person approved it, and the [default scopes](api-key
 names none, so an app calls models and tools and nothing else unless you say so. An app key is never a
 service key, so it cannot hold the `end-users` scopes.
 
+A coding agent names a user of its own on every request, which a key refuses by
+default (see `reject_user_mismatch` in [API keys](api-keys.md)). Set
+`accept_client_user: true` on an app whose keys go to such clients, and each key
+it is issued accepts that name. Spend stays bound to the key's own user either way.
+
 Restart the gateway after changing registration. Empty `oauth_apps` disables
-these endpoints unless `oauth_open_apps` is on. Removing a registration prevents new approvals and exchanges;
+these endpoints unless `oauth_open_apps` or `mcp_server_enabled` is on. Removing a registration prevents new approvals and exchanges;
 revoke already-issued keys on the API keys page. With `oauth_open_apps` on, a removed
 client ID that is its callback's origin, such as `https://app.example`, still
 connects as an [unregistered app](#let-unregistered-apps-connect), from any path on
@@ -33,6 +38,28 @@ that origin and marked as unverified. HTTPS redirects match exactly. HTTP is all
 loopback hosts; a native app may choose a different port on the registered
 loopback host and path, as RFC 8252 requires. Wildcards, query strings, fragments
 and embedded credentials are not accepted in registrations.
+
+## Register the otari CLI
+
+[`otari setup`](setup-coding-tools.md) asks for its key through this flow, as the
+app `otari-cli`. A gateway accepts it once that app is registered:
+
+```yaml
+oauth_apps:
+  otari-cli:
+    name: Otari CLI
+    redirect_uris:
+      - http://127.0.0.1/callback
+    scopes: [inference:run, usage:read, usage:write, agents:write]
+    accept_client_user: true
+```
+
+`usage:read` lets the command report the key's remaining limit and what its test
+request cost. `usage:write` lets `otari limit` lower the key's own spending limit
+without a browser approval, and `agents:write` lets `otari routing on` turn on
+routing. Add tool scopes, such as `web:search` or `mcp:execute`, only if the coding
+tools on your gateway should use them. Where the app is registered, the setup guide's
+agent prompt hands the agent `otari setup` in place of a single request.
 
 ## Let unregistered apps connect
 
@@ -59,6 +86,29 @@ Any site can then ask your users for a key, and a careless approval hands one to
 a site they should not trust. The key is still bound by the person's budgets and
 workspace access, and they can revoke it on the API keys page. Leave this off
 unless your users are expected to connect apps you have not reviewed.
+
+## MCP clients register themselves
+
+An MCP client such as Claude Code connects to Otari's
+[MCP server](read-otari-from-your-agent.md) without any registration here. It
+finds Otari's sign-in from the server's 401 (RFC 9728 and RFC 8414) and
+registers itself at `POST /api/v1/oauth/apps/register` (RFC 7591) with a name
+and its callbacks, which must be HTTPS or loopback HTTP.
+
+What such a client is approved for is never an API key. It signs in as the
+approving person, read-only, in the organization the consent screen names, so
+the screen asks only how long the sign-in lasts (1 to 90 days, whatever the link
+suggests), names the client as unverified, and shows no workspace or spending
+limit. The token endpoint answers with an access token that lasts an hour and
+works only at `/mcp`, and a refresh token. The client renews with
+`grant_type=refresh_token`, which replaces both; a refresh token used twice ends
+the sign-in. `POST /api/v1/oauth/apps/revoke` ends it from either token. The
+sign-in appears on the person's **Account** page as `<client name> (MCP)`. A
+registration nobody approves within a day is removed.
+
+Registration is open whenever the MCP server is, which `mcp_server_enabled`
+switches. Behind a proxy that rewrites the host, set `public_base_url`: the
+addresses the client discovers are built from it.
 
 ## Authorize
 

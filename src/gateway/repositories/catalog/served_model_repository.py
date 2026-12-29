@@ -1,5 +1,3 @@
-"""Data access for what model servers say about the models they serve. Flushes, never commits."""
-
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -14,13 +12,10 @@ from gateway.repositories.base_repository import BaseRepository
 
 
 class ServedModelRepository(BaseRepository[ServedModel, BaseModel, BaseModel]):
-    """Repository for ``served_models`` rows."""
-
     def __init__(self, uow: UnitOfWork):
         super().__init__(uow, ServedModel)
 
     async def list_all(self) -> Sequence[ServedModel]:
-        """Every row, for the per-worker copy's refresh."""
         return (await self.db.execute(select(ServedModel))).scalars().all()
 
     async def replace(
@@ -31,13 +26,8 @@ class ServedModelRepository(BaseRepository[ServedModel, BaseModel, BaseModel]):
         organization_id: uuid.UUID | None = None,
         org_provider_key_id: uuid.UUID | None = None,
     ) -> None:
-        """Make ``models`` (model id to column values) one owner's whole set, in a SAVEPOINT.
-
-        The owner is an organization's key when ``org_provider_key_id`` is given,
-        and otherwise the deployment's provider of that name. Two workers can
-        record the same listing at once; the one whose insert loses rolls back
-        its own SAVEPOINT alone and keeps the winner's rows, which describe the
-        same server.
+        """Two workers can record the same listing at once; the loser rolls back its own SAVEPOINT
+        and keeps the winner's rows.
         """
         owned = (
             ServedModel.org_provider_key_id == org_provider_key_id

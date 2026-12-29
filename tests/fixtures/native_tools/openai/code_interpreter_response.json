@@ -1,0 +1,1 @@
+{"output":[{"type":"code_interpreter_call","id":"ci-fixture","status":"completed","code":"print(sum(i * i for i in range(100)))","container_id":"discard-this-fixture","outputs":[{"type":"logs","logs":"328350\n"},{"type":"image","url":"https://example.test/fixture.png"}]}]}

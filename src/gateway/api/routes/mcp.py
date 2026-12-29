@@ -1,27 +1,3 @@
-"""Caller-orchestrated MCP: stored-server tool discovery and one-shot execution.
-
-For an application that uses Otari as its routing layer and owns its own
-authorization policy. It asks Otari for the tool definitions a stored MCP server
-exposes, lets a model, a person, or a workflow propose a call, applies whatever
-policy it has (a human approval prompt, an administrator rule, trusted
-read-only auto-authorization), and then asks Otari to execute that one exact
-call.
-
-**Otari does not verify a human approval and does not claim to**.
-The calling application is the authorization boundary. What Otari enforces
-independently is authentication, that the stored server is one the authenticated
-workspace may reach, the stored tool allowlist, URL safety, and its own
-execution bounds.
-
-Nothing is held open across a caller's decision: no model stream, no MCP
-session, no database session, no worker-local state. That is the whole reason
-these are two separate requests rather than a pause inside the managed tool
-loop.
-
-The managed loop in ``services/mcp_loop.py`` remains a separate supported
-integration mode, for a client that wants Otari to own the model/tool loop.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -41,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from gateway.api.deps import (
+    McpToolListingsDep,
     WorkspaceMcpServersDep,
     get_config,
     get_db,
@@ -49,11 +26,8 @@ from gateway.api.deps import (
 from gateway.api.key_scopes import key_scope
 from gateway.api.trace_capture import begin_request_trace
 
-# ``GatewayConfig`` and ``AsyncSession`` are imported at runtime rather than
-# under ``TYPE_CHECKING``: this module uses postponed annotations, and FastAPI
-# resolves a route signature at import time to decide what each parameter is.
-# Left as strings it cannot resolve, it reads both dependencies as query
-# parameters and every request fails validation before the handler runs.
+# Imported at runtime, not under TYPE_CHECKING: with postponed annotations FastAPI would read both
+# dependencies as query parameters.
 from gateway.core.config import API_ROOT, REQUEST_ID_HEADER, GatewayConfig
 from gateway.core.database import release_session
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
@@ -70,8 +44,7 @@ from gateway.rate_limit import check_rate_limit
 from gateway.repositories.users_repository import get_active_user
 from gateway.schemas.tools import McpServerLeftOut
 
-# The module as well as the names below, so the whole-request deadline is read
-# off it at call time and stays tunable in the one place that owns the ceilings.
+# Imported as a module so the whole-request deadline is read at call time.
 from gateway.services import mcp_stateless
 from gateway.services.mcp_stateless import (
     ARGUMENTS_MAX_DEPTH,
@@ -107,6 +80,7 @@ from gateway.services.mcp_stateless import (
 )
 from gateway.services.model_access import (
     McpAccess,
+    clip_mcp_tool_patterns,
     expand_mcp_tool_patterns,
     is_mcp_tool_allowed,
     resolve_request_mcp_access,
@@ -122,22 +96,16 @@ from gateway.types.key_scope import KeyScope
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
 
-    from fastapi import Response
-
     from gateway.models.mcp import ResolvedMcpServer
 
 EXECUTE_ENDPOINT = "/v1/mcp/execute"
 TOOLS_ENDPOINT = "/v1/mcp/servers/{mcp_server_id}/tools"
 
-# The in-flight registry describes work by model, and these endpoints run no
-# model. The label names what is actually being done instead, so an operator
-# watching /api/v1/usage/in-flight sees a stateless MCP call rather than a blank.
 EXECUTE_LABEL = "mcp.execute"
 TOOLS_LABEL = "mcp.list_tools"
 
-# One fixed safe message per error code. Nothing here varies with the
-# request, the resolver answer, or the remote server: a message that varied
-# would be the leak the whole error contract exists to prevent.
+# One fixed message per error code: a message varying with the request or remote server would be a
+# leak.
 SAFE_DETAILS: dict[str, str] = {
     CODE_INVALID_REQUEST: "MCP request is invalid",
     CODE_AUTHENTICATION_FAILED: "Authentication failed",
@@ -162,11 +130,8 @@ SAFE_DETAILS: dict[str, str] = {
 }
 
 
-# The two failures that are transient by construction: a per-process slot did
-# not free up inside the admission deadline. Everything else this contract
-# returns is a decision, a bound, or an outcome Otari cannot know, and none of
-# those get better by being sent again. The one other status carrying
-# this header is the 429, which keeps the limiter's own value.
+# Only capacity-slot failures are transient and get Retry-After; the 429 keeps the limiter's own
+# value.
 _RETRYABLE_CAPACITY_CODES = frozenset({CODE_CAPACITY_UNAVAILABLE, CODE_DISCOVERY_CAPACITY_UNAVAILABLE})
 RETRY_AFTER_ONE = {"Retry-After": "1"}
 
@@ -186,13 +151,8 @@ class McpErrorBody(BaseModel):
 
 
 class _McpRoute(APIRoute):
-    """Gives every route on this router the shared error contract and request id.
-
-    A route class rather than an application exception handler, for two reasons.
-    The 422 has to be normalized too, and a ``RequestValidationError`` is raised
-    inside the route handler where only this wrapper can see it; and the
-    contract is deliberately local to ``/api/v1/mcp``, so nothing else on the
-    deployment picks up an error shape it never published.
+    """A route class, not an exception handler: the 422 is raised inside the route handler, and the
+    contract stays local to /api/v1/mcp.
     """
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
@@ -204,8 +164,8 @@ class _McpRoute(APIRoute):
             try:
                 response = await original(request)
             except RequestValidationError:
-                # Normalized rather than forwarded: FastAPI's body echoes the
-                # rejected value, which here is the caller's own arguments.
+                # Normalized because FastAPI's 422 body echoes the rejected value, which here is the
+                # caller's own arguments.
                 return _error_response(CODE_INVALID_REQUEST, ExecutionState.NOT_STARTED, 422, request_id)
             except McpExecutionError as exc:
                 return _error_response(
@@ -251,18 +211,12 @@ def _error_response(
     response_headers = {REQUEST_ID_HEADER: request_id}
     if headers:
         response_headers.update(headers)
-    # A body with no link carries no ``sign_in_url`` key at all, as before the field existed.
     return JSONResponse(
         status_code=status_code, content=body.model_dump(mode="json", exclude_none=True), headers=response_headers
     )
 
 
 def _classify(status_code: int) -> tuple[str, ExecutionState, int]:
-    """Map an authentication refusal onto this contract's enums.
-
-    Every one of these is raised before dispatch, so all of them are
-    ``not_started``. Each error code carries one fixed message.
-    """
     if status_code in {400, 422}:
         return CODE_INVALID_REQUEST, ExecutionState.NOT_STARTED, 422
     if status_code == 401:
@@ -274,9 +228,8 @@ def _classify(status_code: int) -> tuple[str, ExecutionState, int]:
     if status_code == 404:
         return CODE_SERVER_NOT_FOUND, ExecutionState.NOT_STARTED, 404
     if status_code == 421:
-        # The key names another regional deployment. The host it names travels
-        # in the detail, which this contract drops like every other detail, so a
-        # caller learns where to go from any endpoint outside this contract.
+        # The key names another regional deployment; the host travels in the detail, which this
+        # contract drops.
         return CODE_MISDIRECTED_REQUEST, ExecutionState.NOT_STARTED, 421
     if status_code == 429:
         return CODE_RATE_LIMIT_EXCEEDED, ExecutionState.NOT_STARTED, 429
@@ -286,7 +239,6 @@ def _classify(status_code: int) -> tuple[str, ExecutionState, int]:
 
 
 def _retry_hint(exc: StarletteHTTPException) -> str | None:
-    """The ``Retry-After`` hint the refusal carries."""
     return (exc.headers or {}).get("Retry-After")
 
 
@@ -345,10 +297,7 @@ class McpExecuteRequest(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class _Principal:
-    """Who the request authenticated as."""
-
     workspace_id: uuid.UUID
-    # Which stored servers, and which of their tools, the key may reach.
     mcp_access: McpAccess = McpAccess()
     api_key_id: str | None = None
     user_id: str | None = None
@@ -359,17 +308,14 @@ async def _authenticate(
     db: AsyncSession,
     config: GatewayConfig,
 ) -> _Principal:
-    """Authenticate, and rate-limit the principal before any outbound access.
-
-    The key is authenticated and the request is charged to that key's bucket.
-    A master-key request is refused with a 404, because it has no workspace and would reach one tenant's servers.
-    A blocked user is refused here, because these routes reserve nothing and never reach the budget gate.
+    """A master-key request is refused with 404 because it has no workspace, and a blocked user is
+    refused here because these routes skip the budget gate.
     """
     api_key, _is_master = await verify_api_key_or_master_key(raw_request, db, config)
     if api_key is None:
         raise McpExecutionError(CODE_SERVER_NOT_FOUND, ExecutionState.NOT_STARTED, 404)
-    # The key's own bucket, falling back to the key when it names no user, so
-    # every user-less key does not share one bucket keyed on ``"None"``.
+    # Falls back to the key when it names no user, so user-less keys do not share one bucket keyed
+    # on "None".
     await check_rate_limit(raw_request, api_key.user_id or api_key.id)
     await _refuse_blocked_user(db, api_key)
     workspace_id = await resolve_workspace_id(db, api_key)
@@ -382,16 +328,8 @@ async def _authenticate(
 
 
 async def _refuse_blocked_user(db: AsyncSession, api_key: APIKey) -> None:
-    """Refuse a key whose user an operator has blocked.
-
-    Reported as an authentication failure rather than a code of its own: the
-    caller's credential no longer authorizes anything, which is what the caller
-    needs to know, and the alternative would tell an unauthenticated probe that
-    a given key names a real but blocked user. Why it was refused goes to the
-    log instead.
-
-    A key with no user has no block to check, which is the bootstrap and
-    convenience path (``users_repository.DEFAULT_USER_ID``).
+    """Reported as an authentication failure so an unauthenticated probe cannot learn that a key
+    names a real but blocked user.
     """
     if api_key.user_id is None:
         return
@@ -401,22 +339,28 @@ async def _refuse_blocked_user(db: AsyncSession, api_key: APIKey) -> None:
         raise McpExecutionError(CODE_AUTHENTICATION_FAILED, ExecutionState.NOT_STARTED, 401)
 
 
-def _sign_in_url(config: GatewayConfig | None, server_id: uuid.UUID, user_id: str | None) -> str | None:
-    """The link that starts ``user_id``'s sign-in to a server, or ``None`` where none can be made."""
+def _sign_in_url(
+    config: GatewayConfig | None, server_id: uuid.UUID, user_id: str | None, workspace_id: uuid.UUID | None
+) -> str | None:
     if config is None or user_id is None:
         return None
     try:
-        return McpConnectionService.sign_in_link(config, server_id=server_id, user_id=user_id)
+        return McpConnectionService.sign_in_link(
+            config, server_id=server_id, user_id=user_id, workspace_id=workspace_id
+        )
     except (McpConnectionSetupError, SecretBoxUnavailableTenancyError):
         return None
 
 
 def _with_sign_in_link(
-    exc: McpExecutionError, config: GatewayConfig, server_id: uuid.UUID, user_id: str | None
+    exc: McpExecutionError,
+    config: GatewayConfig,
+    server_id: uuid.UUID,
+    user_id: str | None,
+    workspace_id: uuid.UUID | None,
 ) -> McpExecutionError:
-    """``exc`` with the caller's sign-in link when a renewal during the call found the sign-in gone."""
     if exc.code == CODE_SIGN_IN_REQUIRED and exc.sign_in_url is None:
-        exc.sign_in_url = _sign_in_url(config, server_id, user_id)
+        exc.sign_in_url = _sign_in_url(config, server_id, user_id, workspace_id)
     return exc
 
 
@@ -428,13 +372,8 @@ async def _resolve_server(
     *,
     on_denied: Callable[[WorkspaceMcpServerAccessDeniedError], None] | None = None,
 ) -> ResolvedMcpServer:
-    """Resolve the stored server, applying the outcome ladder.
-
-    No MCP network access happens here or in anything it raises, so a refusal on
-    these grounds never reaches the remote server. The caller's access is applied
-    before the stored token is decrypted, so a token that will not decrypt cannot
-    tell a caller with no access that the server exists. ``on_denied`` hears of a
-    server the access list refused, which is still answered as an unknown one.
+    """Access is applied before the stored token is decrypted, so an undecryptable token cannot
+    reveal the server to a caller with no access.
     """
     try:
         resolved = await servers.resolve_one(principal.workspace_id, mcp_server_id, principal.mcp_access)
@@ -443,21 +382,19 @@ async def _resolve_server(
             on_denied(denied)
         raise McpExecutionError(CODE_SERVER_NOT_FOUND, ExecutionState.NOT_STARTED, 404) from None
     except McpSignInRequiredError as required:
-        # Said only to a caller the access list admitted: the server exists for it, and what is
-        # missing is its user's own sign-in, which the link starts.
         logger.info("Stateless MCP sign-in required server_id=%s", mcp_server_id)
         raise McpExecutionError(
             CODE_SIGN_IN_REQUIRED,
             ExecutionState.NOT_STARTED,
             403,
-            sign_in_url=_sign_in_url(config, required.mcp_server_id, required.user_id),
+            sign_in_url=_sign_in_url(config, required.mcp_server_id, required.user_id, principal.workspace_id),
         ) from None
     except McpConnectionUnavailableError:
         logger.warning("Stateless MCP user token could not be renewed server_id=%s", mcp_server_id)
         raise McpExecutionError(CODE_CREDENTIALS_UNAVAILABLE, ExecutionState.NOT_STARTED, 503) from None
     except (SecretDecryptionError, SecretBoxUnavailableError):
-        # Connecting without the credential the workspace configured would send
-        # an unauthenticated request to a server that expects one.
+        # Connecting without the workspace's configured credential would send an unauthenticated
+        # request to a server expecting one.
         logger.warning("Stateless MCP stored credential unavailable server_id=%s", mcp_server_id)
         raise McpExecutionError(CODE_CREDENTIALS_UNAVAILABLE, ExecutionState.NOT_STARTED, 500) from None
     if resolved is None:
@@ -465,30 +402,27 @@ async def _resolve_server(
     server = resolved
 
     if not server.enabled:
-        # Indistinguishable from an id naming no server, on purpose: a caller
-        # learns that it cannot reach this server, not why.
+        # Indistinguishable from an id naming no server on purpose, so a caller learns it cannot
+        # reach it, not why.
         raise McpExecutionError(CODE_SERVER_NOT_FOUND, ExecutionState.NOT_STARTED, 404)
     if not _caller_patterns(principal, server):
-        # The same answer again: a server whose access list grants the key nothing does not exist for it.
         raise McpExecutionError(CODE_SERVER_NOT_FOUND, ExecutionState.NOT_STARTED, 404)
     return server
 
 
 def _caller_patterns(principal: _Principal, server: ResolvedMcpServer) -> list[str]:
-    """The tool patterns the authenticated key holds on a stored server; empty means it cannot reach it."""
-    return principal.mcp_access.patterns_for(server.id, server.everyone_tools, server.read_tools)
+    granted = principal.mcp_access.patterns_for(server.id, server.everyone_tools, server.read_tools)
+    return granted if server.tool_limit is None else clip_mcp_tool_patterns(granted, server.tool_limit)
 
 
 def _decide_tool(principal: _Principal, server: ResolvedMcpServer, tool_name: str) -> tuple[bool, str]:
-    """Whether the caller may call one tool, and what decided it, as a trace's decision source.
-
-    The stored allowlist caps every rule: ``None`` admits every live tool, the
-    meaning the column already carries in the managed loop, and an explicit
-    empty list is a deny-all. Under it, the caller's key rule, user rule or the
-    server's default policy decides.
+    """The stored allowlist caps every rule: None admits every live tool, and an explicit empty list
+    denies all.
     """
     if server.allowed_tools is not None and tool_name not in server.allowed_tools:
         return False, "mcp_server"
+    if server.tool_limit is not None and not is_mcp_tool_allowed(server.tool_limit, tool_name):
+        return False, "mcp_organization"
     source, patterns = principal.mcp_access.decide(server.id, server.everyone_tools)
     return is_mcp_tool_allowed(expand_mcp_tool_patterns(patterns, server.read_tools), tool_name), f"mcp_{source}"
 
@@ -496,7 +430,6 @@ def _decide_tool(principal: _Principal, server: ResolvedMcpServer, tool_name: st
 def _begin_trace(
     raw_request: Request, config: GatewayConfig, principal: _Principal, started: float
 ) -> RequestTrace | None:
-    """Open this call's trace: a step of the caller's session when it names one, as a completion's step is."""
     if not config.trace_capture_enabled:
         return None
     sender = RequestClient.of(raw_request.headers)
@@ -520,7 +453,6 @@ def _begin_trace(
 def _record_refusal(
     trace: RequestTrace | None, tool_name: str, server_name: str, server_id: object, decided_by: str
 ) -> None:
-    """Record a tool call the access rules refused before dispatch on the call's trace, if one is open."""
     if trace is not None:
         trace.record_tool_call(
             tool_name=tool_name,
@@ -536,7 +468,6 @@ def _record_refusal(
 
 
 async def _require_safe_url(server: ResolvedMcpServer) -> None:
-    """Run the existing MCP SSRF policy over the resolved URL."""
     try:
         await validate_mcp_url(
             server.url, has_authorization_token=bool(server.authorization_token), private_hosts=mcp_private_hosts()
@@ -642,7 +573,9 @@ async def list_mcp_servers(
     user_id = principal.mcp_access.user_id
     return McpServersResponse(
         servers=[
-            summary.model_copy(update={"sign_in_url": _sign_in_url(config, summary.id, user_id)})
+            summary.model_copy(
+                update={"sign_in_url": _sign_in_url(config, summary.id, user_id, principal.workspace_id)}
+            )
             if summary.sign_in_required
             else summary
             for summary in listed
@@ -674,13 +607,19 @@ async def list_mcp_tools(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     servers: WorkspaceMcpServersDep,
+    listings: McpToolListingsDep,
+    http_response: Response,
 ) -> McpToolsResponse:
     """List the tools a stored MCP server exposes to the authenticated workspace.
 
-    Call this once per server when preparing a model or workflow run, and reuse
-    the answer for every tool from that server for the length of the run: there
-    is no cross-run cache in this version, so a later run rediscovers and
-    staleness stays bounded without any invalidation state to keep.
+    Otari keeps each server's own tool listing for up to five minutes and answers
+    from it, so calling this at the start of every run costs no connection to the
+    server. The `Age` response header says how many seconds old the listing is,
+    and `Cache-Control: no-cache` on the request asks the server again. A kept
+    listing is never served across an edit to the server (its `server_revision`
+    changes) or to a different credential, so each user of a per-user server is
+    answered from a listing read with their own token. The key's access rule is
+    applied on every call, never kept.
 
     The response is the whole authorized catalog or an error. It is never
     partial, because a caller would read a short catalog as the complete input
@@ -691,14 +630,14 @@ async def list_mcp_tools(
     run's snapshot; execution then returns the remote server's own typed error.
     """
     started = time.monotonic()
+    dialed: ResolvedMcpServer | None = None
+    timings: dict[str, float] = {}
     try:
         async with asyncio.timeout(mcp_stateless.DISCOVERY_TOTAL_TIMEOUT_S):
             principal = await _authenticate(raw_request, db, config)
             server = await _resolve_server(principal, servers, mcp_server_id, config)
 
             if server.allowed_tools == []:
-                # An operator's explicit deny-all is a complete answer already,
-                # so this opens no connection at all.
                 response = McpToolsResponse(
                     server_id=server.id,
                     server_revision=server.revision,
@@ -713,13 +652,20 @@ async def list_mcp_tools(
             await _require_safe_url(server)
             track_request(raw_request, endpoint=TOOLS_ENDPOINT, model=TOOLS_LABEL)
             patterns = _caller_patterns(principal, server)
+            dialed = server
             try:
                 catalog = await discover_stored_tools(
-                    server, lambda name: is_mcp_tool_allowed(patterns, name), contacts=mcp_server_contacts
+                    server,
+                    lambda name: is_mcp_tool_allowed(patterns, name),
+                    contacts=mcp_server_contacts,
+                    listings=listings,
+                    refresh=_asks_to_revalidate(raw_request),
+                    timings=timings,
                 )
             except McpExecutionError as failed:
-                raise _with_sign_in_link(failed, config, server.id, principal.user_id) from None
+                raise _with_sign_in_link(failed, config, server.id, principal.user_id, principal.workspace_id) from None
             visible, warnings = catalog.tools, catalog.warnings
+            http_response.headers["Age"] = str(int(catalog.age_s))
 
             response = McpToolsResponse(
                 server_id=server.id,
@@ -739,7 +685,11 @@ async def list_mcp_tools(
             )
             if discovery_response_exceeds_bound(response):
                 raise McpExecutionError(CODE_DISCOVERY_LIMIT_EXCEEDED, ExecutionState.NOT_STARTED, 502)
-    except TimeoutError:
+    except TimeoutError as timed_out:
+        if dialed is not None and "admission_ms" in timings:
+            # The deadline cancels discovery before it reports the unanswered server; a deadline
+            # spent waiting for a slot is ours and left out.
+            mcp_server_contacts.failed(dialed.id, dialed.url, timed_out)
         exc = McpExecutionError(CODE_DISCOVERY_LIMIT_EXCEEDED, ExecutionState.NOT_STARTED, 502)
         logger.info(
             "Stateless MCP discovery request_id=%s server_id=%s outcome=%s duration_ms=%.2f",
@@ -760,14 +710,22 @@ async def list_mcp_tools(
         raise
 
     logger.info(
-        "Stateless MCP discovery request_id=%s server_id=%s outcome=ok tools=%d omitted=%d duration_ms=%.2f",
+        "Stateless MCP discovery request_id=%s server_id=%s outcome=ok tools=%d omitted=%d age_s=%d duration_ms=%.2f",
         getattr(raw_request.state, "otari_request_id", "-"),
         mcp_server_id,
         len(visible),
         len(warnings),
+        int(catalog.age_s),
         (time.monotonic() - started) * 1000,
     )
     return response
+
+
+def _asks_to_revalidate(request: Request) -> bool:
+    directives = {
+        directive.strip().lower().replace(" ", "") for directive in request.headers.get("cache-control", "").split(",")
+    }
+    return "no-cache" in directives or "max-age=0" in directives
 
 
 @router.post(
@@ -813,6 +771,7 @@ async def execute_mcp_tool(
     """
     started = time.monotonic()
     dispatched = False
+    dialed: ResolvedMcpServer | None = None
     timings: dict[str, float] = {}
 
     def mark_dispatched() -> None:
@@ -825,7 +784,6 @@ async def execute_mcp_tool(
             trace = _begin_trace(raw_request, config, principal, started)
 
             def record_denied(denied: WorkspaceMcpServerAccessDeniedError) -> None:
-                # The caller is told the server does not exist; the trace says which server, and why.
                 _record_refusal(trace, request.tool_name, denied.name, denied.mcp_server_id, denied.decided_by)
 
             server = await _resolve_server(principal, servers, request.mcp_server_id, config, on_denied=record_denied)
@@ -834,11 +792,10 @@ async def execute_mcp_tool(
                 _record_refusal(trace, request.tool_name, server.name, server.id, decided_by)
                 raise McpExecutionError(CODE_TOOL_NOT_ALLOWED, ExecutionState.NOT_STARTED, 403)
             if request.server_revision != server.revision:
-                # In memory, over the resolution already made, so this costs no database or MCP round trip.
                 raise McpExecutionError(CODE_SERVER_CHANGED, ExecutionState.NOT_STARTED, 409)
 
-            # Before DNS, before the concurrency wait, and before any MCP network I/O:
-            # a pooled connection must not be pinned for the length of a remote call.
+            # Before DNS, the concurrency wait and any MCP I/O, so a pooled connection is not pinned
+            # for a remote call.
             await release_session(db)
             await _require_safe_url(server)
             timings["resolve_ms"] = (time.monotonic() - started) * 1000
@@ -846,6 +803,7 @@ async def execute_mcp_tool(
 
             tool_started = datetime.now(UTC)
             finished: CallToolResult | None = None
+            dialed = server
             try:
                 result = finished = await execute_stored_tool(
                     server,
@@ -856,9 +814,10 @@ async def execute_mcp_tool(
                     contacts=mcp_server_contacts,
                 )
             except McpExecutionError as failed:
-                raise _with_sign_in_link(failed, config, server.id, principal.user_id) from None
+                raise _with_sign_in_link(failed, config, server.id, principal.user_id, principal.workspace_id) from None
             finally:
-                # A finally rather than an except, so a call the deadline cancels is recorded as failed too.
+                # A finally rather than an except, so a call the deadline cancels is recorded as
+                # failed too.
                 if trace is not None:
                     trace.record_tool_call(
                         tool_name=request.tool_name,
@@ -870,10 +829,9 @@ async def execute_mcp_tool(
                         mcp_server_id=str(server.id),
                         decided_by=decided_by,
                     )
-    except TimeoutError:
-        # The total deadline can only be reached before dispatch here: past it,
-        # the call's own deadline is the shorter of the two and classifies the
-        # failure itself.
+    except TimeoutError as timed_out:
+        if dialed is not None and "admission_ms" in timings and "connect_ms" not in timings:
+            mcp_server_contacts.failed(dialed.id, dialed.url, timed_out)
         exc = McpExecutionError(
             CODE_OUTCOME_UNKNOWN if dispatched else CODE_CONNECTION_FAILED,
             ExecutionState.OUTCOME_UNKNOWN if dispatched else ExecutionState.NOT_STARTED,
@@ -897,12 +855,6 @@ def _log_outcome(
     started: float,
     timings: dict[str, float],
 ) -> None:
-    """Record timings, outcome and correlation IDs, and nothing else.
-
-    Both ids are opaque: the caller's ``client_execution_id`` is a canonical
-    UUID validated at parse time, and the Otari request id is generated here.
-    Neither carries user content, approval content, arguments or credentials.
-    """
     logger.info(
         "Stateless MCP execution request_id=%s client_execution_id=%s server_id=%s "
         "outcome=%s execution_state=%s duration_ms=%.2f phases=%s",
@@ -912,7 +864,6 @@ def _log_outcome(
         outcome,
         execution_state.value,
         (time.monotonic() - started) * 1000,
-        # Durations and one byte count. The tool name, the arguments and the
-        # result are deliberately absent from every field above and here.
+        # The tool name, arguments and result are deliberately absent from every logged field.
         " ".join(f"{phase}={value:.2f}" for phase, value in sorted(timings.items())),
     )

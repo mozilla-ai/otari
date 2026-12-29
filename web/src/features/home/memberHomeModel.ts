@@ -1,57 +1,71 @@
 /**
- * What a member's or viewer's Home says, as pure functions over what the page
- * read: the limit figure and the Needs attention band. Every input is a read
- * the server gives anyone in the organization; nothing here needs an owner's.
+ * What a member's or viewer's Home says about their limit and keys, as pure
+ * functions over what the page read. Every input is a read the server gives
+ * anyone in the organization; nothing here needs an owner's.
  */
 
 import type {
   ApiKey,
   OrganizationMember,
+  OwnSpendCeiling,
   WorkspaceBudgetDefault,
 } from "@/client"
-import {
-  type AttentionInput,
-  type AttentionState,
-  countedFailures,
-  readsOf,
-} from "@/features/home/attention"
 import { keyState } from "@/features/keys/keyList"
-import { perWords } from "@/features/spend/limits"
-import { formatNumber, formatPct } from "@/shared/helpers/format"
-
-const DAY_MS = 86_400_000
-/** How far ahead a key's expiry is worth saying, and how long after. */
-const EXPIRY_DAYS = 7
+import {
+  type AppliedLimit,
+  limitsOnPerson,
+  resetEndedPeriods,
+  usedShare,
+} from "@/features/spend/limits"
+import {
+  formatCount,
+  formatTokensCompact,
+  formatUsd,
+} from "@/shared/helpers/format"
 
 /**
- * The caller's limit in a team, from what a member may read: their own row on
- * the roster carries the amount of the ceiling on them there, and the team's
- * per-person default carries its period. A roster ceiling drawn from that
- * default (the same budget) is the default, so it reads as everyone's.
+ * The limit on the caller in a team, read from the ceilings on themselves: the
+ * one on their membership of the organization and the one on their membership
+ * of this workspace, which are the person limits a request here must pass.
+ * A workspace's, the organization's or a key's limit is everyone's, so it is
+ * not theirs here.
  *
- * Neither is a limit set on them across the organization ("Set spend limit…"
- * on a person), which only owners and admins may read. So where neither caps
- * them the limit is unseen, never none: one may still be set.
+ * A ceiling can cap dollars, requests and tokens at once. Where any dollar cap
+ * applies, Home shows the one closest to it; otherwise the request or token cap
+ * closest to it. Either way it reads as used up when any cap on the caller here
+ * is, since that is what refuses their next request.
  */
 export type MemberLimit =
-  | { kind: "own"; amount: number }
-  | {
-      kind: "default"
-      amount: number
-      per: string
-      /** Where its current period began, or "" where that is not known. */
-      periodStart: string
-    }
-  | { kind: "unseen" }
+  | ({
+      kind: "set"
+      limit: AppliedLimit<OwnSpendCeiling>
+    } & LimitState)
+  | ({ kind: "capped"; cap: CountCap } & LimitState)
+  | { kind: "none" }
 
-type Default = Pick<
-  WorkspaceBudgetDefault,
-  | "budget_id"
-  | "max_budget"
-  | "provider_key_id"
-  | "reset_alignment"
-  | "budget_duration_sec"
->
+interface LimitState {
+  /** How many ceilings cap them here, this one included. */
+  count: number
+  /** It is the workspace's default limit, not one set on them alone. */
+  isEveryone: boolean
+  /** Some cap on them here has nothing left. */
+  isUsedUp: boolean
+  /**
+   * When it starts over, as it reads after "left" or "Used up": the used-up
+   * ceiling's period when one is, else the shown one's.
+   */
+  period: string
+}
+
+/** A cap on how many requests or tokens, with what counts against it now. */
+export interface CountCap {
+  unit: "requests" | "tokens"
+  max: number
+  used: number
+  ceiling: OwnSpendCeiling
+}
+
+type Default = Pick<WorkspaceBudgetDefault, "budget_id" | "provider_key_id">
 
 /**
  * Whether any of the caller's keys can make a request now: not disabled and
@@ -66,368 +80,174 @@ export function hasActiveKey(
 }
 
 /**
- * What the figure on a member's Home is. A ceiling set on the person in this
- * workspace is theirs; anything else is the workspace's amount for each
- * person, which is not a claim about the limit that binds them.
+ * The period a limit is counted over now. Only a calendar reset names the
+ * calendar; a rolling window starts from its first request, whatever its length.
  */
-export function memberLimitLabel(
-  limit: MemberLimit | undefined,
-  workspace: string,
+function periodNow(
+  ceiling: Pick<OwnSpendCeiling, "reset_alignment" | "budget_duration_sec">,
 ): string {
-  return limit?.kind === "own"
-    ? `Your limit in ${workspace}`
-    : limit?.kind === "unseen"
-      ? "Your limit"
-      : "Limit per person"
+  if (ceiling.reset_alignment === "calendar_day") return "today"
+  if (ceiling.reset_alignment === "calendar_week") return "this week"
+  if (ceiling.reset_alignment === "calendar_month") return "this month"
+  return ceiling.budget_duration_sec ? "this period" : ""
 }
 
-export const LOWER_LIMIT_NOTE = "A limit set on you can be lower."
+const spendUsed = (one: OwnSpendCeiling) =>
+  one.current_spend + one.reserved_spend
 
-export const UNSEEN_LIMIT_NOTE =
-  "Only owners and admins can see a limit set on you."
-
-/**
- * A refusal over spend, among a member's refused requests (403 is also a
- * blocked caller and a model outside a key's list). The server names it in the
- * refusal's message and in no field of its own.
- */
-export function isSpendRefusal(message: string | null | undefined): boolean {
-  // Matches the gateway's "Member has $X of budget remaining, less than this request's estimated cost".
-  return /budget/i.test(message ?? "")
+function countCaps(one: OwnSpendCeiling): CountCap[] {
+  const caps: CountCap[] = []
+  if (one.request_limit != null) {
+    caps.push({
+      unit: "requests",
+      max: one.request_limit,
+      used: one.current_requests + one.reserved_requests,
+      ceiling: one,
+    })
+  }
+  if (one.token_limit != null) {
+    caps.push({
+      unit: "tokens",
+      max: one.token_limit,
+      used: one.current_tokens + one.reserved_tokens,
+      ceiling: one,
+    })
+  }
+  return caps
 }
 
-/**
- * A refusal over a limit on the member themselves. The gateway names that
- * subject "Member", and a workspace's, the organization's or a key's limit by
- * its own name.
- */
-export function isMemberLimitRefusal(
-  message: string | null | undefined,
-): boolean {
-  return /^Member has\b/.test(message ?? "")
+/** The gateway refuses a request at a ceiling once any of its caps is reached. */
+function isCeilingUsedUp(one: OwnSpendCeiling): boolean {
+  if (one.max_budget != null && spendUsed(one) >= one.max_budget) return true
+  return countCaps(one).some((cap) => cap.used >= cap.max)
 }
 
-/**
- * The two lines under an unseen limit, once the member's refusals over
- * `words` (the window) are read; undefined until then, so they do not change
- * under the reader. A refusal over a limit on them says one is set, and then
- * who can see it is the line to give; otherwise the workspace's answer for
- * everyone is. Each note fits the two lines the cell gives it at 1280px.
- */
-export function unseenLimitLines({
-  limit,
-  refusals,
-  words,
-  workspace,
-}: {
-  limit: MemberLimit | undefined
-  /** The messages of the member's refused requests; undefined until read. */
-  refusals: readonly (string | null | undefined)[] | undefined
-  words: string
-  workspace: string
-}): { subline: string; note: string } | undefined {
-  if (limit?.kind !== "unseen" || refusals === undefined) return undefined
-  return refusals.some(isMemberLimitRefusal)
-    ? {
-        subline: "Only owners and admins see it",
-        note: `A limit set on you refused requests ${words}.`,
-      }
-    : { subline: `None for everyone in ${workspace}`, note: UNSEEN_LIMIT_NOTE }
+const capsAnything = (one: OwnSpendCeiling) =>
+  one.max_budget != null || one.request_limit != null || one.token_limit != null
+
+/** "100 requests", "1.2M tokens": a count cap as its figure. */
+export function capFigure(cap: Pick<CountCap, "unit" | "max">): string {
+  if (cap.unit === "tokens") return `${formatTokensCompact(cap.max)} tokens`
+  return `${formatCount(cap.max)} ${cap.max === 1 ? "request" : "requests"}`
+}
+
+/** The figure in the cell: the cap shown, or that there is none. */
+export function memberLimitFigure(limit: MemberLimit): string {
+  if (limit.kind === "none") return "None"
+  if (limit.kind === "capped") return capFigure(limit.cap)
+  return formatUsd(limit.limit.max)
 }
 
 /**
- * Said under the workspace's per-person figure when it cannot be what refused
- * the member: they were refused over spend in its current period, with less
- * spent in that period than the figure. `spent` and `spendRefusals` are read
- * from `since`, and say nothing unless that is where the period began.
+ * The words under a limit's figure, short enough for the cell's one line:
+ * what is left of it now, or that nothing may be spent.
  */
-export function lowerLimitNote({
-  limit,
-  since,
-  spent,
-  spendRefusals,
-}: {
-  limit: MemberLimit | undefined
-  since: string
-  spent: number
-  spendRefusals: number
-}): string | undefined {
-  if (limit?.kind !== "default" || !limit.periodStart) return undefined
-  if (Date.parse(since) !== Date.parse(limit.periodStart)) return undefined
-  return spendRefusals > 0 && spent < limit.amount
-    ? LOWER_LIMIT_NOTE
-    : undefined
+export function memberLimitLine(limit: MemberLimit): string {
+  if (limit.kind === "none") return "None set on you"
+  const when = limit.period ? ` ${limit.period}` : ""
+  if (limit.kind === "set" && limit.limit.max <= 0)
+    return "Nothing may be spent"
+  if (limit.isUsedUp) return `Used up${when}`
+  if (limit.kind === "capped") {
+    const left = limit.cap.max - limit.cap.used
+    const figure =
+      limit.cap.unit === "tokens"
+        ? formatTokensCompact(left)
+        : formatCount(left)
+    return `${figure} left${when}`
+  }
+  const left = limit.limit.max - spendUsed(limit.limit.ceiling)
+  return `${formatUsd(left)} left${when}`
 }
 
 /**
- * Where a default's current period began: the UTC day, ISO week (from Monday)
- * or month the gateway counts it over. A period that rolls from a request
- * starts where the server alone knows, so it has "".
+ * The sentence under the line, said whole in the cell's two lines: who set
+ * the limit, or, when it is the tightest of several, how many there are.
  */
-function periodStartOf(alignment: string | null, now: number): string {
-  const at = new Date(now)
-  const year = at.getUTCFullYear()
-  const month = at.getUTCMonth()
-  const day = at.getUTCDate()
-  const start =
-    alignment === "calendar_day"
-      ? Date.UTC(year, month, day)
-      : alignment === "calendar_week"
-        ? Date.UTC(year, month, day - ((at.getUTCDay() + 6) % 7))
-        : alignment === "calendar_month"
-          ? Date.UTC(year, month, 1)
-          : undefined
-  return start === undefined ? "" : new Date(start).toISOString()
+export function memberLimitNote(
+  limit: MemberLimit,
+  workspace: string,
+): string | undefined {
+  if (limit.kind === "none") return undefined
+  if (limit.count > 1) return `The tightest of ${limit.count} limits on you.`
+  return limit.isEveryone
+    ? `The limit for each person added to ${workspace}.`
+    : "Set on you by an owner or admin."
+}
+
+/**
+ * Ceilings as they stand at `now`: one whose period ended has counted nothing
+ * since, for requests and tokens as `resetEndedPeriods` reads it for spend.
+ */
+function asOf(
+  ceilings: readonly OwnSpendCeiling[],
+  now: number,
+): OwnSpendCeiling[] {
+  return resetEndedPeriods(ceilings, now).map((one) =>
+    one.period_end && Date.parse(one.period_end) < now
+      ? { ...one, current_requests: 0, current_tokens: 0 }
+      : one,
+  )
 }
 
 export function memberLimit({
+  ceilings,
   member,
   workspaceId,
   defaults,
   now,
 }: {
-  member: Pick<OrganizationMember, "workspaces"> | undefined
+  ceilings: readonly OwnSpendCeiling[]
+  member: Pick<OrganizationMember, "organization_member_id" | "workspaces">
   workspaceId: string
   defaults: readonly Default[]
   now: number
 }): MemberLimit {
-  // A default on a provider key caps one provider, not the person.
+  // Only this workspace's membership: a ceiling on the caller in another
+  // workspace does not reach a request billed here.
+  const here = {
+    organization_member_id: member.organization_member_id,
+    workspaces: (member.workspaces ?? []).filter(
+      (one) => one.workspace_id === workspaceId,
+    ),
+  }
+  const placements = new Set(
+    here.workspaces.map((one) => one.workspace_member_id),
+  )
+  const current = asOf(ceilings, now)
+  // A ceiling on a provider key caps one provider, not the person.
+  const relevant = current.filter(
+    (one) =>
+      one.provider_key_id === null &&
+      capsAnything(one) &&
+      ((one.scope_type === "org_member" &&
+        one.scope_id === here.organization_member_id) ||
+        (one.scope_type === "workspace_member" &&
+          placements.has(one.scope_id))),
+  )
+  if (relevant.length === 0) return { kind: "none" }
+
   const teamDefault = defaults.find((one) => one.provider_key_id === null)
-  const place = (member?.workspaces ?? []).find(
-    (one) => one.workspace_id === workspaceId,
-  )
-  const ceiling = place?.ceiling
-  const fromDefault = (amount: number, policy: Default): MemberLimit => ({
-    kind: "default",
-    amount,
-    per: perWords(policy),
-    periodStart: periodStartOf(policy.reset_alignment, now),
+  const usedUp = relevant.find(isCeilingUsedUp)
+  const stateOf = (shown: OwnSpendCeiling): LimitState => ({
+    count: relevant.length,
+    isEveryone:
+      shown.scope_type === "workspace_member" &&
+      teamDefault?.budget_id === shown.budget_id,
+    isUsedUp: usedUp !== undefined,
+    period: periodNow(usedUp ?? shown),
   })
-  // $0 is a limit: nothing may be spent. Only a null amount caps nothing.
-  const own = ceiling?.max_budget
-  if (ceiling && own != null) {
-    return teamDefault && teamDefault.budget_id === ceiling.budget_id
-      ? fromDefault(own, teamDefault)
-      : { kind: "own", amount: own }
+
+  const binding = limitsOnPerson(current, here).binding
+  if (binding) {
+    return { kind: "set", limit: binding, ...stateOf(binding.ceiling) }
   }
-  const everyone = teamDefault?.max_budget
-  if (teamDefault && everyone != null) return fromDefault(everyone, teamDefault)
-  return { kind: "unseen" }
-}
-
-/** Who the caller bills as, as `useCurrentOwner` resolves it. */
-export interface Owner {
-  userId: string | undefined
-  isPending: boolean
-  isFailed: boolean
-}
-
-/**
- * A read of the caller's own requests. It cannot be asked until their billing
- * id is known, so it fails with the roster; a caller with none has no
- * requests filed under them, which is an answer rather than a wait.
- */
-export function ownReadState(
-  owner: Owner,
-  query: { data: unknown; isError: boolean },
-): AttentionState {
-  if (owner.isFailed) return "failed"
-  if (owner.isPending) return "loading"
-  if (!owner.userId) return "ready"
-  return query.data !== undefined
-    ? "ready"
-    : query.isError
-      ? "failed"
-      : "loading"
-}
-
-/** The caller's row on the roster, by either id their spend is filed under. */
-export function rosterRowOf<
-  T extends Pick<OrganizationMember, "user_id" | "attribution_user_id">,
->(members: readonly T[], userId: string | undefined): T | undefined {
-  if (!userId) return undefined
-  return members.find(
-    (one) => one.user_id === userId || one.attribution_user_id === userId,
+  const caps = relevant.flatMap(countCaps)
+  const cap = caps.reduce((worst, one) =>
+    usedShare({ spent: one.used, max: one.max }) >
+    usedShare({ spent: worst.used, max: worst.max })
+      ? one
+      : worst,
   )
-}
-
-interface MemberAttentionItem {
-  id: string
-  isUrgent: boolean
-  text: string
-  action: {
-    label: string
-    to: "/requests" | "/keys"
-    search?: Record<string, string>
-  }
-}
-
-export type MemberAttentionKey = Pick<
-  ApiKey,
-  | "id"
-  | "key_name"
-  | "key_suffix"
-  | "expires_at"
-  | "is_active"
-  | "disabled_reason"
->
-
-export interface MemberAttentionInput {
-  now: number
-  /** The caller, for the Requests filter an item opens. */
-  userId: string | undefined
-  states: {
-    refusals: AttentionState
-    failures: AttentionState
-    keys: AttentionState
-  }
-  /** The caller's requests the gateway refused with a 403 in the last 24 hours. */
-  refused: number
-  /** The caller's requests in the last 24 hours, by error class. */
-  day: AttentionInput["day"]
-  /** The caller's own keys in the team. */
-  keys: readonly MemberAttentionKey[]
-}
-
-export interface MemberAttention {
-  isLoading: boolean
-  items: MemberAttentionItem[]
-  /** One line per source that could not be read. */
-  notChecked: string[]
-  /** What to say when nothing qualifies and every source answered. */
-  quiet: string | undefined
-}
-
-const SOURCE_NAMES = {
-  refusals: "Refusals",
-  failures: "Failures",
-  keys: "Your keys",
-} as const
-
-const DATE = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-})
-
-const keyName = (key: MemberAttentionKey) =>
-  key.key_name || `ending ${key.key_suffix ?? ""}`.trim()
-
-/** Whole local days from `now` to `at`: 0 today, 1 tomorrow. */
-function calendarDaysUntil(at: number, now: number): number {
-  const day = (time: number) => {
-    const date = new Date(time)
-    return new Date(
-      date.getFullYear(),
-      date.getMonth(),
-      date.getDate(),
-    ).getTime()
-  }
-  return Math.round((day(at) - day(now)) / DAY_MS)
-}
-
-function keyItems(
-  keys: readonly MemberAttentionKey[],
-  now: number,
-): MemberAttentionItem[] {
-  const items: MemberAttentionItem[] = []
-  for (const key of keys) {
-    const name = keyName(key)
-    if (key.disabled_reason) {
-      items.push({
-        id: `key-off:${key.id}`,
-        isUrgent: true,
-        text:
-          key.disabled_reason === "revoked"
-            ? `Your key ${name} was revoked.`
-            : `Your key ${name} was disabled by an operator.`,
-        action: {
-          label: "Open in API keys",
-          to: "/keys",
-          search: { state: "disabled" },
-        },
-      })
-      continue
-    }
-    if (!key.expires_at) continue
-    const at = Date.parse(key.expires_at)
-    if (at <= now) {
-      if (now - at > EXPIRY_DAYS * DAY_MS) continue
-      items.push({
-        id: `key-expired:${key.id}`,
-        isUrgent: true,
-        text: `Your key ${name} expired on ${DATE.format(at)}.`,
-        action: {
-          label: "Open in API keys",
-          to: "/keys",
-          search: { state: "expired" },
-        },
-      })
-      continue
-    }
-    if (!key.is_active || at - now > EXPIRY_DAYS * DAY_MS) continue
-    const days = calendarDaysUntil(at, now)
-    items.push({
-      id: `key-expiring:${key.id}`,
-      isUrgent: false,
-      text: `Your key ${name} expires ${
-        days <= 0 ? "today" : days === 1 ? "tomorrow" : `in ${days} days`
-      }.`,
-      action: { label: "Open in API keys", to: "/keys" },
-    })
-  }
-  return items
-}
-
-/**
- * The band on a member's Home: their requests refused or failing in the last
- * 24 hours, and their own keys about to stop. Each item carries one action.
- * Nothing about limits: how much of one is left is not readable to a member.
- */
-export function memberAttention(input: MemberAttentionInput): MemberAttention {
-  const { states, now } = input
-  const { isLoading, notChecked } = readsOf(states, SOURCE_NAMES)
-  const mine: Record<string, string> = input.userId
-    ? { user_id: input.userId }
-    : {}
-  const items: MemberAttentionItem[] = []
-
-  if (states.refusals === "ready" && input.refused > 0) {
-    items.push({
-      id: "refused",
-      isUrgent: true,
-      text: `${formatNumber(input.refused)} of your requests ${input.refused === 1 ? "was" : "were"} refused in the last 24 hours.`,
-      action: {
-        label: "See the refusals",
-        to: "/requests",
-        search: { status_code: "403", range: "24h", ...mine },
-      },
-    })
-  }
-  const failures =
-    states.failures === "ready" ? countedFailures(input.day) : undefined
-  if (failures) {
-    items.push({
-      id: "failures",
-      isUrgent: failures.isUrgent,
-      text: `${formatPct(failures.rate)} of your requests failed in the last 24 hours.`,
-      action: {
-        label: "See the failures",
-        to: "/requests",
-        search: { status: "error", range: "24h", ...mine },
-      },
-    })
-  }
-  if (states.keys === "ready") items.push(...keyItems(input.keys, now))
-
-  // Most urgent first; the order above holds within each.
-  items.sort((a, b) => Number(b.isUrgent) - Number(a.isUrgent))
-  return {
-    isLoading,
-    items,
-    notChecked,
-    quiet:
-      !isLoading && items.length === 0 && notChecked.length === 0
-        ? "Nothing needs you right now. None of your requests was refused in the last 24 hours, and none of your keys expires this week."
-        : undefined,
-  }
+  return { kind: "capped", cap, ...stateOf(cap.ceiling) }
 }

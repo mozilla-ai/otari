@@ -1,5 +1,3 @@
-"""The answer to a failed provider call on a job's lifecycle: a classified status, a 424, else a 502."""
-
 import httpx2
 import openai
 from any_llm.utils.exception_handler import convert_exception

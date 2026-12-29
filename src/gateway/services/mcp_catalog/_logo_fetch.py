@@ -1,13 +1,5 @@
-"""Fetching one logo candidate from the internet, under the same rules as any other URL Otari did not write.
-
-Every hop is https, resolved by the gateway, refused unless every address it
-resolves to is public, and dialed at the address that was checked, so a name
-re-pointed between the check and the connection cannot reach an internal host.
-At most three redirects, each checked the same way. Five seconds and 256 KB for
-the whole fetch. A site's home page may be read too, 512 KB of it, only for the
-icon links in its HTML, each of which is then fetched under the same rules. The
-type is read from the bytes, never from the response's headers. Nothing is
-logged about a failed candidate: the next one is tried.
+"""Each hop is dialed at the address checked and refused unless all resolved addresses are public,
+so a re-pointed name cannot reach internal hosts.
 """
 
 import asyncio
@@ -57,8 +49,6 @@ _CANDIDATE_FAILURES = (
 
 
 class LogoFetcher:
-    """Fetches logo candidates. One per resolution: it holds a connection pool, closed by ``aclose``."""
-
     def __init__(
         self, *, resolver: AddressResolver | None = None, transport_factory: TransportFactory | None = None
     ) -> None:
@@ -74,11 +64,6 @@ class LogoFetcher:
         await self._client.aclose()
 
     async def fetch(self, url: str) -> Logo | None:
-        """The image at ``url`` if it is one the gateway will serve, else None. Never raises for a bad candidate.
-
-        A site's root (``https://example.com/``) is a page, not an image: the icons its HTML
-        declares are tried instead, at most ``MAX_DECLARED_ICONS`` of them, each fetched the same way.
-        """
         if urlsplit(url).path == "/":
             try:
                 return await self._declared(url)
@@ -87,7 +72,7 @@ class LogoFetcher:
         return await self._image(url)
 
     async def _image(self, url: str) -> Logo | None:
-        """The image at ``url``, or None. Never read as a page, so a declared icon cannot start another search."""
+        """Never read as a page, so a declared icon cannot start another search."""
         try:
             body = await self._get(url, NetworkDeadline(FETCH_SECONDS), MAX_LOGO_BYTES, _IMAGE_HEADERS)
         except _CANDIDATE_FAILURES:
@@ -113,7 +98,6 @@ class LogoFetcher:
     async def _get(
         self, url: str, deadline: NetworkDeadline, max_bytes: int, headers: dict[str, str]
     ) -> tuple[bytes, str] | None:
-        """The body at ``url`` and the URL it came from after redirects, or None. Raises on a refused hop."""
         target = await validate_retrieval_target(url, resolver=self._resolver, deadline=deadline)
         tracker = RedirectTracker(target.canonical_url, max_redirects=MAX_REDIRECTS)
         while True:
@@ -145,7 +129,7 @@ class LogoFetcher:
 
 
 class _LinkTags(HTMLParser):
-    """The attributes of each ``<link>`` tag on a page, read in one pass, so no page can make the scan backtrack."""
+    """Read in one pass so no page can make the scan backtrack."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -157,7 +141,6 @@ class _LinkTags(HTMLParser):
 
 
 def declared_icons(html: str, base_url: str) -> list[str]:
-    """The https icon URLs a page's ``<link rel=...icon...>`` tags name, touch icons first, then the larger."""
     parser = _LinkTags()
     parser.feed(html[:MAX_PAGE_BYTES])
     parser.close()

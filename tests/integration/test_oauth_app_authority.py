@@ -99,7 +99,7 @@ def test_identity_deactivation_disables_keys_until_the_owner_reenables_them(
     assert client.get(f"{API_ROOT}/models", headers=headers).status_code == 200
 
 
-@pytest.mark.parametrize("operation", ["deactivate", "delete_organization", "suspend_member", "remove_member"])
+@pytest.mark.parametrize("operation", ["deactivate", "delete_organization", "remove_member"])
 def test_exchange_serializes_with_authority_changes(
     client: TestClient,
     world: _World,
@@ -160,11 +160,9 @@ def test_exchange_serializes_with_authority_changes(
                 )
             else:
                 mutation = executor.submit(
-                    client.request,
-                    "PATCH" if operation == "suspend_member" else "DELETE",
+                    client.delete,
                     f"{API_ROOT}/organizations/me/members/{membership_id}",
                     headers=_session(world, "alpha_owner"),
-                    json={"status": "suspended"} if operation == "suspend_member" else None,
                 )
             assert mutation_started.wait(5), "authority change did not reach its serialization point"
         finally:
@@ -176,7 +174,7 @@ def test_exchange_serializes_with_authority_changes(
     with db_session_factory() as db:
         key = db.scalars(select(APIKey).where(APIKey.user_id == str(world.users["alpha_member"]))).one()
         assert key.is_active is (operation == "delete_organization")
-        if operation in {"suspend_member", "remove_member"}:
+        if operation == "remove_member":
             identity = db.get(User, world.users["alpha_member"])
             assert identity is not None and identity.active_organization_id is None
 

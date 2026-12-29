@@ -28,6 +28,8 @@ Every ceiling has two scope dimensions.
 
 Each budget is enforced independently. If a workspace has a $500/month overall cap and one member has a $100/month cap inside that workspace, both limits are checked on that member's requests. The first budget to run out blocks the request. Other members' requests are checked against the workspace cap only. On otari.ai a request must also fit the organization's [balance](billing.md#budgets-are-a-different-control).
 
+A member's cap, and what they have spent against it, stays when they are removed from a workspace and added back.
+
 To cap a single API key, set a budget on the key itself; see [Cap a key's spend](api-keys.md#cap-a-keys-spend).
 
 ## Period: how often it resets

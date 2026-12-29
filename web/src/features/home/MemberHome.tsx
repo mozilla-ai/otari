@@ -7,6 +7,8 @@ import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { Sparkline } from "@/design-system/metrics/charts"
 import { KpiCell } from "@/design-system/metrics/KpiCell"
@@ -17,17 +19,16 @@ import { canOpenInKeys } from "@/features/home/keyAccess"
 import { MemberFirstRun } from "@/features/home/MemberFirstRun"
 import {
   hasActiveKey,
-  isSpendRefusal,
-  lowerLimitNote,
   memberLimit,
-  memberLimitLabel,
-  rosterRowOf,
-  unseenLimitLines,
+  memberLimitFigure,
+  memberLimitLine,
+  memberLimitNote,
 } from "@/features/home/memberHomeModel"
 import { hasProviderSlot, ProviderSlot } from "@/features/home/ProviderSlot"
 import { ShareCell } from "@/features/home/ShareCell"
 import { useCanCreateKey } from "@/features/organization/access"
 import { useCurrentOwner } from "@/features/organization/attribution"
+import { ReceiptsBreakdown } from "@/features/receipts/ReceiptsBreakdown"
 import { RouterSavingsTile } from "@/features/routerSavings/RouterSavingsTile"
 import { wholePct } from "@/features/spend/limits"
 import { paidSplitLine } from "@/features/spend/paidSplit"
@@ -37,6 +38,7 @@ import {
   figureLabel,
   periodFromUrl,
   sessionsSearchFor,
+  usageRange,
   windowOf,
   windowSpan,
   windowWords,
@@ -55,10 +57,14 @@ import { billedTokenTotal, cacheSums } from "@/features/usage/usageTotals"
 import { useTopModels } from "@/features/usage/useTopModels"
 import { useWorkspaceActivation } from "@/shared/api/activation"
 import { useKeys } from "@/shared/api/apiKeys"
+import { useOwnSpendCeilings } from "@/shared/api/budgets"
 import { useModels } from "@/shared/api/models"
-import { useOrganizationMembers } from "@/shared/api/organizations"
+import {
+  useOrganizationContext,
+  useOrganizationMembers,
+} from "@/shared/api/organizations"
 import { useTraceCount } from "@/shared/api/traces"
-import { useRefusedUsage, useUsageSummary } from "@/shared/api/usage"
+import { useOrganizationHasRequests } from "@/shared/api/usage"
 import { useWorkspaceBudgetDefaults } from "@/shared/api/workspaces"
 import {
   deltaFraction,
@@ -70,8 +76,9 @@ import {
 } from "@/shared/helpers/format"
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
+import { rememberPeriod } from "./rememberedPeriod"
 
-type Cut = "keys" | "models" | "providers"
+type Cut = "keys" | "models" | "providers" | "tasks"
 
 const CUTS: {
   value: Cut
@@ -88,6 +95,8 @@ const CUTS: {
     noun: "Provider",
     each: "provider you use",
   },
+  // One Git branch of one repository, drawn by `ReceiptsBreakdown`.
+  { value: "tasks", label: "Tasks", noun: "Task", each: "branch you work on" },
 ]
 
 const URL_DEFAULTS = { period: DEFAULT_PERIOD, by: "" }
@@ -120,7 +129,11 @@ export function MemberHome({
 
   const period = periodFromUrl(get("period"))
   const window = windowOf(period, now)
-  const cut = CUTS.find((one) => one.value === get("by")) ?? CUTS[0]
+  const hasSurface = useSurfaces()
+  const cuts = CUTS.filter(
+    (one) => one.value !== "tasks" || hasSurface("receipts"),
+  )
+  const cut = cuts.find((one) => one.value === get("by")) ?? cuts[0]
 
   const spend = useSpend(window, {
     workspaceId,
@@ -131,9 +144,11 @@ export function MemberHome({
   const keys = useKeys(workspaceId)
   const members = useOrganizationMembers()
   const defaults = useWorkspaceBudgetDefaults(workspaceId)
+  const ownCeilings = useOwnSpendCeilings()
+  const context = useOrganizationContext()
+  const callerMemberId = context.data?.organization_member_id
   // A deployment that records no sessions serves no route to count them, and
   // has none to open.
-  const hasSurface = useSurfaces()
   const hasSessions = hasSurface("traces")
   // Sessions cannot filter on a provider, so a provider's row opens Requests.
   const canOpenRows =
@@ -171,7 +186,7 @@ export function MemberHome({
     })
   const topModels = useTopModels({
     rows,
-    cut: cut.value,
+    cut: cut.value === "tasks" ? "models" : cut.value,
     window,
     workspaceId,
     userId: me,
@@ -218,111 +233,68 @@ export function MemberHome({
     graphic ?? (hasGraphicRow ? <span aria-hidden /> : undefined)
   const isFirstRun =
     !keys.isLoading && !hasActiveKey(keys.data ?? [], now) && sessionCount === 0
-  // While the setup guide is offered to this member it is their first run, so
-  // the band below stays away: the same reads the guide opens on (the layout
-  // mounts it over Home), a model to call and the server's offer.
+  // While the first-request page is offered to this member it is their first
+  // run, so the band below stays away: the same reads the page opens on, a
+  // model to call, the server's offer and no request in their workspaces.
   const asksGuide = isFirstRun && canCreateKey
   const activation = useWorkspaceActivation(workspaceId, asksGuide, {
     poll: false,
   })
   const models = useModels(asksGuide, workspaceId)
+  const { hasRequests } = useOrganizationHasRequests(workspaceId, asksGuide)
   const isGuideOffered =
     activation.data?.experience_eligible === true &&
-    (models.data?.data.length ?? 0) > 0
-  // Until both answer, the band could flash in and out under the guide.
+    (models.data?.data.length ?? 0) > 0 &&
+    hasRequests === false
+  // Until all three answer, the band could flash in and out under the guide.
   const isGuideSettled =
-    !asksGuide || (!activation.isPending && !models.isPending)
+    !asksGuide ||
+    (!activation.isPending && !models.isPending && hasRequests !== undefined)
   const mySessions = {
     ...sessionsSearchFor(window),
     ...(me ? { user_id: me } : {}),
   }
 
-  const limitReads = [readState(members), readState(defaults)]
-  const limitRead: ReadState =
-    owner.isFailed || limitReads.includes("failed")
-      ? "failed"
-      : limitReads.includes("loading")
-        ? "loading"
-        : "ready"
+  const limitReads = [
+    readState(members),
+    readState(defaults),
+    readState(ownCeilings),
+    readState(context),
+  ]
+  const limitRead: ReadState = limitReads.includes("failed")
+    ? "failed"
+    : limitReads.includes("loading")
+      ? "loading"
+      : "ready"
+  // The caller's roster row names their membership of this workspace, which
+  // is what a ceiling on them here is keyed on. Without it a limit here could
+  // be missed, so the cell says it could not load rather than none.
+  const caller = members.data?.find(
+    (one) => one.organization_member_id === callerMemberId,
+  )
   const limit =
-    limitRead === "ready"
+    limitRead === "ready" && caller
       ? memberLimit({
-          member: rosterRowOf(members.data ?? [], me),
+          ceilings: ownCeilings.data ?? [],
+          member: caller,
           workspaceId,
           defaults: defaults.data ?? [],
           now,
         })
       : undefined
-  // The note weighs the per-person figure against its own period, not the
-  // window shown. Read from the refused requests themselves: the summary
-  // counts every 403 alike, and only a spend refusal says the limit is why.
-  // An unseen limit is only said to have refused the member over the window.
-  const periodStart = limit?.kind === "default" ? limit.periodStart : ""
-  const refusedSince = limit?.kind === "unseen" ? window.start : periodStart
-  const refused = useRefusedUsage(
-    { userIds: me ? [me] : undefined, workspaceId },
-    refusedSince,
-    100,
-    me !== undefined && refusedSince !== "",
-    limit?.kind === "unseen" ? window.end : "",
-  )
-  const spendRefusals =
-    limit?.kind === "default"
-      ? (refused.data ?? []).filter((row) => isSpendRefusal(row.error_message))
-          .length
-      : 0
-  const periodSpend = useUsageSummary(
-    {
-      workspace_id: workspaceId,
-      user_id: me ? [me] : undefined,
-      start_date: periodStart,
-    },
-    "day",
-    [],
-    me !== undefined && spendRefusals > 0,
-    "organization",
-  )
-
-  const unseen = unseenLimitLines({
-    limit,
-    // A caller with no billing id has no refused requests to read.
-    refusals:
-      me === undefined || refused.isError
-        ? []
-        : refused.data?.map((row) => row.error_message),
-    words,
-    workspace,
-  })
-  // An unseen limit reads as loading until its lines are known.
-  const shown = limit?.kind === "unseen" && !unseen ? undefined : limit
 
   const limitWords =
-    shown === undefined
-      ? limitRead === "failed"
-        ? "Could not load"
-        : "Loading"
-      : shown.kind === "own"
-        ? isMobile
-          ? `in ${workspace}, set by an owner or admin`
-          : "Set by an owner or admin"
-        : shown.kind === "default"
-          ? `${shown.per ? `${shown.per}, ` : ""}for everyone in ${workspace}`
-          : (unseen?.subline ?? "")
-
-  const limitNote =
-    (periodSpend.data && !periodSpend.isPlaceholderData
-      ? lowerLimitNote({
-          limit,
-          since: periodSpend.data.start_date,
-          spent: periodSpend.data.totals.cost,
-          spendRefusals,
-        })
-      : undefined) ?? unseen?.note
+    limit === undefined
+      ? limitRead === "loading"
+        ? "Loading"
+        : "Could not load"
+      : memberLimitLine(limit)
+  const limitNote = limit ? memberLimitNote(limit, workspace) : undefined
 
   const open = (row: SpendRow) => {
     if (!row.filterKey) return
     void navigate({
-      to: cut.value === "providers" ? "/requests" : "/sessions",
+      to: cut.value === "providers" ? "/requests" : "/traces",
       search: {
         ...mySessions,
         [cut.value === "keys"
@@ -354,7 +326,7 @@ export function MemberHome({
           ? "Disable, edit or regenerate it"
           : "See its details",
         icon: FiKey,
-        run: () => void navigate({ to: "/keys" }),
+        run: () => void navigate({ to: "/keys", search: { scope: "all" } }),
       })
     }
     return actions
@@ -453,14 +425,15 @@ export function MemberHome({
   }.`
 
   return (
-    <div className="flex flex-col gap-6">
+    <PageStack>
       <PageIntro
-        title="Home"
+        title="Activity"
         action={
           <SpendPeriodPicker
             value={period}
             onChange={(next) => {
               refreshClock()
+              rememberPeriod(next)
               patch({ period: next })
             }}
           />
@@ -468,223 +441,239 @@ export function MemberHome({
       />
       {notice}
       <ErrorBanner error={spend.error} />
-      {/* Needs attention (`MemberAttentionBand`) is held back until it reads
-          each row's scope right; only the first-run band shows here. */}
       {isFirstRun && isGuideSettled && !isGuideOffered ? (
         <MemberFirstRun workspace={workspace} canCreateKey={canCreateKey} />
       ) : null}
-      <KpiStrip isEmpty={false} columns={4}>
-        <KpiCell
-          label={figureLabel("Spent", window)}
-          value={spend.totals ? formatUsd(total) : "—"}
-          delta={
-            delta !== null ? (
-              <TrendChip
-                fraction={delta}
-                polarity="neutral"
-                caption={comparedWith(window)}
-              />
-            ) : undefined
-          }
-          subline={
-            paidSplitLine(spend.totals) ||
-            (delta !== null
-              ? undefined
-              : !spend.totals
-                ? unreadLine
-                : requestCount > 0
-                  ? `${formatNumber(requestCount)} requests`
-                  : "No requests yet")
-          }
-          graphic={slot(
-            spend.series.length > 1 ? (
-              <Sparkline
-                values={spend.series.map((point) => point.cost)}
-                ariaLabel={`Your spend per ${window.bucket} over the window`}
-                height={40}
-              />
-            ) : undefined,
-          )}
-        />
-        <KpiCell
-          label={memberLimitLabel(limit, workspace)}
-          value={
-            shown === undefined
-              ? "—"
-              : shown.kind === "unseen"
-                ? "Not shown"
-                : formatUsd(shown.amount)
-          }
-          subline={isMobile ? undefined : limitWords}
-          // A half-width cell would cut the subline short, and it is where the
-          // workspace is named now that the label is not: on a phone the
-          // words and the hint wrap together, under the figure, as far apart
-          // as the desktop cell sets them (18px between the two lines, there
-          // by the graphic row centering the hint).
-          delta={
-            isMobile && limitWords ? (
-              <span className="flex flex-col gap-4.5 whitespace-normal">
-                <span>{limitWords}</span>
-                {limitNote ? <span>{limitNote}</span> : null}
-              </span>
-            ) : undefined
-          }
-          // On its own line, wrapping: the subline truncates, and this is the
-          // sentence that must be read whole.
-          graphic={
-            limitNote && !isMobile ? (
-              <span className="whitespace-normal text-caption">
-                {limitNote}
-              </span>
-            ) : (
-              slot(undefined)
-            )
-          }
-        />
-        <KpiCell
-          label={figureLabel("Tokens", window)}
-          value={
-            spend.totals
-              ? formatTokens(billedTokenTotal(spend.totals) ?? 0)
-              : "—"
-          }
-          subline={
-            !spend.totals
-              ? unreadLine
-              : cacheTotals.input > 0
-                ? // The split took the request count off the Spent tile.
-                  `${paidSplitLine(spend.totals) ? `${formatNumber(requestCount)} requests · ` : ""}${formatPct(cacheTotals.read / cacheTotals.input)} of input from cache`
-                : requestCount > 0
-                  ? `${formatNumber(requestCount)} requests`
-                  : "No requests yet"
-          }
-          graphic={slot(
-            spend.series.length > 1 ? (
-              <Sparkline
-                values={spend.series.map(
-                  (point) => point.input_tokens + point.output_tokens,
-                )}
-                ariaLabel={`Your billed tokens per ${window.bucket} over the window`}
-                height={40}
-              />
-            ) : undefined,
-          )}
-        />
-        {hasSessions ? (
+      <Section>
+        <KpiStrip isEmpty={false} columns={4}>
           <KpiCell
-            label="Your sessions"
-            value={
-              sessionCount === undefined ? "—" : formatNumber(sessionCount)
+            label={figureLabel("Spent", window)}
+            value={spend.totals ? formatUsd(total) : "—"}
+            delta={
+              delta !== null ? (
+                <TrendChip
+                  fraction={delta}
+                  polarity="neutral"
+                  caption={comparedWith(window)}
+                />
+              ) : undefined
             }
             subline={
-              sessionsFailed
-                ? "Could not load"
-                : `${windowSpan(window)} in ${workspace}`
+              paidSplitLine(spend.totals) ||
+              (delta !== null
+                ? undefined
+                : !spend.totals
+                  ? unreadLine
+                  : requestCount > 0
+                    ? `${formatNumber(requestCount)} requests`
+                    : "No requests yet")
             }
             graphic={slot(
-              sessionCount ? (
-                <Link
-                  to="/sessions"
-                  search={mySessions}
-                  className="self-start text-xs text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
-                >
-                  See your sessions
-                </Link>
+              spend.series.length > 1 ? (
+                <Sparkline
+                  values={spend.series.map((point) => point.cost)}
+                  ariaLabel={`Your spend per ${window.bucket} over the window`}
+                  height={40}
+                />
               ) : undefined,
             )}
           />
-        ) : (
-          // The owner's Home has this cell, so the strip keeps its four.
           <KpiCell
-            label="Failures"
+            label="Your limit"
+            value={limit === undefined ? "—" : memberLimitFigure(limit)}
+            subline={isMobile ? undefined : limitWords}
+            // A half-width cell would cut the subline short, so on a phone the
+            // words and the note wrap together under the figure, as far apart
+            // as the desktop cell sets them.
+            delta={
+              isMobile && limitWords ? (
+                <span className="flex flex-col gap-3.5 whitespace-normal">
+                  <span>{limitWords}</span>
+                  {limitNote ? <span>{limitNote}</span> : null}
+                </span>
+              ) : undefined
+            }
+            // On its own line, wrapping: the subline truncates, and this is the
+            // sentence that must be read whole.
+            graphic={
+              limitNote && !isMobile ? (
+                // Top-aligned, so a one-line note starts where a two-line one does.
+                <span className="self-start whitespace-normal text-caption">
+                  {limitNote}
+                </span>
+              ) : (
+                slot(undefined)
+              )
+            }
+          />
+          <KpiCell
+            label={figureLabel("Tokens", window)}
             value={
               spend.totals
-                ? formatPct(
-                    requestCount > 0
-                      ? spend.totals.error_count / requestCount
-                      : 0,
-                  )
+                ? formatTokens(billedTokenTotal(spend.totals) ?? 0)
                 : "—"
             }
             subline={
-              spend.totals
-                ? `${formatNumber(spend.totals.error_count)} failed ${spend.totals.error_count === 1 ? "request" : "requests"}`
-                : unreadLine
+              !spend.totals
+                ? unreadLine
+                : cacheTotals.input > 0
+                  ? // The split took the request count off the Spent tile.
+                    `${paidSplitLine(spend.totals) ? `${formatNumber(requestCount)} requests · ` : ""}${formatPct(cacheTotals.read / cacheTotals.input)} of input from cache`
+                  : requestCount > 0
+                    ? `${formatNumber(requestCount)} requests`
+                    : "No requests yet"
             }
-            graphic={slot(undefined)}
+            graphic={slot(
+              spend.series.length > 1 ? (
+                <Sparkline
+                  values={spend.series.map(
+                    (point) => point.input_tokens + point.output_tokens,
+                  )}
+                  ariaLabel={`Your billed tokens per ${window.bucket} over the window`}
+                  height={40}
+                />
+              ) : undefined,
+            )}
           />
-        )}
-      </KpiStrip>
+          {hasSessions ? (
+            <KpiCell
+              label="Your sessions"
+              value={
+                sessionCount === undefined ? "—" : formatNumber(sessionCount)
+              }
+              subline={
+                sessionsFailed
+                  ? "Could not load"
+                  : `${windowSpan(window)} in ${workspace}`
+              }
+              graphic={slot(
+                sessionCount ? (
+                  <Link
+                    to="/traces"
+                    search={mySessions}
+                    className="self-start text-xs text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
+                  >
+                    See your sessions
+                  </Link>
+                ) : undefined,
+              )}
+            />
+          ) : (
+            // The owner's Home has this cell, so the strip keeps its four.
+            <KpiCell
+              label="Failures"
+              value={
+                spend.totals
+                  ? formatPct(
+                      requestCount > 0
+                        ? spend.totals.error_count / requestCount
+                        : 0,
+                    )
+                  : "—"
+              }
+              subline={
+                spend.totals
+                  ? `${formatNumber(spend.totals.error_count)} failed ${spend.totals.error_count === 1 ? "request" : "requests"}`
+                  : unreadLine
+              }
+              graphic={slot(undefined)}
+            />
+          )}
+        </KpiStrip>
+      </Section>
       <RouterSavingsTile
         window={window}
         workspaceId={workspaceId}
         userId={me}
         isEnabled={me !== undefined}
       />
-      <section aria-label="Where it went" className="flex flex-col gap-4">
+      <Section aria-label="Where it went">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
           <h2 className="text-title">Where it went</h2>
           <Segmented
             label="Break down by"
             size="md"
-            options={CUTS}
+            options={cuts}
             value={cut.value}
             onChange={(next) => patch({ by: next })}
             isFullWidth={isMobile}
           />
         </div>
-        <TableScrollFrame className="otari-breakdown otari-spend-table flex flex-col gap-2">
-          <DataTable
-            key={cut.value}
-            ariaLabel={`Your spend by ${cut.label.toLowerCase()}`}
-            columns={columns}
-            rows={rows}
-            getRowKey={(row) => row.id}
-            isLoading={spend.isLoading}
-            emptyContent={
-              <EmptyMessage>
-                {usage === "failed"
-                  ? "Could not load"
-                  : canCreateKey
-                    ? `${nothingYet} Each ${cut.each} shows up here with what it spent.`
-                    : nothingYet}
-              </EmptyMessage>
-            }
-            onRowAction={
-              canOpenRows
-                ? (key) => {
-                    const row = rows.find((one) => one.id === key)
-                    if (row) open(row)
-                  }
-                : undefined
-            }
-            rowClassName={(row) =>
-              row.filterKey ? undefined : "cursor-default!"
-            }
-            mobileLayout="cards"
+        {cut.value !== "tasks" ? null : owner.isFailed ? (
+          <ErrorBanner error={owner.error} />
+        ) : !owner.isPending && !me ? (
+          // Settled with no billing id: no session is counted as this person's.
+          <EmptyMessage>
+            Tasks are read for the account your usage is billed to, and yours
+            has none in this organization yet.
+          </EmptyMessage>
+        ) : (
+          <ReceiptsBreakdown
+            filters={{
+              ...usageRange(window),
+              workspace_id: workspaceId || undefined,
+              user_id: me,
+            }}
+            windowWords={words}
+            isEnabled={me !== undefined}
           />
-        </TableScrollFrame>
-        {rows.length > 0 &&
-        (canOpenRows || (cut.value === "keys" && canCreateKey)) ? (
-          <p className="text-sm text-muted">
-            {canOpenRows
-              ? cut.value === "providers"
-                ? "A row opens its requests."
-                : "A row opens its sessions."
-              : null}
-            {cut.value === "keys" && canCreateKey ? (
-              <>
-                {canOpenRows ? " " : null}
-                Keys that spent nothing {words} are on{" "}
-                <Link to="/keys" className="text-link underline">
-                  API keys
-                </Link>
-                .
-              </>
+        )}
+        {cut.value === "tasks" ? null : (
+          <>
+            <TableScrollFrame className="otari-breakdown otari-spend-table flex flex-col gap-2">
+              <DataTable
+                key={cut.value}
+                ariaLabel={`Your spend by ${cut.label.toLowerCase()}`}
+                columns={columns}
+                rows={rows}
+                getRowKey={(row) => row.id}
+                isLoading={spend.isLoading}
+                emptyContent={
+                  <EmptyMessage>
+                    {usage === "failed"
+                      ? "Could not load"
+                      : canCreateKey
+                        ? `${nothingYet} Each ${cut.each} shows up here with what it spent.`
+                        : nothingYet}
+                  </EmptyMessage>
+                }
+                onRowAction={
+                  canOpenRows
+                    ? (key) => {
+                        const row = rows.find((one) => one.id === key)
+                        if (row) open(row)
+                      }
+                    : undefined
+                }
+                rowClassName={(row) =>
+                  row.filterKey ? undefined : "cursor-default!"
+                }
+                mobileLayout="cards"
+              />
+            </TableScrollFrame>
+            {rows.length > 0 &&
+            (canOpenRows || (cut.value === "keys" && canCreateKey)) ? (
+              <p className="text-sm text-muted">
+                {canOpenRows
+                  ? cut.value === "providers"
+                    ? "A row opens its requests."
+                    : "A row opens its sessions."
+                  : null}
+                {cut.value === "keys" && canCreateKey ? (
+                  <>
+                    {canOpenRows ? " " : null}
+                    Keys that spent nothing {words} are on{" "}
+                    <Link to="/keys" className="text-link underline">
+                      API keys
+                    </Link>
+                    .
+                  </>
+                ) : null}
+              </p>
             ) : null}
-          </p>
-        ) : null}
-      </section>
-    </div>
+          </>
+        )}
+      </Section>
+    </PageStack>
   )
 }

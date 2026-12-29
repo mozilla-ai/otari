@@ -89,7 +89,10 @@ export function PasswordDialog({
   const [newPassword, setNewPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
 
-  const { needsEmail, needsCurrentPassword, claimsDeployment } = shape
+  const needsCurrentPassword = shape.kind === "change_password"
+  const claimsDeployment = shape.kind === "claim_deployment"
+  const needsEmail =
+    shape.kind === "provider_managed" ? false : shape.needsEmail
   const problem = newPasswordProblem(newPassword, confirmPassword)
   const isUnchanged =
     needsCurrentPassword &&

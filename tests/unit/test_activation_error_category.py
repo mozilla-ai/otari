@@ -45,3 +45,17 @@ def test_an_unmapped_client_error_is_the_caller_s_request(status_code: int) -> N
 @pytest.mark.parametrize("status_code", [501, 507, 599])
 def test_an_unmapped_server_error_is_internal(status_code: int) -> None:
     assert activation_error_category(status_code) == "internal"
+
+
+def test_a_402_for_insufficient_funds_is_funding() -> None:
+    assert activation_error_category(402, "insufficient_funds") == "funding"
+
+
+@pytest.mark.parametrize("error_code", [None, "pricing_required"])
+def test_a_402_for_anything_else_stays_configuration(error_code: str | None) -> None:
+    """An unpriced model, and every row written before the code was recorded."""
+    assert activation_error_category(402, error_code) == "configuration"
+
+
+def test_the_code_decides_nothing_off_a_402() -> None:
+    assert activation_error_category(403, "insufficient_funds") == "policy"

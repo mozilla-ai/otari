@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vitest"
 
-import { looksLikeAddress, parseAddresses } from "@/shared/helpers/addresses"
+import {
+  looksLikeAddress,
+  parseAddresses,
+  splitRecipients,
+} from "@/shared/helpers/addresses"
+
+describe("splitRecipients", () => {
+  it("takes the address out of each recipient a mail client writes", () => {
+    expect(splitRecipients("Jane Doe <jane@x.com>")).toEqual(["jane@x.com"])
+    expect(
+      splitRecipients('"Doe, Jane" <jane@x.com>, bob@x.com; Cy <cy@x.com>'),
+    ).toEqual(["jane@x.com", "bob@x.com", "cy@x.com"])
+  })
+
+  it("splits any other text as a list", () => {
+    expect(splitRecipients("Jane Doe")).toEqual(["Jane", "Doe"])
+    expect(splitRecipients("a@x.com b@x.com")).toEqual(["a@x.com", "b@x.com"])
+  })
+})
 
 describe("parseAddresses", () => {
   it("splits pasted addresses on commas, semicolons and whitespace, once each", () => {

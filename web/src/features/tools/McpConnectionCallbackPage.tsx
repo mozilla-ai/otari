@@ -1,6 +1,7 @@
-import { Link, useNavigate } from "@tanstack/react-router"
+import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
 
+import type { McpConnectionCompleted } from "@/client"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
@@ -19,6 +20,7 @@ import {
 } from "@/features/tools/mcpSignInWindow"
 import { CANCELLED_NOTICE } from "@/features/tools/useMcpSignIn"
 import { useCompleteMcpConnection } from "@/shared/api/tools"
+import { BackLink } from "@/shared/components/BackLink"
 
 export interface McpConnectionCallbackSearch {
   state?: string
@@ -31,7 +33,19 @@ export interface McpConnectionCallbackSearch {
   return_to?: string
 }
 
-const LIST = "/tools/mcp-servers"
+const LIST = "/mcp-servers"
+
+/**
+ * The server's own page, for a sign-in that named no page to go back to. No
+ * workspace is an organization owner's sign-in to an organization's server,
+ * whose page is under Organization. A member's own sign-in to one names the
+ * workspace it started from, which shows the server too.
+ */
+function serverPage(done: McpConnectionCompleted): string {
+  return done.workspace_id === null
+    ? `/organization/mcp-servers/${done.server_id}`
+    : `${LIST}/${done.server_id}`
+}
 
 // What the gateway's callback names when it lands here without a code to spend.
 // A Map: the code comes from the URL, and an object would answer `constructor` with a function.
@@ -140,7 +154,7 @@ export function McpConnectionCallbackPage({
     if (isCancelled) {
       forgetSignInOrigin()
       rememberMcpConnectionNotice({ tone: "info", message: CANCELLED_NOTICE })
-      void navigate({ to: origin ?? LIST, replace: true })
+      void navigate({ to: returnTo ?? origin ?? LIST, replace: true })
       return
     }
     if (error) {
@@ -155,10 +169,7 @@ export function McpConnectionCallbackPage({
         onSuccess: (done) => {
           forgetSignInOrigin()
           void navigate({
-            to:
-              pickDashboardPath(done.return_to) ??
-              origin ??
-              `${LIST}/${done.server_id}`,
+            to: pickDashboardPath(done.return_to) ?? origin ?? serverPage(done),
             replace: true,
           })
         },
@@ -204,14 +215,8 @@ export function McpConnectionCallbackPage({
   }
   return (
     <>
-      <PageIntro
-        title="Connect your account"
-        detail={
-          <Link to={LIST} className="text-link hover:text-link-hover">
-            ← MCP servers
-          </Link>
-        }
-      />
+      <BackLink to={LIST} label="MCP servers" />
+      <PageIntro title="Connect your account" />
       {refusal ? <InfoBanner tone="warning">{refusal}</InfoBanner> : null}
       {complete.error ? (
         <InfoBanner tone="warning">

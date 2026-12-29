@@ -1020,3 +1020,24 @@ def test_pricing_config_refuses_rates_beside_per_million_fields() -> None:
         PricingConfig.model_validate(
             {"input_price_per_million": 3, "output_price_per_million": 15, "rates": {"text": {"input": {"price": 3}}}}
         )
+
+
+@pytest.mark.parametrize("rate", [pytest.param(1e309, id="infinity"), pytest.param(1e10, id="past-the-column-ceiling")])
+def test_a_configured_rate_the_column_cannot_hold_is_refused(rate: float) -> None:
+    """Refused at config load, so the start does not fail writing the price row."""
+    with pytest.raises(ValueError, match="input_price_per_million"):
+        GatewayConfig(
+            providers={"openai": {"api_key": "test-key"}},
+            pricing={"openai:gpt-4": PricingConfig(input_price_per_million=rate, output_price_per_million=0)},
+        )
+
+
+@pytest.mark.parametrize("rate", [pytest.param(1e309, id="infinity"), pytest.param(1e10, id="past-the-column-ceiling")])
+def test_a_configured_tier_rate_the_column_cannot_hold_is_refused(rate: float) -> None:
+    """A tier rate is held to the bound too, so config cannot store one the response read path rejects."""
+    with pytest.raises(ValueError, match="input_price_per_million"):
+        PricingConfig(
+            input_price_per_million=1,
+            output_price_per_million=0,
+            pricing_tiers=[PricingTierConfig(min_input_tokens=1000, input_price_per_million=rate)],
+        )

@@ -8,9 +8,11 @@ import {
 } from "@/features/workspaces/access/providerGroups"
 
 function entry(overrides: Partial<AccessEntry> = {}): AccessEntry {
+  const provider = overrides.provider ?? "openai"
   return {
     id: "id",
-    provider: "openai",
+    provider,
+    label: provider,
     name: "openai / Production",
     isCustomized: false,
     isOff: false,
@@ -28,6 +30,12 @@ const ENTRIES = [
   }),
   entry({ id: "c", provider: "openai", name: "openai / Staging", isOff: true }),
   entry({ id: "d", provider: "mistral", name: "mistral" }),
+  entry({
+    id: "e",
+    provider: "deepinfra",
+    label: "DeepInfra",
+    name: "deepinfra",
+  }),
 ]
 
 describe("groupByProvider", () => {
@@ -39,6 +47,7 @@ describe("groupByProvider", () => {
       ]),
     ).toEqual([
       ["anthropic", ["b"]],
+      ["deepinfra", ["e"]],
       ["mistral", ["d"]],
       ["openai", ["a", "c"]],
     ])
@@ -52,6 +61,14 @@ describe("filterGroups", () => {
     expect(
       filterGroups(groups, "OPEN", "all").map((group) => group.entries.length),
     ).toEqual([2])
+  })
+
+  it("finds a provider by its name however it is spaced or cased", () => {
+    for (const query of ["Deep Infra", "deepinfra", "DEEP-INFRA"]) {
+      expect(
+        filterGroups(groups, query, "all").map((group) => group.label),
+      ).toEqual(["DeepInfra"])
+    }
   })
 
   it("keeps only the key a query names", () => {
@@ -75,8 +92,15 @@ describe("filterGroups", () => {
 describe("summarizeGroups", () => {
   it("counts providers and leaves out what is zero", () => {
     expect(summarizeGroups(groupByProvider(ENTRIES))).toBe(
-      "3 providers · 1 customized · 1 off",
+      "4 providers · 1 customized · 1 off",
     )
     expect(summarizeGroups(groupByProvider([entry()]))).toBe("1 provider")
+  })
+
+  it("counts only the groups a search leaves, out of all of them", () => {
+    const groups = groupByProvider(ENTRIES)
+    expect(
+      summarizeGroups(filterGroups(groups, "deep", "all"), groups.length),
+    ).toBe("1 of 4 providers")
   })
 })

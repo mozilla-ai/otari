@@ -12,6 +12,8 @@ import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
+import { Section } from "@/design-system/layout/Section"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import {
   countServedUnchecked,
@@ -50,6 +52,7 @@ import {
   useUpdateOrganizationGuardrail,
 } from "@/shared/api/tools"
 import { useWorkspaces } from "@/shared/api/workspaces"
+import { useToast } from "@/shared/hooks/useToast"
 
 // The organization's guardrails: what each check is, and where each one runs.
 //
@@ -58,8 +61,8 @@ import { useWorkspaces } from "@/shared/api/workspaces"
 // a service instead of a definition. Definitions come first, since nothing can
 // be mandated onto one before it exists.
 //
-// Not the workspace rail's `/tools/guardrails`, which sets the deployment's own
-// guardrails service. Rows here are keyed on the organization.
+// Rows here are keyed on the organization. The workspace rail's Guardrails
+// lists the ones running in the selected workspace.
 
 type OpenKind = "definition" | "mandate" | "test" | "mandate-test"
 type Open = { kind: "" } | { kind: OpenKind; editingId: string }
@@ -78,6 +81,7 @@ export function OrganizationGuardrailsPage() {
   const removeDefinition = useDeleteOrganizationGuardrailDefinition()
   const updateMandate = useUpdateOrganizationGuardrail()
   const removeMandate = useDeleteOrganizationGuardrail()
+  const toast = useToast()
 
   const [open, setOpen] = useState<Open>({ kind: "" })
   // Bumped per open and used as the dialog's key, so each open starts from the
@@ -259,10 +263,30 @@ export function OrganizationGuardrailsPage() {
               updateMandate.variables?.guardrailId === row.id
             }
             onPress={() =>
-              updateMandate.mutate({
-                guardrailId: row.id,
-                body: { enabled: !row.enabled },
-              })
+              // The call's own promise rather than `onSuccess`, which only the
+              // latest of two overlapping calls runs. A failure shows on the
+              // page's banner from the mutation's state.
+              updateMandate
+                .mutateAsync({
+                  guardrailId: row.id,
+                  body: { enabled: !row.enabled },
+                })
+                .then(() => {
+                  // Resuming answers in the row's own control; pausing is the
+                  // one that leaves a mandate quietly off.
+                  if (!row.enabled) return
+                  toast.show({
+                    title: "Mandate paused",
+                    description: row.profile,
+                    actionLabel: "Undo",
+                    onAction: () =>
+                      updateMandate.mutate({
+                        guardrailId: row.id,
+                        body: { enabled: true },
+                      }),
+                  })
+                })
+                .catch(() => {})
             }
           />
           {/* A mandate on a configured guardrail is tested from that row. */}
@@ -295,7 +319,7 @@ export function OrganizationGuardrailsPage() {
   const isLoading = context.isPending || definitions.isLoading
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro
         title="Guardrails"
         action={
@@ -336,8 +360,8 @@ export function OrganizationGuardrailsPage() {
       ) : null}
 
       {canEdit || context.isPending ? (
-        <div className="flex flex-col gap-8">
-          <section className="flex flex-col gap-3">
+        <>
+          <Section>
             <h2 className="text-title">Guardrails you have configured</h2>
             <TableScrollFrame className="otari-guardrail-definitions-table">
               <DataTable
@@ -350,8 +374,8 @@ export function OrganizationGuardrailsPage() {
                 emptyContent="None yet. Configure a guardrail to have Otari run a vendor's check itself."
               />
             </TableScrollFrame>
-          </section>
-          <section className="flex flex-col gap-3">
+          </Section>
+          <Section>
             <h2 className="text-title">Where they run</h2>
             <TableScrollFrame className="otari-guardrail-mandates-table">
               <DataTable
@@ -364,8 +388,8 @@ export function OrganizationGuardrailsPage() {
                 emptyContent="Nothing mandated, so only the guardrails a caller asks for run."
               />
             </TableScrollFrame>
-          </section>
-        </div>
+          </Section>
+        </>
       ) : null}
 
       {canEdit ? (
@@ -474,6 +498,6 @@ export function OrganizationGuardrailsPage() {
           })
         }}
       />
-    </div>
+    </PageStack>
   )
 }

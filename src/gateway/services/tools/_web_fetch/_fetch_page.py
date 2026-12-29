@@ -1,20 +1,5 @@
-"""One page fetched on a fetch instance, for the fetch tool and for enriching a search's results.
-
-The built-in fetcher checks the URL and every redirect against the domain policy
-itself. A provider follows redirects and resolves hostnames on its own side, so
-the gateway checks only the URL it asks for and the URL the provider reports
-finding the page at: the host must pass the domain policy, and must not name an
-address the built-in fetcher refuses, as an IP address in any form or as
-``localhost``. A provider that does not report its final URL, as Exa and
-Tabstack do not, answers with the URL as asked, so a redirect it follows escapes
-the policy.
-
-A failure is returned, never raised, with its safe fields: the provider that
-failed, ``None`` for a URL the gateway's own checks refused, the HTTP status, a
-tag and whether a retry may help. An exception a provider raises other than its
-own failure is logged by its class alone, since its text can carry the URL.
-:func:`refused_url` is the check of the URL asked for on its own, for the
-direct endpoint to refuse a URL before it holds anything for the call.
+"""Providers follow redirects themselves, so only the requested and reported URLs are checked; Exa
+and Tabstack report none, so redirects escape.
 """
 
 from __future__ import annotations
@@ -54,8 +39,6 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class FetchFailure:
-    """Why a fetch brought no page: its safe fields, and the HTTP status as the provider gave it."""
-
     failure: WebToolFailure
     status: int | None = None
 
@@ -69,15 +52,9 @@ async def fetch_page(
     allow_private: bool,
     max_chars: int | None,
 ) -> FetchedPage | FetchFailure:
-    """The page at ``url`` on ``resolved``, or why there is none.
-
-    ``client`` is the built-in fetcher's retrieval client for ``builtin``, else the
-    app's web provider client. ``allow_private`` lets only the built-in fetcher
-    reach a private host.
-    """
+    """``allow_private`` lets only the built-in fetcher reach a private host."""
     builtin = resolved.provider == BUILTIN_FETCH_PROVIDER
     if not builtin:
-        # A provider is asked for the canonical form of the URL checked here.
         tag, checked = refused_url(url, policy)
         if tag is not None or checked is None:
             return _refused(tag or URL_INVALID_TAG)
@@ -118,11 +95,6 @@ async def fetch_page(
 
 
 def refused_url(url: str, policy: DomainPolicy) -> tuple[str | None, CanonicalWebURL | None]:
-    """Why ``url`` may not be asked of a provider, as a tag, else ``None`` with the URL's canonical form.
-
-    The built-in fetcher makes the same checks itself, and more: it resolves
-    the host and checks every redirect.
-    """
     try:
         checked = canonicalize_web_url(url)
     except WebURLValidationError:
@@ -131,7 +103,6 @@ def refused_url(url: str, policy: DomainPolicy) -> tuple[str | None, CanonicalWe
 
 
 def _refusal(url: CanonicalWebURL, policy: DomainPolicy) -> str | None:
-    """The tag that refuses ``url`` to a provider fetch instance, ``None`` when it may be fetched."""
     host = url.origin.host
     if not policy.permits(host):
         return DOMAIN_POLICY_TAG
@@ -144,7 +115,6 @@ def _refusal(url: CanonicalWebURL, policy: DomainPolicy) -> str | None:
 
 
 def _refused(tag: str) -> FetchFailure:
-    """A URL the gateway's own checks refused, before or after the provider was called."""
     return FetchFailure(WebToolFailure.of(None, None, tag))
 
 

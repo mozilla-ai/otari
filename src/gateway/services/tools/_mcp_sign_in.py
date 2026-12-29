@@ -1,15 +1,5 @@
-"""Tell a model about the per-user MCP servers its user has not signed in to, and hand it a sign-in link.
-
-A request's tool loop cannot open such a server: there is no token to send. Rather than refuse the
-request, the loop gets one stand-in tool per server, ``sign_in_to_<server>``. Its description says
-the server exists and needs the user's own sign-in, and calling it returns a link to the page that
-starts that sign-in, so the model can show it in its answer and the user can ask again once signed in.
-
-A tool rather than a note in the system message, because a tool reaches the model the same way in
-all three API shapes, sits beside the many tools a coding agent already sends without rewriting its
-system prompt, and lets the link be made only when the model reaches for the server. The link is
-always minted here, for the request's own user, and never read from a server name, a description or
-another tool's result.
+"""The link is always minted for the request's own user, never read from a server name, description
+or tool result.
 """
 
 from __future__ import annotations
@@ -37,31 +27,21 @@ _LINK_MINUTES = int(SIGN_IN_LINK_LIFETIME.total_seconds() // 60)
 
 
 class McpSignInReason(StrEnum):
-    """Why a per-user server the caller may reach is not connected for this request."""
-
-    # The user has never signed in, or their connection was ended.
     NOT_SIGNED_IN = "not_signed_in"
-    # The user's token has expired and could not be renewed right now.
     RENEWAL_FAILED = "renewal_failed"
-    # The request's key belongs to no user, so nobody can sign in for it.
     NO_USER = "no_user"
 
 
 @dataclass(frozen=True, slots=True)
 class McpSignInNeeded:
-    """A per-user server the caller's access rules admit, which this request cannot open."""
-
     server_id: uuid.UUID
     name: str
     purpose_hint: str | None
-    # The user a link would be minted for: the request's own, ``None`` for a key with no user.
     user_id: str | None
     reason: McpSignInReason
-    # Reached because the workspace attaches it to every request, not because the request named it.
     attached: bool = False
 
 
-# Mints a sign-in link for ``(server_id, user_id)``. ``sign_in_link`` bound to the deployment's config.
 SignInLinkMinter = Callable[[uuid.UUID, str], str]
 
 
@@ -81,12 +61,6 @@ def _tool_name(name: str, taken: Collection[str]) -> str:
 
 
 class McpSignInBackend:
-    """The stand-in tools of one request's unconnected per-user servers, as a tool-loop backend.
-
-    ``taken`` are the tool names already in use on the request (its client's and its connected
-    servers'), which a stand-in never takes. A call mints the link once per server per request.
-    """
-
     def __init__(
         self,
         needed: Sequence[McpSignInNeeded],
@@ -135,7 +109,6 @@ class McpSignInBackend:
         return name in self._by_tool
 
     def server_name_for_tool(self, name: str) -> str | None:
-        """The server a stand-in tool speaks for, so a call is reported as that server's."""
         need = self._by_tool.get(name)
         return need.name if need is not None else None
 
@@ -151,7 +124,6 @@ class McpSignInBackend:
         return hints
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
-        """What to tell the user about the server ``name`` stands for, minted once per request."""
         if name not in self._answers:
             self._answers[name] = self._answer(self._by_tool[name])
         return self._answers[name]

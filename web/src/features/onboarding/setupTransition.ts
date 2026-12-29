@@ -12,11 +12,12 @@ import { usePrefersReducedMotion } from "@/shared/hooks/usePrefersReducedMotion"
 import type { Palette, RGB } from "./vendor/distortion-waves/model"
 
 /**
- * The landing: the first-run sheet carried into its success face by a
+ * The landing: a first-request screen carried into its success face by a
  * `distortion-waves` wave (vendored, see `vendor/distortion-waves/README.md`)
- * rising from the listening panel. The two faces share one `Dialog`, so the
+ * rising from the listening panel. The two faces share one frame, so the
  * setup face is copied as it stood, laid over the frame, and the wave carries
- * that copy into the success face rendered underneath.
+ * that copy into the success face rendered underneath. The full page
+ * (`features/firstRun/PageFrame.tsx`) and a superset build's own guide use it.
  */
 
 /** Marks the element the wave rises from: the listening panel. */

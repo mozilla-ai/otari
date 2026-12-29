@@ -309,13 +309,13 @@ def test_a_fetch_tool_left_dangling_by_a_deleted_fetch_instance_is_reported_once
 def test_a_refresh_does_not_undo_a_write_applied_after_its_read() -> None:
     """Only a value changed in the database since the last read is applied, never one this worker set since."""
     config = GatewayConfig()
-    overlay._apply_settings(config, {"web_search_url": "http://old:8080"})
-    assert config.web_search_url == "http://old:8080"
+    overlay._apply_settings(config, {"sandbox_url": "http://old:8080"})
+    assert config.sandbox_url == "http://old:8080"
     # A PATCH on this worker commits and applies a new value while the next
     # refresh's read, which still saw the old one, is in flight.
-    config.web_search_url = "http://new:8080"
-    overlay._apply_settings(config, {"web_search_url": "http://old:8080"})
-    assert config.web_search_url == "http://new:8080"
+    config.sandbox_url = "http://new:8080"
+    overlay._apply_settings(config, {"sandbox_url": "http://old:8080"})
+    assert config.sandbox_url == "http://new:8080"
 
 
 class _UnitOfWork:
@@ -346,7 +346,7 @@ async def test_the_refresh_reads_the_rows_then_the_settings_and_applies_both(cap
 
     async def read_settings() -> dict[str, Any]:
         reads.append("settings")
-        return {"web_search_default_tool": "first", "web_search_url": None}
+        return {"web_search_default_tool": "first", "sandbox_url": None}
 
     async def stage_setting(_key: str, value: Any) -> Any:
         return value
@@ -366,7 +366,7 @@ async def test_the_refresh_reads_the_rows_then_the_settings_and_applies_both(cap
     assert set(config.search_tools) == {"first", "second"}
     assert config.web_search_default_tool == "first"
     applied = [record.getMessage() for record in caplog.records if "Applied tool setting" in record.getMessage()]
-    # Only what changed, and by key: web_search_url was already unset.
+    # Only what changed, and by key: sandbox_url was already unset.
     assert applied == ["Applied tool setting web_search_default_tool, changed since this worker last read it"]
 
 

@@ -3,6 +3,7 @@ import type { OrganizationContext } from "@/client"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import {
   isNoOrganizationError,
   useOrganizationContext,
@@ -11,20 +12,8 @@ import {
 import { OrganizationBudgetsCard } from "./OrganizationBudgetsCard"
 import { SpendCeilingsCard } from "./SpendCeilingsCard"
 
-// Spend & budgets, for an organization owner or admin.
-//
-// The organization's own budgets, whoever opens them, an operator included
-// (otari#2099); the deployment's are `DeploymentBudgetsPage`. The roles matrix
-// (otari-ai#1943) puts this row at Edit for an admin and Hidden for a member.
-// It reads only the `/organizations/me/` routes: `/budgets` and
-// `/scoped-budgets` are `require_deployment_operator` throughout.
-//
-// Two sections, because the schema has two objects and they answer different
-// questions: a budget is *what a cap is*, and a ceiling is *who is capped*. They
-// stay separate rather than merging into one table of "caps", because one budget
-// is deliberately shared by several ceilings, and a merged row would have to
-// either duplicate the figure or hide the sharing. The second is what makes
-// raising a limit one edit rather than one per place it applies.
+// Reads only the `/organizations/me/` routes: `/budgets` and `/scoped-budgets`
+// are operator-only.
 
 export function OrganizationBudgetsPage({
   organization,
@@ -32,7 +21,7 @@ export function OrganizationBudgetsPage({
   organization: OrganizationContext
 }) {
   return (
-    <div className="flex flex-col gap-6">
+    <PageStack>
       {/* No action here, unlike every other page's intro: this page holds two
           collections, and each one's Add sits on its own section heading rather
           than competing for one slot that could only name one of them. */}
@@ -42,14 +31,14 @@ export function OrganizationBudgetsPage({
         organizationId={organization.organization.id}
         organizationName={organization.organization.name}
       />
-    </div>
+    </PageStack>
   )
 }
 
 /**
  * The `/budgets` route: Spend & budgets for the organization the caller is in.
  *
- * Deployment authority is not asked. The route is the organization rail's, so
+ * Deployment authority is not asked. The route is an organization one, so
  * it opens to an owner or admin (`useRouteAccess`), and an operator wanting the
  * deployment's budgets has `/admin/budgets`.
  */

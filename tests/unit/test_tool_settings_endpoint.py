@@ -84,15 +84,15 @@ def test_patch_persists_and_hot_applies(tmp_path: Path) -> None:
         resp = client.patch(
             f"{API_ROOT}/tool-settings",
             headers=AUTH,
-            json={"web_search_url": "http://searxng:8080", "web_search_max_results": 10},
+            json={"sandbox_url": "http://sandbox:8000", "web_search_max_results": 10},
         )
         assert resp.status_code == 200
         # The running config was mutated (hot-apply) and the GET reflects it.
         app_config: GatewayConfig = client.app.state.config  # type: ignore[attr-defined]
-        assert app_config.web_search_url == "http://searxng:8080"
+        assert app_config.sandbox_url == "http://sandbox:8000"
         assert app_config.web_search_max_results == 10
         fields = _fields(client.get(f"{API_ROOT}/tool-settings", headers=AUTH).json())
-        assert fields["web_search_url"]["value"] == "http://searxng:8080"
+        assert fields["sandbox_url"]["value"] == "http://sandbox:8000"
 
 
 def test_patch_accepts_bundled_sidecar_urls(tmp_path: Path) -> None:
@@ -103,7 +103,6 @@ def test_patch_accepts_bundled_sidecar_urls(tmp_path: Path) -> None:
             f"{API_ROOT}/tool-settings",
             headers=AUTH,
             json={
-                "web_search_url": "http://searxng:8080",
                 "sandbox_url": "http://sandbox:8000",
                 "guardrails_url": "http://localhost:8000",
             },
@@ -130,26 +129,26 @@ def test_patch_rejects_out_of_bounds_max_results(tmp_path: Path) -> None:
 
 
 def test_patch_clear_falls_back_and_survives_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Model a deployment configured via env: OTARI_WEB_SEARCH_URL is what a real
+    # Model a deployment configured via env: OTARI_SANDBOX_URL is what a real
     # deployment sets (or what YAML is bridged into), and it is what the read path
     # falls back to when an override is cleared. (A directly-constructed config
     # value with no env twin has nothing to fall back to; that is not a real path.)
     db = f"sqlite:///{tmp_path / 'clear-test.db'}"
-    monkeypatch.setenv("OTARI_WEB_SEARCH_URL", "http://env-default:8080")
+    monkeypatch.setenv("OTARI_SANDBOX_URL", "http://env-default:8080")
     with TestClient(create_app(GatewayConfig(database_url=db, master_key="sk-test-master"))) as client:
         # Override it, then clear it back to the configured default.
-        client.patch(f"{API_ROOT}/tool-settings", headers=AUTH, json={"web_search_url": "http://override:9999"})
-        assert client.app.state.config.web_search_url == "http://override:9999"  # type: ignore[attr-defined]
-        client.patch(f"{API_ROOT}/tool-settings", headers=AUTH, json={"web_search_url": None})
+        client.patch(f"{API_ROOT}/tool-settings", headers=AUTH, json={"sandbox_url": "http://override:9999"})
+        assert client.app.state.config.sandbox_url == "http://override:9999"  # type: ignore[attr-defined]
+        client.patch(f"{API_ROOT}/tool-settings", headers=AUTH, json={"sandbox_url": None})
         # Cleared: the read path falls back to the configured env value, not "nothing".
         fields = _fields(client.get(f"{API_ROOT}/tool-settings", headers=AUTH).json())
-        assert fields["web_search_url"]["value"] == "http://env-default:8080"
+        assert fields["sandbox_url"]["value"] == "http://env-default:8080"
 
     # Restart: the cleared override ("") is re-applied as None; the read path again
     # falls back to the configured env value.
     with TestClient(create_app(GatewayConfig(database_url=db, master_key="sk-test-master"))) as client2:
         fields2 = _fields(client2.get(f"{API_ROOT}/tool-settings", headers=AUTH).json())
-        assert fields2["web_search_url"]["value"] == "http://env-default:8080"
+        assert fields2["sandbox_url"]["value"] == "http://env-default:8080"
 
 
 def test_a_stored_web_search_url_is_announced_at_the_next_start_without_its_value(

@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query"
 import type { UpdateCheckAnswer, UpdateCheckStatus } from "@/client"
 import { apiFetch } from "@/shared/api/client"
 import { UPDATE_CHECK } from "@/shared/api/queryKeys"
@@ -10,13 +15,14 @@ import { UPDATE_CHECK } from "@/shared/api/queryKeys"
  * that does not publish `update_check`. A check lands at most once a day, so a
  * long `staleTime` loses nothing.
  */
+export const updateCheckQuery = queryOptions({
+  queryKey: [UPDATE_CHECK],
+  queryFn: () => apiFetch<UpdateCheckStatus>("/update-check"),
+  staleTime: 5 * 60_000,
+})
+
 export function useUpdateCheck(enabled: boolean) {
-  return useQuery({
-    queryKey: [UPDATE_CHECK],
-    queryFn: () => apiFetch<UpdateCheckStatus>("/update-check"),
-    enabled,
-    staleTime: 5 * 60_000,
-  })
+  return useQuery({ ...updateCheckQuery, enabled })
 }
 
 /** Record an operator's answer. The status comes back with it. */

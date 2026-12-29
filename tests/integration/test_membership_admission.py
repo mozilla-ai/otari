@@ -72,6 +72,9 @@ class _RecordingListener:
     async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None:
         await self._inner.member_lost_workspaces(user_id, workspace_ids)
 
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
+        await self._inner.account_deleted(member_ids)
+
 
 async def _invitee(db: AsyncSession, *, active_organization_id: uuid.UUID, email: str) -> User:
     """An identity that is a member of nothing, active somewhere else."""

@@ -22,10 +22,16 @@ const RULE: Rule = {
   id: "spend-each-b",
   name: "Platform per person",
   type: "spend",
-  scope: { kind: "each", teams: ["Platform"], count: 12, includesYou: false },
+  scope: {
+    kind: "each",
+    teams: ["Platform"],
+    count: 12,
+    includesYou: false,
+    isDefault: true,
+  },
   mode: "Enforce",
   subject: {},
-  spend: { max: 40, per: "a week", isEach: true },
+  spend: { max: 40, caps: "$40.00", per: "a week", isEach: true },
   people: PEOPLE,
 }
 
@@ -40,7 +46,7 @@ describe("People under a rule", () => {
     )
     const user = userEvent.setup()
     await renderWithRouter(<RulePeople rule={RULE} isManager />, {
-      url: "/rules/spend-each-b",
+      url: "/guardrails/spend-each-b",
       shell: (
         <Provider>
           <DeploymentProvider value={bootstrap()}>
@@ -56,6 +62,49 @@ describe("People under a rule", () => {
     await waitFor(() =>
       expect(document.activeElement).toHaveAttribute("data-key", "om-10"),
     )
+  })
+
+  it("shows the caps, not a meter against $0, for a budget with no dollar cap", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({ data: [], count: 0 }),
+    )
+    const wei: RulePerson = {
+      name: "Wei Zhang",
+      userId: "user-wei",
+      memberId: "om-wei",
+      team: "Platform",
+      spent: 3,
+      isYou: false,
+    }
+    await renderWithRouter(
+      <RulePeople
+        rule={{
+          ...RULE,
+          spend: {
+            max: null,
+            caps: "1,000,000 tokens",
+            per: "a week",
+            isEach: true,
+          },
+          people: [wei],
+        }}
+        isManager
+      />,
+      {
+        url: "/guardrails/spend-each-b",
+        shell: (
+          <Provider>
+            <DeploymentProvider value={bootstrap()}>
+              <Outlet />
+            </DeploymentProvider>
+          </Provider>
+        ),
+      },
+    )
+    expect(await screen.findByText("1,000,000 tokens")).toBeVisible()
+    expect(screen.queryByRole("progressbar")).toBeNull()
+    expect(screen.queryByText("100%")).toBeNull()
+    expect(screen.queryByText("$0.00")).toBeNull()
   })
 
   it("reads a person in two workspaces against each one's own ceiling", async () => {
@@ -75,13 +124,13 @@ describe("People under a rule", () => {
       <RulePeople
         rule={{
           ...RULE,
-          spend: { max: 10, per: "a week", isEach: true },
+          spend: { max: 10, caps: "$10.00", per: "a week", isEach: true },
           people: [ethan],
         }}
         isManager
       />,
       {
-        url: "/rules/spend-each-b",
+        url: "/guardrails/spend-each-b",
         shell: (
           <Provider>
             <DeploymentProvider value={bootstrap()}>

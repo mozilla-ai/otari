@@ -1,5 +1,3 @@
-"""ORM table for deployment settings the dashboard can change at runtime."""
-
 from datetime import UTC, datetime
 
 from sqlalchemy import DateTime
@@ -14,13 +12,8 @@ BOOTSTRAP_IDENTITY_KEY = "tenancy_bootstrap_user_id"
 
 
 class RuntimeSetting(Base):
-    """A persisted override for a runtime-toggleable config flag.
-
-    A small key/value store for the handful of settings the dashboard can flip
-    at runtime (model discovery, default pricing). When a key is present it wins
-    over the config-file/env value and is applied on startup; when absent the
-    config value stands. The value is stored as a string ("true"/"false") so the
-    table can hold future non-boolean settings without a schema change.
+    """A key that is present wins over the config-file/env value and is applied on startup. Stored
+    as a string so the table can hold non-boolean settings later.
     """
 
     __tablename__ = "runtime_settings"

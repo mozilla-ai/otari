@@ -21,15 +21,9 @@ import {
   workspaceMeta,
 } from "@/shared/api/queryKeys"
 
-// Which of the two key surfaces this caller may act on.
-//
-// `/keys` is deployment-wide and refuses anyone who does not operate the
-// deployment; `/organizations/me/keys` serves the caller's own keys, in
-// workspaces they belong to (otari-ai#1941). Both answer identical shapes, so
-// the key hooks below differ only in the prefix they ask. Same construction as
-// `useUsageScope` above, for the same reasons: the organization context is what
-// the shell already reads, an errored context takes the wider surface, and the
-// base is part of every query key it feeds.
+// `/keys` is operator-only; `/organizations/me/keys` serves the caller's own
+// keys in the same shape. The base is in every query key so cached rows never
+// cross surfaces, and an errored context takes the wider one.
 export function useKeysScope(): {
   base: string
   isReady: boolean
@@ -222,6 +216,33 @@ export function useDeleteFederationRule(keyId: string) {
       void queryClient.invalidateQueries({
         queryKey: [FEDERATION_RULES, keyId],
       }),
+  })
+}
+
+const OWN_KEYS_PATH = "/organizations/me/keys"
+// The route's own maximum; one page, newest first, is plenty to find a live key.
+const OWN_KEYS_PAGE = 1000
+
+/**
+ * The caller's own keys in one workspace, from the member surface for everyone,
+ * the deployment's operator included: only a caller's own keys are theirs to
+ * have exported, and an owner or admin is also listed the organization's
+ * service keys there. For a caller that wants a key that already works, not a
+ * page of keys.
+ */
+export function useOwnKeys(workspaceId: string | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: [KEYS, OWN_KEYS_PATH, workspaceId, "working"],
+    meta: workspaceMeta(workspaceId),
+    queryFn: () =>
+      apiFetch<ApiKey[]>(
+        `${OWN_KEYS_PATH}?${new URLSearchParams({
+          workspace_id: workspaceId as string,
+          limit: String(OWN_KEYS_PAGE),
+        })}`,
+      ),
+    enabled: enabled && workspaceId !== undefined,
+    retry: false,
   })
 }
 

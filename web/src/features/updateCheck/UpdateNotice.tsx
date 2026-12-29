@@ -104,11 +104,7 @@ export function UpdateNotice() {
   )
 
   return (
-    // The same full-bleed band as `PricingWarning`, for the same reasons.
-    <div
-      data-slot="update-notice"
-      className="mx-auto w-full max-w-[112.5rem] shrink-0 px-4 md:px-6"
-    >
+    <div data-slot="update-notice">
       <InfoBanner tone={advisories.length > 0 ? "warning" : "info"}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           {advisories.length > 0 ? (

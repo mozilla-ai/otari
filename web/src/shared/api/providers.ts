@@ -34,10 +34,6 @@ export function useDeploymentProviderNames(enabled: boolean): string[] {
   ].sort((a, b) => a.localeCompare(b))
 }
 
-// Every known provider the add-provider picker can offer: id + display name
-// only. Built gateway-side without importing any provider SDK, so it is cheap
-// and never moves within a session (the old full-catalog fetch used to import
-// every provider SDK, which lagged the picker; issue #365).
 export function useProviderCatalog() {
   return useQuery({
     queryKey: ["provider-catalog"],
@@ -63,14 +59,8 @@ export function useProviderDetail(providerId: string) {
   })
 }
 
-// Every configured provider's reachability, for the health monitor. Backed by
-// the same model-discovery test path as the per-provider "test connection", so a
-// provider is healthy when its credentials can list models. This fans out to
-// every configured provider, so automatic checks run at most hourly. The
-// response's healthy/total counts are reused by the overview summary tile
-// (issue #302).
-// Checking provider health lists models for every configured provider. Keep the
-// automatic probe infrequent; operators can still force an immediate re-check.
+// Each probe lists models from every configured provider, so it runs at most
+// hourly.
 export const PROVIDER_HEALTH_REFRESH_MS = 60 * 60_000
 
 export function useProviderHealth(enabled = true) {

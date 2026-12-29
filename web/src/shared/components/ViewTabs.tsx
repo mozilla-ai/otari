@@ -12,8 +12,8 @@ interface ViewTab {
 }
 
 /**
- * Views of one page as links under its title, each its own route: Rules and
- * Routing, Sessions and Requests.
+ * Views of one page as links under its title, each its own route: the
+ * Sessions views.
  */
 export function ViewTabs({
   label,
@@ -41,10 +41,10 @@ export function ViewTabs({
       row.scrollLeft += tabBox.right - rowBox.right
   }, [current])
   return (
-    <nav aria-label={label}>
+    <nav aria-label={label} className="otari-tabs otari-bleed">
       <div
         ref={rowRef}
-        className="flex max-w-full items-center gap-6 overflow-x-auto border-b border-border"
+        className="otari-gutter flex max-w-full items-center gap-6 overflow-x-auto overscroll-x-contain"
       >
         {tabs.map((tab) => {
           const id = tab.id ?? tab.to

@@ -1,6 +1,12 @@
 import { expect, test } from "@playwright/test"
 
-import { dismissComboBoxInDialog, login, nav, openTab } from "../helpers"
+import {
+  dismissComboBoxInDialog,
+  login,
+  nav,
+  openAccountMenu,
+  openRow,
+} from "../helpers"
 import { docScreenshot } from "./fixtures"
 
 // The guide's provider key and API key steps are the dialogs the
@@ -9,8 +15,12 @@ import { docScreenshot } from "./fixtures"
 test("create a fallback policy", async ({ page }) => {
   await login(page)
 
-  await page.getByRole("link", { name: "Organization", exact: true }).click()
-  await nav(page).getByRole("button", { name: "Providers" }).click()
+  const menu = await openAccountMenu(page)
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("button", { name: "Providers" })
+    .click()
   await nav(page).getByRole("link", { name: "Inference" }).click()
   await page.getByRole("button", { name: "Add provider key" }).click()
   const keyDialog = page.getByRole("dialog")
@@ -30,7 +40,7 @@ test("create a fallback policy", async ({ page }) => {
     page.getByRole("main").getByRole("button", { name: "Create API key" }),
   ).toBeVisible()
 
-  await openTab(page, "Rules", "Routing")
+  await openRow(page, "Routing")
   await page.getByRole("button", { name: "Create policy" }).first().click()
   const dialog = page.getByRole("dialog")
   for (const kind of [

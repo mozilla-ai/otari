@@ -1,5 +1,3 @@
-"""Provider client retries: the deployment and instance settings, and what each SDK is handed."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -20,11 +18,6 @@ from gateway.services.provider_kwargs import (
 def _client_args(config: GatewayConfig, provider: LLMProvider, instance: str | None = None) -> dict[str, Any]:
     client_args: dict[str, Any] = get_provider_kwargs(config, provider, instance=instance).get("client_args") or {}
     return client_args
-
-
-# ---------------------------------------------------------------------------
-# Settings
-# ---------------------------------------------------------------------------
 
 
 def test_unset_leaves_the_sdk_default() -> None:
@@ -52,7 +45,6 @@ def test_an_instance_setting_overrides_the_deployment() -> None:
     kwargs = get_provider_kwargs(config, LLMProvider.OPENAI, instance="home_lab")
 
     assert kwargs["client_args"]["max_retries"] == 4
-    # Otari's own key, so it is not forwarded to the completion call.
     assert "max_retries" not in kwargs
 
 
@@ -114,16 +106,9 @@ def test_a_negative_deployment_setting_fails_at_load() -> None:
         GatewayConfig(provider_max_retries=-1)
 
 
-# ---------------------------------------------------------------------------
-# What the installed any-llm builds
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("provider", sorted(_MAX_RETRIES_CLIENT_PROVIDERS, key=str))
 def test_each_listed_sdk_takes_max_retries(provider: LLMProvider, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The list is only true of the installed any-llm, so a provider that stops taking the keyword fails here."""
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "project")
-    # Azure Anthropic refuses a resource beside the api_base, and both SDKs read one from the shell.
     monkeypatch.delenv("AZURE_ANTHROPIC_RESOURCE", raising=False)
     monkeypatch.delenv("ANTHROPIC_FOUNDRY_RESOURCE", raising=False)
     kwargs = with_provider_retries(provider, {"api_key": "sk", "api_base": "http://localhost:1/v1"}, 0)

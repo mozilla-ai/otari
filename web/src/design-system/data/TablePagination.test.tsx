@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import { pickOption } from "@/tests/select"
 
-import { TablePagination } from "./TablePagination"
+import { rowsOnPageOf, TablePagination } from "./TablePagination"
 
 function setup(overrides: Partial<Parameters<typeof TablePagination>[0]> = {}) {
   const onPageChange = vi.fn()
@@ -110,5 +110,19 @@ describe("TablePagination", () => {
     setup({ total: null, hasNextFallback: false, rowsOnPage: 40, page: 2 })
     expect(screen.getByRole("button", { name: "Next page" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "Previous page" })).toBeEnabled()
+  })
+})
+
+describe("rowsOnPageOf", () => {
+  it("counts a full page, the last page's remainder, and nothing past the end", () => {
+    expect(rowsOnPageOf(235, 0, 50)).toBe(50)
+    expect(rowsOnPageOf(235, 4, 50)).toBe(35)
+    expect(rowsOnPageOf(235, 5, 50)).toBe(0)
+    expect(rowsOnPageOf(0, 0, 50)).toBe(0)
+  })
+
+  it("knows nothing before the total does", () => {
+    expect(rowsOnPageOf(null, 0, 50)).toBeUndefined()
+    expect(rowsOnPageOf(undefined, 0, 50)).toBeUndefined()
   })
 })

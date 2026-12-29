@@ -204,11 +204,6 @@ describe("AuthProvider", () => {
   })
 
   it("keeps isSigningOut true until every concurrent logout's revocation settles", async () => {
-    // A manual sign-out and a stray 401-triggered auto-logout can both call
-    // logout() close together. If the flag cleared on whichever deleteSession
-    // resolves first, an earlier call finishing first would reopen the #557
-    // race while a later, still-pending one could still land and clobber a
-    // fresh sign-in's cookie.
     let resolveFirst!: () => void
     let resolveSecond!: () => void
     const firstPending = new Promise<Response>((resolve) => {

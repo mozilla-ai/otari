@@ -19,9 +19,8 @@ export function TopModelCell({
   if (!state || state.status === "none") {
     return <span className="text-muted">—</span>
   }
-  if (state.status === "loading") {
-    return <Skeleton className="h-[0.8125rem] w-28" />
-  }
+  if (state.status === "loading")
+    return <TopModelPlaceholder isInline={isInline} />
   if (state.status === "failed" || !state.top) {
     return <span className="text-caption">Not loaded</span>
   }
@@ -41,6 +40,31 @@ export function TopModelCell({
         {top.name}
       </span>
       <span className="text-caption">{topModelShare(top, rowCost)}</span>
+    </span>
+  )
+}
+
+/**
+ * The cell while its model is read, in the loaded cell's lines: the name's,
+ * and on a table row the share's under it, so a row keeps its height from
+ * loading through a refetch to loaded. Each line is a zero-width space in the
+ * line's own type, which is what sets the line's height.
+ */
+export function TopModelPlaceholder({ isInline }: { isInline: boolean }) {
+  const name = (
+    <span className="flex items-center">
+      {"\u200b"}
+      <Skeleton className="h-2.5 w-28" />
+    </span>
+  )
+  if (isInline) return name
+  return (
+    <span className="flex min-w-0 flex-col gap-0.5">
+      {name}
+      <span className="flex items-center text-caption">
+        {"\u200b"}
+        <Skeleton className="h-2.5 w-20" />
+      </span>
     </span>
   )
 }

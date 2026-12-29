@@ -1,5 +1,6 @@
 import { useState } from "react"
 
+import { gatewayUrl } from "@/shared/api/client"
 import { useResolvedTheme } from "@/shared/hooks/useTheme"
 
 // A server's logo, which the gateway fetched once and serves from its own
@@ -70,6 +71,7 @@ export function McpServerLogo({
     )
   }
   const tile = logoTile(tone, theme ?? pageTheme)
+  const src = gatewayUrl(url)
   return (
     <span
       aria-hidden
@@ -80,7 +82,10 @@ export function McpServerLogo({
       }`}
     >
       <img
-        src={url}
+        src={src}
+        // A cross-origin image request without CORS carries no Origin, and the
+        // gateway admits a same-site session cookie only from a listed one.
+        crossOrigin={src === url ? undefined : "use-credentials"}
         alt=""
         loading="lazy"
         decoding="async"

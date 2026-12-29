@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -31,6 +32,7 @@ from gateway.services.tenancy import organization_guardrail_runner as runner
 from gateway.services.tenancy.organization_guardrail_definition_service import (
     _definable_spec,
     _validate_arguments,
+    require_own_credentials,
     stored_arguments_problem,
 )
 
@@ -232,6 +234,53 @@ async def test_a_stored_row_within_the_rules_passes_the_check() -> None:
         is None
     )
     assert await stored_arguments_problem("lakera_guard", {}) is None
+
+
+@pytest.fixture
+def own_credentials_required() -> Iterator[None]:
+    """The deployment sets ``organization_guardrails_need_own_credentials``."""
+    require_own_credentials(True)
+    try:
+        yield
+    finally:
+        require_own_credentials(False)
+
+
+@pytest.mark.usefixtures("own_credentials_required")
+@pytest.mark.parametrize(
+    ("guardrail_name", "arguments", "needed"),
+    [
+        ("lakera_guard", {}, "api_key"),
+        ("openai_moderation", {}, "api_key"),
+        ("lakera_guard", {"api_key": " "}, "api_key"),
+        ("watsonx_guardian", {"api_key": "k", "url": "https://eu-de.ml.cloud.ibm.com"}, "project_id or space_id"),
+    ],
+)
+def test_a_deployment_needing_own_credentials_refuses_one_left_to_its_environment(
+    monkeypatch: pytest.MonkeyPatch, guardrail_name: str, arguments: dict[str, Any], needed: str
+) -> None:
+    """Even with no address named: the operator would pay for every check, and meters none of them."""
+    for variable in ("LAKERA_API_KEY", "OPENAI_API_KEY", "WATSONX_APIKEY"):
+        monkeypatch.setenv(variable, "the-operators-key")
+    monkeypatch.setenv("WATSONX_PROJECT_ID", "the-operators-project")
+
+    with pytest.raises(OrganizationGuardrailDefinitionArgumentsError, match=needed):
+        _save(guardrail_name, arguments)
+
+
+@pytest.mark.usefixtures("own_credentials_required")
+def test_a_deployment_needing_own_credentials_takes_a_definition_that_brings_them() -> None:
+    _save("lakera_guard", {"api_key": "k"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("own_credentials_required")
+async def test_a_stored_row_left_to_the_environment_is_refused_when_built_where_own_credentials_are_needed() -> None:
+    problem = await stored_arguments_problem("lakera_guard", {})
+
+    assert problem is not None
+    assert "api_key" in problem
+    assert await stored_arguments_problem("lakera_guard", {"api_key": "k"}) is None
 
 
 # --------------------------------------------------------------------------- #

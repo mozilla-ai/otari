@@ -1,22 +1,3 @@
-"""The guardrails the caller's organization defined for Otari to run itself.
-
-Thin composition over
-`gateway.services.tenancy.organization_guardrail_definition_service`: resolve the
-caller's identity, call the service, return its typed result. The role gate, the
-catalog rules and the secret handling live there, and the domain errors it raises
-carry their own statuses (see `gateway.exceptions.guardrails_exceptions`), so
-nothing here catches them.
-
-A separate surface from ``/api/v1/organizations/me/guardrails`` because the two
-say different things. A definition is *what* a check is, and one of them can be
-mandated under several profiles; a mandate is *where* a check runs and how hard
-it bites. The keys differ with them, which is why the tables do.
-
-Scoped to ``/me`` for the reason the mandates next door are: a deployment with
-no overlay has one organization and the caller's identity already points at it,
-so a request cannot name one.
-"""
-
 import uuid
 from typing import Annotated
 
@@ -37,10 +18,6 @@ from gateway.services.tenancy.organization_guardrail_definition_service import (
     OrganizationGuardrailDefinitionUpdate,
 )
 
-# Master key on the router, as every management router declares it.
-# The role gate is a separate question answered in the service: the credential
-# says a request is the operator's, the membership says whether that identity may
-# spend the organization's vendor accounts.
 router = APIRouter(
     prefix="/organizations/me/guardrail-definitions",
     tags=["organization-guardrail-definitions"],
@@ -108,7 +85,10 @@ async def update_organization_guardrail_definition(
     Organization owners and admins only. Omitted fields are left as they are.
     ``create_kwargs`` replaces the arguments whole when sent, an argument sent as
     ``***`` keeps the value stored under that name, and omitting the field
-    entirely leaves the stored credentials untouched and unread.
+    entirely leaves the stored credentials untouched and unread. A ``***``
+    keeps a credential only while ``guardrail_name`` and every argument that is
+    not a credential, but a top-level number or switch, stay as they were: an
+    edit that changes any of them must type the credentials again, or it is a 400.
 
     The guardrail is rebuilt afterwards and the response reports the outcome in
     ``build_state``, so repairing a credential shows the definition running

@@ -17,7 +17,6 @@ from sqlmodel import col
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.budgets import ScopedBudget, WorkspaceBudgetDefault
 from gateway.models.tenancy import (
-    ActiveOrganizationMemberCreateRequest,
     OrganizationMember,
     Workspace,
     WorkspaceAssignmentRequest,
@@ -31,7 +30,6 @@ from gateway.services.tenancy import OrganizationService, WorkspaceService
 from gateway.services.tenancy.provisioning_service import ensure_bootstrap_identity
 
 from .tenancy_helpers import (
-    NO_BLOCKED_ADDRESSES,
     create_budget,
     create_member,
     create_organization,
@@ -40,6 +38,8 @@ from .tenancy_helpers import (
 )
 
 pytestmark = pytest.mark.asyncio
+
+# Closed signup and no mail, whatever the environment says, so an unsent accept link is always returned.
 
 
 class _Case(NamedTuple):
@@ -82,7 +82,8 @@ async def test_member_joined_materializes_the_workspace_defaults(async_db: Async
     assert [ceiling.budget_id for ceiling in ceilings] == [case.default.budget_id]
 
 
-async def test_member_removed_deletes_the_member_ceilings(async_db: AsyncSession) -> None:
+async def test_member_removed_keeps_the_member_ceilings(async_db: AsyncSession) -> None:
+    """The person gets the membership ID back if added again, so its ceilings wait for them."""
     case = await _case(async_db, slug="acme-removed")
     writes = membership_writes(async_db)
     async with writes["uow"]:
@@ -91,7 +92,7 @@ async def test_member_removed_deletes_the_member_ceilings(async_db: AsyncSession
     async with writes["uow"]:
         await writes["membership_listener"].member_removed(case.member)
 
-    assert await _ceilings_for(async_db, case.member.id) == []
+    assert [ceiling.budget_id for ceiling in await _ceilings_for(async_db, case.member.id)] == [case.default.budget_id]
 
 
 async def test_workspace_deleted_deletes_workspace_and_member_ceilings(async_db: AsyncSession) -> None:
@@ -145,6 +146,9 @@ class RecordingListener:
         self.deleted.append((workspace_id, sorted(member_ids)))
 
     async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None:
+        return None
+
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
         return None
 
 
@@ -227,20 +231,15 @@ async def test_workspace_assignment_announces_new_and_revived_members_only(async
     await async_db.commit()
     listener = RecordingListener()
 
-    await OrganizationService(
-        async_db, uow=UnitOfWork(async_db), membership_listener=listener
-    ).create_active_organization_member_for_user(
-        user=owner,
-        request=ActiveOrganizationMemberCreateRequest(
-            email="target@example.test",
-            role="member",
-            workspace_assignments=[
-                WorkspaceAssignmentRequest(workspace_id=workspace_id, role="member")
-                for workspace_id in (fresh.id, revived.id, already.id)
-            ],
-        ),
-        open_signup=False,
-        blocked_addresses=NO_BLOCKED_ADDRESSES,
+    service = OrganizationService(async_db, uow=UnitOfWork(async_db), membership_listener=listener)
+    await service.admit(
+        organization_id=organization.id,
+        role="member",
+        user_id=target.id,
+        workspaces=[
+            WorkspaceAssignmentRequest(workspace_id=workspace_id, role="member")
+            for workspace_id in (fresh.id, revived.id, already.id)
+        ],
     )
 
     assert active.id not in listener.joined, "an already-active membership is not a join"
@@ -254,16 +253,19 @@ async def test_an_organization_service_without_a_listener_refuses_membership_cha
     owner = await create_member(async_db, organization, role="owner", full_name="Owner")
     workspace = await create_workspace(async_db, organization, name="Engineering", owner=owner)
 
+    newcomer = await UserRepository(async_db).create_local_identity(
+        full_name="New hire",
+        email="new-hire@example.test",
+        active_organization_id=organization.id,
+    )
+    await async_db.commit()
+
     with pytest.raises(RuntimeError):
-        await OrganizationService(async_db, membership_listener=None).create_active_organization_member_for_user(
-            user=owner,
-            request=ActiveOrganizationMemberCreateRequest(
-                email="new-hire@example.test",
-                role="member",
-                workspace_assignments=[WorkspaceAssignmentRequest(workspace_id=workspace.id, role="member")],
-            ),
-            open_signup=False,
-            blocked_addresses=NO_BLOCKED_ADDRESSES,
+        await OrganizationService(async_db, uow=UnitOfWork(async_db), membership_listener=None).admit(
+            organization_id=organization.id,
+            role="member",
+            user_id=newcomer.id,
+            workspaces=[WorkspaceAssignmentRequest(workspace_id=workspace.id, role="member")],
         )
 
 

@@ -101,7 +101,7 @@ describe("KeyMcpAccess", () => {
     ).toBeVisible()
     expect(screen.getByRole("link", { name: "github" })).toHaveAttribute(
       "href",
-      "/tools/mcp-servers/55555555-5555-5555-5555-555555555555",
+      "/mcp-servers/55555555-5555-5555-5555-555555555555",
     )
     expect(screen.getByText("All tools")).toBeVisible()
     expect(screen.getByText("matched the default policy")).toBeVisible()
@@ -110,6 +110,30 @@ describe("KeyMcpAccess", () => {
     expect(screen.getByText("matched the rule for this key")).toBeVisible()
     expect(screen.getByText("No access")).toBeVisible()
     expect(screen.getByText("matched the rule for its owner")).toBeVisible()
+  })
+
+  it("lists the organization's servers with its limit for the workspace", async () => {
+    mockApi({
+      rows: [
+        serverAccess(),
+        serverAccess({
+          server_id: "88888888-8888-8888-8888-888888888888",
+          name: "hub",
+          tools: ["@read"],
+          read_tools: ["get_issue"],
+          organization_tools: ["@read"],
+        }),
+      ],
+    })
+    renderSection()
+
+    expect(await screen.findByRole("link", { name: "hub" })).toHaveAttribute(
+      "href",
+      "/mcp-servers/88888888-8888-8888-8888-888888888888",
+    )
+    expect(screen.getByText("organization limit: Read tools")).toBeVisible()
+    // Only where the organization set one.
+    expect(screen.getAllByText(/^organization limit/)).toHaveLength(1)
   })
 
   it("stays out of the form when the workspace has no servers", async () => {

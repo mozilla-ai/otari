@@ -76,19 +76,29 @@ describe("resolveSignInReturnRoute", () => {
   })
 
   it("sends a page rendered ahead of the router home instead", () => {
-    // Nothing on these is left to do for a session, and three of them carry a
-    // single-use token.
+    // Nothing on these is left to do for a session, and two of them carry a
+    // single-use token the page itself spends.
     for (const route of [
       "/signup",
       "/sign-in/google/callback?code=c&state=s",
       "/sign-in/sso/callback?code=c&state=s",
       "/verify-email?token=t",
       "/reset-password?token=t",
-      "/accept-invitation?token=t",
       "/sso/acme",
     ]) {
       expect(resolveSignInReturnRoute(route)).toBe("/")
     }
+  })
+
+  it("comes back to the accept-invitation page, which signing in does not spend", () => {
+    // Its token is spent by accepting, not by signing in, so the link still works
+    // when the visitor returns holding a session.
+    expect(resolveSignInReturnRoute("/accept-invitation")).toBe(
+      "/accept-invitation",
+    )
+    // The open-redirect guard still applies to it like any other route.
+    expect(resolveSignInReturnRoute("//evil.test/accept-invitation")).toBe("/")
+    expect(resolveSignInReturnRoute("/\\evil.test/accept-invitation")).toBe("/")
   })
 
   it("sends anything that is not a route path in this app home", () => {
@@ -108,7 +118,7 @@ describe("resolveSignInReturnRoute", () => {
 })
 
 /** A deployment with mail off and no OAuth provider, which each test narrows. */
-const NOTHING_CONFIGURED = { mailCanSend: false, oauthProviders: [] } as const
+const NOTHING_CONFIGURED = { mailDelivers: false, oauthProviders: [] } as const
 
 describe("publicAuthPath", () => {
   it("matches on the path alone, so a query string does not hide a known page", () => {
@@ -158,7 +168,7 @@ describe("isPublicAuthPageAvailable", () => {
       expect(
         isPublicAuthPageAvailable(path, {
           ...NOTHING_CONFIGURED,
-          mailCanSend: true,
+          mailDelivers: true,
         }),
       ).toBe(true)
     }
@@ -177,7 +187,7 @@ describe("isPublicAuthPageAvailable", () => {
     // Per provider, not per flow: a gateway with Google configured and GitHub
     // not must answer the GitHub callback with the panel, or a bookmark reaches
     // a page whose only outcome is the gateway's 503.
-    const googleOnly = { mailCanSend: false, oauthProviders: ["google"] }
+    const googleOnly = { mailDelivers: false, oauthProviders: ["google"] }
     expect(
       isPublicAuthPageAvailable("/sign-in/google/callback", googleOnly),
     ).toBe(true)
@@ -192,7 +202,7 @@ describe("isPublicAuthPageAvailable", () => {
   it("does not gate an OAuth callback on mail, which it never sends", () => {
     expect(
       isPublicAuthPageAvailable("/sign-in/google/callback", {
-        mailCanSend: false,
+        mailDelivers: false,
         oauthProviders: ["google"],
       }),
     ).toBe(true)

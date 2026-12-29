@@ -3,7 +3,7 @@
 The deployment hosts openai for everyone and deepseek for Alpha alone. Each
 read that names models or rates (the public catalog, the per-organization
 catalogs, the price list) is asked by a visitor, by members and owners of
-both organizations, and by an organization API key: Alpha's restricted provider
+both organizations, and by an organization API key: Alpha's restricted models
 must reach nobody outside Alpha, and a model the operator switched off must
 reach nobody the deployment would serve it to.
 """
@@ -19,6 +19,7 @@ from fastapi import status
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from gateway.api.routes.models import new_listing_cache
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace, WorkspaceMember
 from gateway.services import model_catalog_service as mcs
@@ -202,29 +203,17 @@ def test_a_visitor_to_the_public_catalog_never_sees_a_provider_restricted_to_one
     assert RESTRICTED_MODEL in _catalog_selectors(_as(client, world, "alpha_member", "/catalog/models"))
 
 
-def _catalog_providers(response: Any) -> set[str]:
-    return {provider["name"] for provider in _ok(response)["providers"]}
-
-
-def test_a_visitor_to_the_public_providers_page_never_sees_a_provider_restricted_to_one_organization(
-    client: TestClient, world: _World
+@pytest.mark.parametrize("who", [None, "alpha_owner", "alpha_member", "beta_owner", "beta_member"])
+def test_everyone_sees_hosted_providers_but_only_alpha_sees_deepseek_models(
+    client: TestClient, world: _World, who: str | None
 ) -> None:
-    assert _catalog_providers(_as(client, world, None, "/catalog/providers")) == {"openai"}
-    detail = _as(client, world, None, "/catalog/providers/deepseek")
-    assert detail.status_code == status.HTTP_404_NOT_FOUND, detail.text
-    assert _ok(_as(client, world, None, "/catalog/providers/openai"))["model_count"] == 1
-
-
-@pytest.mark.parametrize("who", ["alpha_owner", "alpha_member", "beta_owner", "beta_member"])
-def test_each_member_is_shown_the_providers_its_organization_reaches(
-    client: TestClient, world: _World, who: str
-) -> None:
-    alpha = who.startswith("alpha")
-    assert ("deepseek" in _catalog_providers(_as(client, world, who, "/catalog/providers"))) is alpha
-    detail = _as(client, world, who, "/catalog/providers/deepseek")
-    assert detail.status_code == (status.HTTP_200_OK if alpha else status.HTTP_404_NOT_FOUND), detail.text
-    if alpha:
-        assert [model["id"] for model in detail.json()["models"]] == [RESTRICTED_ID]
+    expected = [RESTRICTED_ID] if who and who.startswith("alpha") else []
+    listed = _ok(_as(client, world, who, "/catalog/providers"))
+    assert listed["count"] == 2
+    assert {row["name"]: row["model_count"] for row in listed["providers"]} == {"openai": 1, "deepseek": len(expected)}
+    detail = _ok(_as(client, world, who, "/catalog/providers/deepseek"))
+    assert detail["model_count"] == len(expected)
+    assert [model["id"] for model in detail["models"]] == expected
 
 
 def _api_key(client: TestClient, world: _World, owner: str) -> dict[str, str]:
@@ -311,6 +300,23 @@ def test_an_organization_key_stops_listing_a_hosted_provider_the_operator_took_a
     # The member's session agrees, and the deployment's own view keeps its price list.
     assert OPEN_ID not in {m["id"] for m in _ok(_as(client, world, "beta_member", "/models"))["data"]}
     assert OPEN_ID in _models(client, MASTER)
+
+
+@pytest.mark.parametrize("first", ["alpha_owner", "beta_owner"])
+def test_one_organization_s_kept_listing_is_never_served_to_another_organization_s_key(
+    client: TestClient, world: _World, first: str
+) -> None:
+    # The shared client keeps nothing; this test needs the listings kept.
+    client.app.state.models_listing = new_listing_cache(ttl_seconds=3600.0)  # type: ignore[attr-defined]
+    alpha = _api_key(client, world, "alpha_owner")
+    beta = _api_key(client, world, "beta_owner")
+    keys = {"alpha_owner": alpha, "beta_owner": beta}
+    order = [first, "beta_owner" if first == "alpha_owner" else "alpha_owner"]
+
+    for who in (*order, *order):
+        listed = _models(client, keys[who])
+        assert (RESTRICTED_ID in listed) is (who == "alpha_owner")
+        assert OPEN_ID in listed
 
 
 def test_an_organization_key_still_lists_a_model_it_reaches_on_its_own_key(

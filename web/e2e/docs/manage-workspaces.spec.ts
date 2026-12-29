@@ -1,13 +1,17 @@
 import { expect, test } from "@playwright/test"
 
-import { login, nav, rowMenuItem } from "../helpers"
+import { login, nav, openAccountMenu, rowMenuItem } from "../helpers"
 import { docScreenshot } from "./fixtures"
 
 // The dialog is captured filled in and never submitted, so nothing is created.
 test("create a workspace", async ({ page }) => {
   await login(page)
-  await page.getByRole("link", { name: "Organization", exact: true }).click()
-  await nav(page).getByRole("link", { name: "Workspaces" }).click()
+  const menu = await openAccountMenu(page)
+  await menu.getByRole("link", { name: "Settings", exact: true }).click()
+  await nav(page)
+    .getByRole("region", { name: "Organization" })
+    .getByRole("link", { name: "Workspaces" })
+    .click()
   const workspace = page.getByRole("row", { name: /Default workspace/ })
   // The last workspace's Delete is there, refused: an organization keeps one.
   const remove = await rowMenuItem(workspace, /^Delete/)

@@ -7,7 +7,7 @@ import {
   dismissComboBox,
   expectOk,
   login,
-  openTab,
+  openRow,
   pressRowAction,
 } from "../helpers"
 import { call, docScreenshot, listed } from "./fixtures"
@@ -36,8 +36,12 @@ async function cleanUp(page: Page): Promise<void> {
   const workspace = workspaces.find((w) => w.name === "Default workspace")
   if (!workspace) return
   const base = `/workspaces/${workspace.id}/mcp-servers`
-  for (const server of await listed<{ id: string; name: string }>(page, base)) {
-    if (server.name === SERVER) {
+  for (const server of await listed<{
+    id: string
+    name: string
+    scope?: string
+  }>(page, base)) {
+    if (server.name === SERVER && server.scope !== "organization") {
       await call(page, "DELETE", `${base}/${server.id}`)
     }
   }
@@ -52,10 +56,19 @@ test("configure an MCP server", async ({ page }) => {
   const keyId = await createKey(page)
   try {
     await login(page)
-    await openTab(page, "Tools", "MCP servers")
+    await openRow(page, "MCP servers")
     await page.getByRole("button", { name: "Add MCP server" }).click()
 
     const dialog = page.getByRole("dialog")
+    // The admin is the organization's owner, so the dialog asks whose server it is.
+    const target = dialog.getByRole("radiogroup", { name: "Add to" })
+    await expect(
+      target.getByRole("radio", { name: /^Whole organization/ }),
+    ).toBeChecked()
+    await target.getByText("This workspace", { exact: true }).click()
+    await expect(
+      target.getByRole("radio", { name: /^This workspace/ }),
+    ).toBeChecked()
     await dialog.getByLabel("Name").fill(SERVER)
     await dialog.getByLabel("URL").fill("https://example.com/mcp")
     const account = dialog.getByRole("radiogroup", { name: "Sign-in mode" })
@@ -230,7 +243,7 @@ async function fakeCatalog(page: Page): Promise<void> {
 test("browse the catalog", async ({ page }) => {
   await fakeCatalog(page)
   await login(page)
-  await openTab(page, "Tools", "MCP servers")
+  await openRow(page, "MCP servers")
   await page.getByRole("button", { name: "Browse catalog" }).click()
 
   const dialog = page.getByRole("dialog", { name: "Browse catalog" })
@@ -298,7 +311,7 @@ test("browse the catalog", async ({ page }) => {
 
 test("an empty catalog offers to load it", async ({ page }) => {
   await login(page)
-  await openTab(page, "Tools", "MCP servers")
+  await openRow(page, "MCP servers")
   await page.getByRole("button", { name: "Browse catalog" }).click()
 
   const dialog = page.getByRole("dialog", { name: "Browse catalog" })

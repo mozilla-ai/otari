@@ -143,7 +143,6 @@ export default defineConfig({
     },
   },
   test: {
-    environment: "jsdom",
     globals: true,
     setupFiles: ["./src/tests/setup.ts"],
     // Node 26 installs its own Web Storage globals, and vitest's jsdom
@@ -155,6 +154,9 @@ export default defineConfig({
     // test suite wants from `localStorage`. Opting the test process out hands
     // both globals back to the DOM environment that owns them.
     execArgv: [webStorageOptOut],
+    // `vitest run` defaults to every core but one, which starves a second checkout
+    // testing at the same time.
+    maxWorkers: process.env.CI ? undefined : "50%",
     css: true,
     // Vitest owns the component tests under src/; the Playwright specs in e2e/
     // run in a real browser and must not be collected here.
@@ -166,9 +168,33 @@ export default defineConfig({
     // with no side effects (`apiRouting.ts`) and is tested here, as is the theme
     // decorator, which is what makes those pull request gates rather than
     // something the main-only smoke run finds later.
-    include: [
-      "src/**/*.{test,spec}.{ts,tsx}",
-      ".storybook/**/*.{test,spec}.{ts,tsx}",
+    //
+    // Building a jsdom costs more than most plain `.ts` tests take to run, so
+    // those start without one. A `.ts` test that needs the DOM opens with
+    // `// @vitest-environment jsdom`.
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "dom",
+          environment: "jsdom",
+          include: [
+            "src/**/*.{test,spec}.tsx",
+            ".storybook/**/*.{test,spec}.tsx",
+          ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "node",
+          environment: "node",
+          include: [
+            "src/**/*.{test,spec}.ts",
+            ".storybook/**/*.{test,spec}.ts",
+          ],
+        },
+      },
     ],
   },
 })

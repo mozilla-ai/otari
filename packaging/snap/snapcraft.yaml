@@ -1,0 +1,64 @@
+# .github/workflows/otari-snap.yml stages the Release's otari_cli sdist and
+# requirements.txt beside this file before it builds.
+#
+# Classic confinement: `otari claude` and the others exec a coding tool from
+# the host, `otari hook` runs git and the repository's own verifier scripts,
+# and `otari setup` writes ~/.claude, ~/.codex and ~/.otari. A strict snap can
+# do none of that.
+name: otari
+title: Otari
+summary: Connect your coding agents to Otari and keep them within guardrails
+description: |
+  The otari command a developer runs next to a coding agent. It connects
+  Claude Code, Codex, OpenCode and pi to an Otari gateway with one browser
+  approval, runs the repository's Agent Guardrails as a hook, and imports
+  Claude Code usage that Otari did not proxy.
+
+  Run `otari setup` to connect this machine.
+license: Apache-2.0
+website: https://github.com/mozilla-ai/otari
+source-code: https://github.com/mozilla-ai/otari
+issues: https://github.com/mozilla-ai/otari/issues
+adopt-info: otari
+# core26 ships Python 3.14; the CLI needs 3.13 or newer, and core24 has 3.12.
+base: core26
+confinement: classic
+grade: stable
+
+platforms:
+  amd64:
+  arm64:
+
+apps:
+  otari:
+    # -I: a classic snap inherits the host's environment, and a PYTHONPATH or
+    # PYTHONHOME there must not reach the snap's own interpreter.
+    command: bin/python3 -I $SNAP/bin/otari
+
+parts:
+  otari:
+    plugin: python
+    source: otari_cli.tar.gz
+    source-type: tar
+    # The closure exported from uv.lock, with hashes, installed before the
+    # sdist so pip resolves nothing of its own.
+    python-requirements: [requirements.txt]
+    python-packages: []
+    # A classic snap bundles its interpreter, and patchelf points it at
+    # core26's loader and libraries rather than the host's.
+    stage-packages:
+      - python3.14-minimal
+      - libpython3.14-minimal
+      - libpython3.14-stdlib
+    build-attributes:
+      - enable-patchelf
+    # The venv's pyvenv.cfg names the build machine's /usr/bin as its home,
+    # where an installed snap's Python looks for its standard library; point
+    # it at the interpreter staged in the snap.
+    override-build: |
+      craftctl default
+      sed -i 's|^home = .*|home = /snap/otari/current/usr/bin|' "$CRAFT_PART_INSTALL/pyvenv.cfg"
+    override-pull: |
+      craftctl default
+      cp "$CRAFT_PROJECT_DIR/requirements.txt" requirements.txt
+      craftctl set version="$(sed -n 's/^Version: //p' PKG-INFO | head -n 1)"

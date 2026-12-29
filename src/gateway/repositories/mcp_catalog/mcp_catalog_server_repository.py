@@ -1,5 +1,3 @@
-"""Data access for ``mcp_catalog_servers``. Flushes, never commits."""
-
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Never
@@ -15,8 +13,6 @@ from gateway.schemas.mcp_catalog import McpCatalogEntry
 
 
 class McpCatalogServerRepository(BaseRepository[McpCatalogServer, McpCatalogEntry, Never]):
-    """Repository for the catalog's servers."""
-
     def __init__(self, db: AsyncSession | UnitOfWork) -> None:
         super().__init__(db, McpCatalogServer)
 
@@ -29,13 +25,6 @@ class McpCatalogServerRepository(BaseRepository[McpCatalogServer, McpCatalogEntr
         exclude_urls: Sequence[str] = (),
         exclude_names: Sequence[str] = (),
     ) -> tuple[Sequence[McpCatalogServer], int]:
-        """A page of the servers whose name, title or description contains ``query``, and how many match in all.
-
-        A title that starts with the query comes first, then a title that contains it, then a match in
-        the name or description alone; within each, a maker's own server, then by title. An empty query
-        matches every server, by title. One listed at any of ``exclude_urls``, exactly as spelled, or named in
-        ``exclude_names`` is left out of the page and the count alike.
-        """
         statement = select(McpCatalogServer)
         count = select(func.count()).select_from(McpCatalogServer)
         if exclude_urls:
@@ -69,14 +58,12 @@ class McpCatalogServerRepository(BaseRepository[McpCatalogServer, McpCatalogEntr
         return result.scalar_one_or_none()
 
     async def by_names(self, names: Sequence[str]) -> list[McpCatalogServer]:
-        """The servers these names identify."""
         if not names:
             return []
         result = await self.db.execute(select(McpCatalogServer).where(McpCatalogServer.name.in_(set(names))))
         return list(result.scalars().all())
 
     async def by_urls(self, urls: Sequence[str]) -> list[McpCatalogServer]:
-        """The servers listed at any of ``urls``, exactly as spelled, by name."""
         if not urls:
             return []
         result = await self.db.execute(
@@ -85,10 +72,6 @@ class McpCatalogServerRepository(BaseRepository[McpCatalogServer, McpCatalogEntr
         return list(result.scalars().all())
 
     async def upsert(self, entries: Sequence[McpCatalogEntry], *, seen_at: datetime) -> None:
-        """Store ``entries`` by name, each marked as seen by the sync that began at ``seen_at``.
-
-        The sync leaves out what the database cannot hold before it gets here, so a refusal is raised.
-        """
         if not entries:
             return
         names = [entry.name for entry in entries]
@@ -112,14 +95,12 @@ class McpCatalogServerRepository(BaseRepository[McpCatalogServer, McpCatalogEntr
         await self.db.flush()
 
     async def count_unseen(self, before: datetime) -> int:
-        """How many servers no sync has listed since ``before``."""
         result = await self.db.execute(
             select(func.count()).select_from(McpCatalogServer).where(McpCatalogServer.last_seen_at < before)
         )
         return result.scalar_one()
 
     async def delete_unseen(self, before: datetime) -> int:
-        """Delete the servers no sync has listed since ``before``. Returns how many."""
         result = await self.db.execute(
             delete(McpCatalogServer)
             .where(McpCatalogServer.last_seen_at < before)

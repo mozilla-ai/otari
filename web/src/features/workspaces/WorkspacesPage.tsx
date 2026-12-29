@@ -15,6 +15,7 @@ import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { Field } from "@/design-system/forms/Field"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
+import { PageStack } from "@/design-system/layout/PageStack"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { budgetLabeler, shortBudgetId } from "@/features/budgets/budgetLabel"
 import { canManage } from "@/features/organization/roles"
@@ -121,13 +122,8 @@ export function CreateWorkspaceForm({
 }) {
   const create = useCreateWorkspace()
   const createDefault = useCreateWorkspaceBudgetDefault()
-  // The budgets list is a deployment-wide read that answers 403 to an
-  // organization admin who does not operate the deployment (#821), so it is not
-  // asked for unless the caller may read it, and the default-budget picker it
-  // feeds is withheld with it (the OrganizationMembersPage pattern, otari#838):
-  // offered anyway, the picker could only say "No default", which misreads as
-  // the deployment having no budgets. Resolved here rather than passed in
-  // because the workspace switcher offers this same form.
+  // `/budgets` 403s for a non-operator, so the read and its picker are skipped.
+  // Resolved here, not passed in, because the scope switcher renders this form.
   const { isOperator } = useDeploymentOperator()
   const budgets = useBudgets(isOperator)
   const [name, setName] = useState("")
@@ -306,11 +302,7 @@ export function CreateWorkspaceForm({
 export function WorkspacesPage() {
   const context = useOrganizationContext()
   const workspaces = useWorkspaces()
-  // The budgets read is deployment-wide and answers 403 to an organization
-  // admin who does not operate the deployment (#821), so it is not asked for
-  // unless the caller may read it, and the column it names is withheld with it
-  // (the OrganizationMembersPage pattern, otari#838): without the names, every
-  // cell could only echo a UUID fragment of the default's id.
+  // `/budgets` 403s for a non-operator, so the read and its column are skipped.
   const { isOperator } = useDeploymentOperator()
   const budgets = useBudgets(isOperator)
   const remove = useDeleteWorkspace()
@@ -319,7 +311,7 @@ export function WorkspacesPage() {
   // Bumped on each open, and the create form is keyed on it, so the draft is
   // fresh every time and untouched through the exit: the dialog keeps its
   // content while it animates out, so clearing on the way out would blank the
-  // body in front of the operator. See feedback.md, "A draft is fresh on every
+  // body in front of the operator. See dialogs.md, "A draft is fresh on every
   // open and untouched through the exit".
   const [creatingCount, setCreatingCount] = useState(0)
   // Where focus lands when the empty state's CTA has gone, which is what the
@@ -508,7 +500,7 @@ export function WorkspacesPage() {
   ])
 
   return (
-    <div className="flex flex-col">
+    <PageStack>
       <PageIntro
         title="Workspaces"
         action={
@@ -589,6 +581,6 @@ export function WorkspacesPage() {
           }
         }}
       />
-    </div>
+    </PageStack>
   )
 }

@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { type RefObject, useState } from "react"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { FieldMessages } from "@/design-system/forms/FieldMessages"
 import { Segmented } from "@/design-system/navigation/Segmented"
@@ -27,7 +27,7 @@ import {
 import { useWorkspaces } from "@/shared/api/workspaces"
 
 /**
- * New rule: who it applies to, then the limit. A spend rule is the kind this
+ * New guardrail: who it applies to, then the limit. A budget is the kind this
  * page can make, through the same budget and ceiling writes as everywhere else
  * a limit is set; the other kinds are made where they live today.
  *
@@ -35,13 +35,20 @@ import { useWorkspaces } from "@/shared/api/workspaces"
  * workspaces, people and keys. The second step's row is there from the start
  * and every state of it is the same height, so the dialog does not move.
  */
-export function NewRuleDialog({ onClose }: { onClose: () => void }) {
+export function NewRuleDialog({
+  onClose,
+  returnFocusRef,
+}: {
+  onClose: () => void
+  /** Where focus lands when the flow ends, from either step. */
+  returnFocusRef?: RefObject<HTMLElement | null>
+}) {
   const organization = useOrganizationContext().data?.organization
   const workspaces = useWorkspaces()
   const members = useOrganizationMembers()
   const keys = useKeys()
   const ceilings = useAllSpendCeilings()
-  // One clock for the dialog's life, as the Rules page keeps one.
+  // One clock for the dialog's life, as the Guardrails page keeps one.
   const [now] = useState(() => Date.now())
   const [kind, setKind] = useState<TargetKind>()
   const [choice, setChoice] = useState("")
@@ -71,6 +78,7 @@ export function NewRuleDialog({ onClose }: { onClose: () => void }) {
         target={target}
         {...limitDialogCopy(target)}
         onClose={onClose}
+        returnFocusRef={returnFocusRef}
       />
     )
   }
@@ -81,8 +89,9 @@ export function NewRuleDialog({ onClose }: { onClose: () => void }) {
       onOpenChange={(open) => {
         if (!open) onClose()
       }}
-      title="New rule"
-      description="A spend rule: who it applies to, then how much and how often it resets."
+      title="New guardrail"
+      returnFocusRef={returnFocusRef}
+      description="A budget: who it applies to, then how much and how often it resets."
       submitLabel={picked?.own ? "Edit limit" : "Next"}
       isPending={false}
       error={ceilings.error ?? workspaces.error ?? members.error ?? keys.error}
@@ -163,8 +172,8 @@ export function NewRuleDialog({ onClose }: { onClose: () => void }) {
         />
       )}
       <p className="text-caption">
-        Model access is set on Members &amp; roles, and guardrails on the
-        organization’s Guardrails page. Rules for commands and files live in
+        Model access is set on Members &amp; roles, and content moderation on
+        the organization’s Guardrails page. Rules for commands and files live in
         each repository’s <code className="font-mono">.otari</code> directory.
       </p>
     </FormDialog>

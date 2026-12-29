@@ -1,5 +1,3 @@
-"""Data access for ``trace_content_shares`` and ``trace_content_reads``. Flushes, never commits."""
-
 import uuid
 from collections.abc import Collection, Sequence
 from datetime import datetime
@@ -13,8 +11,6 @@ from gateway.repositories.base_repository import BaseRepository
 
 
 class ContentShareRepository(BaseRepository[TraceContentShare, Never, Never]):
-    """Store a session's shares and the reads made through them, and find the one a reader may use."""
-
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, TraceContentShare)
 
@@ -27,7 +23,6 @@ class ContentShareRepository(BaseRepository[TraceContentShare, Never, Never]):
         note: str | None,
         shared_by_user_id: uuid.UUID,
     ) -> TraceContentShare:
-        """Stage a new share."""
         share = TraceContentShare(
             workspace_id=workspace_id,
             trace_id=trace_id,
@@ -42,10 +37,8 @@ class ContentShareRepository(BaseRepository[TraceContentShare, Never, Never]):
     async def for_trace(
         self, workspace_id: uuid.UUID, trace_id: str, *, limit: int, offset: int = 0
     ) -> Sequence[TraceContentShare]:
-        """A page of the shares the session has had: the running ones first, then the rest, newest first in each.
-
-        Running first, so however many ended shares a session gathers, the ones that
-        still let someone read are on the first page.
+        """Running first, so however many ended shares a session gathers, the ones that still let
+        someone read are on the first page.
         """
         running = TraceContentShare.revoked_at.is_(None)
         result = await self.db.execute(
@@ -60,7 +53,6 @@ class ContentShareRepository(BaseRepository[TraceContentShare, Never, Never]):
     async def active(
         self, workspace_id: uuid.UUID, trace_id: str, audiences: Collection[str]
     ) -> TraceContentShare | None:
-        """The newest share of the session to any of ``audiences`` that has not ended."""
         result = await self.db.execute(
             select(TraceContentShare)
             .where(
@@ -75,7 +67,6 @@ class ContentShareRepository(BaseRepository[TraceContentShare, Never, Never]):
         return result.scalars().first()
 
     async def find(self, workspace_id: uuid.UUID, trace_id: str, share_id: uuid.UUID) -> TraceContentShare | None:
-        """The session's share by id, or None when the session holds no such share."""
         result = await self.db.execute(
             select(TraceContentShare).where(
                 TraceContentShare.id == share_id,
@@ -86,19 +77,16 @@ class ContentShareRepository(BaseRepository[TraceContentShare, Never, Never]):
         return result.scalars().first()
 
     async def renote(self, share: TraceContentShare, note: str | None) -> None:
-        """Stage the share's note, unless it is already what is given."""
         if share.note != note:
             share.note = note
             await self.db.flush()
 
     async def revoke(self, share: TraceContentShare, now: datetime) -> None:
-        """Stage the share's end, unless it already ended."""
         if share.revoked_at is None:
             share.revoked_at = now
             await self.db.flush()
 
     async def revoke_by(self, workspace_ids: Collection[uuid.UUID], user_id: uuid.UUID, now: datetime) -> None:
-        """Stage the end of every running share this user made in any of the workspaces, in one statement."""
         if not workspace_ids:
             return
         await self.db.execute(
@@ -112,7 +100,6 @@ class ContentShareRepository(BaseRepository[TraceContentShare, Never, Never]):
         )
 
     async def revoke_all_by(self, user_id: uuid.UUID, now: datetime) -> None:
-        """Stage the end of every running share this user made, in any workspace, in one statement."""
         await self.db.execute(
             update(TraceContentShare)
             .where(TraceContentShare.shared_by_user_id == user_id, TraceContentShare.revoked_at.is_(None))
@@ -128,7 +115,6 @@ class ContentShareRepository(BaseRepository[TraceContentShare, Never, Never]):
         *,
         unless_since: datetime,
     ) -> None:
-        """Stage the record of one read through a share, unless this reader already has one since ``unless_since``."""
         share_id = share.id
         recent = await self.db.execute(
             select(TraceContentRead.id)
@@ -155,7 +141,6 @@ class ContentShareRepository(BaseRepository[TraceContentShare, Never, Never]):
         await self.db.flush()
 
     async def latest_reads(self, share_ids: Sequence[uuid.UUID], *, per_share: int) -> Sequence[TraceContentRead]:
-        """The newest ``per_share`` reads through each of these shares, newest first."""
         if not share_ids:
             return []
         rank = (
@@ -173,7 +158,6 @@ class ContentShareRepository(BaseRepository[TraceContentShare, Never, Never]):
         return result.scalars().all()
 
     async def read_counts(self, share_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, int]:
-        """How many reads each of these shares has had."""
         if not share_ids:
             return {}
         result = await self.db.execute(
@@ -184,7 +168,6 @@ class ContentShareRepository(BaseRepository[TraceContentShare, Never, Never]):
         return {share_id: int(count) for share_id, count in result.tuples().all() if share_id is not None}
 
     async def reads_page(self, share_id: uuid.UUID, *, limit: int, offset: int = 0) -> Sequence[TraceContentRead]:
-        """A page of the reads through one share, newest first."""
         result = await self.db.execute(
             select(TraceContentRead)
             .where(TraceContentRead.share_id == share_id)
@@ -195,7 +178,6 @@ class ContentShareRepository(BaseRepository[TraceContentShare, Never, Never]):
         return result.scalars().all()
 
     async def forget_session_user(self, user_id: str) -> None:
-        """Clear whose session each read was of, for that user's erasure; the reads themselves stay recorded."""
         await self.db.execute(
             update(TraceContentRead).where(TraceContentRead.session_user_id == user_id).values(session_user_id=None)
         )

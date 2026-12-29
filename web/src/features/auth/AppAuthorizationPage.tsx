@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { FiArrowRight, FiCheck, FiCpu, FiGrid, FiShield } from "react-icons/fi"
+import { FiArrowRight, FiGrid } from "react-icons/fi"
 import type { Workspace } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -16,6 +16,10 @@ import {
   useOAuthApp,
   useOAuthAppWorkspaces,
 } from "@/shared/api/oauthApps"
+import {
+  useDeploymentOperator,
+  useOrganizationContext,
+} from "@/shared/api/organizations"
 import { LoginPageShell } from "./LoginPageShell"
 
 const EXPIRATIONS: { value: AppApproval["expiration"]; label: string }[] = [
@@ -29,13 +33,28 @@ const EXPIRATIONS: { value: AppApproval["expiration"]; label: string }[] = [
   { value: "1-year", label: "In 1 year" },
 ]
 
+// An MCP client registered itself, so nobody vouches for it: its sign-in always
+// ends, within 90 days, and an expiry its link suggests is not taken.
+const SIGN_IN_EXPIRATIONS = EXPIRATIONS.filter((choice) =>
+  ["1-day", "7-days", "30-days", "90-days"].includes(choice.value),
+)
+
 /** A positive amount under a million dollars, in whole cents, as the server accepts. */
 function isLimit(value: string) {
   return /^\d{1,6}(\.\d{1,2})?$/.test(value) && Number(value) > 0
 }
 
-function expirationFrom(value: string | null): AppApproval["expiration"] {
-  return EXPIRATIONS.find((choice) => choice.value === value)?.value ?? "never"
+function expirationFrom(
+  value: string | null,
+): AppApproval["expiration"] | undefined {
+  return EXPIRATIONS.find((choice) => choice.value === value)?.value
+}
+
+/** The origin a grant returns to; a loopback one drops its scheme to stay short. */
+function returnTarget(redirectUri: string) {
+  const url = new URL(redirectUri)
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+  return loopback ? url.host : url.origin
 }
 
 /** Consent stays behind the dashboard's normal session gate. */
@@ -48,17 +67,28 @@ export function AppAuthorizationPage() {
     const suggested = params.get("limit") ?? ""
     return isLimit(suggested) ? suggested : ""
   })
-  const [expiration, setExpiration] = useState(() =>
+  const [chosenExpiration, setExpiration] = useState(() =>
     expirationFrom(params.get("expiration")),
   )
+  const [signInExpiration, setSignInExpiration] =
+    useState<AppApproval["expiration"]>("30-days")
   const limitInvalid = limit !== "" && !isLimit(limit)
   const app = useOAuthApp(
     params.get("client_id") ?? "",
     params.get("redirect_uri") ?? "",
   )
+  // A self-registered client, such as an MCP client, is given the person's own
+  // read-only access token: no workspace to bill and no limit to set.
+  const isAccessToken = app.data?.credential === "access_token"
+  const expiration = isAccessToken
+    ? signInExpiration
+    : (chosenExpiration ?? "never")
+  const context = useOrganizationContext(isAccessToken)
+  const organization = context.data?.organization
+  const { isOperator } = useDeploymentOperator(isAccessToken)
   const workspaces = useOAuthAppWorkspaces(
     search,
-    Boolean(app.data) && !app.error,
+    Boolean(app.data) && !app.error && !isAccessToken,
   )
   const approval = useAuthorizeOAuthApp(params, app.data?.scopes ?? [])
   const choices = workspaces.data?.data ?? []
@@ -82,10 +112,39 @@ export function AppAuthorizationPage() {
     !choices.some((choice) => choice.id === selectedWorkspace.id)
       ? [...choices, selectedWorkspace]
       : choices
-  const failure = app.error ?? workspaces.error ?? approval.error
+  const failure =
+    app.error ??
+    workspaces.error ??
+    (isAccessToken ? context.error : null) ??
+    approval.error
   const loading =
     (app.isPending && !app.data) ||
-    (Boolean(app.data) && workspaces.isPending && !workspaces.data)
+    (Boolean(app.data) &&
+      !isAccessToken &&
+      workspaces.isPending &&
+      !workspaces.data) ||
+    (isAccessToken && context.isPending)
+  const subtitle = !app.data ? (
+    "Review this app's access to your workspace."
+  ) : isAccessToken ? (
+    organization ? (
+      <>
+        {app.data.name} wants to read{" "}
+        <span className="text-foreground">{organization.name}</span>, as you.
+      </>
+    ) : (
+      `${app.data.name} wants to read your organization, as you.`
+    )
+  ) : soleWorkspace ? (
+    <>
+      {app.data.name} wants to use{" "}
+      <span className="text-foreground">{soleWorkspace.name}</span>.
+    </>
+  ) : choices.length > 1 || search ? (
+    `${app.data.name} wants to use one of your workspaces.`
+  ) : (
+    `${app.data.name} wants to use your Otari workspace.`
+  )
   const deny = () => {
     if (!app.data || app.error) return
     const url = new URL(app.data.redirect_uri)
@@ -115,13 +174,9 @@ export function AppAuthorizationPage() {
       </div>
       <div className="flex flex-col gap-2 text-center">
         <h1 className="text-display text-balance">
-          {app.data ? `Connect to ${app.data.name}` : "Connect an app"}
+          {app.data ? `Connect ${app.data.name}` : "Connect an app"}
         </h1>
-        <p className="text-body text-muted text-pretty">
-          {app.data
-            ? `${app.data.name} would like to use your Otari workspace.`
-            : "Review this app's access to your workspace."}
-        </p>
+        <p className="text-body text-muted text-pretty">{subtitle}</p>
       </div>
       <ErrorBanner error={failure} />
       {loading && <PageLoading label="Loading connection details…" />}
@@ -133,18 +188,19 @@ export function AppAuthorizationPage() {
               <span className="text-mono-caption">{app.data.name}</span>.
             </InfoBanner>
           )}
-          <div className="flex flex-col gap-4 border-y border-border py-5">
+          <div className="my-2 flex flex-col gap-2">
             <h2 className="text-overline">What you’re allowing</h2>
-            <div className="flex items-start gap-3">
-              <FiCpu
-                aria-hidden="true"
-                className="mt-0.5 size-4 shrink-0 text-muted"
-              />
-              <div className="flex flex-col gap-1">
-                <p className="text-emphasis">
-                  This app will be able to, with the access you have in this
-                  workspace:
-                </p>
+            {isAccessToken ? (
+              <p className="text-caption">
+                This app will read what you can see in Otari, as you: usage,
+                requests, budgets and keys. It cannot change anything or call
+                models.
+                {isOperator
+                  ? " Because you operate this deployment, that includes its settings and every key, member and trace."
+                  : null}
+              </p>
+            ) : (
+              <>
                 <ul className="flex flex-col gap-1">
                   {app.data.scopes.map((scope) => {
                     // A gateway newer than this bundle can name a scope it has
@@ -163,40 +219,21 @@ export function AppAuthorizationPage() {
                     )
                   })}
                 </ul>
-              </div>
-            </div>
-            <div className="flex items-start gap-3">
-              <FiShield
-                aria-hidden="true"
-                className="mt-0.5 size-4 shrink-0 text-muted"
-              />
-              <div className="flex flex-col gap-1">
-                <p className="text-emphasis">Your limits stay in place</p>
-                <p className="text-caption">
-                  Requests count toward your existing budgets. Your provider
-                  keys stay in Otari.
+                <p className="pt-1 text-caption text-subtle">
+                  Only with the access you have in this workspace. Requests
+                  count toward your budgets, and your provider keys stay in
+                  Otari.
                 </p>
-              </div>
-            </div>
+              </>
+            )}
           </div>
-          {soleWorkspace && selectedWorkspace ? (
-            <div className="flex flex-col gap-2">
-              <h2 className="text-overline">Workspace</h2>
-              <div className="flex items-center gap-3 border border-border-strong bg-background p-3">
-                <FiGrid
-                  className="size-4 shrink-0 text-muted"
-                  aria-hidden="true"
-                />
-                <span className="min-w-0 flex-1 break-words text-emphasis">
-                  {selectedWorkspace.name}
-                </span>
-                <FiCheck
-                  className="size-4 shrink-0 text-success"
-                  aria-hidden="true"
-                />
-              </div>
-            </div>
-          ) : choices.length > 0 || search ? (
+          {isAccessToken ? (
+            organization ? null : (
+              <p role="status" className="text-body text-muted">
+                You aren’t in an organization to connect.
+              </p>
+            )
+          ) : soleWorkspace ? null : choices.length > 0 || search ? (
             <ComboBoxField
               label="Workspace"
               value={selectedWorkspace?.id ?? ""}
@@ -221,71 +258,96 @@ export function AppAuthorizationPage() {
               administrator for workspace access.
             </p>
           ) : null}
-          <div className="grid gap-4 sm:grid-cols-2">
-            {app.data.spend_limits && (
-              <Field
-                label="Spending limit (USD)"
-                value={limit}
-                onChange={setLimit}
-                placeholder="No limit"
-                inputMode="decimal"
+          {/* Each field reserves a line for its message, so the gaps below it are small. */}
+          <div className="flex flex-col gap-2">
+            <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+              {app.data.spend_limits && !isAccessToken && (
+                <Field
+                  label="Spending limit (USD)"
+                  value={limit}
+                  onChange={setLimit}
+                  placeholder="No limit"
+                  inputMode="decimal"
+                  isDisabled={approval.isPending}
+                  isInvalid={limitInvalid}
+                  errorMessage="Enter an amount above 0 and under 1,000,000, in dollars and cents."
+                />
+              )}
+              {isAccessToken ? (
+                <Select
+                  label="Access expires"
+                  value={signInExpiration}
+                  onChange={(value) =>
+                    setSignInExpiration(
+                      SIGN_IN_EXPIRATIONS.find(
+                        (choice) => choice.value === value,
+                      )?.value ?? "30-days",
+                    )
+                  }
+                  options={SIGN_IN_EXPIRATIONS}
+                  isDisabled={approval.isPending}
+                />
+              ) : (
+                <Select
+                  label="Key expires"
+                  value={expiration}
+                  onChange={(value) => setExpiration(expirationFrom(value))}
+                  options={EXPIRATIONS}
+                  isDisabled={approval.isPending}
+                />
+              )}
+            </div>
+            <div className="flex flex-col gap-2">
+              <Button
+                variant="primary"
+                fullWidth
+                isPending={approval.isPending}
+                isDisabled={
+                  (!isAccessToken && !selectedWorkspace) ||
+                  (isAccessToken && !organization) ||
+                  limitInvalid ||
+                  Boolean(workspaces.error) ||
+                  workspaces.isFetching ||
+                  approval.isPending
+                }
+                onPress={() => {
+                  if (isAccessToken && organization) {
+                    approval.mutate({
+                      organizationId: organization.id,
+                      limit: "",
+                      expiration,
+                    })
+                  } else if (selectedWorkspace) {
+                    approval.mutate({
+                      workspaceId: selectedWorkspace.id,
+                      limit: app.data.spend_limits ? limit : "",
+                      expiration,
+                    })
+                  }
+                }}
+              >
+                Allow access{" "}
+                <FiArrowRight className="size-4" aria-hidden="true" />
+              </Button>
+              <Button
+                variant="ghost"
+                fullWidth
                 isDisabled={approval.isPending}
-                isInvalid={limitInvalid}
-                errorMessage="Enter an amount above 0 and under 1,000,000, in dollars and cents."
-              />
-            )}
-            <Select
-              label="Key expires"
-              value={expiration}
-              onChange={(value) => setExpiration(expirationFrom(value))}
-              options={EXPIRATIONS}
-              isDisabled={approval.isPending}
-            />
+                onPress={deny}
+              >
+                Cancel
+              </Button>
+            </div>
           </div>
-          <div className="flex flex-col gap-2 pt-1">
-            <Button
-              variant="primary"
-              fullWidth
-              isPending={approval.isPending}
-              isDisabled={
-                !selectedWorkspace ||
-                limitInvalid ||
-                Boolean(workspaces.error) ||
-                workspaces.isFetching ||
-                approval.isPending
-              }
-              onPress={() =>
-                selectedWorkspace &&
-                approval.mutate({
-                  workspaceId: selectedWorkspace.id,
-                  limit: app.data.spend_limits ? limit : "",
-                  expiration,
-                })
-              }
-            >
-              Allow access{" "}
-              <FiArrowRight className="size-4" aria-hidden="true" />
-            </Button>
-            <Button
-              variant="ghost"
-              fullWidth
-              isDisabled={approval.isPending}
-              onPress={deny}
-            >
-              Cancel
-            </Button>
-          </div>
-          <div className="flex flex-col gap-2 border-t border-border pt-4 text-center">
-            <p className="text-caption">
-              You can revoke access anytime from API keys in Otari.
-            </p>
-            <p className="text-caption text-subtle break-words">
-              Return to{" "}
-              <span className="text-mono-caption">
-                {new URL(app.data.redirect_uri).origin}
-              </span>
-            </p>
-          </div>
+          <p className="text-caption text-subtle text-center break-words">
+            {isAccessToken
+              ? "Revoke anytime from Account settings"
+              : "Revoke anytime from API keys"}
+            {" · Returns to "}
+            <span className="text-mono-caption">
+              {returnTarget(app.data.redirect_uri)}
+            </span>
+          </p>
         </>
       )}
     </LoginPageShell>

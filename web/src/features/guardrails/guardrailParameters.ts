@@ -242,6 +242,65 @@ function coerce(
   return text
 }
 
+/** A value as JSON with its object keys sorted, so key order alone is no difference. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, nested: unknown) =>
+    nested !== null && typeof nested === "object" && !Array.isArray(nested)
+      ? Object.fromEntries(
+          Object.entries(nested).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        )
+      : nested,
+  )
+}
+
+/** Whether two argument maps say the same, whatever the order of their keys. */
+export function sameArguments(
+  a: Record<string, unknown> | null,
+  b: Record<string, unknown> | null,
+): boolean {
+  return canonical(a) === canonical(b)
+}
+
+/** The arguments without the null ones, which name nothing and which a form leaves out. */
+function withoutNulls(args: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(args).filter(
+      ([, value]) => value !== null && value !== undefined,
+    ),
+  )
+}
+
+/**
+ * Whether two argument maps differ in anything but a top-level number or
+ * switch, as the gateway reads it before keeping a masked secret: any text
+ * among the arguments (an address, a host, a provider), any nested value and
+ * any added or dropped argument can decide where the secret goes. A null
+ * argument counts as none. Mask the secrets on both sides first.
+ */
+export function changesBesideSecrets(
+  storedArgs: Record<string, unknown>,
+  builtArgs: Record<string, unknown>,
+): boolean {
+  const before = withoutNulls(storedArgs)
+  const after = withoutNulls(builtArgs)
+  const names = Object.keys(before)
+  if (
+    names.length !== Object.keys(after).length ||
+    names.some((name) => !(name in after))
+  ) {
+    return true
+  }
+  const isSetting = (value: unknown) =>
+    typeof value === "number" || typeof value === "boolean"
+  return names.some(
+    (name) =>
+      canonical(before[name]) !== canonical(after[name]) &&
+      !(isSetting(before[name]) && isSetting(after[name])),
+  )
+}
+
 /**
  * Assemble the typed fields and the raw editor into one `validate_kwargs`.
  *

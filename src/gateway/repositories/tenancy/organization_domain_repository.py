@@ -1,5 +1,3 @@
-"""Data access for organization email-domain claims."""
-
 import uuid
 from datetime import datetime
 from typing import Any
@@ -16,19 +14,12 @@ from gateway.repositories.base_repository import BaseRepository
 class OrganizationDomainRepository(
     BaseRepository[OrganizationDomain, OrganizationDomainCreate, OrganizationDomainUpdate]
 ):
-    """Repository for organization domain rows."""
-
     def __init__(self, db: AsyncSession | UnitOfWork):
         super().__init__(db, OrganizationDomain)
 
     async def get_verified_by_domain(self, domain: str) -> OrganizationDomain | None:
-        """Return the one *proven* claim on ``domain``, or None.
-
-        Deployment-wide rather than scoped to an organization: this is the
-        sign-in lookup, and at that point there is no organization to scope by.
-        At most one row can match, which is what the partial unique index
-        guarantees; unproven claims are excluded here because they grant
-        nothing and any number of organizations may hold one.
+        """At most one proven claim can match, per the partial unique index; unproven claims are
+        excluded since any number of organizations may hold one.
         """
         result = await self.db.execute(
             select(OrganizationDomain).where(
@@ -43,7 +34,6 @@ class OrganizationDomainRepository(
         domain: str,
         organization_id: uuid.UUID,
     ) -> OrganizationDomain | None:
-        """Return this organization's own claim on ``domain``, or None."""
         result = await self.db.execute(
             select(OrganizationDomain).where(
                 col(OrganizationDomain.domain) == domain,
@@ -53,7 +43,6 @@ class OrganizationDomainRepository(
         return result.scalars().first()
 
     async def count_for_organization(self, organization_id: uuid.UUID) -> int:
-        """How many domains this organization currently claims."""
         result = await self.db.execute(
             select(func.count())
             .select_from(OrganizationDomain)
@@ -66,11 +55,8 @@ class OrganizationDomainRepository(
         organization_domain_id: uuid.UUID,
         organization_id: uuid.UUID,
     ) -> OrganizationDomain | None:
-        """Return one claim, only if it belongs to this organization.
-
-        Both halves in the query rather than a fetch and an ownership check
-        after it, so another organization's claim is indistinguishable from one
-        that does not exist.
+        """Both halves are in the query, so another organization's claim is indistinguishable from
+        one that does not exist.
         """
         result = await self.db.execute(
             select(OrganizationDomain).where(
@@ -81,7 +67,6 @@ class OrganizationDomainRepository(
         return result.scalars().first()
 
     async def list_by_organization(self, organization_id: uuid.UUID) -> list[OrganizationDomain]:
-        """Return an organization's claims, oldest first."""
         result = await self.db.execute(
             select(OrganizationDomain)
             .where(col(OrganizationDomain.organization_id) == organization_id)
@@ -98,7 +83,6 @@ class OrganizationDomainRepository(
         enabled: bool,
         verification_token: str,
     ) -> OrganizationDomain:
-        """Stage a new, unverified claim."""
         row = OrganizationDomain(
             organization_id=organization_id,
             domain=domain,
@@ -112,7 +96,6 @@ class OrganizationDomainRepository(
         return row
 
     async def update_domain(self, row: OrganizationDomain, update_data: dict[str, Any]) -> OrganizationDomain:
-        """Stage a change from a plain mapping of columns."""
         row.sqlmodel_update(update_data)
         self.db.add(row)
         await self.db.flush()
@@ -120,7 +103,6 @@ class OrganizationDomainRepository(
         return row
 
     async def mark_verified(self, row: OrganizationDomain, *, verified_at: datetime) -> OrganizationDomain:
-        """Stamp a claim as proven."""
         row.verified_at = verified_at
         self.db.add(row)
         await self.db.flush()
@@ -128,7 +110,6 @@ class OrganizationDomainRepository(
         return row
 
     async def clear_verification(self, row: OrganizationDomain) -> OrganizationDomain:
-        """Demote a claim back to unproven, freeing the domain for another proof."""
         row.verified_at = None
         self.db.add(row)
         await self.db.flush()
@@ -136,7 +117,6 @@ class OrganizationDomainRepository(
         return row
 
     async def delete_domain(self, row: OrganizationDomain) -> None:
-        """Stage the removal of a claim."""
         await self.db.delete(row)
         await self.db.flush()
 

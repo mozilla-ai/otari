@@ -1,9 +1,3 @@
-"""The ``priority`` router backend: candidates in declared order, the first with room serving.
-
-Room is decided by the walker under the ``per: model`` rate limits, so what is
-pinned here is the order the plan is compiled in and how it is shown.
-"""
-
 import asyncio
 
 import pytest

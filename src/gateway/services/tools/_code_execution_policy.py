@@ -1,20 +1,5 @@
-"""A workspace's policy over the deployment-wide code-execution sandbox.
-
-The sandbox stays an operator concern, and a policy decides who may ask for code execution and within which limits.
-A workspace row may veto and may refine, and it never grants.
-``enabled=False`` refuses ``otari_code_execution`` for the workspace.
-``max_iterations`` and ``exec_timeout_s`` can only lower what the request would otherwise get.
-``default_purpose_hint`` applies only when the request names none.
-``tools`` intersects the tool kinds the sandbox backend serves, and an empty result refuses the request.
-``image`` may name only an image on the operator's allow-list, because a settable image is a supply-chain surface.
-``executor`` pins who runs a provider-named code-execution declaration (``auto``, ``otari`` or ``provider``)
-over the deployment default and the request's header. It is a choice rather than a narrowing, and it grants
-no sandbox the deployment has not configured.
-No row means no narrowing, unless the deployment makes code execution opt-in
-(``code_execution_workspace_default``), where it means off.
-Reads and writes both require an owner or admin of the organization or of the workspace.
-The request path's read, with no identity and the workspace from the key, is
-:class:`WorkspaceCodeExecutionPolicies`.
+"""A workspace row may veto and refine but never grants; no row means no narrowing, unless
+``code_execution_workspace_default`` makes it opt-in.
 """
 
 from __future__ import annotations
@@ -38,13 +23,10 @@ from gateway.services.sandbox_backend import (
 from gateway.services.tenancy.authorization import WorkspaceAccess
 from gateway.services.tools._loop_limits import MAX_TOOL_ITERATIONS_CAP
 
-# A policy may only narrow, so a value above either ceiling would read as a
-# configured limit and change nothing. The write refuses it rather than clamping
-# it, so every stored limit is one a request can actually reach.
+# A policy may only narrow, so the write refuses a value above the ceiling rather than clamping it.
 _MAX_ITERATIONS = MAX_TOOL_ITERATIONS_CAP
 _MAX_EXEC_TIMEOUT_S = int(DEFAULT_EXEC_TIMEOUT_S)
-# Matches the hosted column's own bound. An image reference longer than this is
-# already pathological, and the column is ``String(255)``.
+# Matches the hosted ``String(255)`` column.
 _MAX_IMAGE_LENGTH = 255
 
 
@@ -56,11 +38,8 @@ class WorkspaceCodeExecutionPolicyUpdate(BaseModel):
     cleared rather than left as it was.
     """
 
-    # Required rather than defaulted, which is where this parts company with the
-    # hosted ``CodeExecutionConfigUpsert`` (``enabled: bool = False``). There, no
-    # row means disabled, so an omitted flag and the stored default agree. Here no
-    # row means *unnarrowed*, so either default would surprise somebody: an
-    # omitted flag would silently turn the workspace off, or silently on.
+    # Required rather than defaulted: no row means unnarrowed, so an omitted flag would silently
+    # turn the workspace off or on.
     enabled: bool = Field(description="False refuses code execution for this workspace")
     default_purpose_hint: str | None = Field(
         default=None,
@@ -114,13 +93,8 @@ class WorkspaceCodeExecutionPolicyUpdate(BaseModel):
     @field_validator("tools")
     @classmethod
     def _validate_tools(cls, value: list[str] | None) -> list[str] | None:
-        """Refuse an unknown or empty tool list rather than storing one.
-
-        Empty is refused in both stances, not only when ``enabled`` is true as
-        the hosted ``_validate`` does: here a stored ``[]`` would be a third way
-        of saying "refuse this workspace", and two spellings of one decision is
-        how a surface ends up showing one and enforcing the other. ``null`` is
-        the way to narrow nothing and ``enabled=False`` is the way to refuse.
+        """Empty is refused even when ``enabled`` is false: ``null`` narrows nothing and
+        ``enabled=False`` refuses, so a stored ``[]`` would be a third spelling of one decision.
         """
         if value is None:
             return None
@@ -128,8 +102,6 @@ class WorkspaceCodeExecutionPolicyUpdate(BaseModel):
         if unknown:
             msg = f"unknown tool(s): {', '.join(unknown)}; allowed: {', '.join(CODE_EXECUTION_TOOL_NAMES)}"
             raise ValueError(msg)
-        # Order-preserving dedupe: the list is an unordered set semantically, and
-        # storing a duplicate would show up twice in the dashboard's own controls.
         deduped = list(dict.fromkeys(value))
         if not deduped:
             msg = "tools must name at least one tool; use null to narrow nothing, or enabled=false to refuse"
@@ -139,9 +111,8 @@ class WorkspaceCodeExecutionPolicyUpdate(BaseModel):
     @field_validator("executor", mode="before")
     @classmethod
     def _parse_executor(cls, value: object) -> object:
-        """Accept the vocabulary in any case, and a blank string as no pin.
-
-        An unparseable value passes through for the enum to refuse, because ``None`` would store no pin at all.
+        """An unparseable value passes through for the enum to refuse, because ``None`` would store
+        no pin at all.
         """
         if isinstance(value, str) and not value.strip():
             return None
@@ -153,34 +124,12 @@ class WorkspaceCodeExecutionPolicyPublic(BaseModel):
     """A workspace's policy, or the unconfigured policy it has without one."""
 
     workspace_id: uuid.UUID
-    # False when the workspace has no row: everything below is then the
-    # deployment's own behavior rather than a stored decision, which is what a
-    # dashboard needs to say "not configured" instead of showing a policy
-    # nobody set.
+    # False when the workspace has no row: everything else is then the deployment's own behavior
+    # rather than a stored decision.
     configured: bool
-    # Whether this deployment can run code execution at all, i.e. whether an
-    # operator has pointed it at a sandbox. The OSS half of the hosted
-    # ``CapabilityStatusPublic`` (otari-ai#1597): there the other half is a
-    # licensing question this edition does not have. It is the ceiling this page
-    # sits under, so a workspace toggled on where the deployment has no sandbox
-    # reads as unavailable rather than as working. A boolean rather than the
-    # hosted status enum plus reason string, because with one axis left there is
-    # one thing to say and the dashboard says it in its own words.
     sandbox_configured: bool
-    # What a workspace with no policy gets on this deployment: on, or off until a
-    # workspace admin turns it on (``code_execution_workspace_default``).
     default_enabled: bool
-    # The images this deployment's operator has curated, which is the whole set
-    # ``image`` may be set to. Reported alongside the policy rather than from a
-    # second endpoint because a form that offers a free-text image would be
-    # offering something the write refuses; empty means the operator curated
-    # none, and the dashboard says so instead of showing an empty picker.
     allowed_images: list[str]
-    # The tool kinds this deployment's sandbox actually serves, which is what a
-    # picker should offer: a control listing the whole *vocabulary* would offer
-    # two options that narrow nothing and one that empties the set. Reported
-    # rather than hard-coded in the dashboard so the two cannot drift when a
-    # backend grows one.
     available_tools: list[str]
     enabled: bool
     default_purpose_hint: str | None
@@ -247,7 +196,6 @@ class WorkspaceCodeExecutionPolicyPublic(BaseModel):
         )
 
 
-# The policy of a workspace that holds no row where this deployment makes code execution opt-in.
 _NOT_TURNED_ON = ResolvedCodeExecutionPolicy(
     enabled=False,
     default_purpose_hint=None,
@@ -260,24 +208,17 @@ _NOT_TURNED_ON = ResolvedCodeExecutionPolicy(
 
 
 class WorkspaceCodeExecutionPolicies:
-    """The policy each workspace's requests run under, read on the request path with no identity."""
-
     def __init__(self, policies: WorkspaceCodeExecutionPolicyRepository, *, on_without_policy: bool) -> None:
         self._policies = policies
         self._on_without_policy = on_without_policy
 
     async def for_request(self, workspace_id: uuid.UUID) -> ResolvedCodeExecutionPolicy | None:
-        """The policy a request runs under: the stored one, or the deployment's default where there is none."""
         policy = await self.resolve(workspace_id)
         if policy is None and not self._on_without_policy:
             return _NOT_TURNED_ON
         return policy
 
     async def allows_sandbox(self, workspace_id: uuid.UUID, *, pinnable_images: Collection[str]) -> bool:
-        """Whether the workspace's requests may run code in the deployment's sandbox, as admission decides it.
-
-        ``pinnable_images`` is the deployment's current list, which a stored pin may have fallen off.
-        """
         policy = await self.for_request(workspace_id)
         return policy is None or (
             policy.enabled
@@ -286,12 +227,6 @@ class WorkspaceCodeExecutionPolicies:
         )
 
     async def resolve(self, workspace_id: uuid.UUID) -> ResolvedCodeExecutionPolicy | None:
-        """The workspace's stored policy, or ``None`` when it has none.
-
-        ``None`` and "a row that narrows nothing" are deliberately the same outcome
-        for the caller; the distinction only matters to the management surface,
-        which reports it as ``configured``.
-        """
         policy = await self._policies.get(workspace_id)
         if policy is None:
             return None
@@ -308,9 +243,8 @@ class WorkspaceCodeExecutionPolicies:
 
 
 class WorkspaceCodeExecutionPolicyService:
-    """Read and upsert one workspace's code-execution policy.
-
-    Reads and writes run in a block of ``uow`` through ``policies``, so the block's end is the only commit.
+    """Reads and writes run in a block of ``uow`` through ``policies``, so the block's end is the
+    only commit.
     """
 
     def __init__(
@@ -326,16 +260,11 @@ class WorkspaceCodeExecutionPolicyService:
         self._uow = uow
         self._policies = policies
         self._access = access
-        # Passed in rather than read here: whether a sandbox is configured, and
-        # which images an operator curated, are questions about the running
-        # deployment's config, which the route layer already holds and a service
-        # has no business reaching for.
         self.sandbox_configured = sandbox_configured
         self.default_enabled = default_enabled
         self.allowed_images = allowed_images
 
     async def get_policy(self, *, user: User, workspace_id: uuid.UUID) -> WorkspaceCodeExecutionPolicyPublic:
-        """The workspace's policy. Reading it takes the same role as setting it."""
         workspace = await self._resolve_manageable(user=user, workspace_id=workspace_id)
         async with self._uow:
             policy = await self._policies.get(workspace.id)
@@ -350,11 +279,7 @@ class WorkspaceCodeExecutionPolicyService:
         workspace_id: uuid.UUID,
         request: WorkspaceCodeExecutionPolicyUpdate,
     ) -> WorkspaceCodeExecutionPolicyPublic:
-        """Store the workspace's policy, replacing any existing one.
-
-        Two writers may both find no row; the repository settles that race, so a
-        ``PUT`` of the whole policy lands whichever arrives first.
-        """
+        """Two writers may both find no row; the repository settles that race."""
         workspace = await self._resolve_manageable(user=user, workspace_id=workspace_id)
         self._require_allowed_image(request.image)
         _require_runnable_tools(request.tools)
@@ -362,17 +287,8 @@ class WorkspaceCodeExecutionPolicyService:
             return self._public(await self._policies.put(workspace.id, **_stored_values(request)))
 
     def _require_allowed_image(self, image: str | None) -> None:
-        """Refuse an image the operator has not curated.
-
-        The whole reason ``image`` is a column and not a free string. A workspace
-        owner is a lower privilege tier than the operator who runs this gateway,
-        and an image is code that will execute here, so the set they may choose
-        from is the operator's and not theirs. An operator who curated nothing
-        has vetted nothing, and the refusal says that rather than pretending the
-        value was malformed.
-
-        Enforced again at admission (``prepare_gateway_tools``), because an
-        operator may shrink the list after a workspace pinned from it.
+        """An image is code executed here, so the choosable set is the operator's; enforced again at
+        admission because the list may shrink.
         """
         candidate = _blank_to_none(image)
         if candidate is None or candidate in self.allowed_images:
@@ -387,11 +303,6 @@ class WorkspaceCodeExecutionPolicyService:
         )
 
     async def clear_policy(self, *, user: User, workspace_id: uuid.UUID) -> WorkspaceCodeExecutionPolicyPublic:
-        """Drop the workspace's policy, returning it to the deployment's behavior.
-
-        Idempotent: a workspace that has no policy is already in the state this
-        asks for, so it answers with the unconfigured policy rather than a 404.
-        """
         workspace = await self._resolve_manageable(user=user, workspace_id=workspace_id)
         async with self._uow:
             await self._policies.delete_for(workspace.id)
@@ -414,12 +325,8 @@ class WorkspaceCodeExecutionPolicyService:
         )
 
     async def _resolve_manageable(self, *, user: User, workspace_id: uuid.UUID) -> Workspace:
-        """Resolve a workspace the caller may see *and* manage.
-
-        Visibility first, so a workspace the caller may not see answers 404
-        rather than 403 and stays indistinguishable from one that does not
-        exist; the role check then answers 403 for a member who may read the
-        policy but not set it.
+        """Visibility first, so a workspace the caller may not see answers 404 rather than 403 and
+        stays indistinguishable from one that does not exist.
         """
         workspace = await self._access.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         await self._access.require_workspace_management_access(user=user, workspace=workspace)
@@ -427,23 +334,12 @@ class WorkspaceCodeExecutionPolicyService:
 
 
 def leaves_a_served_tool(tools: Collection[str] | None) -> bool:
-    """Whether a policy's tool list, ``None`` for no list, leaves the sandbox a kind it serves."""
     return tools is None or bool(set(tools) & set(SERVED_TOOL_NAMES))
 
 
 def _require_runnable_tools(tools: list[str] | None) -> None:
-    """Refuse a tool list that leaves this deployment nothing to run.
-
-    ``tools`` intersects what the backend serves, so a list naming only kinds it
-    does not serve resolves to an empty set, and the request path answers 403.
-    Storing it would be a second spelling of ``enabled=False`` that reads like a
-    refinement, reachable from the dashboard by unticking one box, and the
-    operator's only signal would be users reporting 403s later.
-
-    This is the ``tools`` half of the guard ``_require_allowed_image`` gives
-    ``image``. The request path still re-checks, for the same reason it re-checks
-    the image: this asserts what is *storable*, and what a deployment serves can
-    change under a row that was valid when it was written.
+    """A tool list naming only kinds the backend does not serve would be a second spelling of
+    ``enabled=False``; the request path re-checks.
     """
     if leaves_a_served_tool(tools):
         return
@@ -451,7 +347,6 @@ def _require_runnable_tools(tools: list[str] | None) -> None:
 
 
 def _stored_values(request: WorkspaceCodeExecutionPolicyUpdate) -> dict[str, Any]:
-    """The whole request as the row stores it. Every field, since this is a ``PUT``."""
     return {
         "enabled": request.enabled,
         "default_purpose_hint": _blank_to_none(request.default_purpose_hint),
@@ -464,11 +359,8 @@ def _stored_values(request: WorkspaceCodeExecutionPolicyUpdate) -> dict[str, Any
 
 
 def _blank_to_none(value: str | None) -> str | None:
-    """Treat a whitespace-only hint as absent.
-
-    A cleared text input arrives as ``""``, and storing that would set the
-    workspace's default hint to an empty string, which reads as "configured"
-    while injecting nothing.
+    """A cleared text input arrives as ``""``, which would store an empty default hint that reads as
+    configured while injecting nothing.
     """
     if value is None:
         return None

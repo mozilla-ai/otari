@@ -1,5 +1,3 @@
-"""A provider identity holds only a provider and subject the link table can store."""
-
 import pytest
 
 from gateway.models.identity import (
@@ -87,6 +85,5 @@ def test_a_built_in_provider_does_not_name_an_organization_connection() -> None:
 
 
 def test_an_account_naming_no_provider_does_not_name_an_organization_connection() -> None:
-    """The local operator shape, which names no provider."""
 
     assert is_organization_connection_provider(None) is False
