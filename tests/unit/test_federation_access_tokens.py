@@ -95,6 +95,12 @@ def test_an_access_token_and_a_jwt_are_told_apart_by_prefix_and_shape() -> None:
     assert unverified_issuer(jwt_like) == "https://issuer.example.com"
 
 
+def test_a_token_nested_too_deeply_names_no_issuer() -> None:
+    nested = base64.urlsafe_b64encode(b"[" * 12_000).decode().rstrip("=")
+
+    assert unverified_issuer(f"{_b64({'alg': 'RS256'})}.{nested}.sig") is None
+
+
 def test_the_expiry_is_the_ttl_capped_by_the_identity_token() -> None:
     now = time.time()
 
