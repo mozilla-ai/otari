@@ -5,11 +5,13 @@ then does is covered by ``test_vector_store_reindexing``.
 # ruff: noqa: F811
 from __future__ import annotations
 
+import asyncio
 import itertools
 import uuid
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,6 +19,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
 from gateway.api.routes._vector_store_reindex import PassthroughReindexPayments
 from gateway.core.config import API_ROOT
 from gateway.exceptions.vector_stores_exceptions import ReindexInProgressError, ReindexUnnecessaryError
@@ -24,6 +27,8 @@ from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import Workspace
 from gateway.models.users import User
 from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob, VectorStoreReindex
+from gateway.ports.billing_port import BillingPort
+from gateway.rate_limit import UserRateLimiter
 from gateway.repositories.vector_stores import (
     PageCut,
     StoreAudience,
@@ -37,6 +42,7 @@ from gateway.services.vector_stores._reindexes import already_moving
 from gateway.types.key_scope import KeyScope
 
 from .conftest import ALL_KEY_SCOPES
+from .hosted_port_helpers import HostedModelProvider, bind_model_provider
 from .test_vector_store_ingestion import (
     _STORES,
     Clock,
@@ -435,6 +441,83 @@ def test_a_store_whose_new_text_does_not_fit_the_budget_is_refused_by_name_and_t
     assert (started["started"], _moving(test_db)) == (1, {other})
     # The next call is refused as a whole, so a client that repeats it stops.
     _post(client, api_key_header, expected=403)
+
+
+def test_a_start_asked_about_more_than_once_and_an_estimate_each_count_one_request_against_the_rate_limit(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = cast(Any, client.app)
+    monkeypatch.setattr(app.state, "rate_limiter", UserRateLimiter(InMemoryRateLimitStore(), 1))
+    _estimate(client, api_key_header)
+    _estimate(client, api_key_header, expected=429)
+
+    monkeypatch.setattr(app.state, "rate_limiter", UserRateLimiter(InMemoryRateLimitStore(), 1))
+    asked = _filled_while_asked(monkeypatch, test_db, ready, 9)
+    assert _post(client, api_key_header)["started"] == 1
+    assert len(asked) == 3
+    _add(test_db, ready)
+    _estimate(client, api_key_header, expected=429)
+
+
+class _HoldThatStays:
+    """Funds that take a hold, and cannot give it back; the request is cancelled while they try."""
+
+    def __init__(self) -> None:
+        self.request: asyncio.Task[Any] | None = None
+        self.held: list[str] = []
+        self.asked_back: list[str] = []
+
+    async def apply_due_credit(self, *, organization_id: uuid.UUID) -> None:
+        return None
+
+    async def require_funds_on_deposit(self, **_call: Any) -> None:
+        return None
+
+    async def concurrency_limit(self, **_call: Any) -> int | None:
+        return None
+
+    async def hold_for_call(self, *, amount: Decimal, hold_id: str, **_call: Any) -> Decimal:
+        self.request = asyncio.current_task()
+        self.held.append(hold_id)
+        return amount
+
+    async def release_hold(self, *, hold_id: str, **_call: Any) -> None:
+        self.asked_back.append(hold_id)
+        assert self.request is not None
+        self.request.cancel()
+        # Until the cancellation has reached the request, which waits for this.
+        for _ in range(3):
+            await asyncio.sleep(0)
+        raise RuntimeError("the funds service is down")
+
+
+@pytest.mark.parametrize("path", [_ALL, f"{_ALL}/resume"], ids=["start", "resume"])
+def test_nothing_begins_when_a_call_is_cancelled_while_its_hold_cannot_be_given_back(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+) -> None:
+    if path != _ALL:
+        _pause(test_db, _start_one_store(client, api_key_header, ready)["id"])
+    _add_file(test_db, ready, text_bytes=400)
+    app = cast(Any, client.app)
+    others = {name: own for name, own in app.state.config.providers.items() if name != "openai"}
+    monkeypatch.setattr(app.state.config, "providers", others)
+    bind_model_provider(client, HostedModelProvider("openai"))
+    _price(client, master_key_header, 1_000_000)
+    funds = _HoldThatStays()
+    app.state.container.bind(BillingPort, lambda _session: funds)
+    body = {"embedding_model": _LARGE} if path == _ALL else None
+    response = client.post(path, json=body, headers=api_key_header)
+    assert (response.status_code, len(funds.held)) == (503, 1), response.text
+    assert funds.asked_back == funds.held
+    test_db.expire_all()
+    active = [run.status for run in test_db.query(VectorStoreReindex)]
+    assert active == ([] if path == _ALL else ["paused"])
 
 
 def test_a_store_added_after_the_budget_check_waits_for_the_next_call(

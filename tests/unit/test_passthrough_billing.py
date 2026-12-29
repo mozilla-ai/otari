@@ -26,7 +26,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 
 from gateway.api.routes import _passthrough as _passthrough_module
-from gateway.api.routes._passthrough import PassthroughOutcome, run_passthrough
+from gateway.api.routes._passthrough import PassthroughOutcome, StoppedBeforeSendingError, run_passthrough
 from gateway.core.config import GatewayConfig
 from gateway.models.usage import UsageLog
 from gateway.services.budgets import ZERO, ReservationHandle
@@ -1284,3 +1284,42 @@ async def test_a_recovery_that_fails_writes_a_row_without_the_databases_text(
     expected = ("error", PASSTHROUGH_PROVIDER_ERROR_DETAIL)
     assert [(row.status, row.error_message) for row in rows] == [expected]
     assert secret not in (rows[0].error_message or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("released", [True, False])
+async def test_a_call_stopped_before_sending_and_cancelled_fails_if_its_deployment_hold_stays(
+    monkeypatch: pytest.MonkeyPatch, released: bool
+) -> None:
+    ledger = _Ledger()
+    refunding, release = asyncio.Event(), asyncio.Event()
+
+    async def refund(db: object, handle: ReservationHandle) -> None:
+        refunding.set()
+        await release.wait()
+        await ledger.refund(db, handle)
+
+    _patch_scaffold(monkeypatch, refund)
+    charge = _Charge(holds=True)
+    if not released:
+
+        async def fails(_amount: Decimal, **_kwargs: object) -> None:
+            raise RuntimeError("the funds service is down")
+
+        monkeypatch.setattr(charge, "release", fails)
+    _hosted(monkeypatch, charge)
+
+    async def stop(_resolved: ResolvedProvider) -> object:
+        raise StoppedBeforeSendingError
+
+    request = asyncio.ensure_future(run_passthrough(**_request_args(stop)))
+    await refunding.wait()
+    request.cancel()
+    await asyncio.sleep(0)
+    release.set()
+
+    with pytest.raises(HTTPException) as refused:
+        await request
+    assert isinstance(refused.value, StoppedBeforeSendingError) is released
+    assert refused.value.status_code == (409 if released else 503)
+    assert ledger.refunded == [_HELD]

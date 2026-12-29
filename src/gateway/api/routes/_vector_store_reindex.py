@@ -90,6 +90,7 @@ class PassthroughReindexPayments:
         self._config = config
         self._log_writer = log_writer
         self._budgets = budgets
+        self._request_counted = False
 
     async def reached(self, model: str) -> ReachedModel | None:
         # As ``run_passthrough`` resolves it, so that this is the offering the calls are billed for.
@@ -121,14 +122,12 @@ class PassthroughReindexPayments:
     async def admit_all(self, texts: Mapping[str, int | None]) -> dict[str, ModelRefusal]:
         refused: dict[str, ModelRefusal] = {}
         # A budget is asked before the model is checked, so a model refused for itself is left out first.
-        for nth, (model, text_bytes) in enumerate(texts.items()):
+        for model, text_bytes in texts.items():
             try:
-                price = await self._ask(
-                    key_outside_budgets(self._api_key), model, 0, check_funds=False, rate_limit_checked=nth > 0
-                )
+                price = await self._ask(key_outside_budgets(self._api_key), model, 0, check_funds=False)
                 if text_bytes is not None and price.cost_usd is None:
                     # Whether a price is required is only asked of a key inside its budgets.
-                    await self._ask(self._api_key, model, 0, rate_limit_checked=True)
+                    await self._ask(self._api_key, model, 0)
             except HTTPException as exc:
                 refused[model] = _refusal_of(exc)
         held = [(model, size) for model, size in texts.items() if size is not None and model not in refused]
@@ -146,7 +145,6 @@ class PassthroughReindexPayments:
                 model,
                 texts[model] or 0,
                 check_funds=False,
-                rate_limit_checked=True,
             )
             held = [(name, size) for name, size in texts.items() if size is not None]
             if held:
@@ -186,7 +184,6 @@ class PassthroughReindexPayments:
             model,
             text_bytes,
             call_provider=ask_the_others,
-            rate_limit_checked=True,
             within=within,
         )
 
@@ -198,10 +195,11 @@ class PassthroughReindexPayments:
         *,
         check_funds: bool = True,
         call_provider: Callable[[ResolvedProvider], Awaitable[NoReturn]] = _send_nothing,
-        rate_limit_checked: bool = False,
         within: str | None = None,
     ) -> EmbeddingPrice:
         costs: list[Decimal | None] = []
+        # One request may ask more than once. The first counts for them all, whatever comes of it.
+        counted, self._request_counted = self._request_counted, True
         try:
             await run_passthrough(
                 endpoint=USAGE_ENDPOINT,
@@ -222,7 +220,7 @@ class PassthroughReindexPayments:
                 capability=EMBEDDING,
                 estimated_tokens=tokens_of(text_bytes),
                 check_funds=check_funds,
-                rate_limit_checked=rate_limit_checked,
+                rate_limit_checked=counted,
                 within_request=within,
             )
         except StoppedBeforeSendingError:

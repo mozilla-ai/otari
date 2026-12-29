@@ -17,6 +17,7 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
 from gateway.api.routes import _passthrough, _vector_store_reindex
 from gateway.api.routes._vector_store_reindex import PassthroughReindexPayments
 from gateway.core.config import API_ROOT
@@ -25,6 +26,7 @@ from gateway.models.tenancy import Workspace
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
 from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob, VectorStoreReindex
+from gateway.rate_limit import UserRateLimiter
 from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.services.budgets import refund_reservation
 from gateway.services.pricing_service import resolve_model_pricing
@@ -492,6 +494,38 @@ def test_a_run_whose_new_model_the_key_cannot_use_is_refused_for_that(
     monkeypatch.setattr(_workspace_reindexes, "resume_reindex", meanwhile)
     answer = _resume(client, headers)
     assert (_counted(answer), _outcomes(answer)) == ((1, 1, 0), {first: None, second: "model_not_allowed"})
+
+
+def test_a_resume_that_asks_about_many_models_counts_one_request_against_the_rate_limit(
+    client: TestClient, master_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The first one asked about is refused, which counts as much as one that is not.
+    models = sorted((_ADA, _LARGE, _SMALL))
+    runs = {model: _paused(test_db, ready, model=model, text_bytes=40, visibility="workspace") for model in models}
+    row = test_db.get(VectorStoreReindex, runs[models[1]])
+    assert row is not None
+    store_id = row.vector_store_id
+    test_db.rollback()
+    _key_id, headers = _new_key(client, master_key_header, allowed_models=models[1:])
+    ask, ask_again = PassthroughReindexPayments.admit_all, PassthroughReindexPayments.admit_again
+    again: list[str] = []
+
+    async def overtaken(self: PassthroughReindexPayments, texts: Any) -> Any:
+        answer = await ask(self, texts)
+        _add_file(test_db, store_id, text_bytes=50)
+        return answer
+
+    async def noted(self: PassthroughReindexPayments, model: str, texts: Any) -> Any:
+        again.append(model)
+        return await ask_again(self, model, texts)
+
+    monkeypatch.setattr(PassthroughReindexPayments, "admit_all", overtaken)
+    monkeypatch.setattr(PassthroughReindexPayments, "admit_again", noted)
+    monkeypatch.setattr(cast(Any, client.app).state, "rate_limiter", UserRateLimiter(InMemoryRateLimitStore(), 1))
+    answer = _resume(client, headers)
+    assert (_counted(answer), again) == ((2, 1, 0), [models[1]])
+    # The refused one is still paused, so this asks again.
+    _resume(client, headers, expected=429)
 
 
 def test_runs_that_fail_do_not_keep_the_others_from_their_turn(
