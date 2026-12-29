@@ -1,5 +1,6 @@
 import {
   keepPreviousData,
+  type QueryClient,
   replaceEqualDeep,
   useInfiniteQuery,
   useMutation,
@@ -471,6 +472,17 @@ interface HeldActivity {
   wholeAt: number
 }
 
+/** Another tab can have moved the account to another organization since the page asked. */
+function refuseAnotherOrganization(
+  client: QueryClient,
+  asked: string,
+  answered: string | null,
+) {
+  if (!asked || !answered || answered === asked) return
+  void client.invalidateQueries({ queryKey: ORGANIZATION_CONTEXT })
+  throw new Error("These sessions are another organization's")
+}
+
 /**
  * What one person's agents did in this organization, kept up to date while the
  * page is open. Reads nothing until it knows who.
@@ -498,15 +510,7 @@ export function useTraceActivity(userId: string) {
         `${ORGANIZATION_TRACES}/activity?${params}`,
         { signal },
       )
-      // Another tab can have moved the account to another organization since.
-      if (
-        organization &&
-        read.organization_id &&
-        read.organization_id !== organization
-      ) {
-        void client.invalidateQueries({ queryKey: ORGANIZATION_CONTEXT })
-        throw new Error("These sessions are another organization's")
-      }
+      refuseAnotherOrganization(client, organization, read.organization_id)
       if (isWhole) return { activity: read, tail: null, wholeAt: now }
       const { tail } = held
       const isSame =
@@ -543,7 +547,7 @@ export function useTraceActivityTools(
   return useQuery({
     queryKey: [TRACES, "activity-tools", organization, userId, start, end],
     enabled: userId !== "",
-    queryFn: ({ signal }) => {
+    queryFn: async ({ client, signal }) => {
       const params = traceParams({
         workspaceId: "",
         start: new Date(start).toISOString(),
@@ -551,10 +555,12 @@ export function useTraceActivityTools(
         q: "",
         userIds: [userId],
       })
-      return apiFetch<TraceActivityTools>(
+      const read = await apiFetch<TraceActivityTools>(
         `${ORGANIZATION_TRACES}/activity/tools?${params}`,
         { signal },
       )
+      refuseAnotherOrganization(client, organization, read.organization_id)
+      return read
     },
     placeholderData: keepPreviousData,
     refetchInterval: TOOLS_EVERY_MS,

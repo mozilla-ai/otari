@@ -299,6 +299,18 @@ describe("DashboardPage", () => {
     expect(line.ariaValueText).toMatch(/: \$5\.00, \$5\.00 so far$/)
   })
 
+  it("draws the time of an attempt that counts as no call", async () => {
+    const attempt = { at: Date.now() - 3_600_000, ms: 90_000, recovered: true }
+    api({
+      answers: [testActivity({ sessions: [{ id: "a", calls: [attempt] }] })],
+    })
+    show()
+    await chart()
+    const time = screen.getByRole("region", { name: "Model time" })
+    expect(time).toHaveTextContent("Model time2m")
+    expect(time.querySelector("circle")).not.toBeNull()
+  })
+
   describe("the list of sessions", () => {
     const at = new Date(2026, 5, 17, 14, 20).getTime()
     const sessions = [
@@ -391,7 +403,7 @@ describe("DashboardPage", () => {
       show()
       const [row] = await rows()
       const link = within(row).getByRole("link", {
-        name: /^fix-login, web, .+3\.2M tokens, small 3\.0M, big 200K, \$6\.00, open in Traces$/,
+        name: /^fix-login, web, Claude Code, .+3\.2M tokens, small 3\.0M, big 200K, \$6\.00, open in Traces$/,
       })
       expect(link).toHaveAttribute(
         "href",

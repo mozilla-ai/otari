@@ -207,8 +207,8 @@ function Row({
   const isBlank = !named && did === undefined && done.isReading
   const title = named || said || agent?.name || "Session"
   const label = [
-    title,
-    ...(row.repo ? [row.repo] : []),
+    // One with no branch, name or tools goes by its agent already.
+    ...new Set([title, row.repo, agent?.name].filter(Boolean)),
     clock(row.start),
     `${tokensOf(row.tokens).join("")} tokens`,
     ...tokensByModel(row).map(

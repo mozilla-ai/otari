@@ -253,11 +253,11 @@ export function TimeChart({
   const parts = clockedParts(read.time, slow)
   const most = Math.max(1000, ...bins.map((one) => one.time)) * 1.12
   const y = (value: number) => HEIGHT - (value / most) * HEIGHT
-  const grid = props.whole.calls ? [clockUnder(most)] : []
+  const grid = props.whole.time ? [clockUnder(most)] : []
   // Broken where nothing ran.
   const runs = bins.reduce<Point[][]>(
     (all, one, i) => {
-      if (one.calls)
+      if (one.time)
         all[all.length - 1].push([x(i), y(one.time - slowest.bins[i])])
       else all.push([])
       return all

@@ -14,6 +14,8 @@ interface Call {
   out?: number
   read?: number
   failed?: boolean
+  /** An attempt that another one made good: it took time and cost, and counts as no call. */
+  recovered?: boolean
 }
 
 export interface ActivityInput {
@@ -78,7 +80,9 @@ export function testActivity({
       until: calls.map((call) => call.at + lasting(call)),
       model,
       task,
-      took: calls.map((call) => (call.failed ? [] : [lasting(call) / 100])),
+      took: calls.map((call) =>
+        call.failed || call.recovered ? [] : [lasting(call) / 100],
+      ),
       failed: calls.map((call) => (call.failed ? 1 : 0)),
       ms: calls.map(lasting),
       tokens_in: calls.map((call) => call.in ?? 100),
