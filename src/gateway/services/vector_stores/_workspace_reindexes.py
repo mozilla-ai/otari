@@ -226,10 +226,10 @@ class WorkspaceReindexes:
         checked = {run.id: checked[run.id] for run in ready}
         resumed, failed = await self._resume_each(caller, ready, checked, request, payments, ends=ends)
         async with self._uow:
-            now_paused = await self._repos.reindexes.paused(caller.audience)
+            still = await self._repos.reindexes.paused(caller.audience)
+        # A worker may have paused one again by now. It is left, and listed as resumed.
         done = {run.id for run in resumed}
-        still = [run for run in now_paused if run.id not in done]
-        reasons = {run.id: refused.get(run.model) or failed.get(run.id) for run in still}
+        reasons = {run.id: None if run.id in done else refused.get(run.model) or failed.get(run.id) for run in still}
         final = sum(reason is not None and not reason.passes for reason in reasons.values())
         kept = [(run, reason) for run in still if (reason := reasons[run.id]) is not None]
         kept.sort(key=lambda entry: entry[1].passes)

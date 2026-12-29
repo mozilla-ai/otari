@@ -30080,7 +30080,7 @@ export interface components {
             data: components["schemas"]["WorkspaceReindexResumeStore"][];
             /**
              * Left
-             * @description Those still paused that another call may resume: not reached in time, held up for a reason that passes, or paused since this one began.
+             * @description Those still paused that another call may resume: not reached in time, held up for a reason that passes, or paused since this one began, those it resumed included.
              */
             left: number;
             /**

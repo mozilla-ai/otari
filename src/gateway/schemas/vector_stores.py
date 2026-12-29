@@ -829,7 +829,7 @@ class WorkspaceReindexResume(BaseModel):
     left: int = Field(
         description=(
             "Those still paused that another call may resume: not reached in time, held up for a reason that "
-            "passes, or paused since this one began."
+            "passes, or paused since this one began, those it resumed included."
         )
     )
     data: list[WorkspaceReindexResumeStore] = Field(

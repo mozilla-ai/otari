@@ -913,7 +913,9 @@ or `check_unavailable` (what the key may spend could not be checked). After a ca
 that resumed none, wait a moment first. Stop when `left` is zero, or when the call
 itself is refused. Those `refused` need what their `refusal` says put right, but
 `server_error` may pass: try it a few more times. Only what is paused is resumed, so
-repeating the call is safe. A 503 for the whole call passes too: nothing resumed.
+repeating the call is safe. One that a worker pauses again during the call counts as
+`left` too. If the same ones keep pausing, look at why with `filter=paused` in the
+list before you repeat. A 503 for the whole call passes too: nothing resumed.
 
 **Calling again is safe.** It starts only the stores still `to_move`. The answer
 says how many it `started`. If `store_counts.to_move` is above zero, make the same
@@ -934,8 +936,10 @@ A store whose re-index failed or was cancelled is `to_move` again, so another ca
 starts it again, and embeds its files again. Look at `filter=failed` and
 `filter=cancelled` in the list first.
 
-**Following it.** Ask for the estimate again: the move is over when `to_move` and
-`moving` are both zero. That works to the end, even if the model's name is changed
+**Following it.** Ask for the estimate again: the move is over when `on_model`
+equals `total`. A store that stays `moving_elsewhere` has a re-index to another model
+or dimension: let that one end or [cancel it](#re-indexing-to-another-model), then
+start again. Following a move works to the end, even if the model's name is changed
 or removed meanwhile. Each estimate, start and resume counts as one request against
 the key's rate limit. List the re-indexes for the progress of each and for why
 one is paused.

@@ -40,7 +40,7 @@ from .test_vector_store_ingestion import (
     ready,  # noqa: F401
     workspace_id,  # noqa: F401
 )
-from .test_vector_store_reindex_routes import _budget, _new_key
+from .test_vector_store_reindex_routes import _budget, _new_key, _pause
 from .test_vector_store_reindexing import _LARGE, _SMALL, embeddings  # noqa: F401
 from .test_vector_store_search import fake_db  # noqa: F401
 from .test_vector_store_workspace_reindex import (
@@ -603,6 +603,25 @@ def test_a_second_check_whose_hold_stays_leaves_its_run_for_the_next_call(
     assert len(holds) == 2
     assert (_counted(answer), _outcomes(answer)) == ((1, 0, 1), {first: None, second: "check_unavailable"})
     assert _counted(_resume(client, api_key_header)) == (1, 0, 0)
+
+
+def test_a_run_paused_again_during_the_call_is_left_and_not_refused(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second, failing = sorted(_paused(test_db, ready) for _ in range(3))
+
+    async def meanwhile(repos: VectorStoreRepositories, run: VectorStoreReindex, **options: Any) -> VectorStoreReindex:
+        if run.id == second:
+            _pause(test_db, first)
+        if run.id == failing:
+            raise OperationalError("UPDATE", {}, Exception("refused this one"))
+        return await resume_reindex(repos, run, **options)
+
+    monkeypatch.setattr(_workspace_reindexes, "resume_reindex", meanwhile)
+    answer = _resume(client, api_key_header)
+    assert (_counted(answer), _still_paused(test_db)) == ((2, 1, 1), {first, failing})
+    assert _outcomes(answer) == {failing: "server_error", first: None, second: None}
+    assert len(answer["data"]) == 3
 
 
 def test_the_answer_lists_those_refused_before_those_resumed(
