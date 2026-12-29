@@ -129,6 +129,7 @@ describe("settings search, by what is on a page", () => {
     ["emails domains", "Email domains"],
     ["add user", "Invite member"],
     ["spend ceiling", "Spend ceilings"],
+    ["ip addresses", "IP address"],
   ])("finds %s as %s", (query, label) => {
     const found = searchSettings(query, entries()).slice(0, 5)
     expect(found.map((one) => one.label)).toContain(label)
@@ -141,6 +142,22 @@ describe("settings search, by what is on a page", () => {
       )
     expect(budgets(true)).not.toEqual([])
     expect(budgets(false)).toEqual([])
+    const listed = (isOperator: boolean) =>
+      searchSettings("budget", entries({ isOperator }))
+        .filter(({ entry, item }) => entry.id === "/workspaces" && item)
+        .map(({ label }) => label)
+    expect(listed(true)).toEqual(["Default member budget"])
+    expect(listed(false)).toEqual([])
+  })
+
+  it("does not multiply its work by every synonym in a long query", () => {
+    const query =
+      "add user limit cost role vendor safety login edit remove theme photo"
+    const all = entries()
+    const start = performance.now()
+    searchSettings(query, all)
+    // Uncapped, this takes minutes.
+    expect(performance.now() - start).toBeLessThan(2_000)
   })
 
   it("puts a page named for the query before a setting that is", () => {

@@ -2461,6 +2461,7 @@ describe("AppShell settings search", () => {
     await user.type(await field(), "web search")
     const options = screen.getAllByRole("option")
     expect(options.length).toBeGreaterThan(1)
+    expect(screen.getByText(`${options.length} results`)).toBeInTheDocument()
 
     await user.keyboard("{ArrowUp}")
     const last = screen.getAllByRole("option").at(-1)

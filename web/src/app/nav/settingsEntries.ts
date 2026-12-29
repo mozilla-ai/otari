@@ -66,12 +66,28 @@ export function settingsEntries({
   organizationItems: readonly NavItem[]
   deploymentItems: readonly NavItem[]
   isVisible: (item: NavItem) => boolean
-  /** The workspace page keeps its budgets for a deployment operator. */
+  /** Workspaces keep their budgets for a deployment operator. */
   isOperator: boolean
   hasPasskeys: boolean
 }): SettingsEntry[] {
+  /** What a page keeps from some callers, though its source names it. */
+  const isOffered = (key: string, label: string) => {
+    if (key === "/account") return hasPasskeys || !/passkey/i.test(label)
+    // The list of workspaces shares a file with the budgets of one.
+    if (
+      key === "/workspaces" &&
+      /^(budget|per-provider defaults)$/i.test(label)
+    )
+      return false
+    if (key === "/workspaces" || key === "workspace:general")
+      return isOperator || !/budget|per-provider defaults/i.test(label)
+    return true
+  }
+
   const itemsAt = (key: string): SettingsItem[] =>
-    (index[key] ?? []).map(([label, about]) => ({ label, about }))
+    (index[key] ?? [])
+      .filter(([label]) => isOffered(key, label))
+      .map(([label, about]) => ({ label, about }))
 
   const fromItems = (group: string, items: readonly NavItem[]) =>
     items.filter(isVisible).flatMap((item): SettingsEntry[] => {
@@ -129,10 +145,7 @@ export function settingsEntries({
             label,
             icon,
             group: "Workspace",
-            items: itemsAt(`workspace:${tab}`).filter(
-              ({ label }) =>
-                isOperator || !/budget|per-provider defaults/i.test(label),
-            ),
+            items: itemsAt(`workspace:${tab}`),
             isRecorded: false,
           },
         ]
@@ -144,9 +157,7 @@ export function settingsEntries({
       label: "Account settings",
       icon: FiUser,
       group: "Account",
-      items: itemsAt("/account").filter(
-        ({ label }) => hasPasskeys || !/passkey/i.test(label),
-      ),
+      items: itemsAt("/account"),
       isRecorded: false,
     },
     ...workspace("general", "General", FiSliders),
@@ -199,12 +210,13 @@ function indexedWords(text: string): readonly string[] {
   return found
 }
 
-function singular(word: string): string {
-  if (word.length < 4 || /(ss|us|is)$/.test(word)) return word
-  return word
-    .replace(/ies$/, "y")
-    .replace(/(ss|x|ch|sh)es$/, "$1")
-    .replace(/s$/, "")
+/** "cache" and "caches", "address" and "addresses", "policy" and "policies". */
+function isPlural(many: string, one: string): boolean {
+  return (
+    many === `${one}s` ||
+    many === `${one}es` ||
+    (one.endsWith("y") && many === `${one.slice(0, -1)}ies`)
+  )
 }
 
 /** Whether every typed word begins a word of these texts, in any order. */
@@ -212,7 +224,7 @@ function matches(typed: readonly string[], ...texts: string[]): boolean {
   return typed.every((word) =>
     texts.some((text) =>
       indexedWords(text).some(
-        (one) => one.startsWith(word) || singular(one) === singular(word),
+        (one) => one.startsWith(word) || isPlural(word, one),
       ),
     ),
   )
@@ -231,12 +243,15 @@ function rephrased(typed: readonly string[]): (readonly string[])[] {
     })
     const said = forms.find((form) => original.includes(` ${form} `))
     if (!said) continue
-    phrasings = phrasings.flatMap((phrasing) => [
-      phrasing,
-      ...group.map((one) => phrasing.replace(` ${said} `, ` ${one} `)),
-    ])
+    // Capped as it grows: each group multiplies it.
+    phrasings = phrasings
+      .flatMap((phrasing) => [
+        phrasing,
+        ...group.map((one) => phrasing.replace(` ${said} `, ` ${one} `)),
+      ])
+      .slice(0, MAX_PHRASINGS)
   }
-  return [...new Set(phrasings)].slice(1, MAX_PHRASINGS).map(words)
+  return [...new Set(phrasings)].slice(1).map(words)
 }
 
 const MAX_RESULTS = 30
@@ -298,7 +313,8 @@ export function searchSettings(
                   ? 5
                   : undefined
         if (rank !== undefined)
-          keep(item.isConfig ? rank + 2 : rank, {
+          // A config key matched by its description alone comes last.
+          keep(item.isConfig ? rank + (rank === 5 ? 6 : 2) : rank, {
             id: `${entry.id}#${item.label}`,
             entry,
             label: item.label,

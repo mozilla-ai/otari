@@ -54,6 +54,21 @@ describe("revealSetting", () => {
     expect(found()).toBe("On")
   })
 
+  it("outlines a row whose name is a paragraph", () => {
+    revealSetting(page("<p>Check on a schedule</p>"), "Check on a schedule")
+    vi.advanceTimersByTime(1)
+    expect(found()).toBe("Check on a schedule")
+  })
+
+  it("stops waiting after five seconds", async () => {
+    const main = page("")
+    revealSetting(main, "Schedule")
+    vi.advanceTimersByTime(5_001)
+    main.innerHTML = "<h2>Schedule</h2>"
+    await Promise.resolve()
+    expect(found()).toBeUndefined()
+  })
+
   it("keeps the setting in view while the page grows around it", async () => {
     const main = page("<h2>Ceilings</h2>")
     const scroll = vi.fn()
