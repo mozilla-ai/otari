@@ -409,6 +409,22 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         )
         return int(result.scalar_one())
 
+    async def missing_bytes(
+        self, vector_store_id: str, index_version: int, *, besides_failures_of: str | None = None
+    ) -> tuple[int, int]:
+        """How many searchable files this index does not serve, and the size of their passages, overlap included;
+        with ``besides_failures_of``, without those that run failed on.
+        """
+        query = select(func.count(), func.coalesce(func.sum(VectorStoreFile.usage_bytes), 0)).where(
+            *_missing(vector_store_id, index_version)
+        )
+        if besides_failures_of is not None:
+            query = query.where(
+                ~failed_in_run(besides_failures_of, VectorStoreFile.vector_store_id, VectorStoreFile.file_id)
+            )
+        files, size = (await self.db.execute(query)).one()
+        return int(files), int(size)
+
     async def count_failed(self, vector_store_id: str, index_version: int, reindex_id: str) -> tuple[int, int]:
         """How many of the files this index misses the run failed on, and how many of those nobody agreed to leave
         out.

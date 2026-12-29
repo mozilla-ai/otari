@@ -414,7 +414,7 @@ class _FileCopies(VectorStoreIngestion):
             return
         if isinstance(exc, CollectionMissingError) and await self._end(claim):
             return
-        status = await self._pause_for(claim, target, exc.reason)
+        status = await self._pause_for(claim, target, exc.reason, error=exc.for_the_run)
         if status == VectorStoreReindexStatus.COMPLETED:
             await self._wait_or_leave_out(claim, target, exc.message)
             return
@@ -438,7 +438,7 @@ class _FileCopies(VectorStoreIngestion):
         if target is not None and target.advanced:
             await self._start_over_later(claim, target, exc.message, wait=_backoff(1))
             return
-        if claim.spent < self._limits.max_attempts:
+        if await self._spent(claim) < self._limits.max_attempts:
             await self._try_later(claim, target, exc.message)
             return
         if isinstance(target, _CopyTarget):
@@ -473,7 +473,7 @@ class _FileCopies(VectorStoreIngestion):
     async def _leave_out_if_others_pass(self, claim: _Claim, target: _CopyTarget, message: str) -> None:
         """Only a real text of another file, embedded now, says that the file is what is wrong."""
         try:
-            if claim.spent > self._limits.max_attempts + _COMPARISONS_CUT_SHORT:
+            if await self._spent(claim) > self._limits.max_attempts + _COMPARISONS_CUT_SHORT:
                 # Its worker died in the comparison each time, and each one is billed.
                 down: IngestionRefusedError | IngestionRetryableError | None = _model_down(
                     claim, message, "Comparing it with other files never finished."
@@ -815,7 +815,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
             await _settled(self._give_up(step, exc))
         except IngestionRefusedError as exc:
             logger.warning("Re-index %s stopped: %s", step.reindex_id, exc.message)
-            await _settled(self._halt(step, exc.reason or VectorStoreReindexReason.UNEXPECTED))
+            await _settled(self._halt(step, exc.reason or VectorStoreReindexReason.UNEXPECTED, error=exc.for_the_run))
         except IngestionRetryableError as exc:
             logger.warning("Re-index %s could not take a step: %s", step.reindex_id, exc.message)
             await _settled(self._again(step, exc.reason or VectorStoreReindexReason.UNEXPECTED))
@@ -846,14 +846,14 @@ class VectorStoreReindexing(VectorStoreIngestion):
                 values = _queued_again(now + wait, now) | {"uncounted_attempts": step.attempt}
             await repos.jobs.settle(step.job_id, step.attempt, values)
 
-    async def _halt(self, step: _Step, reason: VectorStoreReindexReason) -> None:
+    async def _halt(self, step: _Step, reason: VectorStoreReindexReason, *, error: str | None = None) -> None:
         async with self._tx() as repos:
             try:
                 _store, run = await _led(repos, step)
             except _Lost:
                 return
             if run.status in (VectorStoreReindexStatus.QUEUED, VectorStoreReindexStatus.IN_PROGRESS):
-                await _pause(repos, run, reason, now=self._clock())
+                await _pause(repos, run, reason, now=self._clock(), error=error)
         await self._rest(step, timedelta(0), after=VectorStoreReindexStatus.PAUSED)
 
     async def _again(self, step: _Step, reason: VectorStoreReindexReason) -> None:
@@ -1205,18 +1205,16 @@ class VectorStoreReindexing(VectorStoreIngestion):
             assert run.old_index_kept_until is not None and run.completed_at is not None
             late_until = now + late_writes_window(self._config)
             over = now >= run.old_index_kept_until
-            if over and store.index_version == run.to_index_version:
-                await _show_left_out(repos, store, run, now=now, late_until=late_until, late_too=True)
-            elif store.index_version == run.to_index_version:
+            if over:
+                await drop_old_index(repos, store, run, now=now, late_until=late_until)
+                return timedelta(0)
+            if store.index_version == run.to_index_version:
                 left = _unfinished(await repos.jobs.reindex_tally(run.id))
                 if left < _MAX_WAITING:
                     await self._queue_missing(repos, store, run, limit=_MAX_WAITING - left, now=now)
                 if store.next_index_version is None:
                     # Not while another run may still bring them to the index after this one.
                     await _show_left_out(repos, store, run, now=now, late_until=late_until)
-            if over:
-                await drop_old_index(repos, store, run, now=now, late_until=late_until)
-                return timedelta(0)
             closely = now - run.completed_at < _CATCH_UP_CLOSELY_FOR
             every = _CATCH_UP_EVERY if closely else _CATCH_UP_LATER_EVERY
             return min(every, run.old_index_kept_until - now)
@@ -1225,7 +1223,11 @@ class VectorStoreReindexing(VectorStoreIngestion):
 async def drop_old_index(
     repos: VectorStoreRepositories, store: VectorStore, run: VectorStoreReindex, *, now: datetime, late_until: datetime
 ) -> None:
-    """Have a worker drop the index a completed run left. The caller locks the store and the run."""
+    """Have a worker drop the index a completed run left. A file still to be brought over from it is left out first.
+    The caller locks the store and the run.
+    """
+    if store.index_version == run.to_index_version:
+        await _show_left_out(repos, store, run, now=now, late_until=late_until, late_too=True)
     await stage_index_removal(
         repos,
         store,
@@ -1332,8 +1334,9 @@ class _ModelDownError(IngestionRefusedError):
     """Nothing says whether the file or the model is at fault. ``message`` is the file's own failure."""
 
     def __init__(self, message: str, for_the_run: str) -> None:
-        super().__init__("server_error", message, reason=VectorStoreReindexReason.EMBEDDING_MODEL)
-        self.for_the_run = for_the_run
+        super().__init__(
+            "server_error", message, reason=VectorStoreReindexReason.EMBEDDING_MODEL, for_the_run=for_the_run
+        )
 
 
 def _model_down(claim: _Claim, message: str, compared: str) -> _ModelDownError:

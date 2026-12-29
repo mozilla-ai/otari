@@ -36,6 +36,22 @@ class ReindexPayer:
     client_country: str | None = None
 
 
+async def already_moving(
+    repos: VectorStoreRepositories, store: VectorStore, *, model: str, dimension: int | None
+) -> VectorStoreReindex | None:
+    """The active run with this target. One with another target, or a target the store already has, is refused."""
+    active = await repos.reindexes.active(store.id)
+    if active is not None:
+        requested = active.to_embedding_dimension if active.to_dimension_requested else None
+        if (active.to_embedding_model, requested) == (model, dimension):
+            return active
+        raise ReindexInProgressError(active.id, active.to_embedding_model)
+    current = store.embedding_dimension if store.embedding_dimension_requested else None
+    if model == store.embedding_model and dimension in (current, store.embedding_dimension):
+        raise ReindexUnnecessaryError(model)
+    return None
+
+
 async def start_reindex(
     repos: VectorStoreRepositories,
     store: VectorStore,
@@ -46,15 +62,9 @@ async def start_reindex(
     skip_failed_files: bool = False,
 ) -> VectorStoreReindex:
     """The run already active when it has the same target, so asking twice starts one."""
-    active = await repos.reindexes.active(store.id)
+    active = await already_moving(repos, store, model=model, dimension=dimension)
     if active is not None:
-        requested = active.to_embedding_dimension if active.to_dimension_requested else None
-        if (active.to_embedding_model, requested) == (model, dimension):
-            return active
-        raise ReindexInProgressError(active.id, active.to_embedding_model)
-    current = store.embedding_dimension if store.embedding_dimension_requested else None
-    if model == store.embedding_model and dimension in (current, store.embedding_dimension):
-        raise ReindexUnnecessaryError(model)
+        return active
     # Never one a run had before: a late write to an index that was dropped must not land in another. A downgrade
     # forgets the runs, but not the removals, which drop a collection by its name.
     version = max(store.index_version, await repos.reindexes.highest_version(store.id)) + 1

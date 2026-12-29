@@ -3,7 +3,8 @@ inside the workspace reaches which store.
 """
 
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Never
@@ -25,6 +26,21 @@ _CREATOR_FK = "fk_vector_stores_created_by"
 class CallerGone(Exception):
     """The user or API key a row names was deleted after the request authenticated; raised so the service needs no
     database import."""
+
+
+@asynccontextmanager
+async def naming_the_caller(*constraints: str) -> AsyncIterator[None]:
+    """Around a write of a row whose foreign keys these are: says so when the key or user it names is gone. The
+    caller holds whatever else the row names.
+    """
+    try:
+        yield
+    except IntegrityError as exc:
+        code, constraint = database_refusal(exc)
+        # SQLite names no constraint.
+        if code in FOREIGN_KEY_VIOLATION and constraint in (*constraints, None):
+            raise CallerGone from exc
+        raise
 
 
 @dataclass(frozen=True)

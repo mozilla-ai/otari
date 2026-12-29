@@ -1,0 +1,505 @@
+"""The re-index routes, against Postgres and a fake tenant database. ``test_vector_store_reindexing`` covers what the
+workers do, and lends its helpers.
+"""
+
+# ruff: noqa: F811
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
+from gateway.api.routes._vector_store_reindex import PassthroughReindexPayments
+from gateway.core.config import API_KEY_HEADER, API_ROOT
+from gateway.models.api_keys import APIKey
+from gateway.models.usage import UsageLog
+from gateway.models.users import User
+from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob, VectorStoreReindex
+from gateway.services.vector_stores import EmbeddingPrice, VectorStoreReindexing
+from gateway.types.key_scope import KeyScope
+
+from ._vector_database_fake import run_removals
+from .conftest import ALL_KEY_SCOPES
+from .test_vector_store_ingestion import (
+    _STORES,
+    Clock,
+    _attach,
+    _file,
+    _secret_key,  # noqa: F401
+    ready,  # noqa: F401
+    workspace_id,  # noqa: F401
+)
+from .test_vector_store_reindexing import (
+    _LARGE,
+    _SMALL,
+    _WIDE,
+    TwoModels,
+    _collection,
+    _drive,
+    _ends_late,
+    _search,
+    _steer,
+    _store_row,
+    _work,
+    clock,  # noqa: F401
+    embeddings,  # noqa: F401
+    filled,  # noqa: F401
+    worker,  # noqa: F401
+)
+from .test_vector_store_search import SearchFakeDatabases, fake_db  # noqa: F401
+
+
+def _runs(store_id: str) -> str:
+    return f"{_STORES}/{store_id}/reindexes"
+
+
+def _start(
+    client: TestClient, headers: dict[str, str], store_id: str, *, expected: int = 200, **body: Any
+) -> dict[str, Any]:
+    response = client.post(_runs(store_id), json={"embedding_model": _LARGE, **body}, headers=headers)
+    assert response.status_code == expected, response.text
+    answer: dict[str, Any] = response.json()
+    return answer
+
+
+def _get(client: TestClient, headers: dict[str, str], store_id: str, run_id: str) -> dict[str, Any]:
+    response = client.get(f"{_runs(store_id)}/{run_id}", headers=headers)
+    assert response.status_code == 200, response.text
+    answer: dict[str, Any] = response.json()
+    return answer
+
+
+def _act(
+    client: TestClient,
+    headers: dict[str, str],
+    store_id: str,
+    run_id: str,
+    action: str,
+    *,
+    expected: int = 200,
+    **body: Any,
+) -> dict[str, Any]:
+    response = client.post(f"{_runs(store_id)}/{run_id}/{action}", json=body or None, headers=headers)
+    assert response.status_code == expected, response.text
+    answer: dict[str, Any] = response.json()
+    return answer
+
+
+def _new_key(
+    client: TestClient, master: dict[str, str], *, scopes: list[str] | None = None, **options: Any
+) -> tuple[str, dict[str, str]]:
+    body = {"key_name": "another", "scopes": scopes or ALL_KEY_SCOPES, **options}
+    created = client.post(f"{API_ROOT}/keys", json=body, headers=master)
+    assert created.status_code == 200, created.text
+    return created.json()["id"], {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
+
+
+def _budget(client: TestClient, master: dict[str, str], test_db: Session, limit: float) -> None:
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": limit}, headers=master)
+    assert budget.status_code == 200, budget.text
+    test_db.execute(update(User).where(User.user_id == "default").values(budget_id=budget.json()["budget_id"]))
+    test_db.commit()
+
+
+def _price(client: TestClient, master: dict[str, str], per_million: float) -> None:
+    body = {"model_key": _LARGE, "input_price_per_million": per_million, "output_price_per_million": 0.0}
+    assert client.post(f"{API_ROOT}/pricing", json=body, headers=master).status_code == 200
+
+
+def _pause(test_db: Session, run_id: str) -> None:
+    test_db.execute(
+        update(VectorStoreReindex)
+        .where(VectorStoreReindex.id == run_id)
+        .values(status="paused", reason="budget", error="Raise it.", pauses=1)
+    )
+    test_db.commit()
+
+
+def _lose(test_db: Session, fake_db: SearchFakeDatabases, store_id: str, file_id: str) -> None:
+    """Its text is in no database and whoever attached it is gone, so it can only fail."""
+    old = fake_db.state.collections[f"otari_{store_id}_v1"]
+    for point_id in [point.id for point in old.values() if point.metadata["file_id"] == file_id]:
+        del old[point_id]
+    test_db.execute(update(VectorStoreFile).where(VectorStoreFile.file_id == file_id).values(attached_by=None))
+    test_db.commit()
+
+
+def test_a_re_index_is_started_followed_and_its_old_index_deleted(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    assert client.get(f"{_STORES}/{ready}", headers=api_key_header).json()["reindex"] is None
+    started = _start(client, api_key_header, ready)
+    assert started["object"] == "vector_store.reindex"
+    assert (started["vector_store_id"], started["status"], started["error"]) == (ready, "queued", None)
+    assert started["from"] == {"embedding_model": _SMALL, "embedding_dimension": 8}
+    assert started["to"] == {"embedding_model": _LARGE, "embedding_dimension": None}
+    assert started["file_counts"] == {"in_progress": 2, "completed": 0, "failed": 0, "cancelled": 0, "total": 2}
+    assert started["search_access"] == {"active_keys": 1, "keys_without_model": 0}
+    assert (started["completed_at"], started["old_index_kept_until"]) == (None, None)
+    run_id = started["id"]
+    assert _get(client, api_key_header, ready, run_id) == {**started, "search_access": None}
+    refused = _act(client, api_key_header, ready, run_id, "delete_old_index", expected=409)
+    assert "queued" in refused["detail"]
+
+    _drive(client, worker, clock)
+    done = _get(client, api_key_header, ready, run_id)
+    assert (done["status"], done["to"]["embedding_dimension"]) == ("completed", _WIDE)
+    assert done["file_counts"] == {"in_progress": 0, "completed": 2, "failed": 0, "cancelled": 0, "total": 2}
+    assert done["old_index_kept_until"] - done["completed_at"] == timedelta(days=7).total_seconds()
+    store = client.get(f"{_STORES}/{ready}", headers=api_key_header).json()
+    assert (store["embedding_model"], store["reindex"]) == (_LARGE, {"id": run_id, "status": "completed"})
+    listed = client.get(_STORES, headers=api_key_header).json()["data"]
+    assert [entry["reindex"] for entry in listed] == [{"id": run_id, "status": "completed"}]
+
+    assert _collection(fake_db, ready, 1)
+    deleted = _act(client, api_key_header, ready, run_id, "delete_old_index")
+    assert (deleted["status"], deleted["old_index_kept_until"]) == ("completed", None)
+    assert _act(client, api_key_header, ready, run_id, "delete_old_index") == deleted
+    assert run_removals(client, fake_db) == 1
+    assert _collection(fake_db, ready, 1) is None
+    assert _search(client, api_key_header, ready) == (200, set(filled))
+    _drive(client, worker, clock, rounds=1)
+    leading = select(VectorStoreJob.status).where(VectorStoreJob.kind == "reindex_store")
+    assert test_db.execute(leading).scalar_one() == "succeeded"
+
+
+def test_asking_twice_answers_one_re_index_and_another_model_is_refused(
+    client: TestClient, api_key_header: dict[str, str], ready: str, filled: tuple[str, str]
+) -> None:
+    first = _start(client, api_key_header, ready)
+    assert _start(client, api_key_header, ready)["id"] == first["id"]
+    assert first["id"] in _start(client, api_key_header, ready, embedding_dimension=4, expected=409)["detail"]
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ({"embedding_model": _SMALL}, 400),
+        ({"embedding_model": "nowhere:model"}, 400),
+        ({"embedding_model": ""}, 422),
+        ({"embedding_model": "a\x00b"}, 422),
+        ({"embedding_dimension": 0}, 422),
+    ],
+    ids=["the-same", "unknown", "empty", "nul", "no-dimension"],
+)
+def test_a_target_a_store_cannot_move_to_is_refused_before_anything_starts(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, body: dict[str, Any], status: int
+) -> None:
+    _start(client, api_key_header, ready, expected=status, **body)
+    assert test_db.query(VectorStoreReindex).count() == 0
+
+
+def test_a_start_that_does_not_fit_the_budget_is_refused_and_spends_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    test_db: Session,
+) -> None:
+    size = sum(row.usage_bytes for row in test_db.query(VectorStoreFile))
+    _price(client, master_key_header, 1_000_000)
+    whole = (size + 3) // 4
+    billed = test_db.query(UsageLog).filter(UsageLog.status == "success").count()
+    spent = sum(user.spend for user in test_db.query(User))
+    _budget(client, master_key_header, test_db, float(spent) + whole - 1)
+    refused = client.post(_runs(ready), json={"embedding_model": _LARGE}, headers=api_key_header)
+    assert (refused.status_code, refused.headers["Otari-Error-Code"]) == (403, "budget_exceeded")
+    assert test_db.query(VectorStoreReindex).count() == 0
+
+    _budget(client, master_key_header, test_db, float(spent) + whole + 1)
+    started = _start(client, api_key_header, ready)
+    test_db.expire_all()
+    assert test_db.query(User).filter(User.reserved != 0).count() == 0
+    assert test_db.query(UsageLog).filter(UsageLog.status == "success").count() == billed
+    assert embeddings.sent == []
+    # Asking again for the one that runs is not a new cost to check.
+    _budget(client, master_key_header, test_db, 0)
+    assert _start(client, api_key_header, ready)["id"] == started["id"]
+
+
+def test_two_starts_at_once_make_one_re_index(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    ready: str,
+    filled: tuple[str, str],
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other start lands while this one asks what it may spend, with the store not locked."""
+    admit = PassthroughReindexPayments.admit
+    first: list[str] = []
+
+    async def overtaken(self: PassthroughReindexPayments, model: str, *, text_bytes: int) -> EmbeddingPrice:
+        price = await admit(self, model, text_bytes=text_bytes)
+        if not first:
+            first.append("")
+            answer = await asyncio.to_thread(_start, client, api_key_header, ready)
+            first[0] = answer["id"]
+        return price
+
+    monkeypatch.setattr(PassthroughReindexPayments, "admit", overtaken)
+    assert _start(client, api_key_header, ready)["id"] == first[0]
+    assert test_db.query(VectorStoreReindex).count() == 1
+
+
+def test_a_model_the_key_may_not_use_is_refused(
+    client: TestClient, master_key_header: dict[str, str], ready: str, filled: tuple[str, str], test_db: Session
+) -> None:
+    _key_id, headers = _new_key(client, master_key_header, allowed_models=[_SMALL])
+    assert _start(client, headers, ready, expected=403)["detail"]
+    assert test_db.query(VectorStoreReindex).count() == 0
+
+
+@pytest.mark.parametrize("missing", [KeyScope.VECTOR_STORES_WRITE, KeyScope.FILES_READ, KeyScope.INFERENCE_RUN])
+def test_starting_and_resuming_need_the_scopes_of_an_attach(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    filled: tuple[str, str],
+    test_db: Session,
+    missing: KeyScope,
+) -> None:
+    scopes = [scope for scope in ALL_KEY_SCOPES if scope != missing]
+    _key_id, headers = _new_key(client, master_key_header, scopes=scopes)
+    _start(client, headers, ready, expected=403)
+    run_id = _start(client, api_key_header, ready)["id"]
+    _pause(test_db, run_id)
+    _act(client, headers, ready, run_id, "resume", expected=403)
+    assert _get(client, headers, ready, run_id)["status"] == "paused"
+    # Stopping one spends nothing.
+    _act(client, headers, ready, run_id, "cancel", expected=403 if missing == KeyScope.VECTOR_STORES_WRITE else 200)
+
+
+def test_any_key_reaching_a_shared_store_re_indexes_it_and_a_private_one_is_not_found(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    test_user: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+) -> None:
+    _key_id, headers = _new_key(client, master_key_header, user_id=test_user["user_id"])
+    _start(client, headers, ready, expected=404)
+    shared = client.post(f"{_STORES}/{ready}", json={"visibility": "workspace"}, headers=api_key_header)
+    assert shared.status_code == 200
+    run_id = _start(client, headers, ready)["id"]
+    assert _get(client, api_key_header, ready, run_id)["status"] == "queued"
+
+
+def test_a_re_index_is_only_found_under_its_own_store(
+    client: TestClient, api_key_header: dict[str, str], ready: str, filled: tuple[str, str]
+) -> None:
+    run_id = _start(client, api_key_header, ready)["id"]
+    other = client.post(_STORES, json={"name": "other"}, headers=api_key_header).json()["id"]
+    for path in (f"{_runs(other)}/{run_id}", f"{_runs(ready)}/vsri_none", f"{_runs(ready)}/a%00b"):
+        assert client.get(path, headers=api_key_header).status_code == 404
+    for action in ("resume", "cancel", "delete_old_index"):
+        _act(client, api_key_header, other, run_id, action, expected=404)
+    assert client.get(_runs(other), params={"after": run_id}, headers=api_key_header).status_code == 404
+    assert _get(client, api_key_header, ready, run_id)["status"] == "queued"
+
+
+def test_search_access_counts_the_keys_that_search_the_store_now(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    test_user: dict[str, Any],
+    ready: str,
+    filled: tuple[str, str],
+    test_db: Session,
+) -> None:
+    _new_key(client, master_key_header, allowed_models=[_SMALL])
+    _new_key(client, master_key_header, allowed_models=["openai:*"])
+    _new_key(client, master_key_header, allowed_models=[_SMALL], scopes=["vector-stores:read", "inference:run"])
+    _new_key(client, master_key_header, allowed_models=[_SMALL], user_id=test_user["user_id"])
+    off, _headers = _new_key(client, master_key_header, allowed_models=[_SMALL])
+    expired, _headers = _new_key(client, master_key_header, allowed_models=[_SMALL])
+    test_db.execute(update(APIKey).where(APIKey.id == off).values(is_active=False))
+    test_db.execute(
+        update(APIKey).where(APIKey.id == expired).values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+    )
+    test_db.commit()
+    assert _start(client, api_key_header, ready)["search_access"] == {"active_keys": 3, "keys_without_model": 1}
+    client.post(f"{_STORES}/{ready}", json={"visibility": "workspace"}, headers=api_key_header)
+    assert _start(client, api_key_header, ready)["search_access"] == {"active_keys": 4, "keys_without_model": 2}
+
+    # A key with no list of its own has its user's. A blocked user searches nothing.
+    test_db.execute(update(User).where(User.user_id == "default").values(allowed_models=[_LARGE]))
+    test_db.execute(update(User).where(User.user_id == test_user["user_id"]).values(blocked=True))
+    test_db.commit()
+    assert _start(client, api_key_header, ready)["search_access"] == {"active_keys": 3, "keys_without_model": 1}
+
+
+def test_a_paused_re_index_says_why_and_the_key_that_resumes_it_pays(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _start(client, api_key_header, ready)["id"]
+    _act(client, api_key_header, ready, run_id, "resume", expected=409)
+    _pause(test_db, run_id)
+    paused = _get(client, api_key_header, ready, run_id)
+    assert (paused["status"], paused["error"]) == ("paused", {"code": "budget", "message": "Raise it."})
+    second, headers = _new_key(client, master_key_header)
+
+    _price(client, master_key_header, 1_000_000)
+    _budget(client, master_key_header, test_db, 1)
+    _act(client, headers, ready, run_id, "resume", expected=403)
+    assert _get(client, api_key_header, ready, run_id)["status"] == "paused"
+    test_db.execute(update(User).values(budget_id=None))
+    test_db.commit()
+
+    resumed = _act(client, headers, ready, run_id, "resume")
+    assert (resumed["status"], resumed["error"]) == ("queued", None)
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, ready, run_id)["status"] == "completed"
+    payers = select(UsageLog.api_key_id).where(UsageLog.model == "text-embedding-3-large", UsageLog.status == "success")
+    assert set(test_db.execute(payers).scalars()) == {second}
+
+
+def test_a_file_that_fails_is_counted_and_left_out_once_that_is_asked(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    _lose(test_db, fake_db, ready, filled[1])
+    run_id = _start(client, api_key_header, ready)["id"]
+    _drive(client, worker, clock)
+    paused = _get(client, api_key_header, ready, run_id)
+    assert (paused["status"], paused["error"]["code"]) == ("paused", "files_failed")
+    assert paused["file_counts"] == {"in_progress": 0, "completed": 1, "failed": 1, "cancelled": 0, "total": 2}
+
+    # What is left costs nothing without the file, and does not fit with it.
+    _price(client, master_key_header, 1_000_000)
+    spent = sum(user.spend for user in test_db.query(User))
+    _budget(client, master_key_header, test_db, float(spent) + 1)
+    _act(client, api_key_header, ready, run_id, "resume", expected=403)
+    _act(client, api_key_header, ready, run_id, "resume", skip_failed_files=True)
+    _drive(client, worker, clock)
+    done = _get(client, api_key_header, ready, run_id)
+    assert (done["status"], done["file_counts"]["completed"], done["file_counts"]["failed"]) == ("completed", 1, 1)
+    assert _file(client, api_key_header, ready, filled[1])["status"] == "failed"
+
+
+def test_cancelling_keeps_the_store_as_it_is(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    run_id = _start(client, api_key_header, ready)["id"]
+    # Prepares the new index, then queues the files.
+    for _ in range(2):
+        assert _steer(client, worker)
+    cancelled = _act(client, api_key_header, ready, run_id, "cancel")
+    assert (cancelled["status"], cancelled["error"]) == ("cancelled", None)
+    assert cancelled["file_counts"] == {"in_progress": 0, "completed": 0, "failed": 0, "cancelled": 2, "total": 2}
+    assert _act(client, api_key_header, ready, run_id, "cancel") == cancelled
+    _act(client, api_key_header, ready, run_id, "resume", expected=409)
+    run_removals(client, fake_db)
+    assert _collection(fake_db, ready, 2) is None
+    assert _store_row(test_db, ready).embedding_model == _SMALL
+    assert _search(client, api_key_header, ready) == (200, set(filled))
+
+    again = _start(client, api_key_header, ready)["id"]
+    assert again != run_id
+    _drive(client, worker, clock)
+    refused = _act(client, api_key_header, ready, again, "cancel", expected=409)
+    assert "completed" in refused["detail"]
+
+
+def test_deleting_the_old_index_shows_a_file_still_only_in_it_as_failed(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    late = _attach(client, api_key_header, ready, content=b"A late harbor note.")
+    _work(client, worker)
+    _ends_late(test_db, late, completed=False)
+    run_id = _start(client, api_key_header, ready)["id"]
+    _drive(client, worker, clock)
+    _ends_late(test_db, late, completed=True)
+    _act(client, api_key_header, ready, run_id, "delete_old_index")
+    shown = _file(client, api_key_header, ready, late)
+    assert (shown["status"], "left out" in shown["last_error"]["message"]) == ("failed", True)
+    again = client.post(f"{_STORES}/{ready}/files", json={"file_id": late}, headers=api_key_header)
+    assert again.status_code == 200, again.text
+    _work(client, worker)
+    assert late in _search(client, api_key_header, ready)[1]
+
+
+def test_re_indexes_are_listed_a_page_at_a_time(
+    client: TestClient, api_key_header: dict[str, str], ready: str, filled: tuple[str, str], test_db: Session
+) -> None:
+    made = []
+    for age in (3, 2, 1):
+        run_id = _start(client, api_key_header, ready)["id"]
+        _act(client, api_key_header, ready, run_id, "cancel")
+        at = datetime.now(UTC) - timedelta(hours=age)
+        test_db.execute(update(VectorStoreReindex).where(VectorStoreReindex.id == run_id).values(created_at=at))
+        test_db.commit()
+        made.append(run_id)
+
+    def page(**params: Any) -> tuple[list[str], bool]:
+        answer = client.get(_runs(ready), params=params, headers=api_key_header)
+        assert answer.status_code == 200, answer.text
+        body = answer.json()
+        ids = [run["id"] for run in body["data"]]
+        assert (body["first_id"], body["last_id"]) == (ids[0], ids[-1])
+        return ids, body["has_more"]
+
+    assert page() == (made[::-1], False)
+    assert page(limit=2) == ([made[2], made[1]], True)
+    assert page(limit=2, after=made[1]) == ([made[0]], False)
+    assert page(limit=1, before=made[0]) == ([made[1]], True)
+    assert page(order="asc", limit=2) == ([made[0], made[1]], True)
+    store = client.get(f"{_STORES}/{ready}", headers=api_key_header).json()
+    assert store["reindex"] == {"id": made[2], "status": "cancelled"}
+
+
+def test_a_store_being_deleted_is_not_re_indexed(
+    client: TestClient, api_key_header: dict[str, str], ready: str, filled: tuple[str, str], test_db: Session
+) -> None:
+    run_id = _start(client, api_key_header, ready)["id"]
+    _pause(test_db, run_id)
+    test_db.execute(update(VectorStore).where(VectorStore.id == ready).values(removing_at=datetime.now(UTC)))
+    test_db.commit()
+    _start(client, api_key_header, ready, expected=409)
+    for action in ("resume", "cancel", "delete_old_index"):
+        _act(client, api_key_header, ready, run_id, action, expected=409)

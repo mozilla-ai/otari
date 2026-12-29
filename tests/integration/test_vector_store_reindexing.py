@@ -397,6 +397,47 @@ def test_an_upload_running_when_the_store_moves_starts_over_in_the_new_index(
     assert _search(client, api_key_header, ready)[1] == {*filled, late}
 
 
+@pytest.mark.parametrize("too_many", [False, True], ids=["last-try-fails", "tries-already-spent"])
+def test_an_upload_gets_its_tries_back_when_the_store_moves_under_it(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    too_many: bool,
+) -> None:
+    """Claimed on the old index with no try to spare, its attempt goes on against the new one."""
+    run_id = _start(client, ready, api_key_obj)
+    _steer(client, worker)
+    _steer(client, worker)
+    _work(client, worker)
+    late = _attach(client, api_key_header, ready, content=b"A late harbor note.")
+    spent = worker._limits.max_attempts - (0 if too_many else 1)
+    test_db.execute(update(VectorStoreJob).where(VectorStoreJob.file_id == late).values(attempts=spent))
+    test_db.execute(update(VectorStoreReindex).values(closing_since=None))
+    test_db.commit()
+    clock.now += timedelta(seconds=6)
+    read = worker._target
+
+    async def moved_first(claim: Any) -> Any:
+        assert await worker.steer_once()
+        return await read(claim)
+
+    monkeypatch.setattr(worker, "_target", moved_first)
+    if not too_many:
+        embeddings.fails = lambda _model, _texts: ProviderError("crashed", provider_name="openai")
+    assert _call(client, worker.run_once) is True
+    assert _run(test_db, run_id).status == "completed"
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == late)).scalar_one()
+    assert (job.status, job.attempts - job.uncounted_attempts) == (("succeeded" if too_many else "queued"), 0)
+
+
 def test_a_file_an_older_worker_ends_in_the_old_index_is_brought_over_after_the_move(
     client: TestClient,
     api_key_header: dict[str, str],
@@ -1539,6 +1580,7 @@ def test_a_database_the_operator_no_longer_allows_pauses_the_run(
         _work(client, worker)
     run = _run(test_db, run_id)
     assert (run.status, run.reason, _failed_jobs(test_db, run_id)) == ("paused", "vector_database", 0)
+    assert run.error is not None and "vector_store_workspace_postgres_enabled" in run.error
     _resume(client, ready, run_id, api_key_obj, clock)
     _drive(client, worker, clock)
     assert _run(test_db, run_id).status == "completed"

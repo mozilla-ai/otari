@@ -673,9 +673,11 @@ from these, in order:
 3. the deployment's `vector_store_default_embedding_model`.
 
 With none of them, creation is refused (400). The store answers with
-`embedding_model` and `embedding_dimension` beside OpenAI's fields. A request to
-change either later is refused (400): the stored vectors were made by that
-model. Create a new store to use another one.
+`embedding_model` and `embedding_dimension` beside OpenAI's fields. Updating the
+store with another value for either is refused (400): the stored vectors were
+made by that model. [Re-index the store](#re-indexing-to-another-model) to move
+it to another one. Changing the workspace's or the deployment's default moves no
+existing store.
 
 The name can be an alias, a routing policy or a catalog id, which an operator
 may later point at another model. Ingestion resolves the name as the attaching
@@ -738,6 +740,79 @@ it left and its workspace:
   before dropping it by hand: its name starts with `otari_<store id>_v1`, and if that
   store exists (`GET /api/v1/vector_stores/<store id>` with a key of the
   workspace), the collection is the store's and must stay.
+
+### Re-indexing to another model
+
+A re-index moves a store to another embedding model, or to another dimension of
+the same one, while it stays searchable:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/vector_stores/<store-id>/reindexes \
+  -H "Otari-Key: <key>" \
+  -H "Content-Type: application/json" \
+  -d '{"embedding_model": "openai:text-embedding-3-large"}'
+```
+
+Workers embed every file again into a second index. Searches use the old index
+until all files are in the new one, then the store changes to it in one step.
+These routes are Otari's own: OpenAI's API has none for this.
+
+| Route | What it does |
+| --- | --- |
+| `POST /api/v1/vector_stores/{id}/reindexes` | Start one. Takes `embedding_model`, `embedding_dimension` (the model's own when left out) and `skip_failed_files`. |
+| `GET /api/v1/vector_stores/{id}/reindexes` | List the store's re-indexes, newest first, a page at a time. |
+| `GET /api/v1/vector_stores/{id}/reindexes/{reindex_id}` | Read one: its `status`, its `file_counts`, and in `error` why it is paused or failed. |
+| `POST .../{reindex_id}/resume` | Carry on with a paused one. Takes `skip_failed_files`. |
+| `POST .../{reindex_id}/cancel` | Stop one that has not completed. The store keeps its model and index. |
+| `POST .../{reindex_id}/delete_old_index` | Delete the index a completed one left, before its time. |
+
+The store itself answers `reindex`, the id and status of its latest one, null if
+it never had any.
+
+**Who may.** Any key that may change the store: `vector-stores:write`, and for a
+store shared with the workspace, any key of the workspace. Starting and resuming
+also need `files:read` and `inference:run`, as attaching a file does.
+
+**Who pays.** The key that started the re-index, and after a resume the key that
+resumed it. Each embedding call is billed as its own usage row. Before a start
+or a resume, Otari checks that the files still to embed, at about four bytes a
+token, fit the budgets that apply to the key, and refuses otherwise (403). Nothing
+is held for the whole re-index: other spending can still use the budget up
+meanwhile, and the re-index then pauses.
+
+**One at a time.** Starting the re-index that is already under way answers that
+one. Starting another while it is under way answers 409.
+
+**When it pauses.** `status` is `paused`, `error.code` says why, and
+`error.message` what to do. Files already in the new index are not embedded
+again after a resume.
+
+| `error.code` | What stopped it |
+| --- | --- |
+| `api_key` | The paying key was deleted, turned off or expired, or lost a scope |
+| `budget` | A budget or balance is spent |
+| `access` | The key may not use the model |
+| `embedding_model` | The new model does not answer, or no longer resolves |
+| `embedding_dimension` | The model answers with another dimension than asked |
+| `vector_database` | The workspace's database refuses or cannot be used |
+| `files_failed` | Some files could not be brought over |
+
+**Files that fail.** The store does not change while a file has failed. Resume to
+try those files again, or resume with `skip_failed_files: true` to go on without
+them: each then shows as `failed` in the store and can be attached again. With
+`skip_failed_files: true` at the start, the re-index does not pause for them as
+long as they are at most one file in ten.
+
+**What a search key needs.** Searches embed their query with the store's model,
+so a key with a model allowlist must allow the new one. The answer to a start
+has `search_access`: how many of the workspace's keys can search the store now
+(`active_keys`), and how many of those may not use the new model
+(`keys_without_model`). It is a count for you to act on and blocks nothing.
+
+**The old index** stays in your database for 7 days after the change
+(`vector_store_reindex_kept_index_days`), until `old_index_kept_until`, and takes
+its space until then. `delete_old_index` has a worker delete it now. A file that
+is still only in the old index then shows as failed and can be attached again.
 
 ### Files
 

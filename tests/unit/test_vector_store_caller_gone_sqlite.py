@@ -40,6 +40,17 @@ _WRITES: dict[str, Callable[[VectorStoreRepositories, str], Awaitable[object]]] 
         api_key_id=caller,
         user_id=None,
     ),
+    "re-index": lambda repos, caller: repos.reindexes.add(
+        vector_store_id="vs_1",
+        workspace_id=_WORKSPACE,
+        user_id=caller,
+        from_index_version=1,
+        from_collection="c",
+        from_embedding_model="m",
+        to_index_version=2,
+        to_collection="c2",
+        to_embedding_model="n",
+    ),
 }
 
 

@@ -814,8 +814,9 @@ delete an old index that is being kept when it deletes the store.
 
 Downgrading below `ea33948b600a` is refused while a re-index is running or paused,
 or while an old index is still kept, since the earlier version would neither
-finish the one nor delete the other. Cancel what runs and let the kept indexes
-expire (`vector_store_reindex_kept_index_days`) first.
+finish the one nor delete the other. First
+[cancel what runs and delete the kept indexes](vector-stores.md#re-indexing-to-another-model),
+or let those expire (`vector_store_reindex_kept_index_days`).
 
 A downgrade also forgets how much text a store's new model takes at once
 (`vector_stores.embedding_text_limit`). A model that ignores the end of a long

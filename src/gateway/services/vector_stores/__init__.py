@@ -19,6 +19,7 @@ from gateway.services.vector_stores._ingestion import (
     VectorStoreIngestion,
 )
 from gateway.services.vector_stores._membership import VectorStoreMembershipListener
+from gateway.services.vector_stores._reindex_service import EmbeddingPrice, ReindexPayments, VectorStoreReindexes
 from gateway.services.vector_stores._reindexes import (
     ReindexPayer,
     cancel_reindex,
@@ -55,6 +56,7 @@ __all__ = [
     "EmbeddedQuery",
     "Embedder",
     "EmbeddingInputTooLongError",
+    "EmbeddingPrice",
     "EmbeddingTargetMovedError",
     "IngestedFiles",
     "IngestionRateLimitedError",
@@ -65,6 +67,7 @@ __all__ = [
     "QueryEmbeddingUsage",
     "ReadableFiles",
     "ReindexPayer",
+    "ReindexPayments",
     "ReindexSlots",
     "ResolvedDatabase",
     "SearchOptions",
@@ -76,6 +79,7 @@ __all__ = [
     "VectorStoreIngestion",
     "VectorStoreMembershipListener",
     "VectorStoreFileRemovals",
+    "VectorStoreReindexes",
     "VectorStoreReindexing",
     "VectorStoreRemovals",
     "VectorStoreSearch",

@@ -211,6 +211,12 @@ workspace. The workspace's managers can list and delete any store, private ones
 included, through routes that show none of a private one's files. Account deletion, in the identity domain, clears the creator through
 an interface it defines (`CreatedRecords`) and leaves the store private.
 
+A re-index moves a store to another embedding model through a second index the
+ingestion workers fill while the first keeps serving searches. Whether the
+calling key may pay for one is asked through an interface the route supplies
+(`ReindexPayments`), and how many of the workspace's keys may search the new
+model through the api-keys domain's `ApiKeyService`.
+
 Search embeds the query through an interface the caller supplies
 (`QueryEmbedder`), so the route, or a model's tool, decides how it is billed. It
 asks the files domain, through `LiveFiles`, which of the store's files are still

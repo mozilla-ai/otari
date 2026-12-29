@@ -1,10 +1,11 @@
 """Request and response models of the vector-stores domain.
 
 The store and file shapes are OpenAI's, so a stock OpenAI client reads them,
-with three additions on a store: ``embedding_model`` and ``embedding_dimension``,
-which say what the store is pinned to, and ``visibility``, which says who in its
-workspace reaches it. The connection and management shapes are Otari's own, and
-never carry the database's key.
+with four additions on a store: ``embedding_model`` and ``embedding_dimension``,
+which say what the store is pinned to, ``visibility``, which says who in its
+workspace reaches it, and ``reindex``, its last re-index. The re-index,
+connection and management shapes are Otari's own, and never carry the database's
+key.
 """
 
 import re
@@ -32,6 +33,7 @@ from gateway.models.vector_stores import (
     VectorDatabaseConnection,
     VectorStore,
     VectorStoreFile,
+    VectorStoreReindex,
     VectorStoreVisibility,
 )
 
@@ -177,7 +179,7 @@ class VectorStoreCreateRequest(BaseModel):
         max_length=255,
         description=(
             "The embedding model the store is pinned to, as provider:model. Defaults to the workspace's "
-            "connection's default, then the deployment's. It cannot be changed later."
+            "connection's default, then the deployment's. A re-index changes it later."
         ),
     )
     embedding_dimension: int | None = Field(
@@ -221,6 +223,16 @@ class FileCounts(BaseModel):
     total: int = 0
 
 
+ReindexStatus = Literal["queued", "in_progress", "paused", "completed", "failed", "cancelled"]
+
+
+class LastReindex(BaseModel):
+    """A store's last re-index, whatever became of it. ``GET .../reindexes/{id}`` says more."""
+
+    id: str
+    status: ReindexStatus
+
+
 class VectorStoreObject(BaseModel):
     """One store in OpenAI's vector store shape."""
 
@@ -238,10 +250,19 @@ class VectorStoreObject(BaseModel):
     embedding_model: str
     embedding_dimension: int | None
     visibility: Visibility
+    reindex: LastReindex | None
 
     @classmethod
-    def of(cls, row: VectorStore, *, counts: FileCounts, usage_bytes: int, now: datetime) -> Self:
-        """Build the shape from a store's row and the tally of its files."""
+    def of(
+        cls,
+        row: VectorStore,
+        *,
+        counts: FileCounts,
+        usage_bytes: int,
+        now: datetime,
+        last_reindex: tuple[str, str] | None,
+    ) -> Self:
+        """Build the shape from a store's row, the tally of its files, and the id and status of its last re-index."""
         expired = row.expires_at is not None and _as_utc(row.expires_at) <= now
         status: Literal["expired", "in_progress", "completed"]
         if expired:
@@ -264,6 +285,9 @@ class VectorStoreObject(BaseModel):
             embedding_model=row.embedding_model,
             embedding_dimension=row.embedding_dimension,
             visibility=_visibility(row),
+            reindex=None
+            if last_reindex is None
+            else LastReindex.model_validate({"id": last_reindex[0], "status": last_reindex[1]}),
         )
 
 
@@ -358,6 +382,117 @@ class VectorStoreFileDeleted(BaseModel):
     id: str
     object: Literal["vector_store.file.deleted"] = "vector_store.file.deleted"
     deleted: bool = True
+
+
+class ReindexTarget(BaseModel):
+    embedding_model: Text = Field(
+        min_length=1, max_length=255, description="The embedding model to move the store to, as provider:model."
+    )
+    embedding_dimension: int | None = Field(
+        default=None,
+        ge=1,
+        le=65536,
+        description="The dimension to ask the model for. Omit it for the model's own.",
+    )
+
+
+class VectorStoreReindexCreateRequest(ReindexTarget):
+    skip_failed_files: bool = Field(
+        default=False,
+        description=(
+            "Leave out files that cannot be brought over, as long as they are no more than one in ten. By default any "
+            "such file pauses the re-index before the store changes."
+        ),
+    )
+
+
+class VectorStoreReindexResumeRequest(BaseModel):
+    skip_failed_files: bool = Field(
+        default=False,
+        description="Go on without the files that failed before this pause. One that fails later pauses it again.",
+    )
+
+
+class EmbeddingSettings(BaseModel):
+    embedding_model: str
+    embedding_dimension: int | None
+
+
+class ReindexError(BaseModel):
+    """Why a re-index is paused or has failed. ``code`` is for programs, ``message`` says what to do."""
+
+    code: Literal[
+        "api_key",
+        "budget",
+        "access",
+        "embedding_model",
+        "embedding_dimension",
+        "vector_database",
+        "files_failed",
+        "nothing_to_change",
+        "unexpected",
+    ]
+    message: str
+
+
+class SearchAccess(BaseModel):
+    """How many of the workspace's keys can search the store now, and how many of those may not call the new model:
+    they lose search when the store moves.
+    """
+
+    active_keys: int
+    keys_without_model: int
+
+
+class VectorStoreReindexObject(BaseModel):
+    """One re-index of a store. ``old_index_kept_until`` is null while there is no old index to delete, and again once
+    it is deleted. ``search_access`` is only on the answer that starts one, null when the model does not resolve.
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    object: Literal["vector_store.reindex"] = "vector_store.reindex"
+    created_at: int
+    vector_store_id: str
+    status: ReindexStatus
+    from_: EmbeddingSettings = Field(alias="from")
+    to: EmbeddingSettings
+    file_counts: FileCounts
+    error: ReindexError | None
+    completed_at: int | None
+    old_index_kept_until: int | None
+    search_access: SearchAccess | None = None
+
+    @classmethod
+    def of(cls, row: VectorStoreReindex, *, counts: FileCounts, search_access: SearchAccess | None = None) -> Self:
+        kept = row.old_index_kept_until if row.old_index_removed_at is None else None
+        return cls.model_validate(
+            {
+                "id": row.id,
+                "created_at": epoch_seconds(row.created_at),
+                "vector_store_id": row.vector_store_id,
+                "status": row.status,
+                "from": {
+                    "embedding_model": row.from_embedding_model,
+                    "embedding_dimension": row.from_embedding_dimension,
+                },
+                "to": {"embedding_model": row.to_embedding_model, "embedding_dimension": row.to_embedding_dimension},
+                "file_counts": counts,
+                "error": None if row.reason is None else {"code": row.reason, "message": row.error or ""},
+                "completed_at": None if row.completed_at is None else epoch_seconds(row.completed_at),
+                "old_index_kept_until": None if kept is None else epoch_seconds(kept),
+                "search_access": search_access,
+            }
+        )
+
+
+class VectorStoreReindexList(BaseModel):
+    object: Literal["list"] = "list"
+    data: list[VectorStoreReindexObject]
+    first_id: str | None
+    last_id: str | None
+    has_more: bool
 
 
 # What the stored column holds.

@@ -1,8 +1,8 @@
 import uuid
-from collections.abc import AsyncIterator, Collection, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, Never
 
 from sqlalchemy import (
@@ -22,10 +22,8 @@ from sqlalchemy import (
     true,
     update,
 )
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
-from gateway.core.database import database_refusal
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreJob, VectorStoreJobKind, VectorStoreJobStatus
@@ -35,7 +33,7 @@ from gateway.repositories.vector_stores.vector_store_reindex_repository import (
     open_reindexes,
     stores_closing,
 )
-from gateway.repositories.vector_stores.vector_store_repository import FOREIGN_KEY_VIOLATION, CallerGone, stores_on
+from gateway.repositories.vector_stores.vector_store_repository import naming_the_caller, stores_on
 
 # Since when a job of each claimable status has been ready. A stale one counts from its last report.
 _READY_SINCE = {
@@ -60,20 +58,7 @@ class JobBacklog:
 
 
 _IDS_PER_QUERY = 10_000
-_CALLER_FKS = ("fk_vector_store_jobs_api_key", "fk_vector_store_jobs_user")
-
-
-@asynccontextmanager
-async def _naming_the_caller() -> AsyncIterator[None]:
-    """Around a write of a job: says so when the key or user it names is gone."""
-    try:
-        yield
-    except IntegrityError as exc:
-        code, constraint = database_refusal(exc)
-        # SQLite names no constraint. The caller holds the job's store and file, so only these two can be missing.
-        if code in FOREIGN_KEY_VIOLATION and constraint in (*_CALLER_FKS, None):
-            raise CallerGone from exc
-        raise
+_naming_the_caller = partial(naming_the_caller, "fk_vector_store_jobs_api_key", "fk_vector_store_jobs_user")
 
 
 def in_a_run(
@@ -356,6 +341,22 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             .group_by(VectorStoreJob.status)
         )
         return {status: int(count) for status, count in result.all()}
+
+    async def reindex_tallies(self, reindex_ids: Collection[str]) -> dict[str, dict[str, int]]:
+        """As ``reindex_tally``, for several runs."""
+        tallies: dict[str, dict[str, int]] = {reindex_id: {} for reindex_id in reindex_ids}
+        if tallies:
+            result = await self.db.execute(
+                select(VectorStoreJob.reindex_id, VectorStoreJob.status, func.count())
+                .where(
+                    VectorStoreJob.reindex_id.in_(list(tallies)), VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE
+                )
+                .group_by(VectorStoreJob.reindex_id, VectorStoreJob.status)
+            )
+            for reindex_id, status, count in result.all():
+                assert reindex_id is not None
+                tallies[reindex_id][status] = int(count)
+        return tallies
 
     async def cancel_reindex(self, reindex_id: str, now: datetime) -> None:
         await self.db.execute(

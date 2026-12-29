@@ -339,6 +339,20 @@ class UserAccessRepository(BaseRepository[User, Never, Never]):
         ).all()
         return {user_id: AccessLists(models, tools) for user_id, models, tools in rows}
 
+    async def usable_access_lists(self, user_ids: Collection[str]) -> dict[str, AccessLists]:
+        ids = sorted(user_ids)
+        lists: dict[str, AccessLists] = {}
+        for start in range(0, len(ids), _ALIASES_BATCH):
+            rows = await self.db.execute(
+                select(User.user_id, User.allowed_models, User.allowed_tools).where(
+                    User.user_id.in_(ids[start : start + _ALIASES_BATCH]),
+                    User.deleted_at.is_(None),
+                    User.blocked.is_(False),
+                )
+            )
+            lists.update({user_id: AccessLists(models, tools) for user_id, models, tools in rows.all()})
+        return lists
+
     async def budget_use(self, user_id: str) -> BudgetUse | None:
         row = (
             await self.db.execute(

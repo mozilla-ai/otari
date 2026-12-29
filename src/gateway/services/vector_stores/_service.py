@@ -157,11 +157,11 @@ _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 
 
 # Lock order for every transaction holding several: organization, identity, workspace, connection,
-# store, file, job, forgotten record.
+# store, run, file, job, forgotten record.
 
 
 @contextmanager
-def _refusing_a_deleted_caller() -> Iterator[None]:
+def refusing_a_deleted_caller() -> Iterator[None]:
     try:
         yield
     except CallerGone:
@@ -245,6 +245,19 @@ class PageRequest:
     order: Literal["asc", "desc"] = "desc"
     after: str | None = None
     before: str | None = None
+
+
+async def reached_store(
+    repos: VectorStoreRepositories, caller: StoreCaller, store_id: str, *, lock: bool = False, hold: bool = False
+) -> VectorStore:
+    if not could_be_an_id(store_id):
+        raise VectorStoreNotFoundError
+    stores = repos.stores
+    read = stores.reachable_locked if lock else stores.reachable_held if hold else stores.reachable
+    row = await read(store_id, caller.audience)
+    if row is None:
+        raise VectorStoreNotFoundError
+    return row
 
 
 def _now() -> datetime:
@@ -682,7 +695,7 @@ class VectorStoreService:
             await self._ensure_collection(database, collection, dimension, caller.workspace_id)
         now = _now()
         try:
-            with _refusing_a_deleted_caller():
+            with refusing_a_deleted_caller():
                 return await self._record_store(caller, request, database, store_id, collection, model, dimension, now)
         except BaseException:
             if dimension is not None:
@@ -748,10 +761,15 @@ class VectorStoreService:
             if not cut.reads_forward:
                 rows.reverse()
             tallies = await self._repos.files.tallies([row.id for row in rows])
+            reindexes = await self._repos.reindexes.latest_of([row.id for row in rows])
             now = _now()
             data = [
                 VectorStoreObject.of(
-                    row, counts=_counts(tallies[row.id]), usage_bytes=tallies[row.id].usage_bytes, now=now
+                    row,
+                    counts=_counts(tallies[row.id]),
+                    usage_bytes=tallies[row.id].usage_bytes,
+                    now=now,
+                    last_reindex=reindexes.get(row.id),
                 )
                 for row in rows
             ]
@@ -969,7 +987,7 @@ class VectorStoreService:
         async with self._uow:
             await self._store(caller, store_id)
         await self._readable_files().stored_file(request.file_id, caller.file_scope)
-        with _refusing_a_deleted_caller():
+        with refusing_a_deleted_caller():
             async with self._uow:
                 store = await self._store(caller, store_id, lock=True)
                 if store.removing_at is not None:
@@ -1155,14 +1173,7 @@ class VectorStoreService:
     async def _store(
         self, caller: StoreCaller, store_id: str, *, lock: bool = False, hold: bool = False
     ) -> VectorStore:
-        if not could_be_an_id(store_id):
-            raise VectorStoreNotFoundError
-        stores = self._repos.stores
-        read = stores.reachable_locked if lock else stores.reachable_held if hold else stores.reachable
-        row = await read(store_id, caller.audience)
-        if row is None:
-            raise VectorStoreNotFoundError
-        return row
+        return await reached_store(self._repos, caller, store_id, lock=lock, hold=hold)
 
     async def _refuse_others_files(self, store_id: str, creator: str) -> None:
         named, total = await self._repos.files.attached_by_others(store_id, creator, limit=_OTHERS_FILES_NAMED)
@@ -1200,7 +1211,13 @@ class VectorStoreService:
 
     async def _public_store(self, row: VectorStore) -> VectorStoreObject:
         tally = (await self._repos.files.tallies([row.id]))[row.id]
-        return VectorStoreObject.of(row, counts=_counts(tally), usage_bytes=tally.usage_bytes, now=_now())
+        return VectorStoreObject.of(
+            row,
+            counts=_counts(tally),
+            usage_bytes=tally.usage_bytes,
+            now=_now(),
+            last_reindex=(await self._repos.reindexes.latest_of([row.id])).get(row.id),
+        )
 
     async def _attach(
         self,

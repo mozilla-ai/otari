@@ -79,9 +79,19 @@ class EmbeddingModelRequiredError(TenancyValidationError):
 class EmbeddingModelChangeRefusedError(TenancyValidationError):
     def __init__(self) -> None:
         super().__init__(
-            "A vector store's embedding_model and embedding_dimension cannot be changed: its chunks were embedded "
-            "with that model. Create a new vector store to use another model."
+            "A vector store's embedding_model and embedding_dimension cannot be changed in place: its chunks were "
+            "embedded with that model. Re-index the store with POST /v1/vector_stores/{vector_store_id}/reindexes."
         )
+
+
+class ReindexNotFoundError(TenancyNotFoundError):
+    def __init__(self) -> None:
+        super().__init__("Vector store re-index not found")
+
+
+class ReindexNotCompletedError(TenancyConflictError):
+    def __init__(self, status: str) -> None:
+        super().__init__(f"Only a completed re-index leaves an old index to delete; this one is {status}")
 
 
 class ReindexInProgressError(TenancyConflictError):

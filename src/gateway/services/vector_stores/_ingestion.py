@@ -198,14 +198,23 @@ class IngestionRefusedError(Exception):
     """
 
     def __init__(
-        self, code: str, message: str, *, resumable: bool = False, reason: VectorStoreReindexReason | None = None
+        self,
+        code: str,
+        message: str,
+        *,
+        resumable: bool = False,
+        reason: VectorStoreReindexReason | None = None,
+        for_the_run: str | None = None,
     ) -> None:
-        """``reason`` names what is wrong when it is not the file: it would refuse every other file too."""
+        """``reason`` names what is wrong when it is not the file: it would refuse every other file too.
+        ``for_the_run`` is what a re-index paused by it says, where that is more than the reason's own text.
+        """
         super().__init__(message)
         self.code = code
         self.message = message
         self.resumable = resumable
         self.reason = reason
+        self.for_the_run = for_the_run
 
 
 class FilesNotHandedBackError(Exception):
@@ -934,7 +943,7 @@ class VectorStoreIngestion:
                 target = await self._target(claim)
                 if target is None:
                     return
-                if claim.spent > self._limits.max_attempts:
+                if await self._spent(claim) > self._limits.max_attempts:
                     raise IngestionRetryableError("Ingestion did not finish after several attempts.")
                 await self._ingest_in_time(claim, target)
             except _Lost:
@@ -971,6 +980,14 @@ class VectorStoreIngestion:
         finally:
             # Bounded: its rollback can wait on a database that stopped answering.
             await _stopped(beat)
+
+    async def _spent(self, claim: _Claim) -> int:
+        """The tries used, as they count now: a store that moves gives its uploads theirs back, running ones too."""
+        async with self._tx() as repos:
+            job = await repos.jobs.get(claim.job_id)
+        if job is None or job.attempts != claim.attempt:
+            return claim.spent
+        return job.attempts - job.uncounted_attempts
 
     async def _heartbeat(self, claim: _Fence) -> None:
         interval = self._limits.lease.total_seconds() / 3
@@ -1727,7 +1744,7 @@ class VectorStoreIngestion:
         await self._fail(claim, target, exc.code, exc.message, keep=exc.resumable)
 
     async def _retry_or_fail(self, claim: _Claim, target: _Target | None, exc: IngestionRetryableError) -> None:
-        if claim.spent >= self._limits.max_attempts:
+        if await self._spent(claim) >= self._limits.max_attempts:
             await self._fail(claim, target, "server_error", exc.message, keep=True)
             return
         await self._try_later(claim, target, exc.message)
@@ -1743,7 +1760,7 @@ class VectorStoreIngestion:
                     claim,
                     {
                         "status": VectorStoreJobStatus.QUEUED,
-                        "run_after": self._clock() + _backoff(claim.spent),
+                        "run_after": self._clock() + _backoff(job.attempts - job.uncounted_attempts),
                         "claimed_by": None,
                         "heartbeat_at": None,
                         "last_error": message[:1024],
@@ -1946,7 +1963,11 @@ class VectorStoreIngestion:
             return await self._connection_of(repos, store)
         except WorkspacePostgresDisabledError as exc:
             raise IngestionRefusedError(
-                "server_error", exc.message, resumable=True, reason=VectorStoreReindexReason.VECTOR_DATABASE
+                "server_error",
+                exc.message,
+                resumable=True,
+                reason=VectorStoreReindexReason.VECTOR_DATABASE,
+                for_the_run=f"{exc.message} Resume the re-index once that is done.",
             ) from None
         except _CONFIGURATION_ERRORS:
             raise _unconfigured() from None
