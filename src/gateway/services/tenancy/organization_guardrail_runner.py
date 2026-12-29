@@ -53,11 +53,17 @@ _BUILD_TIMEOUT_SECONDS = 20.0
 # retries with the full deadline.
 _WRITE_BUILD_TIMEOUT_SECONDS = 10.0
 
+# A vendor SDK can report an outage as any exception, so a failed build is not held for good.
+_FAILED_BUILD_RETRY_SECONDS = 300.0
+
 _T = TypeVar("_T")
 
 BuildState = Literal["built", "failed", "pending"]
 
 _held: dict[tuple[uuid.UUID, uuid.UUID], "_Held"] = {}
+# Counts the writes `rebuild_definition` applied, so a refresh can tell which landed while it built.
+_writes = 0
+_written_at: dict[tuple[uuid.UUID, uuid.UUID], int] = {}
 _loaded_at: float | None = None
 _threads: ThreadPoolExecutor | None = None
 
@@ -81,6 +87,13 @@ class _Held:
     guardrail_name: str
     guardrail: Guardrail | None
     refusal: str | None = None
+    failed_at: float | None = None
+    """Set for a failure worth retrying, which a refusal under the store's rules is not."""
+
+    def is_current(self, fingerprint: datetime) -> bool:
+        if self.fingerprint != fingerprint:
+            return False
+        return self.failed_at is None or time.monotonic() - self.failed_at < _FAILED_BUILD_RETRY_SECONDS
 
 
 class OrganizationGuardrailHandle:
@@ -173,6 +186,7 @@ def reset_guardrail_runner() -> None:
     global _loaded_at, _threads  # noqa: PLW0603
 
     _held.clear()
+    _written_at.clear()
     _loaded_at = None
     if _threads is not None:
         _threads.shutdown(wait=False, cancel_futures=True)
@@ -226,25 +240,34 @@ async def rebuild_definition(uow: UnitOfWork, organization_id: uuid.UUID, defini
 
     key = (organization_id, definition_id)
     if row is None or not row.enabled:
-        _held.pop(key, None)
+        _apply_write(key, None)
         return "pending"
 
     entry = _held.get(key)
-    if entry is not None and entry.fingerprint == row.updated_at:
+    if entry is not None and entry.is_current(row.updated_at):
         return _state_of(entry)
 
     built = await _build(row, seconds=_WRITE_BUILD_TIMEOUT_SECONDS)
+    _apply_write(key, built)
+    return "pending" if built is None else _state_of(built)
+
+
+def _apply_write(key: tuple[uuid.UUID, uuid.UUID], built: _Held | None) -> None:
+    global _writes  # noqa: PLW0603
+
+    _writes += 1
+    _written_at[key] = _writes
     if built is None:
         _held.pop(key, None)
-        return "pending"
-    _held[key] = built
-    return _state_of(built)
+    else:
+        _held[key] = built
 
 
 async def refresh_guardrail_runner(uow: UnitOfWork) -> None:
     """The read's block closes before the first build so no vendor call runs in a transaction."""
     global _loaded_at  # noqa: PLW0603
 
+    writes_before_read = _writes
     async with uow:
         rows = await OrganizationGuardrailDefinitionRepository(uow).list_enabled_in_every_organization()
 
@@ -252,7 +275,7 @@ async def refresh_guardrail_runner(uow: UnitOfWork) -> None:
     for row in rows:
         key = (row.organization_id, row.id)
         entry = _held.get(key)
-        if entry is not None and entry.fingerprint == row.updated_at:
+        if entry is not None and entry.is_current(row.updated_at):
             rebuilt[key] = entry
             continue
         # A build that did not finish is left out so the next tick retries it, and any older entry
@@ -261,14 +284,23 @@ async def refresh_guardrail_runner(uow: UnitOfWork) -> None:
         if built is not None:
             rebuilt[key] = built
 
+    # A write applied since the read is newer than what was read, a removal included.
+    for key, written_at in _written_at.items():
+        if written_at <= writes_before_read:
+            continue
+        if key in _held:
+            rebuilt[key] = _held[key]
+        else:
+            rebuilt.pop(key, None)
+
     _held.clear()
     _held.update(rebuilt)
     _loaded_at = time.monotonic()
 
 
 async def _build(definition: OrganizationGuardrailDefinition, *, seconds: float | None = None) -> _Held | None:
-    """``None`` means the build timed out and is not held as a failure, because a held failure takes
-    the definition out of service until edited.
+    """``None`` means the build timed out and is not held as a failure, so the next tick tries again
+    rather than after the retry delay.
     """
     try:
         arguments = build_arguments(definition)
@@ -312,7 +344,12 @@ async def _build(definition: OrganizationGuardrailDefinition, *, seconds: float 
             definition.id,
             _safe_reason(exc),
         )
-        return _Held(fingerprint=definition.updated_at, guardrail_name=definition.guardrail_name, guardrail=None)
+        return _Held(
+            fingerprint=definition.updated_at,
+            guardrail_name=definition.guardrail_name,
+            guardrail=None,
+            failed_at=time.monotonic(),
+        )
     return _Held(fingerprint=definition.updated_at, guardrail_name=definition.guardrail_name, guardrail=guardrail)
 
 
