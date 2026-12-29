@@ -349,11 +349,18 @@ def test_columns_moved_alone_keep_the_other_prices_of_the_block(input_rate: Deci
     assert list(merged) == ["text", "web_search", "image"]
 
 
-def test_columns_moved_to_another_slot_stand_alone() -> None:
-    block = {"text": {"input": {"price": 2.5}, "output": {"price": 10}}, "web_search": {"price": 10}}
+def test_a_change_of_unit_keeps_only_the_price_per_search() -> None:
+    block = {
+        "text": {"input": {"price": 2.5}, "output": {"price": 10}},
+        "audio": {"input": {"price": 40}},
+        "web_search": {"price": 10},
+    }
     columns = RateColumns(unit="image", input_price_per_million=Decimal(40000), output_price_per_million=Decimal(0))
 
-    assert rates_with_columns(block, columns) == {"image": {"output": {"price": Decimal("0.04"), "unit": "image"}}}
+    assert rates_with_columns(block, columns) == {
+        "web_search": {"price": 10},
+        "image": {"output": {"price": Decimal("0.04"), "unit": "image"}},
+    }
     assert rates_with_columns(None, columns) == rates_from_columns(columns)
 
 

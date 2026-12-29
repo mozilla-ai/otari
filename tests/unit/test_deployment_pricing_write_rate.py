@@ -1,5 +1,8 @@
-"""What a new version written by ``DeploymentPricingService.write_rate`` takes from the version before it."""
+"""What a new version of a price keeps from the version before it, written through either route:
+``POST /pricing`` or the hosted ``PATCH`` behind ``DeploymentPricingService.write_rate``.
+"""
 
+import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -8,96 +11,208 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from gateway.api.routes.pricing import SetPricingRequest, set_pricing
+from gateway.core.config import GatewayConfig
+from gateway.core.metered_pricing import billable_usage
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.pricing import API_ORIGIN, LISTED_ORIGIN, SEED_ORIGIN, ModelPricing
+from gateway.models.pricing import (
+    API_ORIGIN,
+    LISTED_ORIGIN,
+    SEED_ORIGIN,
+    ModelPricing,
+    OrganizationModelPricing,
+)
 from gateway.repositories.pricing import ModelPricingRepository, OrganizationModelPricingRepository
-from gateway.services.pricing import DeploymentPricingService
+from gateway.services.pricing import DeploymentPricingService, PriceFacts, price_usage
+from gateway.services.pricing_service import is_free_pricing, price_in_effect
+from gateway.types.price_unit import PriceUnit
 
 KEY = "otari:vendor/model"
 PAST = datetime.now(UTC) - timedelta(days=1)
 LATER = datetime.now(UTC) + timedelta(days=10)
 TIER = {"min_input_tokens": 200_000, "input_price_per_million": 9.0}
+FLEX = {"service_tier": {"equals": "flex"}}
+ROUTES = ["post", "patch"]
+
+# A token price with every detail a write can leave unsaid.
+EVERY_DETAIL: dict[str, Any] = {
+    "cache_read_price_per_million": Decimal("0.3"),
+    "pricing_tiers": [TIER],
+    "rates": {
+        "text": {
+            "input": {
+                "price": 3,
+                "reasoning": 7,
+                "cache": {"read": 0.3},
+                "overrides": [{"when": {"context": {"gte": 200_000}}, "price": 9}, {"when": FLEX, "price": 1}],
+            },
+            "output": {"price": 15},
+        },
+        "image": {"input": {"price": 2, "unit": "hour"}},
+        "audio": {"input": {"price": 40}},
+        "video": {"output": {"price": 0.1, "unit": "second"}},
+        "web_search": {"price": 10},
+        "multipliers": [{"when": FLEX, "factor": 0.5}],
+    },
+}
 
 
 @pytest_asyncio.fixture
-async def uow(tmp_path: Path) -> AsyncIterator[UnitOfWork]:
+async def db(tmp_path: Path) -> AsyncIterator[AsyncSession]:
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'prices.db'}")
     async with engine.begin() as conn:
-        await conn.run_sync(ModelPricing.__table__.create)  # type: ignore[attr-defined]
-    async with async_sessionmaker(engine, expire_on_commit=False)() as db:
-        yield UnitOfWork(db)
+        for model in (ModelPricing, OrganizationModelPricing):
+            await conn.run_sync(model.__table__.create)  # type: ignore[attr-defined]
+    async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+        yield session
     await engine.dispose()
 
 
-def _service(uow: UnitOfWork) -> DeploymentPricingService:
-    return DeploymentPricingService(
-        uow, pricing=ModelPricingRepository(uow), overrides=OrganizationModelPricingRepository(uow)
-    )
-
-
-async def _stored(uow: UnitOfWork, **given: Any) -> None:
-    async with uow:
-        ModelPricingRepository(uow).add_version(
-            KEY,
-            given.pop("effective_at", PAST),
+async def _stored(db: AsyncSession, **given: Any) -> None:
+    db.add(
+        ModelPricing(
+            model_key=KEY,
             **{
+                "effective_at": PAST,
                 "input_price_per_million": Decimal(3),
                 "output_price_per_million": Decimal(15),
-                "cache_read_price_per_million": None,
-                "cache_write_price_per_million": None,
-                "pricing_tiers": [],
                 "unit": "token",
                 "origin": API_ORIGIN,
                 **given,
             },
         )
-
-
-async def _reprice(uow: UnitOfWork, **given: Any) -> ModelPricing:
-    return await _service(uow).write_rate(
-        KEY, **{"input_price_per_million": 4, "output_price_per_million": 20, "cache_rates": {}, **given}
     )
+    await db.commit()
+
+
+async def _reprice(
+    db: AsyncSession, route: str, *, price: float = 4, output: float = 20, unit: PriceUnit = "token"
+) -> ModelPricing:
+    """Write a new pair and nothing else, and answer the version then in force."""
+    if route == "post":
+        request = SetPricingRequest(
+            model_key=KEY, input_price_per_million=price, output_price_per_million=output, unit=unit
+        )
+        await set_pricing(request, db, GatewayConfig(master_key="k", providers={}))
+    else:
+        uow = UnitOfWork(db)
+        service = DeploymentPricingService(
+            uow, pricing=ModelPricingRepository(uow), overrides=OrganizationModelPricingRepository(uow)
+        )
+        await service.write_rate(
+            KEY, input_price_per_million=price, output_price_per_million=output, cache_rates={}, unit=unit
+        )
+    row = await price_in_effect(db, [KEY], datetime.now(UTC))
+    assert row is not None
+    await db.refresh(row)
+    return row
+
+
+def _details(row: ModelPricing) -> set[str]:
+    text = row.rates.get("text", {}).get("input", {})
+    found = {
+        "tiers": bool(row.pricing_tiers),
+        "cache": row.cache_read_price_per_million is not None,
+        "reasoning": "reasoning" in text,
+        "multipliers": "multipliers" in row.rates,
+        "audio": "audio" in row.rates,
+        "video": "video" in row.rates,
+        "web search": "web_search" in row.rates,
+        "unknown unit": "image" in row.rates,
+    }
+    return {name for name, there in found.items() if there}
+
+
+ALL = {"tiers", "cache", "reasoning", "multipliers", "audio", "video", "web search", "unknown unit"}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("origin", [API_ORIGIN, LISTED_ORIGIN, SEED_ORIGIN])
-async def test_only_an_operators_tiers_outlive_new_base_rates(uow: UnitOfWork, origin: str) -> None:
-    """A listing's or a seed's absolute prices would bill over the operator's."""
-    flex = {"when": {"service_tier": {"equals": "flex"}}, "price": 1}
-    await _stored(
-        uow,
-        origin=origin,
-        pricing_tiers=[TIER],
-        rates={
-            "text": {
-                "input": {
-                    "price": 3,
-                    "reasoning": 7,
-                    "overrides": [{"when": {"context": {"gte": 200_000}}, "price": 9}, flex],
-                },
-                "output": {"price": 15},
-            },
-            "audio": {"input": {"price": 40}},
-        },
-    )
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize(
+    ("origin", "unit", "kept"),
+    [
+        pytest.param(API_ORIGIN, "token", ALL, id="operator-same-unit"),
+        pytest.param(API_ORIGIN, "request", {"web search"}, id="operator-unit-changed"),
+        pytest.param(SEED_ORIGIN, "token", set(), id="seed-same-unit"),
+        pytest.param(SEED_ORIGIN, "request", set(), id="seed-unit-changed"),
+        pytest.param(LISTED_ORIGIN, "token", set(), id="listed-same-unit"),
+        pytest.param(LISTED_ORIGIN, "request", set(), id="listed-unit-changed"),
+    ],
+)
+async def test_what_a_write_leaves_unsaid(
+    db: AsyncSession, route: str, origin: str, unit: PriceUnit, kept: set[str]
+) -> None:
+    await _stored(db, origin=origin, **EVERY_DETAIL)
 
-    row = await _reprice(uow)
+    row = await _reprice(db, route, unit=unit)
 
-    operators = origin == API_ORIGIN
-    assert row.pricing_tiers == ([TIER] if operators else [])
-    given = row.rates["text"]["input"]
-    assert given.get("reasoning") == (7 if operators else None)
-    assert [o["price"] for o in given.get("overrides", [])] == ([1, 9] if operators else [])
-    assert row.rates["audio"] == {"input": {"price": 40}}
+    assert (row.unit, row.input_price_per_million, row.output_price_per_million) == (unit, Decimal(4), Decimal(20))
+    assert _details(row) == kept
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("origin", [API_ORIGIN, LISTED_ORIGIN])
-async def test_a_video_reprice_stays_on_the_video_price(uow: UnitOfWork, origin: str) -> None:
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("origin", [SEED_ORIGIN, LISTED_ORIGIN])
+async def test_a_flex_request_bills_at_the_operators_price(db: AsyncSession, route: str, origin: str) -> None:
+    """A seed's or a listing's multiplier would scale the new rates."""
+    await _stored(db, origin=origin, **EVERY_DETAIL)
+
+    row = await _reprice(db, route)
+
+    tokens = billable_usage(input_tokens=1_000_000, output_tokens=1_000_000, cache_tokens_included=True)
+    charge = price_usage(row, tokens=tokens, units={}, facts=PriceFacts(service_tier="flex"))
+    assert charge is not None and charge.cost == Decimal(24)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("origin", [SEED_ORIGIN, LISTED_ORIGIN])
+async def test_a_seeded_price_rewritten_to_nothing_is_free(db: AsyncSession, route: str, origin: str) -> None:
+    await _stored(db, origin=origin, **EVERY_DETAIL)
+
+    row = await _reprice(db, route, price=0, output=0)
+
+    tokens = billable_usage(input_tokens=1_000_000, output_tokens=1_000_000, cache_tokens_included=True)
+    charge = price_usage(row, tokens=tokens, units={}, facts=PriceFacts(service_tier="flex"))
+    assert charge is not None and charge.cost == 0
+    assert is_free_pricing(row)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ROUTES)
+async def test_a_minute_is_not_billed_at_the_token_prices_tier(db: AsyncSession, route: str) -> None:
+    await _stored(db, cache_read_price_per_million=Decimal("0.3"), pricing_tiers=[TIER])
+
+    row = await _reprice(db, route, price=100_000, output=0, unit="minute")
+
+    charge = price_usage(
+        row,
+        tokens=None,
+        units={},
+        quantities={"minute": 2},
+        slot=("audio", "input"),
+        facts=PriceFacts(context=300_000),
+    )
+    assert charge is not None and charge.cost == Decimal("0.2")
+    assert (row.cache_read_price_per_million, row.pricing_tiers) == (None, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize(
+    ("origin", "others"),
+    [
+        pytest.param(API_ORIGIN, {"web_search": {"price": 10}}, id="operator"),
+        pytest.param(LISTED_ORIGIN, {}, id="listed"),
+    ],
+)
+async def test_a_video_reprice_stays_on_the_video_price(
+    db: AsyncSession, route: str, origin: str, others: dict[str, Any]
+) -> None:
     await _stored(
-        uow,
+        db,
         origin=origin,
         unit="second",
         input_price_per_million=Decimal(100_000),
@@ -105,40 +220,39 @@ async def test_a_video_reprice_stays_on_the_video_price(uow: UnitOfWork, origin:
         rates={"video": {"output": {"price": 0.1, "unit": "second"}}, "web_search": {"price": 10}},
     )
 
-    row = await _reprice(uow, input_price_per_million=200_000, output_price_per_million=0)
+    row = await _reprice(db, route, price=200_000, output=0, unit="second")
 
-    assert row.rates == {
-        "video": {"output": {"price": Decimal("0.2"), "unit": "second"}},
-        "web_search": {"price": 10},
-    }
+    assert row.rates == {"video": {"output": {"price": Decimal("0.2"), "unit": "second"}}, **others}
 
 
 @pytest.mark.asyncio
-async def test_a_change_of_unit_drops_the_old_units_prices(uow: UnitOfWork) -> None:
-    await _stored(
-        uow,
-        unit="second",
-        input_price_per_million=Decimal(100_000),
-        output_price_per_million=Decimal(0),
-        rates={"video": {"output": {"price": 0.1, "unit": "second"}}},
-    )
+@pytest.mark.parametrize("route", ROUTES)
+async def test_a_scheduled_version_lends_nothing_to_a_price_written_now(db: AsyncSession, route: str) -> None:
+    await _stored(db, cache_read_price_per_million=Decimal("0.1"))
+    await _stored(db, effective_at=LATER, cache_read_price_per_million=Decimal("0.5"), pricing_tiers=[TIER])
 
-    row = await _reprice(uow, unit="token")
+    row = await _reprice(db, route)
 
-    assert list(row.rates) == ["text"]
+    assert (row.cache_read_price_per_million, row.pricing_tiers) == (Decimal("0.1"), [])
 
 
 @pytest.mark.asyncio
-async def test_a_scheduled_version_lends_nothing_to_a_price_written_now(uow: UnitOfWork) -> None:
-    await _stored(uow, cache_read_price_per_million=Decimal("0.1"))
-    await _stored(
-        uow,
-        effective_at=LATER,
-        unit="request",
-        cache_read_price_per_million=Decimal("0.5"),
-        pricing_tiers=[TIER],
+async def test_a_seeded_override_edited_by_column_drops_the_seeds_details(db: AsyncSession) -> None:
+    override = OrganizationModelPricing(
+        organization_id=uuid.uuid4(),
+        model_key=KEY,
+        input_price_per_million=Decimal(3),
+        output_price_per_million=Decimal(15),
+        unit="token",
+        origin=SEED_ORIGIN,
+        # No unknown unit, which would leave the block unreadable for another reason.
+        rates={name: price for name, price in EVERY_DETAIL["rates"].items() if name != "image"},
     )
+    db.add(override)
+    await db.commit()
 
-    row = await _reprice(uow)
+    override.input_price_per_million = Decimal(4)
+    override.origin = API_ORIGIN
+    await db.commit()
 
-    assert (row.unit, row.cache_read_price_per_million, row.pricing_tiers) == ("token", Decimal("0.1"), [])
+    assert set(override.rates) == {"text"}
