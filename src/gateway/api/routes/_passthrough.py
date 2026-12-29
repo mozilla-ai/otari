@@ -1876,8 +1876,18 @@ async def run_decision(
     key_allowlist = await resolve_request_allowlist(db, api_key)
     if key_allowlist is not None and not is_model_allowed(key_allowlist, quoted):
         not_allowed_detail = model_not_allowed_detail(quoted)
-        await log_rejection(not_allowed_detail, row_model=model, row_provider=provider_name, status_code=403)
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=not_allowed_detail)
+        await log_rejection(
+            not_allowed_detail,
+            row_model=model,
+            row_provider=provider_name,
+            status_code=403,
+            error_code=MODEL_NOT_ALLOWED,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=not_allowed_detail,
+            headers=error_headers(MODEL_NOT_ALLOWED),
+        )
     await load_request_provider_filter(db, organization_id, workspace_id)
     upstream = quote.served_by or provider_name
     filtered = provider_filter_refusal(
