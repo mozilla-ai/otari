@@ -19,6 +19,9 @@ from gateway.schemas.usage_and_telemetry import OfferingRatesRecord, read_routin
 from gateway.services.pricing import routing_outcome
 from gateway.services.traces import LlmCall, RequestTraces
 
+# asyncpg's refused or reset connection arrives as a bare OSError.
+_WRITE_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError)
+
 QUEUE_DEPTH = Gauge(
     "gateway_usage_log_queue_depth",
     "Number of usage log entries waiting to be written",
@@ -70,7 +73,7 @@ class SingleLogWriter:
                 await db.commit()
                 ROWS.labels(writer="single", result="written").inc()
                 return True
-            except DATABASE_ERRORS as e:  # pragma: no cover - defensive logging
+            except _WRITE_ERRORS as e:  # pragma: no cover - defensive logging
                 await db.rollback()
                 logger.error("SingleLogWriter failed: %s", e)
                 ROWS.labels(writer="single", result="dropped").inc()
@@ -214,7 +217,7 @@ class BatchLogWriter:
                 FLUSH_DURATION.labels(writer="batch", result="error").observe(time.monotonic() - start)
                 await self._salvage(batch)
                 return
-            except DATABASE_ERRORS as e:
+            except _WRITE_ERRORS as e:
                 if attempt < self._retries:
                     logger.warning("BatchLogWriter flush of %d rows failed, retrying: %s", len(batch), e)
                     await asyncio.sleep(self._retry_backoff * 2**attempt)
@@ -232,7 +235,7 @@ class BatchLogWriter:
             try:
                 await self._write([log])
                 ROWS.labels(writer="batch", result="written").inc()
-            except DATABASE_ERRORS as e:
+            except _WRITE_ERRORS as e:
                 logger.error("BatchLogWriter dropped a usage row: %s", e)
                 ROWS.labels(writer="batch", result="dropped").inc()
 

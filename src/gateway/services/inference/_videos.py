@@ -53,6 +53,9 @@ def _stray_charge(billed: Decimal, reported: float | None) -> Decimal | None:
     return charged
 
 
+# asyncpg's refused or reset connection arrives as a bare OSError.
+_WRITE_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError)
+
 # The longest default a served provider renders, so neither the reservation nor the bill is short.
 ESTIMATED_VIDEO_SECONDS = 8
 
@@ -169,7 +172,7 @@ class VideoJobService:
                         hold_id=hold_id if held else None,
                         on_tenant_credential=on_tenant_credential,
                     )
-            except DATABASE_ERRORS as exc:
+            except _WRITE_ERRORS as exc:
                 if attempt == 2:
                     logger.error(
                         "The record of video job '%s' on %s could not be written; the job runs upstream unrecorded, "
