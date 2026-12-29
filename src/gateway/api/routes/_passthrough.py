@@ -2237,20 +2237,19 @@ async def run_decision(
     except BaseException:
         await undo()
         raise
-    try:
-        await settle(row, cost)
-    except Exception as exc:
-        # The provider billed the call, so it is settled again rather than undone; a commit that
-        # landed before raising makes the second land nothing.
-        logger.error(
-            "Settling a served decision on %s:%s failed (%s); settling it again",
-            provider_name,
-            model,
-            type(exc).__name__,
-        )
-        # Shielded, so a cancellation cannot stop the request between its two
-        # settlements with its hold claimed and nothing charged.
-        with anyio.CancelScope(shield=True):
+
+    async def settle_served() -> None:
+        try:
+            await settle(row, cost)
+        except Exception as exc:
+            # The provider billed the call, so it is settled again rather than undone; a commit that
+            # landed before raising makes the second land nothing.
+            logger.error(
+                "Settling a served decision on %s:%s failed (%s); settling it again",
+                provider_name,
+                model,
+                type(exc).__name__,
+            )
             try:
                 await db.rollback()
                 await settle(row, cost)
@@ -2265,9 +2264,12 @@ async def run_decision(
                 )
                 await undo()
                 raise
-    except BaseException:
-        await undo()
-        raise
+        except BaseException:
+            await undo()
+            raise
+
+    # A cancellation waits for the charge, since undoing it here would refund a call the provider billed.
+    await run_to_completion(settle_served())
 
     if rate_limit_info:
         for header, value in rate_limit_headers(rate_limit_info).items():
