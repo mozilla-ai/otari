@@ -995,8 +995,8 @@ export interface paths {
          * @description Exchange an authorization code and set the HttpOnly session cookie.
          *
          *     The session is bound to the identity the organization's connection resolves to. A refusal is
-         *     counted as a failed sign-in, and a sign-in that creates the account, or is the first way in to
-         *     one, is reported to ``GrowthSignalPort`` once it has committed.
+         *     counted as a failed sign-in. A successful sign-in is reported to ``GrowthSignalPort`` once it has
+         *     committed, and so is one that creates the account or is the first way in to one.
          *
          *     **Maintenance mode freezes this.** A frozen deployment makes no outbound call and spends
          *     nobody's authorization code.
