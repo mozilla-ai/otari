@@ -38,6 +38,9 @@ if TYPE_CHECKING:
 
 ZERO = Decimal(0)
 
+# asyncpg raises a refused or reset connection as a bare OSError, which SQLAlchemy does not wrap.
+HOLD_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError)
+
 # Most specific first, so the closest ceiling refuses when several are exhausted. This is also the
 # reservation order, so it must be total to keep lock order consistent.
 SCOPE_PRECEDENCE: dict[str, int] = {
@@ -236,12 +239,12 @@ async def give_back(
     logged rather than raised in its place.
     """
     # PostgreSQL refuses every statement after a failed one until the rollback.
-    with contextlib.suppress(*DATABASE_ERRORS):
+    with contextlib.suppress(*HOLD_ERRORS):
         await db.rollback()
     try:
         await release(db, budget_ids, amount, tokens=tokens, requests=requests)
-    except DATABASE_ERRORS as exc:
-        with contextlib.suppress(*DATABASE_ERRORS):
+    except HOLD_ERRORS as exc:
+        with contextlib.suppress(*HOLD_ERRORS):
             await db.rollback()
         logger.error(
             "Could not give back a failed reservation's holds on scoped budgets %s; they may stay held: %s",
@@ -258,7 +261,7 @@ async def release_refused(
         return
     try:
         await release(db, budget_ids, amount, tokens=tokens, requests=requests, commit=False)
-    except DATABASE_ERRORS:
+    except HOLD_ERRORS:
         await give_back(db, budget_ids, amount, tokens=tokens, requests=requests)
         raise
     await db.commit()
@@ -293,7 +296,7 @@ async def reserve(
                 refused = budget
                 break
             taken.append(budget.budget_id)
-    except DATABASE_ERRORS:
+    except HOLD_ERRORS:
         await give_back(db, taken, held_amount, tokens=tokens, requests=requests)
         raise
     if refused is not None:
