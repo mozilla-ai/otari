@@ -512,12 +512,64 @@ async def run_passthrough(
             error_reason=error_reason,
         )
 
+    # What the guard below gives back when the request ends before the provider is called.
+    open_reservation: ReservationHandle | None = None
+    refunded = False
+    deployment_charge: DeploymentCharge | None = None
+    # The estimate is held on the organization's funds so concurrent calls cannot all pass the
+    # deposit gate on the same money.
+    held = ZERO
+    # Names the call's hold and keys its charge, so a release or settlement retried after an unknown
+    # commit outcome lands once.
+    call_key = str(uuid.uuid4())
+
+    async def _refund(reservation: ReservationHandle) -> None:
+        nonlocal refunded
+        if refunded:
+            return
+        try:
+            await run_to_completion(refund_reservation(db, reservation))
+        except BaseException:
+            # Only its ledger row stops a hold from being released twice, so one without a row is released once.
+            refunded = reservation.reservation_id is None
+            raise
+        refunded = True
+
+    async def _end_hold() -> bool:
+        nonlocal held
+        if deployment_charge is None or held <= 0:
+            return True
+        amount, held = held, ZERO
+        try:
+            async with db.begin_nested():
+                await deployment_charge.release(amount, hold_id=call_key)
+        except Exception as exc:
+            logger.error(
+                "Could not end a hold of %s on organization %s; it stays claimed until it lapses: %s",
+                amount,
+                deployment_charge.organization_id,
+                describe_port_error(exc),
+            )
+            return False
+        return True
+
+    given_back = False
+
+    async def release_and_refund(reservation: ReservationHandle) -> None:
+        nonlocal given_back
+        released = await _end_hold()
+        await _refund(reservation)
+        # Set here, since a cancelled caller gets the cancellation in place of a result.
+        given_back = released
+
     async def _reserve(estimated_cost: Decimal, *, row_model: str, row_provider: str | None) -> ReservationHandle:
         """``usage_logs.user_id`` is a foreign key to ``users``, so an unknown user's 404 is left
         unlogged.
         """
-        try:
-            return await reserve_budget(
+
+        async def take() -> ReservationHandle:
+            nonlocal open_reservation
+            open_reservation = await reserve_budget(
                 db,
                 user_id,
                 estimated_cost,
@@ -535,6 +587,12 @@ async def run_passthrough(
                 requests=0 if within_request is not None else 1,
                 new_request=within_request is None,
             )
+            return open_reservation
+
+        try:
+            # Shielded, since it commits each ceiling's hold on its own ahead of the row the sweep reads:
+            # one cut short would hold what nothing gives back.
+            return await run_to_completion(take())
         except HTTPException as exc:
             if exc.status_code != status.HTTP_404_NOT_FOUND:
                 await _log_rejection(
@@ -550,7 +608,7 @@ async def run_passthrough(
     async def _refuse(
         reservation: ReservationHandle, resolved: ResolvedProvider, status_code: int, detail: str, **headers: str
     ) -> RefusalException:
-        await refund_reservation(db, reservation)
+        await _refund(reservation)
         await _log_rejection(
             detail,
             row_model=resolved.model,
@@ -574,9 +632,6 @@ async def run_passthrough(
                 workspace_id=workspace_id,
                 country_gate=country_gate,
             )
-        except asyncio.CancelledError:
-            await refund_reservation(db, reservation)
-            raise
         except HostedAccessDeniedError as exc:
             raise await _refuse(
                 reservation,
@@ -684,7 +739,7 @@ async def run_passthrough(
     async def _refuse_unpriced(
         resolved: ResolvedProvider, reservation: ReservationHandle, rate: ModelPricing | None
     ) -> HTTPException:
-        await refund_reservation(db, reservation)
+        await _refund(reservation)
         unpriced = await unpriced_model_refusal(
             config,
             model,
@@ -755,14 +810,7 @@ async def run_passthrough(
             return
         if not is_model_allowed(key_allowlist, f"{resolved.instance}:{resolved.model}"):
             return
-        try:
-            serving = await _serving(resolved)
-        except asyncio.CancelledError:
-            await run_to_completion(refund_reservation(db, reservation))
-            raise
-        except DATABASE_ERRORS:
-            await run_to_completion(refund_reservation(db, reservation))
-            raise
+        serving = await _serving(resolved)
         if serving is None or provider_supports(serving.provider, capability):
             return
         resolved = serving
@@ -777,33 +825,32 @@ async def run_passthrough(
             )
         )
 
-    if reserve_before_resolve:
-        reservation = await _reserve(
-            estimate(None) if estimate else ZERO,
-            row_model=model,
-            row_provider=None,
-        )
-        # The reservation is already held, so refund it before mapping an unresolvable selector to
-        # 400.
-        try:
-            resolved = resolve_provider_selector(
-                config, model, user_id, workspace_id=workspace_id, capability=capability, allowlist=key_allowlist
-            )
-        except (ValueError, AnyLLMError) as exc:
-            await refund_reservation(db, reservation)
-            detail = unresolvable_selector_detail(config, model, user_id, workspace_id=workspace_id)
-            await _log_rejection(
-                detail,
+    try:
+        if reserve_before_resolve:
+            reservation = await _reserve(
+                estimate(None) if estimate else ZERO,
                 row_model=model,
                 row_provider=None,
-                status_code=status.HTTP_400_BAD_REQUEST,
-                error_code=INVALID_MODEL,
             )
-            _raise_for_unresolvable_model(model, exc, detail=detail)
-        await _refuse_unsupported(resolved, reservation)
-        if lookup_pricing:
-            # The reservation is already held, so a failed lookup must refund before propagating.
+            # The reservation is already held, so refund it before mapping an unresolvable selector to
+            # 400.
             try:
+                resolved = resolve_provider_selector(
+                    config, model, user_id, workspace_id=workspace_id, capability=capability, allowlist=key_allowlist
+                )
+            except (ValueError, AnyLLMError) as exc:
+                await _refund(reservation)
+                detail = unresolvable_selector_detail(config, model, user_id, workspace_id=workspace_id)
+                await _log_rejection(
+                    detail,
+                    row_model=model,
+                    row_provider=None,
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    error_code=INVALID_MODEL,
+                )
+                _raise_for_unresolvable_model(model, exc, detail=detail)
+            await _refuse_unsupported(resolved, reservation)
+            if lookup_pricing:
                 found_pricing = await resolve_model_pricing(
                     db,
                     resolved.instance,
@@ -811,266 +858,275 @@ async def run_passthrough(
                     use_defaults=pricing_use_defaults,
                     organization_id=organization_id,
                 )
-            except Exception:
-                # A DB error leaves the session needing a rollback, without which the refund's
-                # UPDATE raises PendingRollbackError and the hold leaks.
-                await db.rollback()
-                await refund_reservation(db, reservation)
-                raise
-            pricing = found_pricing.pricing if found_pricing is not None else None
-    else:
-        try:
-            resolved = resolve_provider_selector(
-                config, model, user_id, workspace_id=workspace_id, capability=capability, allowlist=key_allowlist
-            )
-        except (ValueError, AnyLLMError) as exc:
-            detail = unresolvable_selector_detail(config, model, user_id, workspace_id=workspace_id)
-            await _log_rejection(
-                detail,
-                row_model=model,
-                row_provider=None,
-                status_code=status.HTTP_400_BAD_REQUEST,
-                error_code=INVALID_MODEL,
-            )
-            _raise_for_unresolvable_model(model, exc, detail=detail)
-        if lookup_pricing:
-            found_pricing = await resolve_model_pricing(
-                db,
-                resolved.instance,
-                resolved.model,
-                use_defaults=pricing_use_defaults,
-                organization_id=organization_id,
-            )
-            pricing = found_pricing.pricing if found_pricing is not None else None
-        # Reserve first so user, blocked and budget rejections (404/403) precede the missing-pricing
-        # rejection (402).
-        reservation = await _reserve(
-            estimate(pricing) if estimate else ZERO,
-            row_model=resolved.model,
-            row_provider=resolved.instance,
-        )
-        await _refuse_unsupported(resolved, reservation)
-        # A budget-exempt key is never debited, so the require_pricing gate does not apply and the
-        # call logs cost=null when unpriced.
-        if (
-            enforce_require_pricing
-            and not budget_exempt
-            and config.require_pricing
-            and not _can_price(pricing, billing)
-        ):
+                pricing = found_pricing.pricing if found_pricing is not None else None
+        else:
             try:
-                hosted_rate = await _hosted_rate(resolved)
-            except (HostedAccessDeniedError, CountryNotServedError, UnknownHostedUpstreamError):
-                # The hosted dispatch repeats the lookup and answers the refusal with the status it
-                # owes and the refund.
-                pricing_refusal_deferred = True
-            except asyncio.CancelledError:
-                await refund_reservation(db, reservation)
-                raise
-            except Exception:
-                # A failed read leaves the session needing a rollback, without which the refund's
-                # UPDATE raises PendingRollbackError and the hold leaks.
-                await db.rollback()
-                await refund_reservation(db, reservation)
-                raise
-            else:
-                if not _can_price(hosted_rate, billing):
-                    raise await _refuse_unpriced(resolved, reservation, pricing)
-
-    # The reservation is already taken, so refund before rejecting. Read again: routing used the list from
-    # before the reservation, and a narrowing committed since must still refuse.
-    if not is_model_allowed(await resolve_request_allowlist(db, api_key), f"{resolved.instance}:{resolved.model}"):
-        await refund_reservation(db, reservation)
-        not_allowed_detail = model_not_allowed_detail(model)
-        await _log_rejection(
-            not_allowed_detail,
-            row_model=resolved.model,
-            row_provider=resolved.instance,
-            status_code=status.HTTP_403_FORBIDDEN,
-            error_code=MODEL_NOT_ALLOWED,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=not_allowed_detail,
-            headers=error_headers(MODEL_NOT_ALLOWED),
-        )
-
-    refusal = organization_key_refusal(
-        config,
-        workspace_id,
-        resolved.instance,
-        resolved.provider.value,
-        resolved.model,
-        selector=model,
-        through_alias=resolved.alias is not None,
-    )
-    if refusal is not None:
-        await refund_reservation(db, reservation)
-        await _log_rejection(
-            refusal.detail,
-            row_model=resolved.model,
-            row_provider=resolved.instance,
-            status_code=refusal.status_code,
-            error_code=refusal.code,
-        )
-        raise HTTPException(
-            status_code=refusal.status_code,
-            detail=refusal.detail,
-            headers=error_headers(refusal.code),
-        )
-
-    try:
-        ensure_provider_country(config, country_gate, resolved.instance, resolved.provider.value)
-    except CountryNotServedError as exc:
-        await refund_reservation(db, reservation)
-        refused = country_not_supported(exc, model)
-        await _log_rejection(
-            str(refused.detail),
-            row_model=resolved.model,
-            row_provider=resolved.instance,
-            status_code=refused.status_code,
-            error_code=error_code_of(refused.headers),
-        )
-        raise refused from exc
-
-    deployment_charge: DeploymentCharge | None = None
-    hosted_instance: str | None = None
-    hosted = await _serve_hosted(resolved, reservation, country_gate)
-    if hosted is None and pricing_refusal_deferred:
-        raise await _refuse_unpriced(resolved, reservation, pricing)
-    if hosted is not None:
-        hosted_instance = resolved.instance
-        resolved, deployment_charge = hosted
-        if lookup_pricing:
-            # Settled at the rate a deployment-paid request settles at, which no organization
-            # override reaches.
-            found_pricing = await resolve_model_pricing(
-                db,
-                resolved.instance,
-                resolved.model,
-                use_defaults=pricing_use_defaults,
-                organization_id=organization_id,
-                deployment_paid=True,
+                resolved = resolve_provider_selector(
+                    config, model, user_id, workspace_id=workspace_id, capability=capability, allowlist=key_allowlist
+                )
+            except (ValueError, AnyLLMError) as exc:
+                detail = unresolvable_selector_detail(config, model, user_id, workspace_id=workspace_id)
+                await _log_rejection(
+                    detail,
+                    row_model=model,
+                    row_provider=None,
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    error_code=INVALID_MODEL,
+                )
+                _raise_for_unresolvable_model(model, exc, detail=detail)
+            if lookup_pricing:
+                found_pricing = await resolve_model_pricing(
+                    db,
+                    resolved.instance,
+                    resolved.model,
+                    use_defaults=pricing_use_defaults,
+                    organization_id=organization_id,
+                )
+                pricing = found_pricing.pricing if found_pricing is not None else None
+            # Reserve first so user, blocked and budget rejections (404/403) precede the missing-pricing
+            # rejection (402).
+            reservation = await _reserve(
+                estimate(pricing) if estimate else ZERO,
+                row_model=resolved.model,
+                row_provider=resolved.instance,
             )
-            pricing = found_pricing.pricing if found_pricing is not None else None
+            await _refuse_unsupported(resolved, reservation)
+            # A budget-exempt key is never debited, so the require_pricing gate does not apply and the
+            # call logs cost=null when unpriced.
             if (
                 enforce_require_pricing
                 and not budget_exempt
                 and config.require_pricing
                 and not _can_price(pricing, billing)
             ):
-                logger.warning(
-                    "Rejected a request for model '%s' with 402: no pricing is configured and require_pricing is on",
-                    f"{resolved.instance}:{resolved.model}",
+                try:
+                    hosted_rate = await _hosted_rate(resolved)
+                except (HostedAccessDeniedError, CountryNotServedError, UnknownHostedUpstreamError):
+                    # The hosted dispatch repeats the lookup and answers the refusal with the status it
+                    # owes and the refund.
+                    pricing_refusal_deferred = True
+                else:
+                    if not _can_price(hosted_rate, billing):
+                        raise await _refuse_unpriced(resolved, reservation, pricing)
+
+        # The reservation is already taken, so refund before rejecting. Read again: routing used the list from
+        # before the reservation, and a narrowing committed since must still refuse.
+        if not is_model_allowed(await resolve_request_allowlist(db, api_key), f"{resolved.instance}:{resolved.model}"):
+            await _refund(reservation)
+            not_allowed_detail = model_not_allowed_detail(model)
+            await _log_rejection(
+                not_allowed_detail,
+                row_model=resolved.model,
+                row_provider=resolved.instance,
+                status_code=status.HTTP_403_FORBIDDEN,
+                error_code=MODEL_NOT_ALLOWED,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=not_allowed_detail,
+                headers=error_headers(MODEL_NOT_ALLOWED),
+            )
+
+        refusal = organization_key_refusal(
+            config,
+            workspace_id,
+            resolved.instance,
+            resolved.provider.value,
+            resolved.model,
+            selector=model,
+            through_alias=resolved.alias is not None,
+        )
+        if refusal is not None:
+            await _refund(reservation)
+            await _log_rejection(
+                refusal.detail,
+                row_model=resolved.model,
+                row_provider=resolved.instance,
+                status_code=refusal.status_code,
+                error_code=refusal.code,
+            )
+            raise HTTPException(
+                status_code=refusal.status_code,
+                detail=refusal.detail,
+                headers=error_headers(refusal.code),
+            )
+
+        try:
+            ensure_provider_country(config, country_gate, resolved.instance, resolved.provider.value)
+        except CountryNotServedError as exc:
+            await _refund(reservation)
+            refused = country_not_supported(exc, model)
+            await _log_rejection(
+                str(refused.detail),
+                row_model=resolved.model,
+                row_provider=resolved.instance,
+                status_code=refused.status_code,
+                error_code=error_code_of(refused.headers),
+            )
+            raise refused from exc
+
+        hosted_instance: str | None = None
+        hosted = await _serve_hosted(resolved, reservation, country_gate)
+        if hosted is None and pricing_refusal_deferred:
+            raise await _refuse_unpriced(resolved, reservation, pricing)
+        if hosted is not None:
+            hosted_instance = resolved.instance
+            resolved, deployment_charge = hosted
+            if lookup_pricing:
+                # Settled at the rate a deployment-paid request settles at, which no organization
+                # override reaches.
+                found_pricing = await resolve_model_pricing(
+                    db,
+                    resolved.instance,
+                    resolved.model,
+                    use_defaults=pricing_use_defaults,
+                    organization_id=organization_id,
+                    deployment_paid=True,
                 )
-                label = f"{resolved.instance}:{resolved.model}"
+                pricing = found_pricing.pricing if found_pricing is not None else None
+                if (
+                    enforce_require_pricing
+                    and not budget_exempt
+                    and config.require_pricing
+                    and not _can_price(pricing, billing)
+                ):
+                    logger.warning(
+                        "Rejected a request for model '%s' with 402: "
+                        "no pricing is configured and require_pricing is on",
+                        f"{resolved.instance}:{resolved.model}",
+                    )
+                    label = f"{resolved.instance}:{resolved.model}"
+                    raise await _refuse(
+                        reservation,
+                        resolved,
+                        status.HTTP_402_PAYMENT_REQUIRED,
+                        _rate_refusal_detail(label, pricing, no_pricing_error_detail(label)),
+                        **error_headers(PRICING_REQUIRED),
+                    )
+                if estimate is not None:
+                    try:
+                        # Shielded, so the handle names every growth that landed.
+                        await run_to_completion(
+                            increase_reservation(
+                                db,
+                                reservation,
+                                estimate=estimate(pricing),
+                                model=f"{resolved.instance}:{resolved.model}",
+                                strategy=config.budget_strategy,
+                            )
+                        )
+                    except HTTPException as exc:
+                        refused = await _refuse(
+                            reservation, resolved, exc.status_code, str(exc.detail), **(exc.headers or {})
+                        )
+                        refused.fields = body_fields_of(exc)
+                        raise refused from exc
+
+        refused_model = refuse_model(resolved) if refuse_model is not None else None
+        if refused_model is not None:
+            raise await _refuse(
+                reservation,
+                resolved,
+                refused_model.status_code,
+                str(refused_model.detail),
+                **(refused_model.headers or {}),
+            )
+        refused_rate = refuse_unpriced(pricing) if refuse_unpriced is not None else None
+        if refused_rate is not None:
+            raise await _refuse(
+                reservation,
+                resolved,
+                refused_rate.status_code,
+                str(refused_rate.detail),
+                **(refused_rate.headers or {}),
+            )
+
+        if (
+            hosted is None
+            and missing_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs) is not None
+            and not hosted_lookup(resolved.provider).own_name_only
+        ):
+            unoffered = await _unoffered_model_detail(
+                model_provider_port_on(raw_request, db), resolved, organization_id=organization_id
+            )
+            if unoffered is not None:
+                raise await run_to_completion(
+                    _refuse(
+                        reservation,
+                        resolved,
+                        status.HTTP_424_FAILED_DEPENDENCY,
+                        unoffered,
+                        **error_headers(PROVIDER_NOT_CONFIGURED),
+                    )
+                )
+
+        if deployment_charge is not None and estimate is not None:
+            try:
+                held = await deployment_charge.hold(estimate(pricing), lasts=keep_hold or CALL_HOLD, hold_id=call_key)
+            except InsufficientFundsError as exc:
                 raise await _refuse(
                     reservation,
                     resolved,
                     status.HTTP_402_PAYMENT_REQUIRED,
-                    _rate_refusal_detail(label, pricing, no_pricing_error_detail(label)),
-                    **error_headers(PRICING_REQUIRED),
+                    exc.public_message,
+                    **exc.refusal_headers(),
+                ) from exc
+            except Exception as exc:
+                logger.error(
+                    "BillingPort failed to hold a deployment-paid request's estimate: organization=%s: %s",
+                    deployment_charge.organization_id,
+                    describe_port_error(exc),
                 )
-            if estimate is not None:
-                try:
-                    await increase_reservation(
-                        db,
-                        reservation,
-                        estimate=estimate(pricing),
-                        model=f"{resolved.instance}:{resolved.model}",
-                        strategy=config.budget_strategy,
-                    )
-                except HTTPException as exc:
-                    refused = await _refuse(
-                        reservation, resolved, exc.status_code, str(exc.detail), **(exc.headers or {})
-                    )
-                    refused.fields = body_fields_of(exc)
-                    raise refused from exc
-
-    refused_model = refuse_model(resolved) if refuse_model is not None else None
-    if refused_model is not None:
-        raise await _refuse(
-            reservation, resolved, refused_model.status_code, str(refused_model.detail), **(refused_model.headers or {})
-        )
-    refused_rate = refuse_unpriced(pricing) if refuse_unpriced is not None else None
-    if refused_rate is not None:
-        raise await _refuse(
-            reservation, resolved, refused_rate.status_code, str(refused_rate.detail), **(refused_rate.headers or {})
-        )
-
-    if (
-        hosted is None
-        and missing_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs) is not None
-        and not hosted_lookup(resolved.provider).own_name_only
-    ):
-        try:
-            unoffered = await _unoffered_model_detail(
-                model_provider_port_on(raw_request, db), resolved, organization_id=organization_id
-            )
-        except asyncio.CancelledError:
-            # The disconnect can interrupt the listing's own rollback, leaving the session unusable.
-            async def recover_and_refund() -> None:
                 await db.rollback()
-                await refund_reservation(db, reservation)
+                raise await _refuse(
+                    reservation, resolved, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL
+                ) from exc
 
-            await run_to_completion(recover_and_refund())
-            raise
-        if unoffered is not None:
-            raise await run_to_completion(
-                _refuse(
-                    reservation,
-                    resolved,
-                    status.HTTP_424_FAILED_DEPENDENCY,
-                    unoffered,
-                    **error_headers(PROVIDER_NOT_CONFIGURED),
-                )
-            )
-
-    # The estimate is held on the organization's funds so concurrent calls cannot all pass the
-    # deposit gate on the same money.
-    held = ZERO
-    # Names the call's hold and keys its charge, so a release or settlement retried after an unknown
-    # commit outcome lands once.
-    call_key = str(uuid.uuid4())
-    if deployment_charge is not None and estimate is not None:
-        try:
-            held = await deployment_charge.hold(estimate(pricing), lasts=keep_hold or CALL_HOLD, hold_id=call_key)
-        except InsufficientFundsError as exc:
-            raise await _refuse(
-                reservation,
-                resolved,
-                status.HTTP_402_PAYMENT_REQUIRED,
-                exc.public_message,
-                **exc.refusal_headers(),
-            ) from exc
-        except Exception as exc:
+        # Nothing commits the session before the upstream call, so a long image or transcription holds
+        # its connection and reaches the pool ceiling sooner.
+        if not await release_session(db) and held > 0:
+            # A commit that raised may still have landed, so the hold is ended by its name either way.
             logger.error(
-                "BillingPort failed to hold a deployment-paid request's estimate: organization=%s: %s",
-                deployment_charge.organization_id,
-                describe_port_error(exc),
+                "Could not commit a deployment-paid call's hold: organization=%s request_id=%s",
+                deployment_charge.organization_id if deployment_charge is not None else None,
+                request_id,
             )
-            await db.rollback()
+            await run_to_completion(release_and_refund(reservation))
             raise await _refuse(
                 reservation, resolved, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL
-            ) from exc
-
-    async def _end_hold() -> bool:
-        nonlocal held
-        if deployment_charge is None or held <= 0:
-            return True
-        amount, held = held, ZERO
-        try:
-            async with db.begin_nested():
-                await deployment_charge.release(amount, hold_id=call_key)
-        except Exception as exc:
-            logger.error(
-                "Could not end a hold of %s on organization %s; it stays claimed until it lapses: %s",
-                amount,
-                deployment_charge.organization_id,
-                describe_port_error(exc),
             )
-            return False
-        return True
+
+        if within_request is None:
+            track_request(
+                raw_request,
+                endpoint=endpoint,
+                model=resolved.model,
+                provider=resolved.instance,
+                user_id=user_id,
+                api_key_id=api_key_id,
+            )
+    except BaseException:
+        if open_reservation is not None and not refunded:
+            unused = open_reservation
+
+            async def give_back() -> None:
+                # An interrupted statement leaves the session unusable until it is rolled back.
+                await db.rollback()
+                await release_and_refund(unused)
+
+            try:
+                await run_to_completion(give_back())
+            except asyncio.CancelledError:
+                # The refund it shielded has landed, so only what ended the request goes on.
+                pass
+            except Exception as refund_error:
+                logger.error(
+                    "Could not refund reservation %s for a request that ended before its provider call (%s); "
+                    "its hold waits for the sweep",
+                    unused.reservation_id,
+                    describe_port_error(refund_error),
+                )
+        raise
 
     usage_workspace_id = workspace_id
 
@@ -1093,40 +1149,9 @@ async def run_passthrough(
             **outcome,
         )
 
-    # Nothing commits the session before the upstream call, so a long image or transcription holds
-    # its connection and reaches the pool ceiling sooner.
-    if not await release_session(db) and held > 0:
-        # A commit that raised may still have landed, so the hold is ended by its name either way.
-        logger.error(
-            "Could not commit a deployment-paid call's hold: organization=%s request_id=%s",
-            deployment_charge.organization_id if deployment_charge is not None else None,
-            request_id,
-        )
-        await _end_hold()
-        raise await _refuse(reservation, resolved, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL)
-
-    if within_request is None:
-        track_request(
-            raw_request,
-            endpoint=endpoint,
-            model=resolved.model,
-            provider=resolved.instance,
-            user_id=user_id,
-            api_key_id=api_key_id,
-        )
-
     served = False
     cost: Decimal | None = None
     billed_on_completion = billing.bills_on_completion
-
-    given_back = False
-
-    async def release_and_refund() -> None:
-        nonlocal given_back
-        released = await _end_hold()
-        await refund_reservation(db, reservation)
-        # Set here, since a cancelled caller gets the cancellation in place of a result.
-        given_back = released
 
     try:
         require_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs)
@@ -1137,7 +1162,7 @@ async def run_passthrough(
         # Shielded like the cancellation below, so a task cancelled between the two writes does not
         # keep the hold it was about to give back.
         try:
-            await run_to_completion(release_and_refund())
+            await run_to_completion(release_and_refund(reservation))
         except asyncio.CancelledError:
             # A refusal raised from a cancelled scope carries that cancellation; the refund it
             # shielded has landed, so only the refusal goes.
@@ -1155,7 +1180,7 @@ async def run_passthrough(
         # A task cancelled during the provider call was never served, so its hold goes back here;
         # CancelledError never reaches the handler below.
         try:
-            await run_to_completion(release_and_refund())
+            await run_to_completion(release_and_refund(reservation))
         except asyncio.CancelledError:
             # Refunding is shielded, so a cancellation raised from it is the cancellation arriving
             # again, not a refund failure.

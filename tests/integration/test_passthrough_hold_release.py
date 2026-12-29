@@ -1,0 +1,380 @@
+"""A pass-through request that ends, wherever it ends, holds nothing and was charged once if it was served.
+
+A reservation is taken before the provider is called, and a deployment-paid call holds its estimate on the
+organization's funds too. Between those and the call the request still reads the database several times, and a client
+can hang up during any of them. The user row, the scoped ceiling and the organization's hold are all read back, because
+each is released by a write of its own.
+"""
+
+import asyncio
+import concurrent.futures
+import contextlib
+import sys
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from any_llm.types.audio import Transcription
+from any_llm.types.completion import CreateEmbeddingResponse, Embedding, Usage
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine, create_engine, select, text
+from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+
+from gateway.api.routes import _passthrough
+from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
+from gateway.models.budgets import RESERVATION_ACTIVE, BudgetReservation, ScopedBudget
+from gateway.models.users import User
+from gateway.services.budgets import _ledger as ledger
+from gateway.services.budgets import reserve_budget
+
+from .conftest import ALL_KEY_SCOPES, app_for, build_test_client
+from .test_passthrough_disconnect import PROBE_BOOTSTRAP
+
+MODULE = "probe_passthrough_hold_release"
+HOLDING_BOOTSTRAP = (
+    PROBE_BOOTSTRAP
+    + """
+
+class HoldingBilling(ProbeBilling):
+    async def hold_for_call(self, *, organization_id, amount, billed, actor_user_id, api_key_id, lasts, hold_id):
+        await self.session.execute(
+            text("INSERT INTO probe_holds (hold_id, amount) VALUES (:hold_id, :amount)"),
+            {"hold_id": hold_id, "amount": str(amount)},
+        )
+        return amount
+
+    async def release_hold(self, *, organization_id, amount, hold_id):
+        await self.session.execute(text("DELETE FROM probe_holds WHERE hold_id = :hold_id"), {"hold_id": hold_id})
+
+    async def charge(self, *, organization_id, amount, idempotency_key=None, **_kwargs):
+        await self.session.execute(
+            text("INSERT INTO probe_charges (charge_key, amount) VALUES (:charge_key, :amount)"),
+            {"charge_key": idempotency_key, "amount": str(amount)},
+        )
+
+
+def register_holding(container: Container) -> None:
+    container.bind(ModelProviderPort, Fleet)
+    container.bind(BillingPort, HoldingBilling)
+"""
+)
+TABLES = {"probe_holds": "hold_id", "probe_charges": "charge_key"}
+
+MASTER = {API_KEY_HEADER: "Bearer test-master-key"}
+USER_ID = "holder"
+# 15 tokens at $1,000 per million.
+COST = Decimal("0.015")
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_provider_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+class Gateway:
+    def __init__(self, client: TestClient, engine: Engine) -> None:
+        self.client = client
+        self.engine = engine
+        self.answered = 0
+        self._key = ""
+
+    def set_up(self) -> None:
+        for model in ("text-embedding-3-small", "whisper-1"):
+            self._post("pricing", model_key=f"openai:{model}", input_price_per_million=1000, output_price_per_million=0)
+        # The deployment's own rate is charged, so the hold grows once the request is known to run on its credential.
+        self._post(
+            "organizations/me/pricing",
+            model_key="openai:text-embedding-3-small",
+            input_price_per_million=400,
+            output_price_per_million=0,
+        )
+        with self.engine.begin() as conn:
+            # As the organization's own write, which prices no deployment-paid call.
+            conn.execute(text("UPDATE organization_model_pricing SET origin = 'api'"))
+        budget_id = self._post("budgets", max_budget=100.0)["budget_id"]
+        self._post("users", user_id=USER_ID, budget_id=budget_id)
+        key = self._post("keys", scopes=ALL_KEY_SCOPES, key_name=USER_ID, user_id=USER_ID)
+        self._key = key["key"]
+        self._post("scoped-budgets", scope_type="api_token", scope_id=key["id"], budget_id=budget_id)
+
+    def _post(self, path: str, **body: Any) -> dict[str, Any]:
+        response = self.client.post(f"{API_ROOT}/{path}", json=body, headers=MASTER)
+        assert response.status_code in (200, 201), response.text
+        created: dict[str, Any] = response.json()
+        return created
+
+    def embed(self) -> Any:
+        async def answer(**_kwargs: Any) -> CreateEmbeddingResponse:
+            self.answered += 1
+            return CreateEmbeddingResponse(
+                data=[Embedding(embedding=[0.1], index=0, object="embedding")],
+                model="text-embedding-3-small",
+                object="list",
+                usage=Usage(prompt_tokens=15, total_tokens=15),
+            )
+
+        with patch("gateway.api.routes.embeddings.aembedding", new=AsyncMock(side_effect=answer)):
+            return self.client.post(
+                f"{API_ROOT}/embeddings",
+                json={"model": "openai:text-embedding-3-small", "input": "hi"},
+                headers={API_KEY_HEADER: f"Bearer {self._key}"},
+            )
+
+    def transcribe(self) -> Any:
+        """The route that reserves before it knows which provider serves the model."""
+
+        async def answer(**_kwargs: Any) -> Transcription:
+            self.answered += 1
+            return Transcription(text="hi", logprobs=None)
+
+        with patch("gateway.api.routes.audio.atranscription", new=AsyncMock(side_effect=answer)):
+            return self.client.post(
+                f"{API_ROOT}/audio/transcriptions",
+                files={"file": ("a.wav", b"RIFF", "audio/wav")},
+                data={"model": "openai:whisper-1"},
+                headers={API_KEY_HEADER: f"Bearer {self._key}"},
+            )
+
+    def held(self) -> dict[str, Any]:
+        """Everything still claimed, by where it is claimed; empty when nothing is."""
+        with Session(self.engine) as db:
+            user = db.scalars(select(User).where(User.user_id == USER_ID)).one()
+            ceiling = db.scalars(select(ScopedBudget)).one()
+            claims = {
+                "user": (user.reserved, user.reserved_tokens, user.reserved_requests),
+                "ceiling": (ceiling.reserved_spend, ceiling.reserved_tokens, ceiling.reserved_requests),
+                "ledger": tuple(
+                    db.scalars(select(BudgetReservation.id).where(BudgetReservation.status == RESERVATION_ACTIVE))
+                ),
+                "organization": tuple(db.execute(text("SELECT hold_id FROM probe_holds")).scalars()),
+            }
+        return {where: claim for where, claim in claims.items() if any(claim)}
+
+    def spent(self) -> tuple[Decimal, Decimal, list[Decimal]]:
+        with Session(self.engine) as db:
+            return (
+                db.scalars(select(User.spend).where(User.user_id == USER_ID)).one(),
+                db.scalars(select(ScopedBudget.current_spend)).one(),
+                [Decimal(amount) for amount in db.execute(text("SELECT amount FROM probe_charges")).scalars()],
+            )
+
+
+@pytest.fixture(params=["postgresql", "sqlite"])
+def gateway(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Gateway]:
+    (tmp_path / f"{MODULE}.py").write_text(HOLDING_BOOTSTRAP)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    sys.modules.pop(MODULE, None)
+    on_sqlite = request.param == "sqlite"
+    if on_sqlite:
+        url = f"sqlite:///{tmp_path / 'gateway.db'}"
+    else:
+        request.getfixturevalue("clean_database")
+        url = request.getfixturevalue("postgres_url")
+    config = GatewayConfig(
+        database_url=url,
+        master_key="test-master-key",
+        auto_migrate=on_sqlite,
+        require_pricing=False,
+        model_discovery=False,
+        providers={"anthropic": {"api_key": "sk-ant"}},
+        bootstrap=f"{MODULE}:register_holding",
+    )
+    engine = create_engine(url)
+    with contextlib.closing(_booted(config) if on_sqlite else build_test_client(config)) as clients:
+        client = next(clients)
+        with engine.begin() as conn:
+            for table, key in TABLES.items():
+                conn.execute(text(f"CREATE TABLE {table} ({key} TEXT PRIMARY KEY, amount TEXT NOT NULL)"))
+        try:
+            made = Gateway(client, engine)
+            made.set_up()
+            yield made
+        finally:
+            with engine.begin() as conn:
+                for table in TABLES:
+                    conn.execute(text(f"DROP TABLE {table}"))
+            engine.dispose()
+            sys.modules.pop(MODULE, None)
+
+
+def _booted(config: GatewayConfig) -> Generator[TestClient]:
+    """On the app's own engine, which sets up SQLite's transactions as a deployment has them."""
+    app = app_for(config)
+    app.dependency_overrides = {}
+    with TestClient(app) as client:
+        yield client
+
+
+class HangUp:
+    """The client's hang-up, as the server sees it: the request's own task is cancelled."""
+
+    def __init__(self) -> None:
+        self.session: AsyncSession | None = None
+        self.landed = False
+        self.steps: list[str] = []
+        self._task: asyncio.Task[Any] | None = None
+
+    def watch(self, session: AsyncSession) -> None:
+        if self._task is None:
+            self._task, self.session = asyncio.current_task(), session
+
+    async def __call__(self) -> None:
+        assert self._task is not None
+        self.landed = True
+        self._task.cancel()
+        # Where the cancellation is raised, when the work in hand is not shielded from it.
+        await asyncio.sleep(0)
+
+
+@contextmanager
+def _watched() -> Iterator[HangUp]:
+    """Find the request's task and session at the last read before it reserves."""
+    hang_up = HangUp()
+    # Whatever stands there now, which a test may have replaced.
+    original = vars(_passthrough)["resolve_request_allowlist"]
+
+    async def reading(db: AsyncSession, api_key: Any) -> Any:
+        hang_up.watch(db)
+        return await original(db, api_key)
+
+    with patch.object(_passthrough, "resolve_request_allowlist", reading):
+        yield hang_up
+
+
+@contextmanager
+def _hang_up_at_step(step: int | None, when: str) -> Iterator[HangUp]:
+    """Hang up around the request's ``step``-th database call, counted from just before it reserves.
+
+    ``None`` lets it finish. ``before`` leaves the statement unsent. ``after`` lets it land and hides the answer from
+    an unshielded caller.
+    """
+
+    def counted(name: str) -> Any:
+        original = getattr(AsyncSession, name)
+
+        async def call(self: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+            if self is not hang_up.session or hang_up.landed:
+                return await original(self, *args, **kwargs)
+            hang_up.steps.append(" ".join([name, *(str(arg) for arg in args[:1])]))
+            mine = len(hang_up.steps) == step
+            if mine and when == "before":
+                await hang_up()
+            result = await original(self, *args, **kwargs)
+            if mine and when == "after":
+                await hang_up()
+            return result
+
+        return patch.object(AsyncSession, name, call)
+
+    with _watched() as hang_up, counted("execute"), counted("commit"):
+        yield hang_up
+
+
+def _held_after_each_hang_up(gateway: Gateway, send: Callable[[], Any], when: str) -> list[tuple[str, dict[str, Any]]]:
+    """What a hang-up left held, for each of the request's database steps where it left something."""
+    # The first request fills caches, which later ones then do not query for.
+    send()
+    held = gateway.held()
+    with _hang_up_at_step(None, when) as finished:
+        send()
+    assert gateway.held() == held
+    assert finished.steps
+
+    left: list[tuple[str, dict[str, Any]]] = []
+    for step in range(1, len(finished.steps) + 1):
+        with (
+            _hang_up_at_step(step, when) as hang_up,
+            contextlib.suppress(asyncio.CancelledError, concurrent.futures.CancelledError),
+        ):
+            send()
+        assert hang_up.steps == finished.steps[:step]
+        if (now := gateway.held()) != held:
+            left.append((hang_up.steps[-1], now))
+            held = now
+    return left
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("route", ["embed", "transcribe"])
+def test_a_hang_up_at_any_database_step_leaves_nothing_held_and_charges_what_was_served(
+    gateway: Gateway, route: str, when: str
+) -> None:
+    grown = AsyncMock(side_effect=ledger.grow)
+    with patch.object(ledger, "grow", grown):
+        assert _held_after_each_hang_up(gateway, getattr(gateway, route), when) == []
+
+    assert gateway.held() == {}
+    # Both the hang-ups before the provider answered and those while its answer was settled.
+    assert gateway.answered > 2
+    charges = [COST] * gateway.answered if route == "embed" else []
+    assert gateway.spent() == (sum(charges), sum(charges), charges)
+    assert grown.await_count == 0 or route == "embed"
+    assert grown.await_count > 0 or route == "transcribe"
+
+
+@pytest.mark.parametrize("read", ["resolve_request_allowlist", "serve_on_hosted_provider", "resolve_model_pricing"])
+def test_a_read_that_fails_after_the_reservation_gives_the_holds_back(gateway: Gateway, read: str) -> None:
+    original = vars(_passthrough)[read]
+    reserved_on: AsyncSession | None = None
+    failed = False
+
+    async def reserving(db: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        nonlocal reserved_on
+        handle = await reserve_budget(db, *args, **kwargs)
+        reserved_on = db
+        return handle
+
+    async def failing(*args: Any, **kwargs: Any) -> Any:
+        nonlocal failed
+        if reserved_on is not None and not failed:
+            failed = True
+            await reserved_on.execute(text("SELECT 1 FROM no_such_table"))
+        return await original(*args, **kwargs)
+
+    with (
+        patch.object(_passthrough, "reserve_budget", reserving),
+        patch.object(_passthrough, read, failing),
+        contextlib.suppress(DBAPIError),
+    ):
+        gateway.embed()
+
+    assert failed
+    assert gateway.held() == {}
+    assert gateway.answered == 0
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_hold_with_no_ledger_row_is_given_back_once(gateway: Gateway, when: str) -> None:
+    """Nothing but the request can tell that such a hold was released, and a second release takes another request's."""
+    others = Decimal(5)
+    with gateway.engine.begin() as conn:
+        # A user with no budget holds on the ceiling alone, which is served without its row.
+        conn.execute(text("UPDATE users SET budget_id = NULL"))
+        conn.execute(text("UPDATE scoped_budgets SET reserved_spend = 5, reserved_requests = 5"))
+    reads = 0
+
+    async def narrowed(*_args: Any) -> list[str] | None:
+        nonlocal reads
+        reads += 1
+        return [] if reads % 2 == 0 else None
+
+    def refused() -> None:
+        nonlocal reads
+        reads = 0
+        assert gateway.embed().status_code == 403
+
+    with (
+        patch.object(ledger, "record", AsyncMock(side_effect=OperationalError("INSERT", {}, Exception("down")))),
+        patch.object(_passthrough, "resolve_request_allowlist", narrowed),
+    ):
+        assert _held_after_each_hang_up(gateway, refused, when) == []
+
+    assert gateway.held() == {"ceiling": (others, 0, 5)}
+    assert gateway.answered == 0
