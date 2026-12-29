@@ -100,8 +100,8 @@ def test_pricing_loaded_with_explicit_effective_at(postgres_url: str, test_db: S
         dispose_override()
 
 
-def test_database_pricing_takes_precedence(postgres_url: str, test_db: Session) -> None:
-    """Test that existing database pricing is not overwritten by config."""
+def test_config_pricing_is_added_after_existing_database_pricing(postgres_url: str, test_db: Session) -> None:
+    """A start adds the config price as a newer version and leaves the stored one unchanged."""
     config = GatewayConfig(
         database_url=postgres_url,
         master_key="test-master-key",
@@ -132,12 +132,16 @@ def test_database_pricing_takes_precedence(postgres_url: str, test_db: Session) 
 
     try:
         with TestClient(app):
-            # Check that database pricing was preserved
-            pricing = test_db.query(ModelPricing).filter(ModelPricing.model_key == "openai:gpt-4").first()
-            assert pricing is not None
-            # Should keep database values, not config values
-            assert pricing.input_price_per_million == 25.0
-            assert pricing.output_price_per_million == 50.0
+            versions = (
+                test_db.query(ModelPricing)
+                .filter(ModelPricing.model_key == "openai:gpt-4")
+                .order_by(ModelPricing.effective_at)
+                .all()
+            )
+            assert [(row.input_price_per_million, row.output_price_per_million) for row in versions] == [
+                (Decimal(25), Decimal(50)),
+                (Decimal(30), Decimal(60)),
+            ]
     finally:
         dispose_override()
 
