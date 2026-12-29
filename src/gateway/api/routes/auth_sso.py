@@ -39,7 +39,7 @@ from gateway.schemas.identity import (
 )
 from gateway.services.dashboard_session_service import apply_session_cookie, request_is_https
 from gateway.services.identity import exchange_sso_code
-from gateway.services.tenancy import report_new_account
+from gateway.services.tenancy import report_new_account, report_sign_in
 
 router = APIRouter(prefix="/auth/sso", tags=["auth"])
 
@@ -105,8 +105,8 @@ async def callback_sso(
     """Exchange an authorization code and set the HttpOnly session cookie.
 
     The session is bound to the identity the organization's connection resolves to. A refusal is
-    counted as a failed sign-in, and a sign-in that creates the account, or is the first way in to
-    one, is reported to ``GrowthSignalPort`` once it has committed.
+    counted as a failed sign-in. A successful sign-in is reported to ``GrowthSignalPort`` once it has
+    committed, and so is one that creates the account or is the first way in to one.
 
     **Maintenance mode freezes this.** A frozen deployment makes no outbound call and spends
     nobody's authorization code.
@@ -120,6 +120,7 @@ async def callback_sso(
         logger.warning(
             "Refused an SSO callback whose state names no pending sign-in through an organization's own connection"
         )
+        record_auth_failure("invalid_sso")
         raise OAuthStateError
     try:
         metadata = await connections.metadata_for_sign_in(connection)
@@ -153,6 +154,7 @@ async def callback_sso(
     identity = signed_in.account
     logger.info("Signed in %s through organization %s's own connection", identity.id, connection.organization_id)
     await report_new_account(growth, identity, background_tasks=background_tasks, new_account=signed_in.new_account)
+    await report_sign_in(growth, identity, background_tasks=background_tasks)
     _FLOWS.finish(request, response, body.state)
     apply_session_cookie(
         response, signed_in.session_token, signed_in.session_expires_at, secure=request_is_https(request)

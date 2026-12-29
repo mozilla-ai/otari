@@ -642,3 +642,111 @@ def test_the_lifespan_registry_knows_how_to_stop_it() -> None:
     resets = [worker.reset for worker in _LIFESPAN_WORKERS if worker.name == "organization guardrail"]
 
     assert resets == [runner.reset_guardrail_runner]
+
+
+# --------------------------------------------------------------------------- #
+# Which of two builds of one definition is kept
+# --------------------------------------------------------------------------- #
+
+
+_EARLIER = datetime(2026, 1, 1, tzinfo=UTC)
+_LATER = datetime(2026, 1, 2, tzinfo=UTC)
+_KEY = (ORGANIZATION_ID, uuid.UUID("22222222-2222-2222-2222-222222222222"))
+
+
+def _build_result(kind: str | None, version: datetime) -> Any:
+    """What ``_build`` returns: a built guardrail, a failure, or ``None`` for one that did not finish."""
+    if kind is None:
+        return None
+    return runner._Held(
+        fingerprint=version,
+        guardrail_name="lakera_guard",
+        guardrail=cast(Any, _Verdict()) if kind == "built" else None,
+        failed_at=None if kind == "built" else time.monotonic(),
+    )
+
+
+def _apply_now(kind: str | None, version: datetime) -> Any:
+    result = _build_result(kind, version)
+    with runner._reading() as read_at:
+        runner._apply(_KEY, version, result, read_at=read_at)
+    return result
+
+
+def _outcome(result: Any) -> Any:
+    return None if result is None else (result.fingerprint, result.guardrail, result.failed_at)
+
+
+@pytest.mark.parametrize(
+    ("held", "held_version", "overlapping", "new", "new_version", "kept"),
+    [
+        (None, _EARLIER, False, "built", _EARLIER, "new"),
+        (None, _EARLIER, False, "failed", _EARLIER, "new"),
+        (None, _EARLIER, False, None, _EARLIER, None),
+        ("built", _EARLIER, True, "failed", _EARLIER, "held"),
+        ("built", _EARLIER, False, "failed", _EARLIER, "held"),
+        ("built", _EARLIER, True, None, _EARLIER, "held"),
+        ("failed", _EARLIER, True, "built", _EARLIER, "new"),
+        ("failed", _EARLIER, True, "failed", _EARLIER, "new"),
+        ("failed", _EARLIER, True, None, _EARLIER, "held"),
+        ("failed", _EARLIER, False, None, _EARLIER, None),
+        ("built", _EARLIER, True, "built", _LATER, "new"),
+        ("built", _EARLIER, True, "failed", _LATER, "new"),
+        ("built", _EARLIER, False, None, _LATER, None),
+        ("built", _LATER, True, "built", _EARLIER, "held"),
+        ("built", _LATER, True, "failed", _EARLIER, "held"),
+        ("built", _LATER, True, None, _EARLIER, "held"),
+        # Held before the read began, so the store has replaced it whatever the writer's clock said.
+        ("built", _LATER, False, "built", _EARLIER, "new"),
+    ],
+)
+def test_which_build_of_a_definition_is_kept(
+    held: str | None,
+    held_version: datetime,
+    overlapping: bool,
+    new: str | None,
+    new_version: datetime,
+    kept: str | None,
+) -> None:
+    result = _build_result(new, new_version)
+
+    if overlapping:
+        with runner._reading() as read_at:
+            first = _apply_now(held, held_version)
+            runner._apply(_KEY, new_version, result, read_at=read_at)
+    else:
+        first = _apply_now(held, held_version)
+        with runner._reading() as read_at:
+            runner._apply(_KEY, new_version, result, read_at=read_at)
+
+    expected = {"held": first, "new": result, None: None}[kept]
+    assert _outcome(runner._held.get(_KEY)) == _outcome(expected)
+
+
+@pytest.mark.parametrize("new", ["built", "failed", None])
+def test_a_removal_beats_a_build_whose_read_came_before_it(new: str | None) -> None:
+    with runner._reading() as read_at:
+        _apply_now("built", _EARLIER)
+        runner._remove(_KEY)
+        runner._apply(_KEY, _LATER, _build_result(new, _LATER), read_at=read_at)
+
+    assert _KEY not in runner._held
+
+
+def test_a_definition_that_comes_back_is_built_again() -> None:
+    runner._remove(_KEY)
+
+    result = _apply_now("built", _EARLIER)
+
+    assert _outcome(runner._held[_KEY]) == _outcome(result)
+
+
+def test_a_removal_is_forgotten_once_no_read_is_older_than_it() -> None:
+    with runner._reading() as older:
+        with runner._reading():
+            runner._remove(_KEY)
+        assert _KEY in runner._removed
+        runner._apply(_KEY, _EARLIER, _build_result("built", _EARLIER), read_at=older)
+        assert _KEY not in runner._held
+
+    assert runner._removed == {}

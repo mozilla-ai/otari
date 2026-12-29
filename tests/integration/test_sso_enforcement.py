@@ -410,6 +410,41 @@ async def test_enforcement_cannot_be_set_before_one_sign_in_has_succeeded(async_
     assert (await _reloaded(async_db, organization)).sso_required is False
 
 
+async def test_the_break_glass_owner_can_change_while_new_credentials_await_a_sign_in(
+    async_db: AsyncSession,
+) -> None:
+    organization = await create_organization(async_db, slug="acme")
+    owner = await _member_with_email(
+        async_db, organization, role="owner", email="owner@acme.example", full_name="Ada Owner", password=True
+    )
+    second = await _member_with_email(
+        async_db, organization, role="owner", email="second@acme.example", full_name="Bea Owner", password=True
+    )
+    connection = await _add_connection(async_db, organization.id, first_sign_in_at=datetime.now(UTC))
+    await async_db.commit()
+    service = _connection_service(async_db)
+    await service.set_sso_enforcement_for_user(
+        user=owner, required=True, break_glass_user_id=owner.id, break_glass_waived=False
+    )
+    connection.first_sign_in_at = None
+    async_db.add(connection)
+    await async_db.commit()
+
+    await service.set_sso_enforcement_for_user(
+        user=owner, required=True, break_glass_user_id=second.id, break_glass_waived=False
+    )
+
+    assert (await _reloaded(async_db, organization)).sso_break_glass_user_id == second.id
+
+    await service.set_sso_enforcement_for_user(
+        user=owner, required=False, break_glass_user_id=second.id, break_glass_waived=False
+    )
+    with pytest.raises(OIDCConnectionUnprovenError):
+        await service.set_sso_enforcement_for_user(
+            user=owner, required=True, break_glass_user_id=second.id, break_glass_waived=False
+        )
+
+
 async def test_enforcement_cannot_be_required_through_a_disabled_connection(async_db: AsyncSession) -> None:
     """Requiring a connection nobody can sign in through refuses every member holding no exemption."""
     organization = await create_organization(async_db, slug="acme")
