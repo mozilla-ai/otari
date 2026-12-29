@@ -869,12 +869,18 @@ Follow it, resume it or cancel it like any other.
 - Files added since the change are embedded with the earlier model first, and the
   key that asked pays for them. Until they are all in, the store stays as it is.
   With no such file, the store changes within seconds and nothing is billed. The
-  one exception is a store that had no file before the change: it has no earlier
-  index, so one is made, which embeds a few sample texts. A budget can refuse that.
-  Going back again after a cancel uses the same model, whatever its name reaches by
-  then. If the model itself now answers with vectors of another size than the index
-  was made for, going back fails with `vector_database`: start a re-index to the
-  earlier model instead, or delete the old index.
+  one exception is a store that had no file before the change: its earlier index is
+  made, or checked against the model, which embeds a few sample texts. A budget can
+  refuse that. If that index exists and is for vectors of another size than the model
+  answers with now, going back fails with `vector_database` and the store stays as
+  it is. Point the model's name back if it was pointed elsewhere, start a re-index to
+  the earlier model, or delete the old index. If going back is cancelled while that
+  index is being made, going back again uses the same model, whatever its name
+  reaches by then.
+- If the earlier index had files, and the earlier model has since begun to answer
+  with vectors of another size, going back pauses with `embedding_dimension` when
+  there are files to embed. With none it completes, as nothing is embedded, and
+  searches fail until the model answers as before.
 - Files that were left out of the change are searchable again, with nothing to
   attach or pay.
 - The index the store leaves is kept as long as any other, 7 days unless

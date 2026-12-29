@@ -930,11 +930,11 @@ class VectorStoreReindexing(VectorStoreIngestion):
                     _held, current = await _led(repos, step)
                     await _unpin_old_index(repos, current)
             elif run.rolls_back is not None:
-                # An earlier return, or the store's first upload, may have made it.
-                refused += (
-                    f" The old index may have been made when {model} answered with vectors of another size. Re-index "
-                    "the store to the earlier model instead, or delete the old index."
-                )
+                # Made with the store, by its first upload or by an earlier return.
+                refused += f" The old index may be for vectors of another size than {model} answers with now."
+                if wanted != model:
+                    refused += f" If {wanted} was pointed at another model since, point it back and go back again."
+                refused += " You can also re-index the store to the earlier model, or delete the old index."
             raise _CannotMove(VectorStoreReindexReason.VECTOR_DATABASE, refused) from None
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             failure = self._database_failure(exc)
@@ -1258,18 +1258,23 @@ class VectorStoreReindexing(VectorStoreIngestion):
 
 
 async def _pin_old_index(repos: VectorStoreRepositories, run: VectorStoreReindex, model: str) -> bool:
-    """Record what the old index a return is about to make is made with, for the returns after it. False when that was
-    known, or the run is no return. Its dimension is recorded once it exists.
+    """Record what the old index a return is about to make is made with, for the returns after it: a cancel or a crash
+    can leave the index. False when that was known, or the run is no return.
+
+    An index whose dimension is known exists already, and the model is not checked against it yet. Its model is only
+    recorded once it is, since the two together say that the index can be gone back to as it is.
     """
     undone = None if run.rolls_back is None else await repos.reindexes.locked(run.rolls_back)
-    if undone is None or undone.from_embedding_target is not None:
+    if undone is None or undone.from_embedding_target is not None or undone.from_embedding_dimension is not None:
         return False
     await repos.reindexes.change(undone, {"from_embedding_target": model})
     return True
 
 
 async def _unpin_old_index(repos: VectorStoreRepositories, run: VectorStoreReindex) -> None:
-    """Nothing was made, so the next return may use what the name reaches then."""
+    """Nothing was made, so the next return may use what the name reaches then. Not called for a run cancelled
+    meanwhile: another return may already count on the record.
+    """
     undone = None if run.rolls_back is None else await repos.reindexes.locked(run.rolls_back)
     if undone is not None:
         await repos.reindexes.change(undone, {"from_embedding_target": None})

@@ -819,6 +819,15 @@ def _aliased(client: TestClient, headers: dict[str, str]) -> str:
     return str(created.json()["id"])
 
 
+def _aliased_with_an_index(client: TestClient, master: dict[str, str], headers: dict[str, str], workspace: str) -> str:
+    """The same, on a default dimension: its index is made with the store, before any model is reached."""
+    defaults = {"default_embedding_model": "docs-embed", "default_embedding_dimension": _WIDE}
+    connection = {"provider": "qdrant", "api_base": "https://1.1.1.1:6333", "api_key": "qdrant-fake-secret-1234"}
+    url = f"{API_ROOT}/workspaces/{workspace}/vector-database"
+    assert client.put(url, json=connection | defaults, headers=master).status_code == 200
+    return _aliased(client, headers)
+
+
 @pytest.mark.parametrize("now", ["repointed", "deleted", "gone"])
 def test_going_back_is_to_the_model_the_index_was_made_with_whatever_its_name_reaches_now(
     client: TestClient,
@@ -1274,19 +1283,27 @@ def test_a_return_to_a_store_whose_first_upload_only_pinned_its_model_is_to_that
     assert {model for model, _texts in embeddings.sent} == {_LARGE}
 
 
+@pytest.mark.parametrize("made_before", [False, True], ids=["made by the return", "made with the store"])
 def test_a_return_cancelled_as_its_index_is_made_leaves_one_the_next_can_use(
     client: TestClient,
+    master_key_header: dict[str, str],
     api_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
     named: Callable[..., None],
+    workspace_id: str,
     ready: str,
     embeddings: TwoModels,
     worker: VectorStoreReindexing,
     clock: Clock,
     test_db: Session,
     monkeypatch: pytest.MonkeyPatch,
+    made_before: bool,
 ) -> None:
-    store_id = _aliased(client, api_key_header)
+    embeddings.reads[_LARGE] = 420
+    if made_before:
+        store_id = _aliased_with_an_index(client, master_key_header, api_key_header, workspace_id)
+    else:
+        store_id = _aliased(client, api_key_header)
     first = _start(client, api_key_header, store_id, embedding_model=_SMALL)["id"]
     _drive(client, worker, clock)
     back = _back(client, api_key_header, store_id, first)["id"]
@@ -1303,12 +1320,71 @@ def test_a_return_cancelled_as_its_index_is_made_leaves_one_the_next_can_use(
     assert _get(client, api_key_header, store_id, back)["status"] == "cancelled"
     assert _collection(fake_db, store_id, 1) == {}
 
-    named("openai:text-embedding-ada-002")
+    if not made_before:
+        named("openai:text-embedding-ada-002")
+    embeddings.sent.clear()
     again = _back(client, api_key_header, store_id, first)["id"]
     _drive(client, worker, clock)
     assert _get(client, api_key_header, store_id, again)["status"] == "completed"
     store = _store_row(test_db, store_id)
     assert (store.index_version, store.embedding_target, store.embedding_dimension) == (1, _OLD, _WIDE)
+    # Measured again, as the cancelled one never recorded what it found.
+    assert {model for model, _texts in embeddings.sent} == {_LARGE}
+    assert store.embedding_text_limit is not None
+
+
+def test_a_return_never_completes_onto_an_index_its_model_does_not_fit(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    named: Callable[..., None],
+    workspace_id: str,
+    ready: str,
+    embeddings: TwoModels,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store_id = _aliased_with_an_index(client, master_key_header, api_key_header, workspace_id)
+    first = _start(client, api_key_header, store_id, embedding_model=_SMALL)["id"]
+    _drive(client, worker, clock)
+    undone = _run(test_db, first)
+    assert (undone.from_embedding_target, undone.from_embedding_dimension) == (None, _WIDE)
+
+    named("openai:text-embedding-ada-002")
+    create = SearchFakeDatabase._create_collection
+    calls = 0
+
+    async def times_out_once(self: SearchFakeDatabase, *args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise TimeoutError
+        return await create(self, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(SearchFakeDatabase, "_create_collection", times_out_once)
+        for tries in (2, 3):
+            back = _back(client, api_key_header, store_id, first)
+            assert back["status"] == "queued"
+            _drive(client, worker, clock, rounds=40)
+            assert calls == tries
+            shown = _get(client, api_key_header, store_id, back["id"])
+            assert (shown["status"], shown["error"]["code"]) == ("failed", "vector_database")
+            for told in ("refused an index of 8 dimensions", "If docs-embed was pointed at another model"):
+                assert told in shown["error"]["message"]
+            store = _store_row(test_db, store_id)
+            assert (store.index_version, store.embedding_target, store.embedding_dimension) == (2, _SMALL, 8)
+
+    named(_OLD)
+    again = _back(client, api_key_header, store_id, first)["id"]
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, store_id, again)["status"] == "completed"
+    store = _store_row(test_db, store_id)
+    assert (store.index_version, store.embedding_target, store.embedding_dimension) == (1, _OLD, _WIDE)
+    file_id = _add(client, api_key_header, store_id, worker, _SHORT)
+    assert _search(client, api_key_header, store_id) == (200, {file_id})
 
 
 def test_a_return_whose_index_was_refused_does_not_hold_the_next_to_its_model(
@@ -1367,5 +1443,7 @@ def test_a_return_whose_index_has_another_size_says_what_to_do(
     assert (shown["status"], shown["error"]["code"]) == ("failed", "vector_database")
     message = shown["error"]["message"]
     assert "refused an index of 12 dimensions" in message
-    for way_out in (_OLD, "Re-index the store to the earlier model", "delete the old index"):
-        assert way_out in message
+    for told in (_OLD, "re-index the store to the earlier model", "delete the old index"):
+        assert told in message
+    # Its model is recorded, so where the name points changes nothing.
+    assert "docs-embed" not in message

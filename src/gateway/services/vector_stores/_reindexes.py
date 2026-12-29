@@ -120,8 +120,8 @@ async def rolling_back(
 
 
 def old_index_is_made(run: VectorStoreReindex) -> bool:
-    """Whether the index this run left is known to exist. A store that never had an upload has none, nor may one whose
-    first upload stopped once its model was pinned.
+    """Whether the index this run left is known to exist and to hold what its model answers. A store that never had an
+    upload may have an index and no model, and one whose first upload stopped early a model and no index.
     """
     return run.from_embedding_target is not None and run.from_embedding_dimension is not None
 
