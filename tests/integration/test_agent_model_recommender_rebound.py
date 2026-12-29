@@ -38,7 +38,7 @@ from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.database import create_session
 from gateway.core.error_codes import ERROR_CODE_HEADER, INSUFFICIENT_FUNDS
 from gateway.log_config import logger as gateway_logger
-from gateway.models.budgets import RESERVATION_EXPIRED
+from gateway.models.budgets import RESERVATION_EXPIRED, BudgetReservation
 from gateway.models.usage import UsageLog
 from gateway.services.budgets import _ledger as ledger
 from gateway.services.budgets import reconcile_reservation
@@ -74,6 +74,8 @@ class ProbeRecommender:
     def quote(self):
         if "half-quote" in FAULTS:
             return Quote(provider="probe", model="recommender", served_by="typesafe")
+        if "free-quote" in FAULTS:
+            return Quote(provider="probe", model="recommender", charge=Decimal(0))
         return Quote(provider="probe", model="recommender", charge=Decimal("0.002"))
 
     async def recommend(self, spawn, *, candidates):
@@ -81,6 +83,8 @@ class ProbeRecommender:
         if "recommend" in FAULTS:
             raise RecommendationFailedError("the probe is down", upstream_status=503)
         charge = Decimal("0.005") if "overcharge" in FAULTS else Decimal("0.0015")
+        if "free-quote" in FAULTS:
+            charge = Decimal(0)
         return ModelRecommendation(
             model="haiku",
             reason="the probe always says haiku",
@@ -115,6 +119,10 @@ class ProbeBilling(BillingPort):
         return LIMIT["concurrency"]
 
     async def hold(self, *, organization_id, amount, hold_id):
+        if "hold" in FAULTS:
+            raise RuntimeError("ledger down")
+        if amount <= 0:
+            raise ValueError("a hold has to be a positive amount")
         if FUNDS["available"] < amount:
             raise InsufficientFundsError(FUNDS["available"])
         self.write(("hold", str(organization_id), amount, hold_id))
@@ -312,6 +320,37 @@ def test_no_funds_is_refused_before_the_recommender_is_asked(
         ]
     user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
     assert user["reserved"] == pytest.approx(0.0)
+
+
+def test_a_quoted_hold_that_fails_gives_the_reservation_back(
+    rebound: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = rebound
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=MASTER).json()
+    user_id = "quoted"
+    client.post(f"{API_ROOT}/users", json={"user_id": user_id, "budget_id": budget["budget_id"]}, headers=MASTER)
+    key = client.post(
+        f"{API_ROOT}/keys", json={"scopes": ALL_KEY_SCOPES, "key_name": user_id, "user_id": user_id}, headers=MASTER
+    ).json()
+    probe.FAULTS.add("hold")
+
+    response = client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
+
+    assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.text
+    assert probe.ASKED == probe.LEDGER == []
+    with db_session_factory() as db:
+        assert list(db.scalars(select(BudgetReservation.status))) == ["released"]
+
+
+def test_a_free_quote_places_no_hold(rebound: tuple[TestClient, ModuleType]) -> None:
+    client, probe = rebound
+    key = _key(client)
+    probe.FAULTS.add("free-quote")
+
+    response = client.post(RECOMMEND, json=SPAWN, headers={API_KEY_HEADER: f"Bearer {key['key']}"})
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert [(entry[0], entry[2]) for entry in probe.LEDGER] == [("charge", Decimal(0))]
 
 
 def test_a_quote_naming_half_its_route_is_refused_and_logged(rebound: tuple[TestClient, ModuleType]) -> None:

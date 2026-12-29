@@ -8,6 +8,8 @@ and what it answers is set per test.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
 from decimal import Decimal
@@ -30,9 +32,11 @@ from gateway.core.config import (
     SandboxEnvironmentConfig,
 )
 from gateway.core.error_codes import ERROR_CODE_HEADER, INSUFFICIENT_FUNDS
+from gateway.models.usage import UsageLog
 from gateway.ports.billing_port import InsufficientFundsError
 from gateway.ports.code_execution_port import SandboxFileEntry, SandboxNotReachableError, SandboxSessionGoneError
 from gateway.services.code_execution import CONTAINER_ID_PREFIX, SandboxContainerRegistry
+from gateway.services.log_writer import SingleLogWriter
 from gateway.services.tools._code_execution_admission import SANDBOX_NOT_ENABLED_DETAIL
 from gateway.types.code_execution import CodeExecutionResult, ResultBlock
 
@@ -890,3 +894,50 @@ def test_the_listing_refuses_a_page_out_of_range(
     client: TestClient, port: _FakePort, environments: None, api_key_header: dict[str, str], params: dict[str, int]
 ) -> None:
     assert client.get(_ENVIRONMENTS, params=params, headers=api_key_header).status_code == 422
+
+
+def test_a_run_cancelled_while_it_is_recorded_is_still_charged(
+    client: TestClient,
+    port: _FakePort,
+    master_key_header: dict[str, str],
+    db_session_factory: Any,
+) -> None:
+    _price(client, master_key_header, 5000.0)
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=master_key_header).json()
+    created = client.post(
+        f"{API_ROOT}/users",
+        json={"user_id": "stopped", "budget_id": budget["budget_id"]},
+        headers=master_key_header,
+    )
+    assert created.status_code == 200, created.text
+    requests: list[asyncio.Task[Any] | None] = []
+    execute, put = _FakeSession.execute, SingleLogWriter.put
+
+    async def executing(session: _FakeSession, code: str, **kwargs: Any) -> ResultBlock:
+        requests.append(asyncio.current_task())
+        return await execute(session, code, **kwargs)
+
+    async def cancelling_put(writer: SingleLogWriter, log: UsageLog) -> bool:
+        (request,) = requests
+        assert request is not None
+        request.cancel()
+        await asyncio.sleep(0.05)
+        return await put(writer, log)
+
+    with (
+        patch.object(_FakeSession, "execute", executing),
+        patch.object(SingleLogWriter, "put", cancelling_put),
+        pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)),
+    ):
+        client.post(_ENDPOINT, json={"code": "print(1)", "user": "stopped"}, headers=master_key_header)
+
+    session = db_session_factory()
+    try:
+        spend, reserved = session.execute(
+            text("SELECT spend, reserved FROM users WHERE user_id = :user"), {"user": "stopped"}
+        ).one()
+    finally:
+        session.close()
+    assert (spend, reserved) == (Decimal("0.005"), 0)
+    (row,) = _rows(client, master_key_header, "stopped")
+    assert row["status"] == "success"

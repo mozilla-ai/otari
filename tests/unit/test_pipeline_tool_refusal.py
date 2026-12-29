@@ -1,5 +1,6 @@
 """A container claim taken at admission is given back only where no admitted candidate runs in it."""
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.exc import OperationalError
 
+from gateway.api.routes import _pipeline as pipeline
 from gateway.api.routes import messages
 from gateway.api.routes._pipeline import (
     _admit_candidates,
@@ -163,3 +165,41 @@ async def test_web_refusal_after_code_admission_releases_the_container_claim() -
     assert isinstance(refusal, _ToolRefusal)
     assert refusal.error.status_code == 403
     release.assert_awaited_once_with(lease)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [asyncio.CancelledError(), OperationalError("SELECT", {}, Exception("down"))],
+    ids=["cancelled", "database"],
+)
+@pytest.mark.asyncio
+async def test_an_admission_that_breaks_off_releases_the_container_claim(
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    release = AsyncMock()
+    admitted = _admitted(release)
+    admitted.tools_after_sandbox = []
+    admitted.use_sandbox = True
+    admitted.session_image = None
+    monkeypatch.setattr(pipeline, "_unpriced_tool", AsyncMock(side_effect=failure))
+
+    class _Code:
+        async def admit(self, *, claimed: bool, beside_sandbox: bool) -> Any:
+            del claimed, beside_sandbox
+            return admitted
+
+    ctx: Any = SimpleNamespace(config=GatewayConfig(), workspace_id=None, reservation=None, uow=AsyncMock())
+    code: Any = _Code()
+    web_policy: Any = _WebOff()
+
+    with pytest.raises(type(failure)):
+        await _admit_candidates(
+            _chat_adapter(),
+            ctx,
+            code,
+            [CandidateTools(claimed=frozenset({CODE_EXECUTION_TOOL_NAME}))],
+            web_policy=web_policy,
+        )
+
+    ctx.uow.abandon.assert_awaited_once()
+    release.assert_awaited_once_with(admitted.container_lease)

@@ -336,3 +336,9 @@ def test_a_batch_line_with_no_output_cap_holds_the_models_output_limit() -> None
     unknown = batch_estimate(pricing, [line], default_output_tokens=10)
 
     assert known - unknown == 5_000 - 10
+
+
+def test_a_batch_line_with_a_null_output_cap_holds_the_cap_it_does_name() -> None:
+    line = BatchRequestItem(custom_id="a", body={"max_completion_tokens": None, "max_tokens": 100_000})
+
+    assert batch_estimate(_per_token_pricing(), [line], default_output_tokens=10) >= 100_000
