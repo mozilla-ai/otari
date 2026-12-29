@@ -119,6 +119,24 @@ async def rolling_back(
     return None
 
 
+def old_index_is_made(run: VectorStoreReindex) -> bool:
+    """Whether the index this run left is known to exist. A store that never had an upload has none, nor may one whose
+    first upload stopped once its model was pinned.
+    """
+    return run.from_embedding_target is not None and run.from_embedding_dimension is not None
+
+
+async def model_of(repos: VectorStoreRepositories, run: VectorStoreReindex) -> str:
+    """What the run embeds with. A name may reach another model by now, or none, so it only counts where nothing says
+    what it reached.
+    """
+    if run.to_embedding_target is None and run.rolls_back is not None:
+        undone = await repos.reindexes.by_id(run.rolls_back)
+        if undone is not None and undone.from_embedding_target is not None:
+            return undone.from_embedding_target
+    return run.to_embedding_target or run.to_embedding_model
+
+
 async def first_built(repos: VectorStoreRepositories, run: VectorStoreReindex) -> VectorStoreReindex | None:
     """For a run that took a store back, the one that built the index it left. Undoing such a run goes forward again,
     to that index, without the files left out of it then.
@@ -141,8 +159,8 @@ async def roll_back_reindex(
     begun = await rolling_back(repos, store, run, now=now)
     if begun is not None:
         return begun
-    # A store that never had an upload has no index to go back to: one is made, as for any run.
-    ready = run.from_embedding_target is not None and run.from_embedding_dimension is not None
+    # Without an index to go back to, one is made, as for any run.
+    ready = old_index_is_made(run)
     first = await first_built(repos, run)
     begun = await _begin(
         repos,

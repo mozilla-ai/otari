@@ -54,6 +54,8 @@ from gateway.services.vector_stores._reindexes import (
     already_moving,
     cancel_reindex,
     first_built,
+    model_of,
+    old_index_is_made,
     resume_reindex,
     roll_back_reindex,
     rolling_back,
@@ -158,9 +160,8 @@ class VectorStoreReindexes:
                     store.id, run.to_index_version, besides=LeftOut(run.id, skipped=True)
                 )
             )
-            if run is not None and run.to_embedding_target is not None:
-                # The name may reach another model by now, or none.
-                model = run.to_embedding_target
+            if run is not None:
+                model = await model_of(self._repos, run)
         price = await payments.price(model, text_bytes=left.text_bytes)
         reached = await payments.reached(model)
         return VectorStoreReindexEstimate.of(
@@ -189,6 +190,7 @@ class VectorStoreReindexes:
             # Answered from here: it may end meanwhile, and the start below would then begin one nobody checked.
             run = await already_moving(self._repos, store, model=model, dimension=dimension)
             if run is not None:
+                model = await model_of(self._repos, run)
                 counts = await self._counts([run])
             else:
                 size = (await self._repos.files.missing_size(store.id, _NO_INDEX)).text_bytes
@@ -217,8 +219,9 @@ class VectorStoreReindexes:
                         skip_failed_files=request.skip_failed_files,
                         estimated_cost=price.cost_usd,
                     )
+                    model = await model_of(self._repos, run)
                     counts = await self._counts([run])
-        access = await self._search_access(store, await payments.reached(run.to_embedding_target or model), payments)
+        access = await self._search_access(store, await payments.reached(model), payments)
         return VectorStoreReindexObject.of(run, counts=counts[run.id], search_access=access)
 
     async def list_runs(self, caller: StoreCaller, store_id: str, page: PageRequest) -> VectorStoreReindexList:
@@ -323,8 +326,7 @@ class VectorStoreReindexes:
         )
         left = await self._repos.files.missing_size(store.id, run.to_index_version, besides=left_out)
         return _Work(
-            # Its name may reach another model by now, or none.
-            model=run.to_embedding_target or run.to_embedding_model,
+            model=await model_of(self._repos, run),
             text_bytes=left.text_bytes,
             # Preparing the new index embeds a few samples, whatever the files.
             spends=left.text_bytes > 0 or run.to_embedding_target is None,
@@ -382,8 +384,8 @@ class VectorStoreReindexes:
             # Its name may reach another model by now, or none.
             model=run.from_embedding_target or run.from_embedding_model,
             text_bytes=left.text_bytes,
-            # Preparing an index the store never had embeds a few samples, whatever the files.
-            spends=left.text_bytes > 0 or run.from_embedding_target is None,
+            # Making the index embeds a few samples, whatever the files.
+            spends=left.text_bytes > 0 or not old_index_is_made(run),
         )
 
     async def delete_old_index(self, caller: StoreCaller, store_id: str, reindex_id: str) -> VectorStoreReindexObject:

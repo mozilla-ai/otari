@@ -1228,3 +1228,79 @@ def test_a_return_with_nothing_to_embed_asks_what_the_key_may_spend_once_an_uplo
     _back(client, api_key_header, ready, moved, expected=403)
     assert [size > 0 for size in asked] == [False, True]
     assert test_db.query(VectorStoreReindex).count() == 1
+
+
+@pytest.mark.parametrize("case", ["repointed", "deleted", "no budget"])
+def test_a_return_to_a_store_whose_first_upload_only_pinned_its_model_is_to_that_model(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    named: Callable[..., None],
+    ready: str,
+    embeddings: TwoModels,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    case: str,
+) -> None:
+    """The model is recorded before the index is made, so an upload that stops in between leaves only the first."""
+    store_id = _aliased(client, api_key_header)
+    test_db.execute(update(VectorStore).where(VectorStore.id == store_id).values(embedding_target=_OLD))
+    test_db.commit()
+    first = _start(client, api_key_header, store_id, embedding_model=_SMALL)["id"]
+    _drive(client, worker, clock)
+    assert (_run(test_db, first).from_embedding_target, _run(test_db, first).from_embedding_dimension) == (_OLD, None)
+    embeddings.sent.clear()
+    if case == "no budget":
+        price = {"model_key": _OLD, "input_price_per_million": 1_000_000, "output_price_per_million": 0.0}
+        assert client.post(f"{API_ROOT}/pricing", json=price, headers=master_key_header).status_code == 200
+        _budget(client, master_key_header, test_db, 0)
+        # No file is to be embedded, but the samples are.
+        _back(client, api_key_header, store_id, first, expected=403)
+        assert test_db.query(VectorStoreReindex).count() == 1
+        return
+    named(_SMALL if case == "repointed" else None)
+    _key_id, barred = _new_key(client, master_key_header, allowed_models=[_SMALL])
+    back = _back(client, api_key_header, store_id, first)["id"]
+    # A resume before the index is made asks for the same model.
+    _pause(test_db, back)
+    _act(client, barred, store_id, back, "resume", expected=403)
+    _act(client, api_key_header, store_id, back, "resume")
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, store_id, back)["status"] == "completed"
+    store = _store_row(test_db, store_id)
+    assert (store.index_version, store.embedding_target, store.embedding_dimension) == (1, _OLD, _WIDE)
+    assert {model for model, _texts in embeddings.sent} == {_LARGE}
+
+
+def test_a_return_whose_index_has_another_size_says_what_to_do(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    named: Callable[..., None],
+    ready: str,
+    embeddings: TwoModels,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    named(_SMALL)
+    store_id = _aliased(client, api_key_header)
+    first = _start(client, api_key_header, store_id)["id"]
+    _drive(client, worker, clock)
+    # Made by a return that stopped before recording it.
+    fake_db.state.collections[f"otari_{store_id}_v1"] = {}
+    fake_db.state.dimensions[f"otari_{store_id}_v1"] = 8
+    named(_OLD)
+    back = _back(client, api_key_header, store_id, first)["id"]
+    _drive(client, worker, clock)
+    shown = _get(client, api_key_header, store_id, back)
+    assert (shown["status"], shown["error"]["code"]) == ("failed", "vector_database")
+    message = shown["error"]["message"]
+    assert "refused an index of 12 dimensions" in message
+    for way_out in ("docs-embed", "point it back", "re-index the store to the earlier model", "delete the old index"):
+        assert way_out in message
+    named(_SMALL)
+    again = _back(client, api_key_header, store_id, first)["id"]
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, store_id, again)["status"] == "completed"

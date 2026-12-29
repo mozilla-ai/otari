@@ -871,6 +871,10 @@ Follow it, resume it or cancel it like any other.
   With no such file, the store changes within seconds and nothing is billed. The
   one exception is a store that had no file before the change: it has no earlier
   index, so one is made, which embeds a few sample texts. A budget can refuse that.
+  If it fails with `vector_database` because the database refused an index of that
+  many dimensions, the model's name may have been pointed at another model since the
+  index was made. Point the name back and go back again, start a re-index to the
+  earlier model, or delete the old index.
 - Files that were left out of the change are searchable again, with nothing to
   attach or pay.
 - The index the store leaves is kept as long as any other, 7 days unless

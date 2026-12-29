@@ -80,7 +80,7 @@ from gateway.services.vector_stores._ingestion import (
     _Target,
     safe_text_limit,
 )
-from gateway.services.vector_stores._reindexes import NO_NEXT_INDEX, ReindexPayer, abandon_reindex
+from gateway.services.vector_stores._reindexes import NO_NEXT_INDEX, ReindexPayer, abandon_reindex, model_of
 from gateway.services.vector_stores._removals import (
     collections_by_version,
     late_writes_window,
@@ -893,13 +893,14 @@ class VectorStoreReindexing(VectorStoreIngestion):
             # One that cannot be used is found before the model is paid to be measured.
             await self._database_of(repos, store)
             strategies = await repos.files.chunking_strategies(store.id)
+            wanted = await model_of(repos, run)
         longest = max(_chunk_sizes(strategy)[0] for strategy in strategies or [{}])
         acting = await self._embedder.identify(run.api_key_id, run.workspace_id, run.user_id)
-        model = await self._embedder.resolve(acting, run.to_embedding_model)
+        model = await self._embedder.resolve(acting, wanted)
         if model is None:
             raise _CannotMove(
                 VectorStoreReindexReason.EMBEDDING_MODEL,
-                f"The embedding model {run.to_embedding_model} does not resolve on this deployment.",
+                f"The embedding model {wanted} does not resolve on this deployment.",
             )
         limit, dimension = await self._measure(step, run, acting, model, longest)
         collection = run.to_collection
@@ -921,10 +922,15 @@ class VectorStoreReindexing(VectorStoreIngestion):
                     collection, dimension=dimension, indexed_keys=[FILE_ID_KEY, GENERATION_KEY]
                 )
         except _PERMANENT_DATABASE_ERRORS:
-            raise _CannotMove(
-                VectorStoreReindexReason.VECTOR_DATABASE,
-                f"The vector database refused an index of {dimension} dimensions.",
-            ) from None
+            refused = f"The vector database refused an index of {dimension} dimensions."
+            if run.rolls_back is not None:
+                # An earlier return may have made it, and stopped before that was recorded.
+                refused += (
+                    f" If {run.to_embedding_model} was pointed at another model since the old index was made, point it "
+                    "back and go back again. Otherwise re-index the store to the earlier model, or delete the old "
+                    "index."
+                )
+            raise _CannotMove(VectorStoreReindexReason.VECTOR_DATABASE, refused) from None
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             failure = self._database_failure(exc)
             if first and isinstance(failure, IngestionRefusedError):
