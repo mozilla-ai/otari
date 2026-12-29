@@ -332,17 +332,18 @@ def test_the_schema_leaves_the_modalities_untyped_and_the_model_does_not() -> No
         RatesDocument.model_validate({"text": {"price": 3}})
 
 
-def test_columns_moved_alone_keep_the_other_prices_of_the_block() -> None:
+@pytest.mark.parametrize("input_rate", [Decimal(3), Decimal("3.000000000000001")], ids=["exact", "float-noise"])
+def test_columns_moved_alone_keep_the_other_prices_of_the_block(input_rate: Decimal) -> None:
     block = {
         "text": {"input": {"price": 2.5}, "output": {"price": 10}},
         "web_search": {"price": 10},
         "image": {"input": {"price": 0.003, "unit": "image"}},
     }
-    columns = RateColumns(unit="token", input_price_per_million=Decimal(3), output_price_per_million=Decimal(15))
+    columns = RateColumns(unit="token", input_price_per_million=input_rate, output_price_per_million=Decimal(15))
 
     merged = rates_with_columns(block, columns)
 
-    assert merged["text"]["input"]["price"] == Decimal(3)
+    assert merged["text"]["input"]["price"] == input_rate
     assert merged["web_search"] == {"price": 10}
     assert merged["image"] == {"input": {"price": 0.003, "unit": "image"}}
     assert list(merged) == ["text", "web_search", "image"]

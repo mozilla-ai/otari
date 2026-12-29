@@ -17396,11 +17396,10 @@ export interface components {
          * @description Reprice an offered model, toggle whether it is served, or both.
          *
          *     A price is the input/output pair or nothing: sending the pair writes a new
-         *     pricing version, and the cache rates then follow ``POST /pricing``'s own
-         *     semantics (a field the caller omits inherits the most recent stored value,
-         *     an explicit null clears it). An omitted ``unit`` carries the stored one
-         *     forward. ``enabled`` travels alone freely, so a toggle never re-sends rates
-         *     it did not change.
+         *     pricing version. A cache rate the caller omits keeps the value in force
+         *     (a scheduled price lends nothing), and an explicit null clears it. An
+         *     omitted ``unit`` carries the stored one forward. ``enabled`` travels alone
+         *     freely, so a toggle never re-sends rates it did not change.
          * @example {
          *       "enabled": false
          *     }
@@ -22009,12 +22008,16 @@ export interface components {
          *     only reading that cannot surprise.
          *
          *     A full replacement rather than a patch: every rate field is present in the
-         *     body and an omitted optional rate is cleared, so the stored row is exactly
-         *     what was sent. That is the opposite of ``POST /api/v1/pricing``, which inherits an
-         *     omitted cache rate from the model's previous version, and deliberately so:
-         *     that surface versions a catalog where each write adds a row, while this one
-         *     edits a single row in place and an inheriting patch would make the result
-         *     depend on what happened to be stored before.
+         *     body and an omitted optional rate is cleared. That is the opposite of
+         *     ``POST /api/v1/pricing``, which inherits an omitted cache rate from the
+         *     model's previous version, and deliberately so: that surface versions a
+         *     catalog where each write adds a row, while this one edits a single row in
+         *     place and an inheriting patch would make the result depend on what happened
+         *     to be stored before.
+         *
+         *     The exception is a price in ``rates`` that no rate field holds (web search,
+         *     another modality, reasoning, a multiplier): omitting ``rates`` keeps it
+         *     while ``unit`` is unchanged, and sending ``rates`` replaces the whole block.
          *
          *     ``model_key`` is absent because it is immutable. Repointing an override at
          *     another model is retiring one and creating another, which is two requests.

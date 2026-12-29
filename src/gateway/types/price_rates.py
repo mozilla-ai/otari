@@ -128,7 +128,10 @@ def rates_from_columns(columns: RateColumns) -> dict[str, Any]:
     ``megapixel``, ``web_search``) prices nothing that slot reports, so it is
     not carried.
     """
-    slot = _SLOTS[columns.unit]
+    return _block_at(columns, _SLOTS[columns.unit])
+
+
+def _block_at(columns: RateColumns, slot: _Slot) -> dict[str, Any]:
     per = Decimal(PRICE_PER[columns.unit]) / _MILLION
     given_overrides: list[ModelsDevOverride] = []
     made_overrides: list[ModelsDevOverride] = []
@@ -157,33 +160,57 @@ def rates_from_columns(columns: RateColumns) -> dict[str, Any]:
     return pricing_document(ModelsDevPricing(modalities=MappingProxyType({slot.modality: modality})))
 
 
-def rates_with_columns(block: Mapping[str, Any] | None, columns: RateColumns) -> dict[str, Any]:
-    """``block`` with the slot ``columns``' unit chooses rewritten from them, and every other price kept.
+def rates_with_columns(
+    block: Mapping[str, Any] | None, columns: RateColumns, *, keep_details: bool = True
+) -> dict[str, Any]:
+    """``block`` with the slot the columns are a view of rewritten from them, and every other price kept.
 
-    A writer that moves the columns alone moves the text price of a row whose
-    block also holds an image or a web search price, so those stay. Where the
-    rest of the block would read back as a different price than the columns
+    That slot is the one ``block``'s columns are read from, where its unit is
+    unchanged (a video price per second stays on video), else the one the unit
+    chooses. A writer that moves the columns alone moves the text price of a row
+    whose block also holds an image or a web search price, so those stay. Where
+    the rest of the block would read back as a different price than the columns
     (the unit moved to another slot), the fresh block stands alone.
+
+    ``keep_details=False`` also drops what the rewritten prices held beyond the
+    columns (reasoning, storage, rules), for a block nobody chose.
     """
-    fresh = rates_from_columns(columns)
     if not block:
-        return fresh
+        return rates_from_columns(columns)
+    slot = _rewritten_slot(block, columns.unit)
+    fresh = _block_at(columns, slot)
     merged = dict(block)
     for key, prices in fresh.items():
         old = block.get(key)
         if key == "web_search":
-            merged[key] = _merged_price(old if isinstance(old, Mapping) else None, prices)
+            merged[key] = _merged_price(old if keep_details and isinstance(old, Mapping) else None, prices)
         else:
             kept = dict(old) if isinstance(old, Mapping) else {}
             for direction, price in prices.items():
-                kept[direction] = _merged_price(kept.get(direction), price)
+                kept[direction] = _merged_price(kept.get(direction) if keep_details else None, price)
             merged[key] = kept
+    # A one-price slot holds no output price, so there is none to compare.
+    held = [name for name in _RATE_FIELDS if slot.made is not None or name != TIER_RATES["output"]]
     try:
         read = columns_from_rates(merged)
+        # What is read back is rounded to the column's places, so float noise is no difference.
+        same = all(getattr(read, name) == _column(getattr(columns, name), Decimal(1)) for name in held)
     except ValueError:
         return fresh
-    same = all(getattr(read, name) == getattr(columns, name) for name in _RATE_FIELDS)
     return merged if same and read.unit == columns.unit else fresh
+
+
+def _rewritten_slot(block: Mapping[str, Any], unit: PriceUnit) -> _Slot:
+    pricing, _ = parse_pricing(block, units=PRICE_UNITS, path="rates")
+    try:
+        slot = _column_slot(pricing)
+        given, made = _prices_in(pricing, slot)
+        priced = given if given is not None and given.price is not None else made
+        if _unit_of(priced) == unit:
+            return slot
+    except ValueError:
+        pass
+    return _SLOTS[unit]
 
 
 def _merged_price(old: Mapping[str, Any] | None, fresh: Mapping[str, Any]) -> dict[str, Any]:
@@ -325,9 +352,29 @@ def stored_rates(document: Mapping[str, Any]) -> "RatesDocument":
 
     A block is held to models.dev's conditions when it is written, not when it
     is read back: a seeded row keeps the catalog's block whole, which may name
-    a condition models.dev added after this version.
+    a condition or a unit models.dev added after this version.
     """
-    return RatesDocument.model_validate(document, context=_STORED)
+    return RatesDocument.model_validate(_in_known_units(document), context=_STORED)
+
+
+def _in_known_units(document: Mapping[str, Any]) -> dict[str, Any]:
+    """``document`` without the prices per a unit not known here, which the wire model cannot hold."""
+
+    def known(price: object) -> bool:
+        return not isinstance(price, Mapping) or price.get("unit") in (None, *PRICE_UNITS)
+
+    shown: dict[str, Any] = {}
+    for key, value in document.items():
+        if key == "web_search":
+            if known(value):
+                shown[key] = value
+        elif key != "multipliers" and isinstance(value, Mapping):
+            prices = {direction: price for direction, price in value.items() if known(price)}
+            if prices or not value:
+                shown[key] = prices
+        else:
+            shown[key] = value
+    return shown
 
 
 # The validation context of a block read back from a row.
@@ -363,7 +410,7 @@ class CacheRates(_Strict):
     @field_validator("write", mode="before")
     @classmethod
     def _writes_are_prices(cls, value: Any) -> Any:
-        return _a_price(value)
+        return value if value is None else _a_price(value)
 
 
 class RateOverride(_Strict):
