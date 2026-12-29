@@ -36,7 +36,12 @@ from gateway.core.config import (
 from gateway.core.error_codes import ERROR_CODE_HEADER, INSUFFICIENT_FUNDS
 from gateway.models.usage import UsageLog
 from gateway.ports.billing_port import InsufficientFundsError
-from gateway.ports.code_execution_port import SandboxFileEntry, SandboxNotReachableError, SandboxSessionGoneError
+from gateway.ports.code_execution_port import (
+    SandboxFileEntry,
+    SandboxNotReachableError,
+    SandboxSessionGoneError,
+    SandboxUnavailableError,
+)
 from gateway.services.code_execution import CONTAINER_ID_PREFIX, SandboxContainerRegistry
 from gateway.services.log_writer import SingleLogWriter
 from gateway.services.tools._code_execution_admission import SANDBOX_NOT_ENABLED_DETAIL, DeclaredCodeExecution
@@ -969,7 +974,6 @@ _RAN = {"outputs", "close", "record"}
         *((awaited, "cancelled") for awaited in _RUN_AWAITS),
         ("execute", "twice"),
         ("error-row", "twice"),
-        ("outputs", "fails"),
     ],
 )
 def test_a_run_stopped_part_way_holds_nothing_and_is_charged_once_it_ran(
@@ -991,18 +995,9 @@ def test_a_run_stopped_part_way_holds_nothing_and_is_charged_once_it_ran(
     request = Request()
     owner, name, nth, landed = _RUN_AWAITS[awaited]
     stopped = request.stopping(getattr(owner, name), nth=nth, landed=landed)
-    if how == "fails":
-
-        async def stopped(*_args: Any) -> list[SandboxFileEntry]:
-            if not port.executed[1:]:
-                return []
-            request.stopped += 1
-            raise SandboxNotReachableError("listing failed")
-
     undoing = code_execution.refund_reservation
     if how == "twice":
         undoing = request.stopping(undoing)
-    response = None
 
     with (
         patch.object(
@@ -1014,7 +1009,7 @@ def test_a_run_stopped_part_way_holds_nothing_and_is_charged_once_it_ran(
         patch.object(code_execution, "refund_reservation", undoing),
         ending_badly(),
     ):
-        response = client.post(_ENDPOINT, json=resumed, headers=headers)
+        client.post(_ENDPOINT, json=resumed, headers=headers)
 
     assert request.stopped == (2 if how == "twice" else 1)
     spend, statuses = holdings(db_session_factory)
@@ -1024,5 +1019,38 @@ def test_a_run_stopped_part_way_holds_nothing_and_is_charged_once_it_ran(
     expected = ["settled"] if before_reserving else ["settled", "settled" if charged else "released"]
     assert sorted(statuses) == sorted(expected)
     assert claimed_containers(db_session_factory) == 0
-    if how == "fails":
-        assert response is not None and response.status_code == 502
+
+
+@pytest.mark.parametrize(
+    ("failure", "status_code"),
+    [(SandboxNotReachableError("listing failed"), 502), (SandboxUnavailableError(), 503)],
+    ids=["unreachable", "unavailable"],
+)
+def test_a_run_whose_output_cannot_be_fetched_is_not_charged(
+    client: TestClient,
+    port: _FakePort,
+    master_key_header: dict[str, str],
+    db_session_factory: Any,
+    tmp_file_store: None,
+    failure: SandboxNotReachableError,
+    status_code: int,
+) -> None:
+    _price(client, master_key_header, 5000.0)
+    headers = capped_key(client, master_key_header)
+    spent, _ = holdings(db_session_factory)
+
+    async def lost_after_the_run(_session: _FakeSession) -> list[SandboxFileEntry]:
+        if not port.executed:
+            return []
+        raise failure
+
+    with patch.object(_FakeSession, "list_files", lost_after_the_run):
+        response = client.post(_ENDPOINT, json={"code": "print(1)"}, headers=headers)
+
+    assert response.status_code == status_code, response.text
+    assert len(port.executed) == 1
+    spend, statuses = holdings(db_session_factory)
+    assert (spend - spent, statuses) == (0, ["released"])
+    (row,) = _rows(client, master_key_header, "held")
+    assert (row["status"], row["status_code"], row["cost"]) == ("error", status_code, None)
+    assert row["billing_meters"] == {"tools": {"code_execution": {"billed": 0, "errors": 1}}}
