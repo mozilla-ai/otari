@@ -29,13 +29,13 @@ describe("clockedRound", () => {
 describe("clockedParts", () => {
   it.each([
     [
-      7 * HOUR + 39.6 * MINUTE,
-      2 * HOUR + 7.4 * MINUTE,
-      "7h 40m",
-      "2h 7m",
-      "5h 33m",
+      6 * HOUR + 19.6 * MINUTE,
+      HOUR + 12.4 * MINUTE,
+      "6h 20m",
+      "1h 12m",
+      "5h 8m",
     ],
-    [658.9 * HOUR, 513.95 * HOUR, "658h", "514h", "144h"],
+    [200.9 * HOUR, 120.95 * HOUR, "200h", "121h", "79h"],
     [150 * HOUR, 1.5 * HOUR, "150h", "2h", "148h"],
     [90 * SECOND, 35 * SECOND, "2m", "1m", "1m"],
     [42 * SECOND, 12.4 * SECOND, "42s", "12s", "30s"],
