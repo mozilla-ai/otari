@@ -6,7 +6,7 @@ from decimal import Decimal
 from itertools import batched
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, and_, delete, func, select
+from sqlalchemy import ColumnElement, and_, delete, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased
@@ -218,6 +218,20 @@ class TaskContextRepository(BaseRepository[UsageTaskContext, Never, Never]):
             )
             for row in result.all()
         ]
+
+    async def receipt_costs(
+        self, filters: UsageFilters, scope: UsageScope, *, branches: Collection[tuple[str, str]]
+    ) -> dict[tuple[str, str], Decimal]:
+        """What each of those (repo, branch) pairs cost; a pair with no usage is absent."""
+        usage = session_usage(filters, scope, dialect_name(self.db))
+        result = await self.db.execute(
+            select(UsageTaskContext.repo, UsageTaskContext.branch, func.coalesce(func.sum(usage.c.cost), 0))
+            .select_from(usage)
+            .join(UsageTaskContext, _claims(usage))
+            .where(tuple_(UsageTaskContext.repo, UsageTaskContext.branch).in_(list(branches)))
+            .group_by(UsageTaskContext.repo, UsageTaskContext.branch)
+        )
+        return {(repo, branch): Decimal(cost) for repo, branch, cost in result.all()}
 
     async def receipt_totals(
         self, filters: UsageFilters, scope: UsageScope, *, repo: str, branch: str

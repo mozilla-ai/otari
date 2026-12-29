@@ -5,7 +5,7 @@ needed; ``TelemetryStoragePort`` removes the rows.
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from gateway.core.sql import MAX_FILTER_VALUES
 from gateway.ports.telemetry_storage_port import TelemetryFilter, TelemetryStoragePort
@@ -23,6 +23,9 @@ class AgentTelemetrySelection(BaseModel):
     optional filter fields. `by_filter` is required for the filter path, so an
     empty body is a 422 rather than a match of every row.
     """
+
+    # A filter it does not have would widen the purge if it were dropped.
+    model_config = ConfigDict(extra="forbid")
 
     ids: list[str] | None = Field(default=None, max_length=_MAX_IDS)
     by_filter: bool = False

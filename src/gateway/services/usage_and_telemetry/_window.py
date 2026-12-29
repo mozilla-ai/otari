@@ -2,6 +2,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import TypeVar, cast
 
+from gateway.core.sql import utc_bound
 from gateway.exceptions.usage_and_telemetry_exceptions import UsageTagFilterError
 from gateway.schemas.usage_and_telemetry import Bucket, ErrorClass, UsageSeriesPoint
 
@@ -21,15 +22,15 @@ _PointT = TypeVar("_PointT")
 
 
 def resolve_window(start_date: datetime | None, end_date: datetime | None) -> tuple[datetime, datetime]:
-    """An offset-less ISO datetime parses naive, so naive bounds are assumed UTC; subtracting them
-    from an aware ``now(UTC)`` would raise.
+    """Both bounds come back in UTC, since a caller may compare them with a column directly and SQLite
+    drops an offset.
     """
-    if start_date is not None and start_date.tzinfo is None:
-        start_date = start_date.replace(tzinfo=UTC)
-    if end_date is not None and end_date.tzinfo is None:
-        end_date = end_date.replace(tzinfo=UTC)
+    start_date = utc_bound(start_date)
+    end_date = utc_bound(end_date)
     end = end_date or datetime.now(UTC)
-    start = start_date if start_date is not None else end - _DEFAULT_SUMMARY_LOOKBACK
+    start = start_date
+    if start is None:
+        start = end - min(_DEFAULT_SUMMARY_LOOKBACK, end - datetime.min.replace(tzinfo=UTC))
     if start > end:
         start = end
     if end - start > _MAX_SUMMARY_SPAN:

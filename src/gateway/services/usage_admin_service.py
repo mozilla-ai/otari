@@ -8,7 +8,7 @@ from collections.abc import Collection
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import ColumnElement, Select, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,6 +46,9 @@ class UsageSelection(BaseModel):
     is required for the filter path, so an empty body is a 422 rather than a match of
     every imported row.
     """
+
+    # Dropping an unknown filter would widen what is deleted or repriced.
+    model_config = ConfigDict(extra="forbid")
 
     ids: list[str] | None = Field(default=None, max_length=_MAX_IDS)
     by_filter: bool = False

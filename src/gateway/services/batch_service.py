@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
-from gateway.core.database import DATABASE_ERRORS, describe_database_error
+from gateway.core.database import DATABASE_IO_ERRORS, describe_database_error
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
 from gateway.models.inference import BatchRecord
@@ -44,7 +44,7 @@ async def record_batch(
     """
     for attempt in (1, 2):
         if attempt == 2:
-            with contextlib.suppress(*DATABASE_ERRORS):
+            with contextlib.suppress(*DATABASE_IO_ERRORS):
                 if await get_batch_record(db, batch_id) is not None:
                     return True
         db.add(
@@ -64,8 +64,8 @@ async def record_batch(
         )
         try:
             await db.commit()
-        except DATABASE_ERRORS as exc:
-            with contextlib.suppress(*DATABASE_ERRORS):
+        except DATABASE_IO_ERRORS as exc:
+            with contextlib.suppress(*DATABASE_IO_ERRORS):
                 await db.rollback()
             logger.warning("Failed to persist batch record for '%s': %s", batch_id, describe_database_error(exc))
         else:

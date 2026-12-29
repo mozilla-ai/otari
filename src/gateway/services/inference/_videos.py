@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from any_llm.types.video import VideoJob, VideoOutput
 
-from gateway.core.database import DATABASE_ERRORS, describe_database_error
+from gateway.core.database import DATABASE_ERRORS, DATABASE_IO_ERRORS, describe_database_error
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.inference_exceptions import VideoJobNotFoundError
 from gateway.log_config import logger
@@ -169,7 +169,7 @@ class VideoJobService:
                         hold_id=hold_id if held else None,
                         on_tenant_credential=on_tenant_credential,
                     )
-            except DATABASE_ERRORS as exc:
+            except DATABASE_IO_ERRORS as exc:
                 if attempt == 2:
                     logger.error(
                         "The record of video job '%s' on %s could not be written; the job runs upstream unrecorded, "

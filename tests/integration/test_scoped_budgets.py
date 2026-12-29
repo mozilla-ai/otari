@@ -2253,3 +2253,24 @@ async def test_a_free_models_round_holds_its_tokens_past_an_overspent_dollar_cei
     assert await _token_counters(async_db, org_cap.id) == (0, 600)
     await reconcile_reservation(async_db, handle, 0.0)
     assert await _token_counters(async_db, org_cap.id) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_move_whose_commit_landed_before_the_connection_dropped_is_kept(
+    async_db: AsyncSession, tenancy: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    aggregate, openai_cap, anthropic = await _caps_for_two_providers(async_db, tenancy)
+    ids = aggregate.id, openai_cap.id, anthropic.id
+    handle = await reserve_budget(async_db, tenancy.user_id, 2.0, scope=tenancy.scope("openai"))
+    real_commit = async_db.commit
+
+    async def lands_then_resets() -> None:
+        monkeypatch.setattr(async_db, "commit", real_commit)
+        await real_commit()
+        raise ConnectionResetError("reset")
+
+    monkeypatch.setattr(async_db, "commit", lands_then_resets)
+    await move(async_db, handle, "anthropic", cost=1.0)
+
+    assert {budget.budget_id for budget in handle.scoped_budgets} == {ids[0], ids[2]}
+    assert [(await _counters(async_db, cap_id))[1] for cap_id in ids] == pytest.approx([2.0, 0.0, 2.0])

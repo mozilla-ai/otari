@@ -83,7 +83,7 @@ from gateway.models.guardrails import GuardrailConfig
 from gateway.models.mcp import McpServerConfig, ResolvedMcpServer
 from gateway.models.pricing import ModelPricing, PriceSource
 from gateway.models.tools import ResolvedCodeExecutionPolicy, ResolvedWebSearchConfig, WebTool
-from gateway.models.usage import PRICING_REFERENCE_MAX_LENGTH
+from gateway.models.usage import PRICING_REFERENCE_MAX_LENGTH, UsageLog
 from gateway.ports.billing_port import InsufficientFundsError
 from gateway.rate_limit import RateLimitInfo
 from gateway.services._tool_loop import _carry_answered_stream
@@ -5502,3 +5502,29 @@ async def test_an_absorbed_attempt_records_the_code_its_failure_was_classified_u
 
     [row] = settlement.logged
     assert (row["error_code"], row["error_reason"]) == ("rate_limited", None)
+
+
+@pytest.mark.asyncio
+async def test_tool_counts_are_kept_when_the_connection_drops_while_pricing_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # asyncpg's refused and reset connections reach the caller unwrapped.
+    monkeypatch.setattr(pipeline, "price_tool_calls", AsyncMock(side_effect=ConnectionResetError("reset")))
+    monkeypatch.setattr(pipeline, "organization_for_workspace_id", AsyncMock(return_value=None))
+    tally = ToolUsageTally()
+    tally.record_result("search", "ok")
+    usage_log = UsageLog(endpoint="/v1/chat/completions", model="m", provider="p")
+
+    cost, _ = await pipeline_settlement._apply_tool_charges(AsyncMock(), usage_log, tally)
+
+    assert cost is None
+    assert usage_log.billing_meters
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_connection_does_not_stop_a_settlement_from_being_discarded() -> None:
+    db = SimpleNamespace(rollback=AsyncMock(side_effect=ConnectionResetError("reset")))
+
+    await pipeline_settlement._discard_uncommitted(cast(Any, SimpleNamespace(db=db)))
+
+    db.rollback.assert_awaited_once()
