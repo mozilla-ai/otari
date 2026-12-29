@@ -1515,6 +1515,7 @@
         "type": "object"
       },
       "AgentTelemetryDeleteRequest": {
+        "additionalProperties": false,
         "description": "Selection of agent_telemetry rows to delete.",
         "properties": {
           "api_key_id": {

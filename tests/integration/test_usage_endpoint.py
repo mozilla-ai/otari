@@ -712,3 +712,25 @@ def test_pages_of_rows_sharing_a_timestamp_neither_repeat_nor_skip_one(
 
     assert len(seen) == len(ids)
     assert set(seen) == ids
+
+
+def test_one_users_pages_of_rows_sharing_a_timestamp_neither_repeat_nor_skip_one(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    ids = {str(uuid.uuid4()) for _ in range(60)}
+    for log_id in ids:
+        _make_log(db_session, user_id="user-ties", timestamp=datetime(2025, 6, 1, 12, 0, tzinfo=UTC), log_id=log_id)
+    db_session.commit()
+
+    seen: list[str] = []
+    for skip in range(0, len(ids), 7):
+        response = client.get(
+            f"{API_ROOT}/users/user-ties/usage", headers=master_key_header, params={"skip": skip, "limit": 7}
+        )
+        assert response.status_code == 200, response.text
+        seen.extend(entry["id"] for entry in response.json())
+
+    assert len(seen) == len(ids)
+    assert set(seen) == ids
