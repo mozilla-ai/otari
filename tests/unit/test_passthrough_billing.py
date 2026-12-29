@@ -1185,6 +1185,27 @@ async def test_a_refused_request_refunds_through_a_cancelled_scope(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_a_failed_call_whose_refund_fails_raises_that_failure_unless_it_was_cancelled(
+    monkeypatch: pytest.MonkeyPatch, cancelled: bool
+) -> None:
+    async def refund(_db: object, _handle: ReservationHandle) -> None:
+        if cancelled:
+            request.cancel()
+            await asyncio.sleep(0)
+        raise RuntimeError("the reservation row is gone")
+
+    async def failing_provider(_resolved: ResolvedProvider) -> object:
+        raise ValueError("the provider is down")
+
+    _patch_scaffold(monkeypatch, refund)
+    request = asyncio.ensure_future(run_passthrough(**_request_args(failing_provider)))
+
+    with pytest.raises(asyncio.CancelledError if cancelled else RuntimeError):
+        await request
+
+
+@pytest.mark.asyncio
 async def test_a_scope_cancelled_while_the_reservation_is_refused_ends_the_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

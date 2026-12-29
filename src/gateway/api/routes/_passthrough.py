@@ -550,7 +550,7 @@ async def run_passthrough(
         if refunded:
             return
         try:
-            await run_to_completion(refund_reservation(db, reservation))
+            await _finish_or_cancel(refund_reservation(db, reservation))
         except BaseException:
             # Only its ledger row stops a hold from being released twice, so one without a row is not released
             # again once a commit may have landed it.
@@ -712,7 +712,7 @@ async def run_passthrough(
             return None
         if capability is not None and not provider_supports(served.provider, capability):
             # The upstream a hosted credential names may lack what the provider asked for has.
-            raise await run_to_completion(
+            raise await _finish_or_cancel(
                 _refuse(
                     reservation,
                     served,
@@ -863,7 +863,7 @@ async def run_passthrough(
             return
         resolved = serving
         # Shielded, so a request canceled during the refusal still gives its reservation back.
-        raise await run_to_completion(
+        raise await _finish_or_cancel(
             _refuse(
                 reservation,
                 resolved,
@@ -1098,7 +1098,7 @@ async def run_passthrough(
                 model_provider_port_on(raw_request, db), resolved, organization_id=organization_id
             )
             if unoffered is not None:
-                raise await run_to_completion(
+                raise await _finish_or_cancel(
                     _refuse(
                         reservation,
                         resolved,
@@ -1139,7 +1139,7 @@ async def run_passthrough(
                 deployment_charge.organization_id if deployment_charge is not None else None,
                 request_id,
             )
-            await run_to_completion(release_and_refund(reservation))
+            await _finish_or_cancel(release_and_refund(reservation))
             raise await _refuse(
                 reservation, resolved, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL
             )
@@ -1236,7 +1236,7 @@ async def run_passthrough(
             await refund_reservation(db, reservation)
 
         # Shielded like the cancellation branch: a task cancelled mid-refund must not strand the hold.
-        await run_to_completion(record_failure_and_refund())
+        await _finish_or_cancel(record_failure_and_refund())
 
         missing = missing_credential(e)
         if missing is not None:

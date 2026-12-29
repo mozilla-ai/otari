@@ -70,6 +70,8 @@ TABLES = {"probe_holds": "hold_id", "probe_charges": "charge_key"}
 
 MASTER = {API_KEY_HEADER: "Bearer test-master-key"}
 USER_ID = "holder"
+# The test client raises the one or the other.
+CANCELLED = (asyncio.CancelledError, concurrent.futures.CancelledError)
 # 15 tokens at $1,000 per million.
 COST = Decimal("0.015")
 
@@ -320,7 +322,7 @@ def _held_after_each(
         with _interrupted_at_step(step, how) as interruption:
             try:
                 answer = send()
-            except (asyncio.CancelledError, concurrent.futures.CancelledError):
+            except CANCELLED:
                 cancelled = True
             except (DBAPIError, ConnectionRefusedError):
                 assert how in ("failure", "refused")
@@ -389,12 +391,42 @@ def test_a_request_cancelled_while_a_failure_gives_its_holds_back_ends_cancelled
         _watched() as interruption,
         patch.object(_passthrough, "resolve_model_pricing", failing),
         patch.object(_passthrough, "refund_reservation", cancelled),
-        pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)),
+        pytest.raises(CANCELLED),
     ):
         gateway.transcribe()
 
     assert given_back == 1
     assert gateway.held() == {}
+
+
+@pytest.mark.parametrize("cancelled", [False, True], ids=["alone", "cancelled"])
+@pytest.mark.parametrize("refusal", ["model not allowed", "endpoint not supported"])
+def test_a_refusal_whose_refund_fails_raises_that_failure_unless_it_was_cancelled(
+    gateway: Gateway, refusal: str, cancelled: bool
+) -> None:
+    refunds = 0
+
+    async def failing_once(db: AsyncSession, reservation: Any) -> None:
+        nonlocal refunds
+        refunds += 1
+        if refunds == 1:
+            if cancelled:
+                interruption.cancel()
+            await db.execute(text("SELECT 1 FROM no_such_table"))
+        await refund_reservation(db, reservation)
+
+    unsupported = patch.object(_passthrough, "provider_supports", lambda *_args: False)
+    with (
+        _refused_after_reserving() if refusal == "model not allowed" else unsupported,
+        _watched() as interruption,
+        patch.object(_passthrough, "refund_reservation", failing_once),
+        pytest.raises(CANCELLED if cancelled else DBAPIError),
+    ):
+        gateway.embed()
+
+    assert refunds == 2
+    assert gateway.held() == {}
+    assert gateway.answered == 0
 
 
 def test_a_funding_hold_that_fails_is_answered_though_its_rollback_fails_too(gateway: Gateway) -> None:
@@ -572,8 +604,9 @@ def test_a_top_up_that_is_refused_keeps_nothing_and_does_not_hide_a_cancellation
 
 
 @pytest.mark.parametrize("ledgered", [True, False], ids=["ledgered", "unledgered"])
+@pytest.mark.parametrize("cancelled", [False, True], ids=["alone", "cancelled"])
 def test_the_organizations_hold_is_released_though_the_first_commit_of_its_release_fails(
-    gateway: Gateway, ledgered: bool
+    gateway: Gateway, ledgered: bool, cancelled: bool
 ) -> None:
     """The call's hold landed and its commit reported failure, so the release is what ends it."""
     if not ledgered:
@@ -596,6 +629,8 @@ def test_the_organizations_hold_is_released_though_the_first_commit_of_its_relea
             await commit(db)
             return
         failed += 1
+        if cancelled:
+            interruption.cancel()
         await db.rollback()
         raise OperationalError("COMMIT", {}, Exception("down"))
 
@@ -603,9 +638,10 @@ def test_the_organizations_hold_is_released_though_the_first_commit_of_its_relea
     with (
         contextlib.nullcontext() if ledgered else _no_ledger_row(),
         patch.object(_passthrough, "release_session", unsure),
+        _watched() as interruption,
     ):
         try:
-            with pytest.raises(OperationalError):
+            with pytest.raises(CANCELLED if cancelled else OperationalError):
                 gateway.embed()
         finally:
             committing.stop()
@@ -631,7 +667,7 @@ def test_a_cancelled_request_leaves_its_budget_to_the_next_one(gateway: Gateway,
 
     with (
         _interrupted_at_step(held_for_the_call, how),
-        pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)),
+        pytest.raises(CANCELLED),
     ):
         gateway.embed()
 
