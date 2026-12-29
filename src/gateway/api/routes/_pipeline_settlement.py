@@ -2182,6 +2182,7 @@ async def run_non_stream(
     answer_key = str(uuid.uuid4())
     # The answer's row, once the writer has it: a failed settlement then charges it rather than writing another.
     published: LoggedUsage | None = None
+    missing_usage: MissingUsageSettlement | None = None
     native_capture: NativeToolCapture | None = None
     native_attempt: Attempt | None = None
     try:
@@ -2497,7 +2498,9 @@ async def run_non_stream(
             usage = served_usage
         if published is not None and not settled:
             # The answer's row is already written and cannot be retracted, so only its charge is redone.
-            await _settle_answer(ctx, provider, model, published, served_usage, key=answer_key)
+            await _settle_answer(
+                ctx, provider, model, published, served_usage, key=answer_key, missing_usage=missing_usage
+            )
         else:
             await _log_failure_and_refund(
                 ctx,
