@@ -172,6 +172,18 @@ describe("the Settings landing", () => {
     },
   )
 
+  it("resumes the selected workspace's Memory page", () => {
+    rememberLocation("/workspaces/ws-1", showsEverything, {
+      workspaceId: "ws-1",
+      tab: "memory",
+    })
+
+    expect(lastSettingsLocation(showsEverything, "ws-1")).toEqual({
+      ...WORKSPACE_PAGE,
+      search: { tab: "memory" },
+    })
+  })
+
   it("resumes the selected workspace's page, but not under another workspace", () => {
     rememberLocation("/workspaces/ws-1", showsEverything, {
       workspaceId: "ws-1",

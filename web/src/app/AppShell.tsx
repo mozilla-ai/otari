@@ -12,6 +12,7 @@ import type { IconType } from "react-icons"
 import {
   FiArrowLeft,
   FiChevronDown,
+  FiDatabase,
   FiHardDrive,
   FiLayers,
   FiMenu,
@@ -29,6 +30,7 @@ import {
   lastLocation,
   lastSettingsLocation,
   rememberLocation,
+  type WorkspaceTarget,
 } from "@/app/nav/navigationHistory"
 // Seams by their `@/…` specifiers, never relatively: those are the alias keys.
 import { MobileWalletNavSlot } from "@/app/nav/overlayMobileWalletSlot"
@@ -86,7 +88,7 @@ import { UpdateCheckPrompt } from "@/features/updateCheck/UpdateCheckPrompt"
 import { UpdateNotice } from "@/features/updateCheck/UpdateNotice"
 import { useSessionCaller } from "@/shared/api/auth"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
-import { useDeployment } from "@/shared/hooks/useDeployment"
+import { useDeployment, useSurfaces } from "@/shared/hooks/useDeployment"
 import { useDocumentTitle } from "@/shared/hooks/useDocumentTitle"
 import { useEntitlements } from "@/shared/hooks/useEntitlements"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
@@ -518,6 +520,7 @@ export function AppShell() {
 
 function AppShellChrome() {
   const { feedback_enabled } = useDeployment()
+  const hasSurface = useSurfaces()
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   // The rail's Create API key, which opens the dialog `CreateKeyHost` holds.
   const canCreateKey = useCanCreateKey()
@@ -604,10 +607,15 @@ function AppShellChrome() {
     ) === "open"
       ? selectedWorkspace.workspace_id
       : undefined
-  const workspaceTab =
-    new URLSearchParams(location.searchStr).get("tab") === "providers"
+  const requestedTab = new URLSearchParams(location.searchStr).get("tab")
+  // Memory is a row only where the deployment offers it, as its tab is.
+  const hasMemory = hasSurface("memory")
+  const workspaceTab: WorkspaceTarget["tab"] =
+    requestedTab === "providers"
       ? "providers"
-      : "general"
+      : requestedTab === "memory" && hasMemory
+        ? "memory"
+        : "general"
   // Set when the page on screen is one of the rail's two workspace rows.
   const currentWorkspaceTab =
     managedWorkspaceId !== undefined &&
@@ -888,7 +896,7 @@ function AppShellChrome() {
 
   const renderWorkspaceRow = (
     workspaceId: string,
-    tab: "general" | "providers",
+    tab: WorkspaceTarget["tab"],
     label: string,
     icon: IconType,
   ) => (
@@ -1131,6 +1139,14 @@ function AppShellChrome() {
                             "Model & provider access",
                             FiLayers,
                           )}
+                          {hasMemory
+                            ? renderWorkspaceRow(
+                                managedWorkspaceId,
+                                "memory",
+                                "Memory",
+                                FiDatabase,
+                              )
+                            : null}
                         </>,
                         selectedWorkspace?.name,
                       )

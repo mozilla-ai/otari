@@ -2251,6 +2251,40 @@ describe("the settings rail", () => {
     },
   )
 
+  it("offers the selected workspace's Memory page where the deployment offers memory", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap({ surfaces: [...SURFACES, "memory"] }), {
+      url: "/account",
+      ...WORKSPACE_ADMIN,
+    })
+
+    await screen.findByRole("region", { name: "Workspace" })
+    const link = await group("Workspace").findByRole("link", { name: "Memory" })
+    expect(link).toHaveAttribute("href", "/workspaces/ws-platform?tab=memory")
+    await user.click(link)
+
+    await waitFor(() =>
+      expect(
+        group("Workspace").getByRole("link", { name: "Memory" }),
+      ).toHaveAttribute("aria-current", "page"),
+    )
+    expect(
+      group("Workspace").getByRole("link", { name: "General" }),
+    ).not.toHaveAttribute("aria-current")
+  })
+
+  it("leaves Memory out of the workspace rows where the deployment does not offer it", async () => {
+    mockMatchMedia(false)
+    await renderShell(bootstrap(), { url: "/account", ...WORKSPACE_ADMIN })
+
+    await screen.findByRole("region", { name: "Workspace" })
+    await group("Workspace").findByRole("link", { name: "General" })
+    expect(
+      group("Workspace").queryByRole("link", { name: "Memory" }),
+    ).toBeNull()
+  })
+
   it("highlights Workspaces on another workspace's page", async () => {
     mockMatchMedia(false)
     await renderShell(bootstrap(), {

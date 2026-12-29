@@ -28,12 +28,13 @@ const STORAGE_KEYS: Record<NavContext, string> = {
 /** The last settings page, whichever group of the settings rail holds it. */
 const SETTINGS_KEY = "otari.dashboard.lastSettingsLocation"
 
-const WORKSPACE_PAGE = /^\/workspaces\/([^/?]+)\?tab=(general|providers)$/
+const WORKSPACE_PAGE =
+  /^\/workspaces\/([^/?]+)\?tab=(general|providers|memory)$/
 
 /** A workspace's page as the settings rail links it. */
 export interface WorkspaceTarget {
   workspaceId: string
-  tab: "general" | "providers"
+  tab: "general" | "providers" | "memory"
 }
 
 export type SettingsTarget =
