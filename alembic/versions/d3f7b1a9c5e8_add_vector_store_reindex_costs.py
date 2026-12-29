@@ -23,9 +23,14 @@ _JOBS = "vector_store_jobs"
 
 
 def _in_one_step() -> None:
-    if op.get_context().dialect.name == "sqlite":
+    dialect = op.get_context().dialect.name
+    if dialect == "sqlite":
         # The driver commits each schema change by itself until a row is written.
         op.execute("BEGIN IMMEDIATE")
+    elif dialect == "postgresql":
+        # In the order the app locks them, since workers of another version run meanwhile. The stores come first for
+        # the revisions after this one, which run in the same transaction.
+        op.execute(f"LOCK TABLE vector_stores, {_RUNS}, {_JOBS} IN ACCESS EXCLUSIVE MODE")
 
 
 def upgrade() -> None:
