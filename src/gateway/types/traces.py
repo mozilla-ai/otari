@@ -375,6 +375,7 @@ class TraceWrite:
     client_language: str | None = None
     client_version: str | None = None
     name: str | None = None
+    rename: bool = False
     captured_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     """When the gateway took these spans in, which an erasure of their user since then outranks."""
     content_generation: int | None = None

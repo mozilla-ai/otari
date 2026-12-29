@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -116,6 +116,22 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         await self.db.execute(
             insert(Trace).values(ordered).on_conflict_do_nothing(index_elements=[Trace.workspace_id, Trace.trace_id])
         )
+        await self.db.flush()
+
+    async def rename(self, names: Mapping[TraceKey, str]) -> None:
+        """Update display names in key order so concurrent writers lock traces in the same order."""
+        if not names:
+            return
+        for (workspace_id, trace_id), name in sorted(names.items(), key=lambda item: (str(item[0][0]), item[0][1])):
+            await self.db.execute(
+                update(Trace)
+                .where(
+                    Trace.workspace_id == workspace_id,
+                    Trace.trace_id == trace_id,
+                    Trace.name.is_distinct_from(name),
+                )
+                .values(name=name)
+            )
         await self.db.flush()
 
     async def add_totals(self, growth: Sequence[TraceGrowth]) -> None:

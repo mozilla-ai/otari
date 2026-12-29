@@ -234,6 +234,61 @@ def test_only_an_identifier_shaped_key_the_client_chose_names_the_session(ref: S
     assert ref.name == name
 
 
+def test_a_session_name_header_renames_without_changing_the_trace_id() -> None:
+    first = resolve(
+        {"Otari-Conversation-Id": "conv-1", "Otari-Session-Name": "Initial-Name"}, session_label=None, tags=None
+    )
+    renamed = resolve(
+        {"Otari-Conversation-Id": "conv-1", "Otari-Session-Name": "Renamed-Session"}, session_label=None, tags=None
+    )
+
+    assert first is not None and renamed is not None
+    assert first.trace_id(_WORKSPACE, "alice") == renamed.trace_id(_WORKSPACE, "alice")
+    assert first.name == "Initial-Name"
+    assert renamed.name == "Renamed-Session"
+    assert renamed.display_name == "Renamed-Session"
+
+
+@pytest.mark.parametrize("bad_name", ["", "   ", "bad name", "alice@example.com", "sk-secret", "x" * 129])
+def test_an_empty_or_invalid_session_name_is_ignored(bad_name: str) -> None:
+    ref = resolve({"Otari-Conversation-Id": "conv-1", "Otari-Session-Name": bad_name}, session_label=None, tags=None)
+
+    assert ref == SessionRef(source="client", key="conv-1", display_name=None)
+    assert ref is not None and ref.name == "conv-1"
+
+
+def test_a_session_name_header_does_not_name_a_harness_session() -> None:
+    ref = resolve(_CLAUDE_CODE | {"Otari-Session-Name": "Ignored-Name"}, session_label=None, tags=None)
+
+    assert ref == SessionRef(source="harness", key="b57732d4")
+    assert ref is not None and ref.name is None
+
+
+@pytest.mark.parametrize(
+    ("session", "expected_name", "expected_rename"),
+    [
+        (SessionRef(source="client", key="conv-1", display_name="New-Name"), "New-Name", True),
+        (SessionRef(source="client", key="conv-1"), "conv-1", False),
+        (SessionRef(source="client", key="conv-1", display_name="bad name"), None, False),
+    ],
+)
+def test_request_trace_sets_rename_only_for_a_valid_session_name(
+    session: SessionRef, expected_name: str | None, expected_rename: bool
+) -> None:
+    write = RequestTrace(
+        request_id="req-1",
+        workspace_id=_WORKSPACE,
+        user_id="alice",
+        api_key_id="key-1",
+        endpoint="/v1/chat/completions",
+        started_at=datetime(2026, 10, 7, 12, tzinfo=UTC),
+        max_spans=256,
+        session=session,
+    ).finish(status_code=200, completed=True)
+
+    assert (write.name, write.rename) == (expected_name, expected_rename)
+
+
 @pytest.mark.parametrize(
     ("headers", "expected"),
     [

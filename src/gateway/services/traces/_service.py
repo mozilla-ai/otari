@@ -174,6 +174,7 @@ class TraceService:
 
             rejected = 0
             kept: list[tuple[TraceWrite, list[SpanRecord]]] = []
+            renames: dict[TraceKey, str] = {}
             rows: dict[tuple[uuid.UUID, str, str], dict[str, Any]] = {}
             for trace, held in zip(traces, sealed, strict=True):
                 spans = _unique_spans(trace.spans)
@@ -182,6 +183,8 @@ class TraceService:
                     rejected += len(spans)
                     continue
                 kept.append((trace, spans))
+                if trace.rename and trace.name is not None:
+                    renames[_key(trace)] = trace.name
                 for span in spans:
                     rows.setdefault(
                         (trace.workspace_id, trace.trace_id, span.span_id),
@@ -209,6 +212,7 @@ class TraceService:
                     else:
                         duplicate += 1
             await self._traces.add_totals([_growth(key, spans, written_at) for key, spans in grown.items()])
+            await self._traces.rename(renames)
         return WriteResult(accepted=accepted, duplicate=duplicate, rejected=rejected)
 
     async def content_generation(self, workspace_id: uuid.UUID) -> int:

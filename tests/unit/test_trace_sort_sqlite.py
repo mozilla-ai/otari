@@ -119,3 +119,40 @@ async def test_the_list_sorts_by_span_count_with_ties_on_newest_activity(store: 
 
     assert await paged(descending=True) == ["many", "some-newer", "some-older", "few"]
     assert await paged(descending=False) == ["few", "some-newer", "some-older", "many"]
+
+
+async def test_renaming_updates_one_trace_in_place_without_clobbering_or_cross_owner_writes(
+    store: TraceService,
+) -> None:
+    def write(span_id: str, *, name: str | None, rename: bool, user_id: str | None = "alice") -> TraceWrite:
+        span = SpanRecord(
+            span_id=span_id,
+            kind="step",
+            origin="gateway",
+            name="step",
+            outcome="ok",
+            start_time=_T0,
+            end_time=_T0 + timedelta(seconds=1),
+        )
+        return TraceWrite(
+            workspace_id=_WORKSPACE,
+            trace_id="s-stable",
+            user_id=user_id,
+            api_key_id=None,
+            session_source="client",
+            name=name,
+            rename=rename,
+            spans=(span,),
+        )
+
+    await store.write((write("sp-1", name="Initial-Name", rename=True),))
+    await store.write((write("sp-2", name="Renamed-Session", rename=True),))
+    # Subsequent write without Otari-Session-Name (rename=False) keeps the renamed display name.
+    await store.write((write("sp-3", name="stable-key", rename=False),))
+    # Another user cannot overwrite the owner's trace name.
+    await store.write((write("sp-4", name="Other-User", rename=True, user_id="bob"),))
+    # Duplicate span with a new explicit name still updates the trace name.
+    await store.write((write("sp-2", name="Final-Name", rename=True),))
+
+    page = await store.search(TraceScope.deployment(), TraceFilter(), limit=10, offset=0)
+    assert [(item.trace_id, item.name) for item in page.items] == [("s-stable", "Final-Name")]
