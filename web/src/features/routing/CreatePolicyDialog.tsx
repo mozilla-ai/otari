@@ -44,6 +44,7 @@ import { TierDownSection } from "./TierDownSection"
 const TITLES: Record<Intent, string> = {
   fallback: "New fallback",
   weighted: "New traffic split",
+  cheapest: "New cheapest model policy",
   priority: "New spill-over policy",
   tierdown: "New budget tier-down",
 }
@@ -51,6 +52,7 @@ const TITLES: Record<Intent, string> = {
 const DESCRIPTIONS: Record<Intent, string> = {
   fallback: "the model that serves it, and the backups tried when it fails.",
   weighted: "and the models its traffic is split across.",
+  cheapest: "and the models to compare by estimated request cost.",
   priority: "and the models tried in order as each fills up.",
   tierdown: "its main model, and the cheaper one used once the budget fills.",
 }

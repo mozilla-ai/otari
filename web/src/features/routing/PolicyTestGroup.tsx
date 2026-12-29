@@ -8,7 +8,12 @@ import { useDebounced } from "@/shared/hooks/useDebounced"
 
 import { selectorText } from "./PolicyCells"
 import { PolicyGroup } from "./PolicyGroup"
-import { findBudgetConditions, type RoutingRow } from "./policyModel"
+import {
+  CHEAPEST_BACKEND,
+  findBudgetConditions,
+  normalizeBackend,
+  type RoutingRow,
+} from "./policyModel"
 
 /** Why a candidate is in the plan, in the words the sections above use. */
 function reasonLabel(reason: string): string {
@@ -100,6 +105,9 @@ export function PolicyTestGroup({
   const split = Object.entries(plan?.router_weights ?? {}).map(
     ([selector, share]) => `${selectorText(selector)} ${Math.round(share)}%`,
   )
+  const isCheapest =
+    plan?.selection_reason.startsWith("router:") &&
+    normalizeBackend(plan.router_backend ?? undefined) === CHEAPEST_BACKEND
   // A plan headed by the default target while the policy declares a router means
   // the router did not supply an ordering, which is a backend this build lacks.
   const isRouterMissing =
@@ -138,7 +146,7 @@ export function PolicyTestGroup({
             </p>
           ) : (
             <ol
-              aria-label="Tried in order"
+              aria-label={isCheapest ? "Policy order" : "Tried in order"}
               className="flex list-decimal flex-col gap-1 pl-5 text-sm text-foreground"
             >
               {plan.candidates.map((candidate) => (
@@ -155,6 +163,12 @@ export function PolicyTestGroup({
           {split.length === 0 ? null : (
             <p className="text-caption">Traffic split: {split.join(", ")}.</p>
           )}
+          {isCheapest ? (
+            <p className="text-caption">
+              Shown in policy order. Each request tries the lowest estimated
+              cost first.
+            </p>
+          ) : null}
           {isRouterMissing ? (
             <p className="text-caption">
               This build has no router named {plan.router_backend}, so the plan

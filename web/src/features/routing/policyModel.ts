@@ -21,6 +21,7 @@ export type RoutingRow = RoutingPolicyResponse & { kind: "policy" | "alias" }
 /** The router backends the form can write. Any other is shown read-only rather
  *  than rewritten as one of these on save. */
 export const WEIGHTED_BACKEND = "weighted"
+export const CHEAPEST_BACKEND = "cheapest"
 export const PRIORITY_BACKEND = "priority"
 
 /** Server-side cap on a compiled plan (`MAX_CANDIDATES` in models/routing.py). */
@@ -197,7 +198,8 @@ export function isEditableInForm(spec: PolicySpec): boolean {
     if (entry.router !== undefined) {
       if ((entry.candidates?.length ?? 0) === 0) return false
       const backend = normalizeBackend(entry.router)
-      if (backend === PRIORITY_BACKEND) return true
+      if (backend === PRIORITY_BACKEND || backend === CHEAPEST_BACKEND)
+        return true
       // A weighted entry without weights cannot be saved back (the API
       // refuses it), so the form would have to invent a split.
       return (

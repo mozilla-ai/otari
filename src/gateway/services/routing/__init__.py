@@ -30,6 +30,7 @@ from gateway.services.routing.backends import (
     RouterBackend,
     RoutingContext,
     RoutingDecision,
+    backend_is_cheapest,
     backend_is_priority,
     backend_is_weighted,
     clear_router_backend_cache,
@@ -47,7 +48,7 @@ from gateway.services.routing.compiler import (
     needs_budget_state,
     selection_consults_router,
 )
-from gateway.services.routing.decide import RoutingSignal, decide_ordering, explain_router_ordering
+from gateway.services.routing.decide import EstimateCandidates, RoutingSignal, decide_ordering, explain_router_ordering
 from gateway.services.routing.recommend import (
     ROUTER_LABEL,
     ROUTER_LABEL_MODEL,
@@ -76,6 +77,7 @@ __all__ = [
     "CompiledPlan",
     "PlanRanking",
     "DroppedCandidate",
+    "EstimateCandidates",
     "FallbackOffering",
     "NoEligibleCandidatesError",
     "PinnedTraffic",
@@ -92,6 +94,7 @@ __all__ = [
     "UnreadableRecommendationError",
     "active_agent_recommender",
     "apply_agent_recommenders",
+    "backend_is_cheapest",
     "backend_is_priority",
     "backend_is_weighted",
     "build_decision_request",

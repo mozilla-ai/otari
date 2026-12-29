@@ -7,7 +7,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from decimal import Decimal
 
 from any_llm.exceptions import AnyLLMError
 
@@ -18,6 +20,7 @@ from gateway.services.model_access import is_model_allowed
 from gateway.services.provider_kwargs import resolve_provider_selector
 from gateway.services.routing.backends import (
     RoutingContext,
+    backend_is_cheapest,
     backend_is_priority,
     backend_is_weighted,
     get_router_backend,
@@ -29,6 +32,7 @@ from gateway.services.routing.weighted import declared_shares, describe_split, e
 
 __all__ = [
     "ROUTER_DEADLINE_SECONDS",
+    "EstimateCandidates",
     "RoutingSignal",
     "WeightedShare",
     "decide_ordering",
@@ -38,6 +42,8 @@ __all__ = [
 ]
 
 ROUTER_DEADLINE_SECONDS = 5.0
+
+EstimateCandidates = Callable[[list[tuple[str, str]]], Awaitable[dict[str, Decimal | None]]]
 
 
 @dataclass(frozen=True)
@@ -71,6 +77,7 @@ async def decide_ordering(
     allowlist: list[str] | None,
     signal: RoutingSignal | None,
     workspace_id: uuid.UUID | None = None,
+    estimate_candidates: EstimateCandidates | None = None,
 ) -> RouterOrdering | None:
     """Returns ``None`` for no router, unknown backend or no request; an empty ordering means the
     router declined.
@@ -107,13 +114,18 @@ async def decide_ordering(
     context = RoutingContext(
         user_id=user_id or "",
         default_model=default_model,
-        candidate_pool=pool,
+        candidate_pool=list(pool),
         workspace_id=workspace_id,
         weights=spec.router_weights,
         affinity=_affinity(signal),
     )
     try:
         async with asyncio.timeout(ROUTER_DEADLINE_SECONDS):
+            if backend_is_cheapest(backend_name) and estimate_candidates is not None:
+                costs = await estimate_candidates(list(pool.values()))
+                context.costs = {
+                    selector: costs.get(f"{instance}:{model}") for selector, (instance, model) in pool.items()
+                }
             decision = await backend.rank(context)
     except Exception as exc:
         logger.warning(
@@ -163,6 +175,10 @@ def explain_router_ordering(
     """Explain shows the weighted split rather than a draw, and keeps the declared pool so filtered
     candidates appear in ``dropped``.
     """
+    if backend_is_cheapest(spec.router_backend):
+        return RouterOrdering(
+            selectors=spec.router_candidates, confidence=1.0, rationale="estimated cost depends on the request"
+        ), []
     if backend_is_priority(spec.router_backend):
         declared = spec.router_candidates
         rationale = f"priority order ({', '.join(declared)})"
@@ -206,11 +222,11 @@ def filter_router_pool(
     user_id: str | None,
     allowlist: list[str] | None,
     workspace_id: uuid.UUID | None = None,
-) -> tuple[list[str], list[DroppedCandidate]]:
+) -> tuple[dict[str, tuple[str, str]], list[DroppedCandidate]]:
     """Refusals are returned as ``DroppedCandidate`` values because they happen before the compiler
     sees the pool.
     """
-    usable: list[str] = []
+    usable: dict[str, tuple[str, str]] = {}
     dropped: list[DroppedCandidate] = []
     for selector in candidates:
         try:
@@ -224,7 +240,7 @@ def filter_router_pool(
         if not is_model_allowed(allowlist, f"{resolved.instance}:{resolved.model}"):
             dropped.append(DroppedCandidate(selector, "not_allowed", "is not in allowed_models for this caller"))
             continue
-        usable.append(selector)
+        usable[selector] = (resolved.instance, resolved.model)
     return usable, dropped
 
 
@@ -240,4 +256,4 @@ def usable_candidates(
     survived filtering.
     """
     usable, _ = filter_router_pool(config, candidates, user_id=user_id, allowlist=allowlist, workspace_id=workspace_id)
-    return usable
+    return list(usable)

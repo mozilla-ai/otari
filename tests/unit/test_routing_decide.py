@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable, Iterator
+from decimal import Decimal
 
 import pytest
 from pydantic import ValidationError
@@ -18,7 +19,7 @@ from gateway.services.routing.backends import (
     get_router_backend,
 )
 from gateway.services.routing.compiler import compile_policy
-from gateway.services.routing.decide import RoutingSignal, decide_ordering
+from gateway.services.routing.decide import RoutingSignal, decide_ordering, explain_router_ordering
 
 
 @pytest.fixture
@@ -128,14 +129,14 @@ def test_a_router_policy_is_dynamic_and_its_candidates_are_validated_selectors()
 
 def test_an_unknown_backend_resolves_to_none_rather_than_raising() -> None:
     clear_router_backend_cache()
-    assert get_router_backend("cheapest") is None
+    assert get_router_backend("custom") is None
 
 
 @pytest.mark.asyncio
 async def test_an_unknown_backend_warns_once_per_policy(
     config: GatewayConfig, router_warnings: Callable[[], list[str]]
 ) -> None:
-    unknown = _spec(backend="cheapest")
+    unknown = _spec(backend="custom")
     for _ in range(3):
         ordering = await decide_ordering(
             config, unknown, policy_name="first", user_id="u", allowlist=None, signal=_signal()
@@ -144,7 +145,7 @@ async def test_an_unknown_backend_warns_once_per_policy(
     warnings = router_warnings()
     assert len(warnings) == 1
     assert "first" in warnings[0]
-    assert "cheapest" in warnings[0]
+    assert "custom" in warnings[0]
     assert "openai:gpt-5" in warnings[0]
 
     await decide_ordering(config, unknown, policy_name="second", user_id="u", allowlist=None, signal=_signal())
@@ -188,7 +189,7 @@ async def test_a_config_policy_naming_a_retired_router_serves_its_default(
 async def test_same_named_policies_in_two_workspaces_each_warn_once(
     config: GatewayConfig, router_warnings: Callable[[], list[str]]
 ) -> None:
-    unknown = _spec(backend="cheapest")
+    unknown = _spec(backend="custom")
     for workspace_id in (uuid.uuid4(), uuid.uuid4()):
         for _ in range(2):
             await decide_ordering(
@@ -397,3 +398,58 @@ async def test_the_request_identity_reaches_the_backend(config: GatewayConfig, r
     assert seen is not None
     assert seen.user_id == "user-7"
     assert seen.default_model == "openai:gpt-5"
+
+
+@pytest.mark.asyncio
+async def test_cheapest_estimates_only_allowed_candidates_on_each_request(config: GatewayConfig) -> None:
+    pool = ["openai:a", "openai:b", "openai:c", "openai:d"]
+    spec = _spec(*pool, "openai:denied", default=pool[1], backend=" CHEAPEST ")
+    costs: dict[str, Decimal | None] = {}
+
+    async def estimate(candidates: list[tuple[str, str]]) -> dict[str, Decimal | None]:
+        assert candidates == [("openai", name) for name in "abcd"]
+        return costs
+
+    async def order() -> list[str]:
+        ordering = await decide_ordering(
+            config,
+            spec,
+            policy_name="cheap",
+            user_id="u",
+            allowlist=pool,
+            signal=_signal(),
+            estimate_candidates=estimate,
+        )
+        assert ordering is not None
+        return ordering.selectors
+
+    assert await order() == pool
+    costs.update({"openai:a": None, "openai:b": Decimal(2), "openai:c": Decimal(0), "openai:d": Decimal(2)})
+    assert await order() == ["openai:c", "openai:b", "openai:d", "openai:a"]
+    costs["openai:c"] = Decimal(3)
+    assert await order() == ["openai:b", "openai:d", "openai:c", "openai:a"]
+
+
+@pytest.mark.asyncio
+async def test_cheapest_declines_when_estimation_fails(config: GatewayConfig) -> None:
+    async def unavailable(candidates: list[tuple[str, str]]) -> dict[str, Decimal | None]:
+        raise RuntimeError("pricing unavailable")
+
+    ordering = await decide_ordering(
+        config,
+        _spec(backend="cheapest"),
+        policy_name="cheap",
+        user_id="u",
+        allowlist=None,
+        signal=_signal(),
+        estimate_candidates=unavailable,
+    )
+    assert ordering is not None and ordering.selectors == []
+    assert "RuntimeError" in ordering.rationale
+
+
+def test_cheapest_explain_keeps_declared_order_without_a_request(config: GatewayConfig) -> None:
+    spec = _spec(backend="cheapest")
+    ordering, shares = explain_router_ordering(config, spec)
+    assert ordering is not None and ordering.selectors == spec.router_candidates
+    assert shares == []

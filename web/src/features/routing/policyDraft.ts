@@ -10,6 +10,7 @@ import type { PolicyGuardrail, PolicySpec } from "@/client"
 
 import {
   buildInitialPool,
+  CHEAPEST_BACKEND,
   computeShares,
   findBudgetConditions,
   findFallthroughIndex,
@@ -21,7 +22,10 @@ import {
   WEIGHTED_BACKEND,
 } from "./policyModel"
 
-export type RouterBackend = typeof WEIGHTED_BACKEND | typeof PRIORITY_BACKEND
+export type RouterBackend =
+  | typeof WEIGHTED_BACKEND
+  | typeof PRIORITY_BACKEND
+  | typeof CHEAPEST_BACKEND
 
 export interface TierDown {
   threshold: number
@@ -54,7 +58,12 @@ export interface PolicyDraft {
 }
 
 /** What a new policy is for, picked before its form opens. */
-export type Intent = "fallback" | "weighted" | "priority" | "tierdown"
+export type Intent =
+  | "fallback"
+  | "weighted"
+  | "priority"
+  | "cheapest"
+  | "tierdown"
 
 /** How the main selection is made, on the policy page. */
 export type Selection = "single" | RouterBackend
@@ -75,6 +84,12 @@ export const INTENTS: readonly {
     description: "A weighted mix across models, such as 70% and 30%.",
   },
   {
+    value: "cheapest",
+    label: "Cheapest model",
+    description:
+      "Choose the model with the lowest estimated cost for each request.",
+  },
+  {
     value: "priority",
     label: "Spill over at rate limits",
     description:
@@ -90,6 +105,7 @@ export const INTENTS: readonly {
 export const SELECTIONS: readonly { value: Selection; label: string }[] = [
   { value: "single", label: "One model" },
   { value: WEIGHTED_BACKEND, label: "Split traffic" },
+  { value: CHEAPEST_BACKEND, label: "Cheapest model" },
   { value: PRIORITY_BACKEND, label: "Spill over" },
 ]
 
@@ -113,7 +129,9 @@ function seedPool(backend: RouterBackend, first: string): PoolDraft {
 
 /** A backend name the form can write, or undefined for one it cannot. */
 function writableBackend(name: string | undefined): RouterBackend | undefined {
-  return name === WEIGHTED_BACKEND || name === PRIORITY_BACKEND
+  return name === WEIGHTED_BACKEND ||
+    name === PRIORITY_BACKEND ||
+    name === CHEAPEST_BACKEND
     ? name
     : undefined
 }

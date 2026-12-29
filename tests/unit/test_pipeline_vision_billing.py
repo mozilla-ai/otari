@@ -31,12 +31,14 @@ from gateway.core.error_codes import BUDGET_EXCEEDED, error_headers
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.log_config import logger as gateway_logger
 from gateway.models.pricing import ModelPricing
+from gateway.models.routing import RoutingConfig
 from gateway.ports.model_provider_port import ModelProviderPort
+from gateway.repositories.pricing import OrganizationModelPricingRepository
 from gateway.services import pricing_service
 from gateway.services.budgets import KeyRefusalHint, ReservationHandle, estimate_tokens
 from gateway.services.catalog import ModelLimits
 from gateway.services.pricing_service import ResolvedPricing
-from gateway.services.routing import CompiledPlan
+from gateway.services.routing import CompiledPlan, RoutingSignal
 from gateway.services.tools import WorkspaceCodeExecutionPolicies
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScopeSet
@@ -173,6 +175,8 @@ async def _resolve(
     db: Any = None,
     log_writer: Any = None,
     session_principal: SessionPrincipal | None = None,
+    model: str = "openai:gpt-4",
+    choices: int = 1,
 ) -> pipeline.RequestContext:
     app = SimpleNamespace(
         state=SimpleNamespace(
@@ -196,7 +200,9 @@ async def _resolve(
         uow=cast(UnitOfWork, object()),
         config=config,
         log_writer=cast(Any, object() if log_writer is None else log_writer),
-        model="openai:gpt-4",
+        model=model,
+        routing_signal=RoutingSignal,
+        estimate_choices=choices,
         user_id_from_request=None,
         estimate_prompt_chars=_PROMPT_CHARS,
         estimate_max_output_tokens=None,
@@ -320,6 +326,66 @@ async def test_reservation_uses_the_resolved_provider_for_pricing(monkeypatch: p
     # and bill to the key that authenticated the request.
     assert scope.provider_instance == "openai"
     assert scope.api_key is not None and scope.api_key.id == "key-1"
+
+
+def _cheapest_config() -> GatewayConfig:
+    config = _config()
+    config.routing = RoutingConfig.model_validate(
+        {
+            "policies": {
+                "cheap": {
+                    "select": [
+                        {"router": "cheapest", "candidates": ["openai:gpt-4", "openai:gpt-5"]},
+                        {"default": "openai:gpt-5"},
+                    ]
+                }
+            }
+        }
+    )
+    config.budget_estimate_default_output_tokens = 10
+    return config
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("choices", "expected"), [(1, "gpt-4"), (10, "gpt-5")])
+async def test_cheapest_counts_the_prompt_once_and_output_per_choice(
+    monkeypatch: pytest.MonkeyPatch, choices: int, expected: str
+) -> None:
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+    rates = {
+        key: ModelPricing(model_key=key, input_price_per_million=Decimal(i), output_price_per_million=Decimal(o))
+        for key, i, o in [("openai:gpt-4", 1, 5), ("openai:gpt-5", 5, 1)]
+    }
+    monkeypatch.setattr(OrganizationModelPricingRepository, "deployment_rows", AsyncMock(return_value=rates))
+    monkeypatch.setattr("gateway.api.routes._pipeline_admission.create_session", lambda: AsyncMock())
+
+    await _resolve(_cheapest_config(), model="cheap", choices=choices)
+
+    assert recorder.reserve_calls[0]["model"] == expected
+
+
+@pytest.mark.asyncio
+async def test_cheapest_timeout_closes_only_the_pricing_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+    pricing_db = AsyncMock(spec=AsyncSession)
+    pricing_db.__aenter__.return_value = pricing_db
+
+    async def slow_query(*args: Any, **kwargs: Any) -> None:
+        await asyncio.sleep(10)
+
+    pricing_db.execute.side_effect = slow_query
+    monkeypatch.setattr("gateway.api.routes._pipeline_admission.create_session", lambda: pricing_db)
+    monkeypatch.setattr("gateway.services.routing.decide.ROUTER_DEADLINE_SECONDS", 0)
+    db = AsyncMock(spec=AsyncSession)
+
+    await _resolve(_cheapest_config(), model="cheap", db=db)
+
+    pricing_db.execute.assert_awaited_once()
+    assert pricing_db.__aexit__.await_args.args[0] is asyncio.CancelledError
+    db.rollback.assert_not_awaited()
+    assert recorder.reserve_calls[0]["model"] == "gpt-5"
 
 
 @pytest.mark.asyncio

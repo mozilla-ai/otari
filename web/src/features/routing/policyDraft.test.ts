@@ -35,6 +35,19 @@ describe("draftFromSpec and buildSpec", () => {
     expect(buildSpec(draftFromSpec(COMBINED))).toEqual(COMBINED)
   })
 
+  it("preserves cheapest candidates and opt-out without weights", () => {
+    const spec: PolicySpec = {
+      select: [
+        {
+          router: "cheapest",
+          candidates: ["openai:gpt-5", "openai:gpt-5-mini"],
+        },
+        { default: "openai:gpt-5-mini" },
+      ],
+    }
+    expect(buildSpec(draftFromSpec(spec))).toEqual(spec)
+  })
+
   it("round-trip a plain fallback", () => {
     const spec: PolicySpec = {
       select: [{ default: "openai:gpt-5" }],

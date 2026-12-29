@@ -4,6 +4,7 @@ import { Dot } from "@/design-system/indicators/Dot"
 import { describeOffering } from "@/features/models/offerings"
 
 import {
+  CHEAPEST_BACKEND,
   computeShares,
   findBudgetConditions,
   findCandidates,
@@ -25,6 +26,7 @@ import {
 export function routerLabelOf(spec: PolicySpec): string {
   const backend = findRouterBackend(spec)
   if (backend === WEIGHTED_BACKEND) return "Weighted"
+  if (backend === CHEAPEST_BACKEND) return "Cheapest"
   if (backend === PRIORITY_BACKEND) return "Priority"
   return "Routed"
 }

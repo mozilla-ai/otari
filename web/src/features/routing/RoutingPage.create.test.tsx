@@ -105,10 +105,11 @@ describe("Creating a routing policy", () => {
 
     await user.click(await createTrigger())
     expect(screen.getByRole("dialog")).toHaveAccessibleName("New policy")
-    expect(dialog().getAllByRole("radio")).toHaveLength(4)
+    expect(dialog().getAllByRole("radio")).toHaveLength(5)
     for (const choice of [
       "Fallback",
       "Split traffic",
+      "Cheapest model",
       "Spill over at rate limits",
       "Tier down on budget",
     ]) {
@@ -435,6 +436,33 @@ describe("Creating a routing policy", () => {
           router: "weighted",
           candidates: ["openai:gpt-5", "anthropic:claude-sonnet-4-5"],
           weights: { "openai:gpt-5": 70, "anthropic:claude-sonnet-4-5": 30 },
+        },
+        { default: "openai:gpt-5" },
+      ],
+    })
+  })
+
+  it("creates a cheapest policy with an opt-out model", async () => {
+    const { calls } = mockApi([])
+    const user = userEvent.setup()
+    renderPage(<RoutingPage />)
+
+    await startCreate(user, "Cheapest model")
+    expect(
+      dialog().getByText(
+        /in order of increasing estimated cost before any backup/,
+      ),
+    ).toBeInTheDocument()
+    await user.type(screen.getByRole("textbox", { name: /^name$/i }), "cheap")
+    await typeModel(user, /model 1/i, "openai:gpt-5")
+    await typeModel(user, /model 2/i, "openai:gpt-5-mini")
+    await submitDialog(user)
+
+    expect(lastSpec(calls)).toEqual({
+      select: [
+        {
+          router: "cheapest",
+          candidates: ["openai:gpt-5", "openai:gpt-5-mini"],
         },
         { default: "openai:gpt-5" },
       ],

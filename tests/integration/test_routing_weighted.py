@@ -373,7 +373,7 @@ def test_a_stored_policy_naming_a_router_this_build_lacks_serves_its_default(cli
         f"{API_ROOT}/routing/policies",
         json={
             "name": "stored-unknown",
-            "spec": {"select": [{"router": "cheapest", "candidates": [LIGHT, BACKUP]}, {"default": HEAVY}]},
+            "spec": {"select": [{"router": "custom", "candidates": [LIGHT, BACKUP]}, {"default": HEAVY}]},
         },
         headers=HEADERS,
     )

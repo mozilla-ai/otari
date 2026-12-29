@@ -363,7 +363,7 @@ describe("RoutingPage", () => {
       policy("future", {
         select: [
           {
-            router: "cheapest",
+            router: "custom",
             candidates: ["openai:gpt-5-nano", "openai:gpt-5"],
           },
           { default: "openai:gpt-5" },
@@ -412,7 +412,7 @@ describe("RoutingPage", () => {
       policy("future", {
         select: [
           {
-            router: "cheapest",
+            router: "custom",
             candidates: ["openai:gpt-5-nano", "openai:gpt-5"],
           },
           { default: "openai:gpt-5" },

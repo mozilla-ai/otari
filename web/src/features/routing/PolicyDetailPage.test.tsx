@@ -80,7 +80,7 @@ describe("PolicyDetailPage", () => {
       await screen.findByText(/Uses options this page cannot show yet/),
     ).toBeInTheDocument()
     const spec = await section("Stored spec")
-    expect(spec.getByText(/"cheapest"/)).toBeInTheDocument()
+    expect(spec.getByText(/"custom"/)).toBeInTheDocument()
     expect(screen.queryByRole("radio")).not.toBeInTheDocument()
     expect(
       screen.queryByRole("button", { name: /^Save / }),
@@ -878,11 +878,28 @@ describe("PolicyDetailPage test section", () => {
     expect(test.getByText(/router weighted/)).toBeInTheDocument()
   })
 
-  it("says when this build has no router the policy names", async () => {
+  it("shows policy order when a request is needed to estimate costs", async () => {
     mockApi(undefined, undefined, [], {
       explain: {
         ...EXPLAINED,
         router_backend: "cheapest",
+        selection_reason: "router:cheapest",
+      },
+    })
+    renderPolicy("fast")
+
+    const test = await section("Test")
+    expect(
+      await test.findByRole("list", { name: "Policy order" }),
+    ).toBeInTheDocument()
+    expect(test.getByText(/lowest estimated cost first/)).toBeInTheDocument()
+  })
+
+  it("says when this build has no router the policy names", async () => {
+    mockApi(undefined, undefined, [], {
+      explain: {
+        ...EXPLAINED,
+        router_backend: "custom",
         selection_reason: "default",
         dropped: [],
       },
@@ -891,7 +908,7 @@ describe("PolicyDetailPage test section", () => {
 
     const test = await section("Test")
     expect(
-      await test.findByText(/This build has no router named cheapest/),
+      await test.findByText(/This build has no router named custom/),
     ).toBeInTheDocument()
   })
 
