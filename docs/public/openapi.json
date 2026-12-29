@@ -37398,7 +37398,7 @@
         "type": "object"
       },
       "VectorStoreReindexObject": {
-        "description": "One re-index of a store. ``old_index_kept_until`` is null while there is no old index to delete, and again once\nit is deleted or the store went back to it. ``rolls_back`` is the id of the re-index this one undoes, null for any\nother. ``search_access`` is only on the answer that starts one, null when the model does not resolve.",
+        "description": "One re-index of a store. ``old_index_kept_until`` is null while there is no old index to delete, and again once\nit is deleted or the store went back to it. ``rolls_back`` is the id of the re-index this one undoes, null for any\nother. ``search_access`` is only on the answer to a start or a ``roll_back``, a repeated one too, and null when\nthe model does not resolve.",
         "properties": {
           "completed_at": {
             "anyOf": [
@@ -75017,7 +75017,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/cancel": {
       "post": {
-        "description": "Stop a re-index. The store keeps the model and index it has, and a worker deletes the unfinished one.\n\nWhat was embedded so far stays billed. Cancelling twice changes nothing.",
+        "description": "Stop a re-index. The store keeps the model and index it has, and a worker deletes the unfinished one.\n\nOne that was taking the store back leaves the index it was going back to, for as long as that is kept, with the\nfiles added to it so far. What was embedded stays billed. Cancelling twice changes nothing.",
         "operationId": "vector-stores-cancel_vector_store_reindex",
         "parameters": [
           {
@@ -75449,7 +75449,7 @@
             "description": "The model has no price where one is required, or the balance is too low."
           },
           "403": {
-            "description": "The key lacks files:read or inference:run, may not use the earlier model, or a budget does not cover the files added since."
+            "description": "The key lacks files:read or inference:run, may not use the earlier model, or a budget does not cover the files added since, or making the earlier index where the store had no file before."
           },
           "404": {
             "description": "The key reaches no such vector store or re-index."

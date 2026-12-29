@@ -1101,12 +1101,12 @@ def test_a_store_a_key_does_not_reach_is_missing_on_every_route(
         runs, body = _runs(store_id), {"embedding_model": _LARGE}
         sent = [client.post(path, json=body, headers=headers) for path in (runs, f"{runs}/estimate")]
         sent += [client.get(path, headers=headers) for path in (runs, f"{runs}/{run_id}", f"{runs}/{run_id}/files")]
-        for action in ("resume", "cancel", "delete_old_index"):
+        for action in ("resume", "cancel", "delete_old_index", "roll_back"):
             sent.append(client.post(f"{runs}/{run_id}/{action}", headers=headers))
         return [(answer.status_code, answer.json()) for answer in sent]
 
     hidden = answers(ready)
-    assert [status for status, _body in hidden] == [404] * 8
+    assert [status for status, _body in hidden] == [404] * 9
     assert hidden == answers("vs_none")
     assert _get(client, api_key_header, ready, run_id)["status"] == "paused"
 

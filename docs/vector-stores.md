@@ -819,15 +819,16 @@ again after a resume.
 | `unexpected` | Something failed in Otari itself. The gateway's log says what |
 
 **When it fails.** `status` is `failed` when no resume could help. The store keeps
-its model and index, the new index is deleted, and `error` says why. Start another
-once that is put right.
+its model and index, and `error` says why. The new index is deleted; one the store
+was going back to stays for as long as it is kept. Start another once that is put
+right.
 
 | `error.code` | What ended it |
 | --- | --- |
 | `embedding_dimension` | The new model does not make vectors of the dimension asked, or of one the database can hold |
 | `embedding_model` | The new model does not resolve on the deployment, or takes too little text at once for the store's passages |
 | `nothing_to_change` | The name reaches the model and dimension the store already uses |
-| `vector_database` | The database refuses an index of that dimension, or something other than Otari deleted the new index |
+| `vector_database` | The database refuses an index of that dimension, or something other than Otari deleted the new index, or the one to go back to |
 
 **Files that fail.** The store does not change while a file has failed. Resume to
 try those files again, or resume with `skip_failed_files: true` to go on without
@@ -867,11 +868,18 @@ Follow it, resume it or cancel it like any other.
 
 - Files added since the change are embedded with the earlier model first, and the
   key that asked pays for them. Until they are all in, the store stays as it is.
-  With no such file, the store changes within seconds and nothing is billed.
+  With no such file, the store changes within seconds and nothing is billed. The
+  one exception is a store that had no file before the change: it has no earlier
+  index, so one is made, which embeds a few sample texts. A budget can refuse that.
 - Files that were left out of the change are searchable again, with nothing to
   attach or pay.
-- The index the store leaves is kept for the same 7 days, so you can roll back
-  the going back too, with its own id.
+- The index the store leaves is kept as long as any other, 7 days unless
+  `vector_store_reindex_kept_index_days` says otherwise, counted from the going
+  back. So you can roll back the going back too, with its own id.
+- Going forward again that way embeds only the files the newer index does not have:
+  those added since the store went back. Files that the first re-index left out, and
+  that were not attached again since, stay left out and show as `failed` again. If
+  that one was started with `skip_failed_files`, so is this one.
 - Asking twice answers the same re-index. Cancelling it keeps the store on the
   newer model, and the old index until its time is over.
 - While it is under way, paused included, the old index is not deleted even if its
@@ -879,8 +887,10 @@ Follow it, resume it or cancel it like any other.
 
 It needs the scopes a start needs, and a key that may use the earlier model.
 Otari answers 409 when the re-index has not completed, when its old index was
-deleted or its time is over, when another re-index is under way, or when the
-store has changed index again since: roll back the latest one first.
+deleted or its time is over, when another re-index is under way, when the store is
+being deleted, or when it has changed index again since: roll back the latest one
+first. It answers 400 when the earlier model no longer resolves, even with nothing
+to embed, since no search would work after the change.
 
 ### Files
 

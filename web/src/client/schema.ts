@@ -9251,7 +9251,8 @@ export interface paths {
          * Cancel Vector Store Reindex
          * @description Stop a re-index. The store keeps the model and index it has, and a worker deletes the unfinished one.
          *
-         *     What was embedded so far stays billed. Cancelling twice changes nothing.
+         *     One that was taking the store back leaves the index it was going back to, for as long as that is kept, with the
+         *     files added to it so far. What was embedded stays billed. Cancelling twice changes nothing.
          */
         post: operations["vector-stores-cancel_vector_store_reindex"];
         delete?: never;
@@ -28410,7 +28411,8 @@ export interface components {
          * VectorStoreReindexObject
          * @description One re-index of a store. ``old_index_kept_until`` is null while there is no old index to delete, and again once
          *     it is deleted or the store went back to it. ``rolls_back`` is the id of the re-index this one undoes, null for any
-         *     other. ``search_access`` is only on the answer that starts one, null when the model does not resolve.
+         *     other. ``search_access`` is only on the answer to a start or a ``roll_back``, a repeated one too, and null when
+         *     the model does not resolve.
          */
         VectorStoreReindexObject: {
             /** Completed At */
@@ -46066,7 +46068,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The key lacks files:read or inference:run, may not use the earlier model, or a budget does not cover the files added since. */
+            /** @description The key lacks files:read or inference:run, may not use the earlier model, or a budget does not cover the files added since, or making the earlier index where the store had no file before. */
             403: {
                 headers: {
                     [name: string]: unknown;

@@ -425,7 +425,7 @@ _ROLL_BACK_REFUSALS: dict[int | str, dict[str, Any]] = {
     403: {
         "description": (
             "The key lacks files:read or inference:run, may not use the earlier model, or a budget does not cover the "
-            "files added since."
+            "files added since, or making the earlier index where the store had no file before."
         )
     },
     409: {
@@ -573,7 +573,8 @@ async def cancel_vector_store_reindex(
 ) -> VectorStoreReindexObject:
     """Stop a re-index. The store keeps the model and index it has, and a worker deletes the unfinished one.
 
-    What was embedded so far stays billed. Cancelling twice changes nothing.
+    One that was taking the store back leaves the index it was going back to, for as long as that is kept, with the
+    files added to it so far. What was embedded stays billed. Cancelling twice changes nothing.
     """
     return await reindexes.cancel(_caller(api_key), vector_store_id, reindex_id)
 

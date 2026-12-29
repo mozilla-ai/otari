@@ -6,8 +6,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from any_llm.exceptions import InvalidRequestError
@@ -26,12 +27,16 @@ from gateway.models.vector_stores import (
     VectorStoreJob,
     VectorStoreLeftover,
     VectorStoreReindex,
+    VectorStoreReindexReason,
 )
+from gateway.ports.billing_port import BillingPort
 from gateway.services.vector_stores import EmbeddingPrice, VectorStoreReindexing
+from gateway.services.vector_stores._reindexing import _WHY
 from gateway.types.key_scope import KeyScope
 
 from ._vector_database_fake import run_removals
 from .conftest import ALL_KEY_SCOPES
+from .hosted_port_helpers import HostedModelProvider, bind_model_provider
 from .test_vector_store_ingestion import (
     _STORES,
     Clock,
@@ -42,7 +47,18 @@ from .test_vector_store_ingestion import (
     ready,  # noqa: F401
     workspace_id,  # noqa: F401
 )
-from .test_vector_store_reindex_routes import _act, _budget, _get, _new_key, _pause, _runs, _start
+from .test_vector_store_reindex_routes import (
+    _OLD,
+    _act,
+    _budget,
+    _get,
+    _new_key,
+    _NoMoney,
+    _pause,
+    _runs,
+    _start,
+    named,  # noqa: F401
+)
 from .test_vector_store_reindexing import (
     _LARGE,
     _SHORT,
@@ -473,7 +489,7 @@ def test_a_store_being_deleted_does_not_go_back(
 ) -> None:
     test_db.execute(update(VectorStore).values(removing_at=clock()))
     test_db.commit()
-    _back(client, api_key_header, ready, moved, expected=409)
+    assert "being deleted" in _back(client, api_key_header, ready, moved, expected=409)["detail"]
     assert test_db.query(VectorStoreReindex).count() == 1
 
 
@@ -499,11 +515,12 @@ def test_another_workspaces_key_does_not_find_the_re_index(
 
 @pytest.mark.parametrize("missing", [KeyScope.VECTOR_STORES_WRITE, KeyScope.FILES_READ, KeyScope.INFERENCE_RUN])
 def test_going_back_needs_the_scopes_of_a_start(
-    client: TestClient, master_key_header: dict[str, str], ready: str, moved: str, missing: KeyScope
+    client: TestClient, master_key_header: dict[str, str], ready: str, moved: str, test_db: Session, missing: KeyScope
 ) -> None:
     scopes = [scope for scope in ALL_KEY_SCOPES if scope != missing]
     _key_id, headers = _new_key(client, master_key_header, scopes=scopes)
     _back(client, headers, ready, moved, expected=403)
+    assert test_db.query(VectorStoreReindex).count() == 1
 
 
 def test_a_key_that_may_not_use_the_earlier_model_does_not_go_back(
@@ -777,3 +794,414 @@ def test_a_file_that_cannot_go_back_pauses_the_return_until_somebody_decides(
     _back(client, api_key_header, ready, back)
     _drive(client, worker, clock)
     assert _search(client, api_key_header, ready) == (200, {*filled, added})
+
+
+def _add(client: TestClient, headers: dict[str, str], store_id: str, worker: VectorStoreReindexing, text: str) -> str:
+    """A file attached and searchable."""
+    file_id = _attach(client, headers, store_id, content=text.encode())
+    _work(client, worker)
+    shown = _file(client, headers, store_id, file_id)
+    assert shown["status"] == "completed", shown["last_error"]
+    return file_id
+
+
+def _remove(client: TestClient, headers: dict[str, str], store_id: str, file_id: str) -> None:
+    assert client.delete(f"{_STORES}/{store_id}/files/{file_id}", headers=headers).status_code == 200
+
+
+def _aliased(client: TestClient, headers: dict[str, str]) -> str:
+    """A store whose model is a name an operator can point elsewhere."""
+    created = client.post(_STORES, json={"name": "aliased", "embedding_model": "docs-embed"}, headers=headers)
+    assert created.status_code == 200, created.text
+    return str(created.json()["id"])
+
+
+@pytest.mark.parametrize("now", ["repointed", "deleted", "gone"])
+def test_going_back_is_to_the_model_the_index_was_made_with_whatever_its_name_reaches_now(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    named: Callable[..., None],
+    ready: str,
+    embeddings: TwoModels,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    now: str,
+) -> None:
+    store_id = _aliased(client, api_key_header)
+    file_id = _add(client, api_key_header, store_id, worker, "A harbor note.")
+    assert _store_row(test_db, store_id).embedding_target == _OLD
+    run_id = _start(client, api_key_header, store_id, embedding_model=_SMALL)["id"]
+    _drive(client, worker, clock)
+
+    named({"repointed": _SMALL, "deleted": None, "gone": _SMALL}[now], old=now != "gone")
+    if now == "gone":
+        # Nothing is to be embedded, and no search would work afterwards.
+        _back(client, api_key_header, store_id, run_id, expected=400)
+        assert _uses(test_db, store_id) == (2, _SMALL)
+        assert test_db.query(VectorStoreReindex).count() == 1
+        return
+    _key_id, barred = _new_key(client, master_key_header, allowed_models=[_SMALL])
+    _back(client, barred, store_id, run_id, expected=403)
+    back = _back(client, api_key_header, store_id, run_id)
+    assert back["search_access"] == {"active_keys": 2, "keys_without_model": 1}
+    _drive(client, worker, clock)
+    assert _store_row(test_db, store_id).embedding_target == _OLD
+    assert _search(client, api_key_header, store_id) == (200, {file_id})
+
+
+def test_an_index_made_for_a_cancelled_return_is_filled_with_the_same_model_by_the_next(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    named: Callable[..., None],
+    ready: str,
+    embeddings: TwoModels,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    """The store had no file before its re-index, so nothing said what the name of its model reached."""
+    store_id = _aliased(client, api_key_header)
+    first = _start(client, api_key_header, store_id, embedding_model=_SMALL)["id"]
+    _drive(client, worker, clock)
+    files = {_add(client, api_key_header, store_id, worker, f"Harbor note {name}.") for name in ("one", "two")}
+    back = _back(client, api_key_header, store_id, first)["id"]
+    for _ in range(2):
+        while _steer(client, worker):
+            pass
+        clock.now += timedelta(seconds=6)
+    assert _call(client, worker.run_once)
+    assert len(_files_in(fake_db, store_id, 1)) == 1
+    _act(client, api_key_header, store_id, back, "cancel")
+
+    # Of the same dimension, so only the record tells them apart.
+    named(_LARGE)
+    embeddings.sent.clear()
+    assert _back(client, api_key_header, store_id, first)["status"] == "in_progress"
+    _drive(client, worker, clock)
+    store = _store_row(test_db, store_id)
+    assert (store.index_version, store.embedding_target, store.embedding_dimension) == (1, _OLD, _WIDE)
+    assert len(embeddings.passages(_LARGE)) == 1
+    assert _files_in(fake_db, store_id, 1) == files
+    assert _search(client, api_key_header, store_id) == (200, files)
+
+
+@pytest.mark.parametrize("attached_anew", [False, True])
+def test_a_file_left_out_stays_so_when_the_store_goes_forward_again(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    left_out: tuple[str, str, dict[str, Any]],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    attached_anew: bool,
+) -> None:
+    run_id, file_id, before = left_out
+    back = _back(client, api_key_header, ready, run_id)["id"]
+    _drive(client, worker, clock)
+    assert _recorded(test_db, file_id) == before
+    if attached_anew:
+        embeddings.fails = lambda _model, _texts: None
+        _remove(client, api_key_header, ready, file_id)
+        assert client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header).is_success
+        _work(client, worker)
+    else:
+        price = {"model_key": _LARGE, "input_price_per_million": 1_000_000, "output_price_per_million": 0.0}
+        assert client.post(f"{API_ROOT}/pricing", json=price, headers=master_key_header).status_code == 200
+        _budget(client, master_key_header, test_db, 0)
+    embeddings.sent.clear()
+
+    forward = _back(client, api_key_header, ready, back)
+    assert forward["skip_failed_files"] is False
+    assert forward["file_counts"]["failed"] == (0 if attached_anew else 1)
+    listed = client.get(f"{_runs(ready)}/{forward['id']}/files", params={"filter": "failed"}, headers=api_key_header)
+    first = client.get(f"{_runs(ready)}/{run_id}/files", params={"filter": "failed"}, headers=api_key_header)
+    if not attached_anew:
+        [now], [then] = listed.json()["data"], first.json()["data"]
+        assert (now["id"], now["skipped"], now["last_error"]) == (file_id, True, then["last_error"])
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, ready, forward["id"])["status"] == "completed"
+    if attached_anew:
+        assert embeddings.passages(_LARGE) == [_SHORT]
+        assert _search(client, api_key_header, ready) == (200, set(filled))
+        return
+    assert embeddings.sent == []
+    assert _file(client, api_key_header, ready, file_id)["status"] == "failed"
+    # And so on: each way finds what it left.
+    again = _back(client, api_key_header, ready, forward["id"])["id"]
+    _drive(client, worker, clock)
+    assert _recorded(test_db, file_id) == before
+    _back(client, api_key_header, ready, again)
+    _drive(client, worker, clock)
+    assert _uses(test_db, ready) == (2, _LARGE)
+    assert embeddings.sent == []
+
+
+def test_what_a_start_allowed_holds_when_the_store_goes_forward_again(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    for number in range(8):
+        _attach(client, api_key_header, ready, content=f"Harbor note {number}.".encode())
+    _work(client, worker)
+    embeddings.fails = lambda model, texts: (
+        InvalidRequestError("content policy", provider_name="openai") if model == _LARGE and _SHORT in texts else None
+    )
+    first = _start(client, api_key_header, ready, skip_failed_files=True)["id"]
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, ready, first)["status"] == "completed"
+    back = _back(client, api_key_header, ready, first)
+    # The permission was given for the other model.
+    assert back["skip_failed_files"] is False
+    _drive(client, worker, clock)
+    embeddings.sent.clear()
+    forward = _back(client, api_key_header, ready, back["id"])
+    assert (forward["skip_failed_files"], forward["file_counts"]["failed"]) == (True, 1)
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, ready, forward["id"])["status"] == "completed"
+    assert _uses(test_db, ready) == (2, _LARGE)
+    assert embeddings.sent == []
+
+
+def test_the_return_under_way_is_found_though_a_cancelled_one_is_dated_after_it(
+    client: TestClient, api_key_header: dict[str, str], ready: str, moved: str, test_db: Session
+) -> None:
+    cancelled = _back(client, api_key_header, ready, moved)["id"]
+    _act(client, api_key_header, ready, cancelled, "cancel")
+    ahead = _run(test_db, cancelled).created_at + timedelta(hours=1)
+    test_db.execute(update(VectorStoreReindex).where(VectorStoreReindex.id == cancelled).values(created_at=ahead))
+    test_db.commit()
+    back = _back(client, api_key_header, ready, moved)["id"]
+    assert back != cancelled
+    assert _back(client, api_key_header, ready, moved)["id"] == back
+    shown = client.get(f"{_STORES}/{ready}", headers=api_key_header).json()["reindex"]
+    assert shown == {"id": back, "status": "in_progress"}
+
+
+@pytest.mark.parametrize("when", ["before", "during", "after"])
+def test_a_file_removed_around_a_return_does_not_come_back(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    moved: str,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    when: str,
+) -> None:
+    added = _add(client, api_key_header, ready, worker, "A harbor note added since.")
+    if when == "before":
+        _remove(client, api_key_header, ready, filled[0])
+    back = _back(client, api_key_header, ready, moved)["id"]
+    if when == "during":
+        assert _steer(client, worker)
+        _remove(client, api_key_header, ready, filled[0])
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, ready, back)["status"] == "completed"
+    if when == "after":
+        _remove(client, api_key_header, ready, filled[0])
+    _drive(client, worker, clock)
+    assert _search(client, api_key_header, ready) == (200, {filled[1], added})
+    assert client.get(f"{_STORES}/{ready}/files/{filled[0]}", headers=api_key_header).status_code == 404
+    run_removals(client, fake_db)
+    for version in (1, 2):
+        assert _files_in(fake_db, ready, version) == {filled[1], added}
+
+
+def test_a_return_asked_for_again_keeps_what_was_copied_and_ends_with_each_chunk_once(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    moved: str,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    whole = _add(client, api_key_header, ready, worker, "A harbor note copied whole.")
+    half = _attach(client, api_key_header, ready)
+    _work(client, worker)
+    chunks = _recorded_chunks(test_db, half)
+    assert chunks > 2
+    slow = cast(VectorStoreReindexing, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1))
+    back = _back(client, api_key_header, ready, moved)["id"]
+    assert _steer(client, slow)
+    others = update(VectorStoreJob).where(VectorStoreJob.kind == "reindex_file", VectorStoreJob.file_id == half)
+    test_db.execute(others.values(run_after=clock() + timedelta(seconds=1)))
+    test_db.commit()
+    assert _call(client, slow.run_once)
+    assert _served(test_db, whole) == {1, 2}
+
+    clock.now += timedelta(seconds=2)
+    embed = slow._embedder.embed
+    calls = 0
+
+    async def cut_short(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            await asyncio.to_thread(_act, client, api_key_header, ready, back, "cancel")
+        return await embed(*args, **kwargs)
+
+    slow._embedder.embed = cut_short  # type: ignore[method-assign]
+    assert _call(client, slow.run_once)
+    assert calls == 3
+    assert _get(client, api_key_header, ready, back)["status"] == "cancelled"
+    embeddings.sent.clear()
+
+    _back(client, api_key_header, ready, moved)
+    _drive(client, worker, clock)
+    assert _uses(test_db, ready) == (1, _SMALL)
+    assert "A harbor note copied whole." not in embeddings.passages(_SMALL)
+    assert _search(client, api_key_header, ready) == (200, {*filled, whole, half})
+    run_removals(client, fake_db)
+    run_removals(client, fake_db, since=clock(), later=timedelta(hours=2))
+    held = [point for point in (_collection(fake_db, ready, 1) or {}).values() if point.metadata["file_id"] == half]
+    assert len(held) == _recorded_chunks(test_db, half) == chunks
+
+
+def _recorded_chunks(test_db: Session, file_id: str) -> int:
+    test_db.expire_all()
+    return test_db.execute(select(VectorStoreFile.chunk_count).where(VectorStoreFile.file_id == file_id)).scalar_one()
+
+
+def test_a_file_removed_and_attached_again_since_is_embedded_once_for_the_earlier_index(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    moved: str,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    _remove(client, api_key_header, ready, filled[1])
+    again = client.post(f"{_STORES}/{ready}/files", json={"file_id": filled[1]}, headers=api_key_header)
+    assert again.status_code == 200, again.text
+    _work(client, worker)
+    assert _served(test_db, filled[1]) == {2}
+    _back(client, api_key_header, ready, moved)
+    _drive(client, worker, clock)
+    assert embeddings.passages(_SMALL) == [_SHORT]
+    assert _search(client, api_key_header, ready) == (200, set(filled))
+    run_removals(client, fake_db)
+    held = [p for p in (_collection(fake_db, ready, 1) or {}).values() if p.metadata["file_id"] == filled[1]]
+    assert len(held) == 1
+
+
+@pytest.mark.parametrize("why", ["no price", "no balance"])
+def test_going_back_answers_402_only_if_files_are_to_be_embedded(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    ready: str,
+    filled: tuple[str, str],
+    moved: str,
+    worker: VectorStoreReindexing,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    why: str,
+) -> None:
+    added = _add(client, api_key_header, ready, worker, "A harbor note added since.")
+    app = cast(Any, client.app)
+    config = app.state.config
+    if why == "no price":
+        monkeypatch.setattr(config, "require_pricing", True)
+    else:
+        others = {name: own for name, own in config.providers.items() if name != "openai"}
+        monkeypatch.setattr(config, "providers", others)
+        bind_model_provider(client, HostedModelProvider("openai"))
+        app.state.container.bind(BillingPort, lambda _session: _NoMoney())
+    _back(client, api_key_header, ready, moved, expected=402)
+    assert test_db.query(VectorStoreReindex).count() == 1
+    _remove(client, api_key_header, ready, added)
+    _back(client, api_key_header, ready, moved)
+
+
+def test_going_forward_again_embeds_only_the_files_added_since(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    moved: str,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    back = _back(client, api_key_header, ready, moved)["id"]
+    _drive(client, worker, clock)
+    added = _add(client, api_key_header, ready, worker, "A harbor note added since.")
+    embeddings.sent.clear()
+    _back(client, api_key_header, ready, back)
+    _drive(client, worker, clock)
+    assert _uses(test_db, ready) == (2, _LARGE)
+    assert embeddings.sent == [(_LARGE, ["A harbor note added since."])]
+    assert _search(client, api_key_header, ready) == (200, {*filled, added})
+
+
+def test_an_old_index_deleted_from_outside_as_files_are_copied_to_it_ends_the_return(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    ready: str,
+    filled: tuple[str, str],
+    moved: str,
+    worker: VectorStoreReindexing,
+    test_db: Session,
+) -> None:
+    added = _add(client, api_key_header, ready, worker, "A harbor note added since.")
+    back = _back(client, api_key_header, ready, moved)["id"]
+    assert _steer(client, worker)
+    del fake_db.state.collections[f"otari_{ready}_v1"]
+    del fake_db.state.dimensions[f"otari_{ready}_v1"]
+    _work(client, worker)
+    shown = _get(client, api_key_header, ready, back)
+    assert (shown["status"], shown["error"]["code"]) == ("failed", "vector_database")
+    assert "go back to was deleted" in shown["error"]["message"]
+    assert _uses(test_db, ready) == (2, _LARGE)
+    assert _search(client, api_key_header, ready) == (200, {*filled, added})
+
+
+def test_an_old_index_whose_time_runs_out_while_the_return_is_priced_is_not_gone_back_to(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    ready: str,
+    moved: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    price = PassthroughReindexPayments.price
+
+    async def slowly(self: PassthroughReindexPayments, model: str, *, text_bytes: int) -> EmbeddingPrice:
+        answer = await price(self, model, text_bytes=text_bytes)
+        run = _run(test_db, moved)
+        run.old_index_kept_until = run.created_at - timedelta(days=1)
+        test_db.commit()
+        return answer
+
+    monkeypatch.setattr(PassthroughReindexPayments, "price", slowly)
+    assert "its time is over" in _back(client, api_key_header, ready, moved, expected=409)["detail"]
+    assert test_db.query(VectorStoreReindex).count() == 1
+
+
+@pytest.mark.parametrize("reason", ["embedding_model", "embedding_dimension", "vector_database"])
+def test_why_a_re_index_paused_is_true_of_a_return_too(reason: str) -> None:
+    assert "new" not in _WHY[VectorStoreReindexReason(reason)].split()

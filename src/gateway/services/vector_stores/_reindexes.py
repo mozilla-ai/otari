@@ -102,13 +102,12 @@ async def rolling_back(
     """The run that takes, or took, the store back from this one. None when one may start; refused when none may."""
     if run.status != VectorStoreReindexStatus.COMPLETED:
         raise ReindexNotCompletedError(run.status)
-    last = await repos.reindexes.rollback_of(run)
-    if last is not None and (
-        last.status in ACTIVE_REINDEX
-        or (last.status == VectorStoreReindexStatus.COMPLETED and store.index_version == last.to_index_version)
-    ):
-        return last
     active = await repos.reindexes.active(store.id)
+    if active is not None and active.rolls_back == run.id:
+        return active
+    undone_by = await repos.reindexes.undone_by(run)
+    if undone_by is not None and store.index_version == undone_by.to_index_version:
+        return undone_by
     if active is not None:
         raise ReindexInProgressError(active.id, active.to_embedding_model)
     if run.old_index_removed_at is not None:
@@ -118,6 +117,13 @@ async def rolling_back(
     if run.old_index_kept_until <= now:
         raise OldIndexGoneError(run.from_embedding_model)
     return None
+
+
+async def first_built(repos: VectorStoreRepositories, run: VectorStoreReindex) -> VectorStoreReindex | None:
+    """For a run that took a store back, the one that built the index it left. Undoing such a run goes forward again,
+    to that index, without the files left out of it then.
+    """
+    return None if run.rolls_back is None else await repos.reindexes.by_id(run.rolls_back)
 
 
 async def roll_back_reindex(
@@ -137,7 +143,8 @@ async def roll_back_reindex(
         return begun
     # A store that never had an upload has no index to go back to: one is made, as for any run.
     ready = run.from_embedding_target is not None and run.from_embedding_dimension is not None
-    return await _begin(
+    first = await first_built(repos, run)
+    begun = await _begin(
         repos,
         store,
         payer,
@@ -151,8 +158,14 @@ async def roll_back_reindex(
         to_embedding_dimension=run.from_embedding_dimension,
         to_dimension_requested=run.from_dimension_requested,
         to_text_limit=run.from_text_limit,
+        skip_failed_files=first is not None and first.skip_failed_files,
         estimated_cost=estimated_cost,
     )
+    if first is not None:
+        failed = list(await repos.jobs.reindex_failures(first.id))
+        left_out = await repos.files.missing_among(store.id, begun.to_index_version, failed)
+        await repos.jobs.carry_left_out(first.id, begun.id, left_out, now)
+    return begun
 
 
 async def _begin(

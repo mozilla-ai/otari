@@ -53,6 +53,7 @@ from gateway.services.vector_stores._reindexes import (
     ReindexPayer,
     already_moving,
     cancel_reindex,
+    first_built,
     resume_reindex,
     roll_back_reindex,
     rolling_back,
@@ -297,12 +298,16 @@ class VectorStoreReindexes:
             store = await reached_store(self._repos, caller, store_id)
             _refuse_removed(store)
             run = await self._run(store, reindex_id)
-            model = run.from_embedding_model
+            # Its name may reach another model by now, or none.
+            model = run.from_embedding_target or run.from_embedding_model
             begun = await rolling_back(self._repos, store, run, now=_now())
             if begun is not None:
                 counts = await self._counts([begun])
             else:
-                size = (await self._repos.files.missing_size(store.id, run.from_index_version)).text_bytes
+                first = await first_built(self._repos, run)
+                left_out = None if first is None else LeftOut(first.id, every=True)
+                left = await self._repos.files.missing_size(store.id, run.from_index_version, besides=left_out)
+                size = left.text_bytes
                 # Preparing an index the store never had embeds a few samples, whatever the files.
                 spends = size > 0 or run.from_embedding_target is None
         if begun is None:
@@ -314,7 +319,7 @@ class VectorStoreReindexes:
                         self._repos, store, run, payer=_payer(caller), now=_now(), estimated_cost=price.cost_usd
                     )
                     counts = await self._counts([begun])
-        access = await self._search_access(store, await payments.reached(model), payments)
+        access = await self._search_access(store, await payments.reached(begun.to_embedding_target or model), payments)
         return VectorStoreReindexObject.of(begun, counts=counts[begun.id], search_access=access)
 
     async def delete_old_index(self, caller: StoreCaller, store_id: str, reindex_id: str) -> VectorStoreReindexObject:

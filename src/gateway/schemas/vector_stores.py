@@ -550,7 +550,8 @@ class VectorStoreReindexFileList(BaseModel):
 class VectorStoreReindexObject(BaseModel):
     """One re-index of a store. ``old_index_kept_until`` is null while there is no old index to delete, and again once
     it is deleted or the store went back to it. ``rolls_back`` is the id of the re-index this one undoes, null for any
-    other. ``search_access`` is only on the answer that starts one, null when the model does not resolve.
+    other. ``search_access`` is only on the answer to a start or a ``roll_back``, a repeated one too, and null when
+    the model does not resolve.
     """
 
     model_config = ConfigDict(populate_by_name=True)

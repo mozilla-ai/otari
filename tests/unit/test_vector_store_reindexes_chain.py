@@ -164,7 +164,7 @@ def test_a_run_from_before_costs_were_kept_has_none(moved: tuple[Config, Engine]
         assert connection.execute(text("SELECT status FROM vector_store_reindexes")).scalar_one() == "paused"
 
 
-def _went_back(engine: Engine, status: str, *, kept: bool) -> None:
+def _went_back(engine: Engine, status: str, *, kept: bool = True) -> None:
     """``vsri_1`` completed and ``vsri_2`` takes the store back from it."""
     with engine.begin() as connection:
         connection.execute(text("UPDATE vector_stores SET index_version = 1, collection_name = 'otari_vs_1_v1'"))
@@ -181,14 +181,14 @@ def _went_back(engine: Engine, status: str, *, kept: bool) -> None:
         )
 
 
-@pytest.mark.parametrize(("status", "kept"), [("in_progress", True), ("paused", True), ("completed", True)])
+@pytest.mark.parametrize("status", ["queued", "in_progress", "paused", "completed"])
 def test_a_downgrade_is_refused_while_a_store_goes_back_or_keeps_what_it_left(
-    moved: tuple[Config, Engine], status: str, kept: bool
+    moved: tuple[Config, Engine], status: str
 ) -> None:
     config, engine = moved
     _run(engine, "completed", removed=False)
     command.upgrade(config, _BACK)
-    _went_back(engine, status, kept=kept)
+    _went_back(engine, status)
     with pytest.raises(RuntimeError, match="going back"):
         command.downgrade(config, _COSTS)
     with engine.connect() as connection:
@@ -215,7 +215,7 @@ def test_a_store_has_one_active_run_and_may_have_several_for_one_index(moved: tu
     config, engine = moved
     _run(engine, "completed", removed=False)
     command.upgrade(config, _BACK)
-    _went_back(engine, "paused", kept=True)
+    _went_back(engine, "paused")
     again = (
         "INSERT INTO vector_store_reindexes (id, vector_store_id, workspace_id, status, from_index_version, "
         "from_collection, from_embedding_model, to_index_version, to_collection, to_embedding_model) "

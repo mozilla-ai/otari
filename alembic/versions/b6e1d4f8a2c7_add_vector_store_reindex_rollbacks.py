@@ -31,9 +31,13 @@ _NEXT = "ck_vector_stores_next_index_version"
 
 
 def upgrade() -> None:
-    if op.get_context().dialect.name == "sqlite":
+    dialect = op.get_context().dialect.name
+    if dialect == "sqlite":
         # The driver commits each schema change by itself until a row is written.
         op.execute("BEGIN IMMEDIATE")
+    elif dialect == "postgresql":
+        # In the order the app locks them, since workers of the earlier version run meanwhile.
+        op.execute(f"LOCK TABLE vector_stores, {_RUNS} IN ACCESS EXCLUSIVE MODE")
     with op.batch_alter_table(_RUNS) as batch_op:
         batch_op.add_column(sa.Column("rolls_back", sa.String(length=64), nullable=True))
         batch_op.drop_constraint(_UNIQUE, type_="unique")

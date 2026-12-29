@@ -59,6 +59,10 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         super().__init__(uow, VectorStoreReindex)
 
     async def add(self, **values: Any) -> VectorStoreReindex:
+        """The caller locks the store."""
+        if dialect_name(self.db) == "postgresql":
+            # One clock for all instances, read after the lock, so the runs of a store are in the order they began.
+            values["created_at"] = func.clock_timestamp()
         row = VectorStoreReindex(**values)
         self.db.add(row)
         async with _naming_the_caller():
@@ -108,7 +112,11 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         """The id and status of each store's last run, by store; no entry for a store that had none."""
         if not store_ids:
             return {}
-        latest_first = (VectorStoreReindex.created_at.desc(), VectorStoreReindex.id.desc())
+        latest_first = (
+            VectorStoreReindex.status.in_(ACTIVE_REINDEX).desc(),
+            VectorStoreReindex.created_at.desc(),
+            VectorStoreReindex.id.desc(),
+        )
         runs = (
             select(
                 VectorStoreReindex.vector_store_id,
@@ -134,13 +142,14 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         )
         return result.scalar_one_or_none()
 
-    async def rollback_of(self, run: VectorStoreReindex) -> VectorStoreReindex | None:
-        """The last run that set out to undo this one."""
+    async def undone_by(self, run: VectorStoreReindex) -> VectorStoreReindex | None:
+        """The run that took the store back from this one: at most one does, since the old index is then in use."""
         result = await self.db.execute(
-            select(VectorStoreReindex)
-            .where(VectorStoreReindex.vector_store_id == run.vector_store_id, VectorStoreReindex.rolls_back == run.id)
-            .order_by(VectorStoreReindex.created_at.desc(), VectorStoreReindex.id.desc())
-            .limit(1)
+            select(VectorStoreReindex).where(
+                VectorStoreReindex.vector_store_id == run.vector_store_id,
+                VectorStoreReindex.rolls_back == run.id,
+                VectorStoreReindex.status == VectorStoreReindexStatus.COMPLETED,
+            )
         )
         return result.scalar_one_or_none()
 

@@ -141,12 +141,12 @@ _WHY = {
     VectorStoreReindexReason.BUDGET: "A budget that applies to the API key is spent, or its balance is too low. Raise "
     "it, then resume.",
     VectorStoreReindexReason.ACCESS: "The access rules of the workspace or of a provider refused the embedding calls.",
-    VectorStoreReindexReason.EMBEDDING_MODEL: "The new embedding model cannot be used at the moment. Check that it is "
-    "configured and answers, then resume.",
-    VectorStoreReindexReason.EMBEDDING_DIMENSION: "The new embedding model answers with vectors of another size than "
-    "the new index holds.",
-    VectorStoreReindexReason.VECTOR_DATABASE: "The vector database refused the new index or could not be reached. "
-    "Check its connection and its free space, then resume.",
+    VectorStoreReindexReason.EMBEDDING_MODEL: "The embedding model to move to cannot be used at the moment. Check that "
+    "it is configured and answers, then resume.",
+    VectorStoreReindexReason.EMBEDDING_DIMENSION: "The embedding model to move to answers with vectors of another size "
+    "than its index holds.",
+    VectorStoreReindexReason.VECTOR_DATABASE: "The vector database refused the index to move to, or could not be "
+    "reached. Check its connection and its free space, then resume.",
     VectorStoreReindexReason.FILES_FAILED: "Some files could not be brought over. Resume to try them again, or resume "
     "without them.",
     VectorStoreReindexReason.UNEXPECTED: "The re-index stopped on an unexpected problem. Resume to try again.",
@@ -949,6 +949,18 @@ class VectorStoreReindexing(VectorStoreIngestion):
                     "to_text_limit": limit,
                 },
             )
+            if current.rolls_back is not None:
+                undone = await repos.reindexes.locked(current.rolls_back)
+                if undone is not None:
+                    # The index is kept if this run is cancelled, and the next one adds to what is in it.
+                    await repos.reindexes.change(
+                        undone,
+                        {
+                            "from_embedding_target": model,
+                            "from_embedding_dimension": dimension,
+                            "from_text_limit": limit,
+                        },
+                    )
         logger.info(
             "Vector store %s is being re-indexed from %s to %s (%d dimensions, %s)",
             step.store_id,
@@ -977,7 +989,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
         if (model, dimension) == (store.embedding_target, store.embedding_dimension):
             raise _CannotMove(
                 VectorStoreReindexReason.NOTHING_TO_CHANGE,
-                "The new embedding model is the one the store already uses, under another name.",
+                "The embedding model to move to is the one the store already uses, under another name.",
             )
 
     async def _still_queued(self, step: _Step) -> None:
@@ -1065,7 +1077,8 @@ class VectorStoreReindexing(VectorStoreIngestion):
             return None
         except EmbeddingTargetMovedError:
             raise IngestionRetryableError(
-                "The new embedding model's name was pointed elsewhere.", reason=VectorStoreReindexReason.EMBEDDING_MODEL
+                "The name of the embedding model to move to was pointed elsewhere.",
+                reason=VectorStoreReindexReason.EMBEDDING_MODEL,
             ) from None
         except IngestionRefusedError as exc:
             if exc.reason == VectorStoreReindexReason.EMBEDDING_DIMENSION:
@@ -1087,7 +1100,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
             or not all(math.hypot(*vector) for vector in vectors)
         ):
             raise IngestionRetryableError(
-                "The new embedding model answered with unusable vectors.",
+                "The embedding model to move to answered with unusable vectors.",
                 reason=VectorStoreReindexReason.EMBEDDING_MODEL,
             )
         return vectors
