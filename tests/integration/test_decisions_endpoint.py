@@ -29,6 +29,7 @@ from gateway.models.usage import UsageLog
 from gateway.models.users import User
 from gateway.rate_limit import UserRateLimiter
 from gateway.services.budgets import _ledger as ledger
+from gateway.services.budgets import refund_reservation
 from gateway.services.inference import DecisionProviderError
 from gateway.services.log_writer import SingleLogWriter
 
@@ -611,7 +612,7 @@ def test_a_decision_stopped_part_way_holds_nothing(
     ):
         owner, name, landed = _DECISION_AWAITS[awaited]
         stopped = request.stopping(getattr(owner, name), how=how, landed=landed and how != "fails")
-        undoing = _passthrough.refund_reservation
+        undoing = refund_reservation
         if how == "twice":
             undoing = request.stopping(undoing)
         with (

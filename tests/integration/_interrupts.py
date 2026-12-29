@@ -118,7 +118,7 @@ def holdings(db_session_factory: Callable[[], Session]) -> tuple[Decimal, list[s
         statuses = list(session.scalars(select(BudgetReservation.status).where(BudgetReservation.user_id == HELD_USER)))
     finally:
         session.close()
-    assert (reserved, *ceiling, statuses.count("active")) == (0, 0, 0, 0)
+    assert (reserved, *ceiling, statuses.count("active")) == (Decimal(0), Decimal(0), 0, 0)
     return spend, statuses
 
 

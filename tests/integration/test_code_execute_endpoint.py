@@ -20,10 +20,13 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.adapters.billing_adapter import NullBillingAdapter
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.routes import code_execution
+from gateway.api.routes._passthrough import resolve_passthrough_user_id
 from gateway.api.routes.code_execution import SANDBOX_RUNS_NO_PYTHON_DETAIL
 from gateway.core.config import (
     API_KEY_HEADER,
@@ -42,6 +45,7 @@ from gateway.ports.code_execution_port import (
     SandboxSessionGoneError,
     SandboxUnavailableError,
 )
+from gateway.services.budgets import ReservationHandle, refund_reservation
 from gateway.services.code_execution import CONTAINER_ID_PREFIX, SandboxContainerRegistry
 from gateway.services.log_writer import SingleLogWriter
 from gateway.services.tools._code_execution_admission import SANDBOX_NOT_ENABLED_DETAIL, DeclaredCodeExecution
@@ -995,7 +999,7 @@ def test_a_run_stopped_part_way_holds_nothing_and_is_charged_once_it_ran(
     request = Request()
     owner, name, nth, landed = _RUN_AWAITS[awaited]
     stopped = request.stopping(getattr(owner, name), nth=nth, landed=landed)
-    undoing = code_execution.refund_reservation
+    undoing: Any = refund_reservation
     if how == "twice":
         undoing = request.stopping(undoing)
 
@@ -1003,7 +1007,7 @@ def test_a_run_stopped_part_way_holds_nothing_and_is_charged_once_it_ran(
         patch.object(
             code_execution,
             "resolve_passthrough_user_id",
-            request.remembering(code_execution.resolve_passthrough_user_id),
+            request.remembering(resolve_passthrough_user_id),
         ),
         patch.object(owner, name, stopped),
         patch.object(code_execution, "refund_reservation", undoing),
@@ -1050,7 +1054,70 @@ def test_a_run_whose_output_cannot_be_fetched_is_not_charged(
     assert response.status_code == status_code, response.text
     assert len(port.executed) == 1
     spend, statuses = holdings(db_session_factory)
-    assert (spend - spent, statuses) == (0, ["released"])
+    assert (spend - spent, statuses) == (Decimal(0), ["released"])
     (row,) = _rows(client, master_key_header, "held")
     assert (row["status"], row["status_code"], row["cost"]) == ("error", status_code, None)
     assert row["billing_meters"] == {"tools": {"code_execution": {"billed": 0, "errors": 1}}}
+
+
+@pytest.mark.parametrize("unsaved", ["usage-row", "charge"])
+def test_a_cancelled_run_whose_charge_cannot_be_saved_gives_its_hold_back(
+    client: TestClient,
+    port: _FakePort,
+    master_key_header: dict[str, str],
+    db_session_factory: Any,
+    tmp_file_store: None,
+    unsaved: str,
+) -> None:
+    _price(client, master_key_header, 5000.0)
+    headers = capped_key(client, master_key_header)
+    first = client.post(_ENDPOINT, json={"code": "print(1)", "container": "auto"}, headers=headers)
+    assert first.status_code == 200, first.text
+    resumed = {"code": "print(1)", "container": first.headers["Otari-Container-Id"]}
+    spent, _ = holdings(db_session_factory)
+    request = Request()
+    owner, name = (SingleLogWriter, "put") if unsaved == "usage-row" else (code_execution, "reconcile_reservation")
+    down = AsyncMock(side_effect=OperationalError("COMMIT", {}, Exception("down")))
+
+    with (
+        patch.object(code_execution, "resolve_passthrough_user_id", request.remembering(resolve_passthrough_user_id)),
+        patch.object(SandboxContainerRegistry, "record", request.stopping(SandboxContainerRegistry.record)),
+        patch.object(owner, name, down),
+        ending_badly(),
+    ):
+        client.post(_ENDPOINT, json=resumed, headers=headers)
+
+    assert request.stopped == 1
+    spend, statuses = holdings(db_session_factory)
+    assert (spend - spent, sorted(statuses)) == (Decimal(0), ["released", "settled"])
+    assert claimed_containers(db_session_factory) == 0
+
+
+def test_a_refund_that_fails_still_frees_the_resumed_container(
+    client: TestClient,
+    port: _FakePort,
+    master_key_header: dict[str, str],
+    db_session_factory: Any,
+    tmp_file_store: None,
+) -> None:
+    _price(client, master_key_header, 5000.0)
+    headers = capped_key(client, master_key_header)
+    first = client.post(_ENDPOINT, json={"code": "print(1)", "container": "auto"}, headers=headers)
+    assert first.status_code == 200, first.text
+    resumed = {"code": "print(1)", "container": first.headers["Otari-Container-Id"]}
+    request = Request()
+    gate = NullBillingAdapter.require_funds_on_deposit
+
+    async def broken(db: AsyncSession, handle: ReservationHandle) -> None:
+        await db.execute(text("SELECT 1/0"))
+
+    with (
+        patch.object(code_execution, "resolve_passthrough_user_id", request.remembering(resolve_passthrough_user_id)),
+        patch.object(NullBillingAdapter, "require_funds_on_deposit", request.stopping(gate)),
+        patch.object(code_execution, "refund_reservation", broken),
+        ending_badly(),
+    ):
+        client.post(_ENDPOINT, json=resumed, headers=headers)
+
+    assert request.stopped == 1
+    assert claimed_containers(db_session_factory) == 0

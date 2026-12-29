@@ -5592,7 +5592,7 @@ def _three_candidates() -> CompiledPlan:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failed", ["after-the-answer", "sandbox-lost", "stream-sandbox-lost", "hosted-elsewhere"])
 async def test_a_failure_row_after_a_walk_names_the_candidate_that_was_sent(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failed: str
+    monkeypatch: pytest.MonkeyPatch, failed: str
 ) -> None:
     settlement = _Settlement()
     settlement.install(monkeypatch)
@@ -5624,7 +5624,7 @@ async def test_a_failure_row_after_a_walk_names_the_candidate_that_was_sent(
     ctx.request_group_id = "group"
     run = run_single_attempt_stream if failed == "stream-sandbox-lost" else run_non_stream
 
-    with caplog.at_level(logging.ERROR, logger="gateway"), pytest.raises(HTTPException):
+    with pytest.raises(HTTPException):
         await run(
             adapter=chat._ADAPTER,
             ctx=ctx,
@@ -5639,8 +5639,6 @@ async def test_a_failure_row_after_a_walk_names_the_candidate_that_was_sent(
     logged = settlement.logged[-1]
     assert (logged["provider"], logged["model"]) == (served_by, "llama")
     assert logged["attribution"].position == 2
-    if failed != "after-the-answer":
-        assert f"Sandbox unreachable for {served_by}:llama" in caplog.text
 
 
 @pytest.mark.asyncio

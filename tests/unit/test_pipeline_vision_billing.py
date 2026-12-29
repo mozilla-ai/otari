@@ -554,6 +554,30 @@ async def test_an_interrupted_code_execution_policy_read_gives_the_hold_back(
     assert recorder.refunded == 1
 
 
+@pytest.mark.parametrize(
+    ("failure", "raised"),
+    [
+        (asyncio.CancelledError(), asyncio.CancelledError),
+        (OperationalError("UPDATE", {}, Exception("down")), HTTPException),
+    ],
+    ids=["cancelled", "database"],
+)
+@pytest.mark.asyncio
+async def test_an_interrupted_attachment_top_up_gives_the_hold_back_on_a_usable_session(
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException, raised: type[BaseException]
+) -> None:
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+    monkeypatch.setattr(pipeline, "increase_reservation", AsyncMock(side_effect=failure))
+    uow = AsyncMock()
+
+    with pytest.raises(raised):
+        await _resolve(_config(), uow=uow)
+
+    uow.abandon.assert_awaited_once()
+    assert recorder.refunded == 1
+
+
 @pytest.mark.parametrize("price", [Decimal(5), Decimal(0)], ids=["charged-by-the-organization", "free"])
 @pytest.mark.asyncio
 async def test_the_attachment_top_up_judges_free_by_the_rate_the_request_pays(

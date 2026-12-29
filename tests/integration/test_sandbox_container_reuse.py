@@ -22,6 +22,7 @@ import pytest
 from any_llm.types.messages import MessageResponse, MessageUsage, TextBlock
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.adapters.billing_adapter import NullBillingAdapter
@@ -36,6 +37,7 @@ from gateway.repositories.code_execution import (
     get_container_row,
     upsert_container_row,
 )
+from gateway.services.budgets import ReservationHandle, refund_reservation
 from gateway.services.code_execution import CONTAINER_ID_PREFIX, ContainerLease, SandboxContainerRegistry
 from gateway.services.code_execution.container_sweeper import sweep_expired_containers
 from gateway.services.tools import CODE_EXECUTION_HEADER
@@ -635,7 +637,7 @@ def test_tool_setup_stopped_part_way_holds_nothing(
     request = Request()
     owner, name, nth, landed = _SETUP_AWAITS[awaited]
     stopped = request.stopping(getattr(owner, name), how=how, nth=nth, landed=landed)
-    undoing = _pipeline_settlement.refund_reservation
+    undoing = refund_reservation
     if how == "twice":
         undoing = request.stopping(undoing)
     policy = _pipeline_tools._RequestWebPolicy
@@ -652,4 +654,33 @@ def test_tool_setup_stopped_part_way_holds_nothing(
     spend, statuses = holdings(db_session_factory)
     assert spend == spent
     assert sorted(statuses) == ["released", "settled"]
+    assert claimed_containers(db_session_factory) == 0
+
+
+def test_a_refund_that_fails_during_setup_still_frees_the_resumed_container(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Any,
+    sandbox_env: None,
+) -> None:
+    port = _FakePort()
+    headers = capped_key(client, master_key_header)
+    first = _post(client, headers, _body(), port)
+    assert first.status_code == 200, first.text
+    request = Request()
+    gate = NullBillingAdapter.require_funds_on_deposit
+    policy = _pipeline_tools._RequestWebPolicy
+
+    async def broken(db: AsyncSession, handle: ReservationHandle) -> None:
+        await db.execute(text("SELECT 1/0"))
+
+    with (
+        patch.object(policy, "__init__", request.remembering(policy.__init__)),
+        patch.object(NullBillingAdapter, "require_funds_on_deposit", request.stopping(gate)),
+        patch.object(_pipeline_settlement, "refund_reservation", broken),
+        ending_badly(),
+    ):
+        _post(client, headers, _body(first.json()["container"]["id"]), port)
+
+    assert request.stopped == 1
     assert claimed_containers(db_session_factory) == 0
