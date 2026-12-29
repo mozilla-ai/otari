@@ -47,7 +47,10 @@ WorkspaceId = Annotated[
 ]
 StartDate = Annotated[str | None, Field(description="Window start, inclusive (ISO 8601). Omit for the default.")]
 EndDate = Annotated[str | None, Field(description="Window end, exclusive (ISO 8601). Omit for now.")]
-Models = Annotated[list[str] | None, Field(description="Only these models, as provider:model.")]
+Models = Annotated[
+    list[str] | None,
+    Field(description="Only these models, by ID without the provider: gpt-4o-mini, not openai:gpt-4o-mini."),
+]
 ApiKeyIds = Annotated[list[str] | None, Field(description="Only these API key IDs.")]
 UserIds = Annotated[list[str] | None, Field(description="Only these user IDs.")]
 Skip = Annotated[int, Field(ge=0, description="Rows to skip, for paging.")]
