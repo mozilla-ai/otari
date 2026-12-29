@@ -114,6 +114,8 @@ describe("OrganizationMcpServersPage", () => {
           purpose_hint: "Look up issues",
           allowed_tools: ["list_issues", "get_issue"],
         },
+        { ...GITHUB, id: "copy", name: "github-copy" },
+        { ...GITHUB, id: "second-copy", name: "github-copy-2" },
       ],
     })
     const user = userEvent.setup()
@@ -122,7 +124,10 @@ describe("OrganizationMcpServersPage", () => {
     const dialog = within(
       await screen.findByRole("dialog", { name: "New MCP server" }),
     )
-    expect(dialog.getByLabelText(/^Name/)).toHaveValue(GITHUB.name)
+    const name = dialog.getByLabelText(/^Name/)
+    expect(name).toHaveValue("github-copy-3")
+    await waitFor(() => expect(name).toHaveFocus())
+    expect(name).toHaveSelection("github-copy-3")
     expect(dialog.getByLabelText(/^URL/)).toHaveValue(GITHUB.url)
     expect(dialog.getByLabelText(/^Purpose hint/)).toHaveValue("Look up issues")
     expect(dialog.getByLabelText(/^Allowed tools/)).toHaveValue(

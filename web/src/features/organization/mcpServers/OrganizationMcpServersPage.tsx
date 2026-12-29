@@ -225,6 +225,7 @@ export function OrganizationMcpServersPage() {
 
       {/* Keyed on the open count, so each open starts with a fresh draft. */}
       <McpServerDialog
+        servers={rows}
         key={openCount}
         duplicate={duplicate}
         isOpen={isDialogOpen}

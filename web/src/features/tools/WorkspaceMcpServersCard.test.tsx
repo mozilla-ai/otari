@@ -288,7 +288,7 @@ describe("WorkspaceMcpServersCard", () => {
       const dialog = within(
         await screen.findByRole("dialog", { name: "New MCP server" }),
       )
-      await user.type(dialog.getByLabelText("Name"), "-copy")
+      expect(dialog.getByLabelText("Name")).toHaveValue("github-copy")
       expect(writes(calls)).toEqual([])
       await user.click(dialog.getByRole("button", { name: "Add MCP server" }))
       await waitFor(() => expect(writes(calls)).toHaveLength(1))
@@ -1553,7 +1553,7 @@ describe("WorkspaceMcpServersCard", () => {
       )
       if (switchTarget)
         await user.click(dialog.getByRole("radio", { name: /This workspace/ }))
-      await user.type(dialog.getByLabelText("Name"), "-copy")
+      expect(dialog.getByLabelText("Name")).toHaveValue("github-copy")
       await user.click(dialog.getByRole("button", { name: "Add MCP server" }))
       const path = switchTarget
         ? `/api/v1/workspaces/${ALPHA}/mcp-servers`

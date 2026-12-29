@@ -98,6 +98,7 @@ function renderDialog({
   const dialog = (canAdd: boolean, shown: unknown) => (
     <QueryClientProvider client={client}>
       <McpServerDialog
+        servers={[]}
         isOpen
         onOpenChange={() => {}}
         scope={scope}

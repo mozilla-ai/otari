@@ -125,7 +125,18 @@ const SCOPE_COPY: Record<
   },
 }
 
+function copyName(source: string, servers: WorkspaceMcpServer[]) {
+  const taken = new Set(servers.map((server) => server.name))
+  const base = Array.from(source)
+  for (let index = 1; ; index++) {
+    const suffix = index === 1 ? "-copy" : `-copy-${index}`
+    const name = base.slice(0, 128 - suffix.length).join("") + suffix
+    if (!taken.has(name)) return name
+  }
+}
+
 export interface McpServerDialogProps {
+  servers: WorkspaceMcpServer[]
   duplicate?: WorkspaceMcpServer
   isOpen: boolean
   onOpenChange: (open: boolean) => void
@@ -149,6 +160,7 @@ export function McpServerDialog({
   isOpen,
   onOpenChange,
   scope: givenScope,
+  servers,
   duplicate,
   canAddForOrganization = false,
   workspaceName = "this workspace",
@@ -158,7 +170,9 @@ export function McpServerDialog({
 }: McpServerDialogProps) {
   // The caller remounts this on each open, so the draft is cleared on the way
   // in and the fields survive the closing animation intact.
-  const [name, setName] = useState(duplicate?.name ?? "")
+  const [name, setName] = useState(() =>
+    duplicate ? copyName(duplicate.name, servers) : "",
+  )
   const [url, setUrl] = useState(duplicate?.url ?? "")
   const [token, setToken] = useState("")
   const [hint, setHint] = useState(duplicate?.purpose_hint ?? "")
@@ -425,6 +439,7 @@ export function McpServerDialog({
         placeholder="github"
         isRequired
         autoFocus
+        selectOnAutoFocus={!!duplicate}
         description={copy.nameHelp}
       />
       <Field

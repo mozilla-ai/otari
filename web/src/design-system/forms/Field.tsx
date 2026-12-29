@@ -1,5 +1,5 @@
 import { Description, FieldError, Input, Label, TextField } from "@heroui/react"
-import type { ReactNode } from "react"
+import { type ReactNode, useRef } from "react"
 import { FieldMessages } from "@/design-system/forms/FieldMessages"
 import { allowsFieldAutoFocus } from "@/design-system/helpers/autoFocus"
 
@@ -17,6 +17,7 @@ interface FieldProps {
   isDisabled?: boolean
   description?: ReactNode
   autoFocus?: boolean
+  selectOnAutoFocus?: boolean
   /** Marks the input invalid, which is what makes `errorMessage` render. */
   isInvalid?: boolean
   /** Shown under the field and announced with it. Needs `isInvalid` to appear. */
@@ -41,11 +42,14 @@ export function Field({
   isDisabled,
   description,
   autoFocus,
+  selectOnAutoFocus,
   isInvalid,
   errorMessage,
   shouldReserveMessage,
   describedBy,
 }: FieldProps) {
+  const focusOnOpen = autoFocus && allowsFieldAutoFocus()
+  const selectOnce = useRef(focusOnOpen && selectOnAutoFocus)
   return (
     <TextField
       value={value}
@@ -66,7 +70,12 @@ export function Field({
         inputMode={inputMode}
         placeholder={placeholder}
         aria-describedby={describedBy}
-        autoFocus={autoFocus && allowsFieldAutoFocus()}
+        autoFocus={focusOnOpen}
+        onFocus={(event) => {
+          if (!selectOnce.current) return
+          selectOnce.current = false
+          event.currentTarget.select()
+        }}
       />
       <FieldMessages shouldReserve={shouldReserveMessage}>
         {description ? (

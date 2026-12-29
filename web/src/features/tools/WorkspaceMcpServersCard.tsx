@@ -476,6 +476,7 @@ export function WorkspaceMcpServersCard() {
         ) : null
       ) : (
         <McpServerDialog
+          servers={rows}
           key={openCount}
           duplicate={copyingOrganization ? source.data : duplicate}
           isOpen={isDialogOpen && (!copyingOrganization || managesOrganization)}
