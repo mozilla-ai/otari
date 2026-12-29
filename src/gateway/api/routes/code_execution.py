@@ -1,3 +1,4 @@
+import asyncio
 import time
 import uuid
 from datetime import UTC, datetime
@@ -265,19 +266,12 @@ async def execute_code(
         except Exception:  # noqa: BLE001 - the claim expires on its own either way
             logger.warning("could not release container claim %s", claimed.container_id, exc_info=True)
 
-    async def charge_run(failure: BaseException | None = None) -> None:
+    async def charge_run() -> None:
         assert reservation is not None
         cost = quantize_cost(unit_rate)
-        outcome: dict[str, Any] = {"status": "success"}
-        if isinstance(failure, SandboxNotReachableError):
-            outcome = {
-                "status": "error",
-                "error_message": type(failure).__name__,
-                "status_code": _sandbox_failure(failure, claimed).status_code,
-            }
         await log_writer.put(
             usage_row(
-                **outcome,
+                status="success",
                 prompt_tokens=0,
                 completion_tokens=0,
                 total_tokens=0,
@@ -297,7 +291,7 @@ async def execute_code(
         await reconcile_reservation(db, reservation, cost)
 
     async def close_out(failure: BaseException | None) -> None:
-        """Charges a run whose command finished and gives back the hold of any other, once."""
+        """Charges a cancelled run whose command finished and gives back the hold of any other, once."""
         nonlocal closed
         if closed:
             return
@@ -305,8 +299,9 @@ async def execute_code(
         if failure is not None and not isinstance(failure, HTTPException):
             await uow.abandon()
         try:
-            if backend is not None and backend.ran:
-                await charge_run(failure)
+            # A caller answered with an error gets no result, so only a cancelled run is charged.
+            if backend is not None and backend.ran and isinstance(failure, asyncio.CancelledError):
+                await charge_run()
             elif reservation is not None:
                 try:
                     if isinstance(failure, SandboxNotReachableError):
