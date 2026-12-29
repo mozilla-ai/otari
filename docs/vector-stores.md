@@ -909,13 +909,21 @@ stays paused, and the others go on. The answer counts the `resumed`, the
 `left` is above zero, make the same call again: one call stops after 20 seconds or
 500 resumed, one that pauses meanwhile waits for the next, and some are held up for
 a reason that passes, such as `store_busy` (something else was changing the store)
-or `check_unavailable` (what the key may spend could not be checked). After a call
-that resumed none, wait a moment first. Stop when `left` is zero, or when the call
-itself is refused. Those `refused` need what their `refusal` says put right, but
-`server_error` may pass: try it a few more times. Only what is paused is resumed, so
-repeating the call is safe. One that a worker pauses again during the call counts as
-`left` too. If the same ones keep pausing, look at why with `filter=paused` in the
-list before you repeat. A 503 for the whole call passes too: nothing resumed.
+or `check_unavailable` (what the key may spend could not be checked). One refused
+when its store grew during the call is in `left` whatever its code, even
+`budget_exceeded`: the next call gives the final answer. After a call that resumed
+none, wait a moment first.
+
+Stop when `left` is zero, when the call itself is refused, or when `left` has not
+fallen from one call to the next. One that a worker pauses again during the call
+counts as `left` and as `resumed`, so files that keep failing would otherwise be
+tried, and may be paid for, at every call. Then list the paused ones with
+`filter=paused`, read why in `error`, and act on it: for `files_failed`, resume that
+store's with `skip_failed_files`, or put the files right; for a budget, raise it.
+
+Those `refused` need what their `refusal` says put right, but `server_error` may
+pass: try it a few more times. Only what is paused is resumed. A 503 for the whole
+call passes too: nothing resumed.
 
 **Calling again is safe.** It starts only the stores still `to_move`. The answer
 says how many it `started`. If `store_counts.to_move` is above zero, make the same

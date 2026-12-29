@@ -41052,7 +41052,7 @@
         "type": "object"
       },
       "WorkspaceReindexResume": {
-        "description": "What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. At zero\nthere is nothing more to resume until what ``data`` says of those ``refused`` is put right.",
+        "description": "What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. Stop at zero,\nor when ``left`` has not fallen from one call to the next: then list the paused ones with ``filter=paused`` and act\non the ``error`` of each. Those ``refused`` wait until what ``data`` says of them is put right.",
         "properties": {
           "data": {
             "description": "Those refused, then those only held up, then those resumed, 500 at most. The counts are of them all.",
@@ -41063,7 +41063,7 @@
             "type": "array"
           },
           "left": {
-            "description": "Those still paused that another call may resume: not reached in time, held up for a reason that passes, or paused since this one began, those it resumed included.",
+            "description": "Those still paused that another call may resume: not reached in time, held up for a reason that passes, refused when their store grew during the call, or paused since this one began, those it resumed included.",
             "title": "Left",
             "type": "integer"
           },
@@ -41104,7 +41104,7 @@
                 "type": "null"
               }
             ],
-            "description": "Null when it was resumed."
+            "description": "Null when it was resumed, even if it has paused again since."
           },
           "reindex_id": {
             "title": "Reindex Id",
@@ -74933,7 +74933,7 @@
     },
     "/api/v1/vector_stores/reindexes/resume": {
       "post": {
-        "description": "Carry on with every paused re-index of the stores the key reaches, whatever model each moves to.\n\nEach is resumed as ``POST /vector_stores/{id}/reindexes/{reindex_id}/resume`` does, with the same options for all,\nand this key pays from here on. The call is refused, and nothing resumes, when what they still have to embed does\nnot fit the dollar and token limits that apply to the key together. A re-index to a model the key may not use, or\nthat has no price where one is required, stays paused with the reason in ``data``, and the others go on.\n\nCalling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end\nbefore all are resumed: ``left`` is then above zero, and the same call carries on.",
+        "description": "Carry on with every paused re-index of the stores the key reaches, whatever model each moves to.\n\nEach is resumed as ``POST /vector_stores/{id}/reindexes/{reindex_id}/resume`` does, with the same options for all,\nand this key pays from here on. The call is refused, and nothing resumes, when what they still have to embed does\nnot fit the dollar and token limits that apply to the key together. A re-index to a model the key may not use, or\nthat has no price where one is required, stays paused with the reason in ``data``, and the others go on.\n\nCalling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end\nbefore all are resumed: ``left`` is then above zero, and the same call carries on. Stop when ``left`` is zero or has\nnot fallen from one call to the next: some then pause again each time, and may cost each time. List them with\n``GET /vector_stores/reindexes?filter=paused`` and act on the ``error`` of each, for example by resuming that one\nwith ``skip_failed_files``.",
         "operationId": "vector-stores-resume_workspace_reindexes",
         "requestBody": {
           "content": {

@@ -298,7 +298,10 @@ async def resume_workspace_reindexes(
     that has no price where one is required, stays paused with the reason in ``data``, and the others go on.
 
     Calling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end
-    before all are resumed: ``left`` is then above zero, and the same call carries on.
+    before all are resumed: ``left`` is then above zero, and the same call carries on. Stop when ``left`` is zero or has
+    not fallen from one call to the next: some then pause again each time, and may cost each time. List them with
+    ``GET /vector_stores/reindexes?filter=paused`` and act on the ``error`` of each, for example by resuming that one
+    with ``skip_failed_files``.
     """
     return await reindexes.resume(
         _paying_caller(api_key, request, config), body or VectorStoreReindexResumeRequest(), payments

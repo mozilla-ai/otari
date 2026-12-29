@@ -815,12 +815,13 @@ class WorkspaceReindexResumeStore(BaseModel):
     vector_store_id: str
     reindex_id: str
     resumed: bool
-    refusal: ReindexRefusal | None = Field(description="Null when it was resumed.")
+    refusal: ReindexRefusal | None = Field(description="Null when it was resumed, even if it has paused again since.")
 
 
 class WorkspaceReindexResume(BaseModel):
-    """What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. At zero
-    there is nothing more to resume until what ``data`` says of those ``refused`` is put right.
+    """What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. Stop at zero,
+    or when ``left`` has not fallen from one call to the next: then list the paused ones with ``filter=paused`` and act
+    on the ``error`` of each. Those ``refused`` wait until what ``data`` says of them is put right.
     """
 
     object: Literal["vector_store.workspace_reindex.resume"] = "vector_store.workspace_reindex.resume"
@@ -829,7 +830,8 @@ class WorkspaceReindexResume(BaseModel):
     left: int = Field(
         description=(
             "Those still paused that another call may resume: not reached in time, held up for a reason that "
-            "passes, or paused since this one began, those it resumed included."
+            "passes, refused when their store grew during the call, or paused since this one began, those it resumed "
+            "included."
         )
     )
     data: list[WorkspaceReindexResumeStore] = Field(

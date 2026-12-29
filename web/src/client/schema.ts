@@ -9123,7 +9123,10 @@ export interface paths {
          *     that has no price where one is required, stays paused with the reason in ``data``, and the others go on.
          *
          *     Calling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end
-         *     before all are resumed: ``left`` is then above zero, and the same call carries on.
+         *     before all are resumed: ``left`` is then above zero, and the same call carries on. Stop when ``left`` is zero or has
+         *     not fallen from one call to the next: some then pause again each time, and may cost each time. List them with
+         *     ``GET /vector_stores/reindexes?filter=paused`` and act on the ``error`` of each, for example by resuming that one
+         *     with ``skip_failed_files``.
          */
         post: operations["vector-stores-resume_workspace_reindexes"];
         delete?: never;
@@ -30069,8 +30072,9 @@ export interface components {
         };
         /**
          * WorkspaceReindexResume
-         * @description What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. At zero
-         *     there is nothing more to resume until what ``data`` says of those ``refused`` is put right.
+         * @description What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. Stop at zero,
+         *     or when ``left`` has not fallen from one call to the next: then list the paused ones with ``filter=paused`` and act
+         *     on the ``error`` of each. Those ``refused`` wait until what ``data`` says of them is put right.
          */
         WorkspaceReindexResume: {
             /**
@@ -30080,7 +30084,7 @@ export interface components {
             data: components["schemas"]["WorkspaceReindexResumeStore"][];
             /**
              * Left
-             * @description Those still paused that another call may resume: not reached in time, held up for a reason that passes, or paused since this one began, those it resumed included.
+             * @description Those still paused that another call may resume: not reached in time, held up for a reason that passes, refused when their store grew during the call, or paused since this one began, those it resumed included.
              */
             left: number;
             /**
@@ -30102,7 +30106,7 @@ export interface components {
         };
         /** WorkspaceReindexResumeStore */
         WorkspaceReindexResumeStore: {
-            /** @description Null when it was resumed. */
+            /** @description Null when it was resumed, even if it has paused again since. */
             refusal: components["schemas"]["ReindexRefusal"] | null;
             /** Reindex Id */
             reindex_id: string;
