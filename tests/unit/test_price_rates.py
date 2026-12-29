@@ -606,3 +606,12 @@ def test_a_column_write_rewrites_the_slot_the_columns_were_read_from(output: Dec
         "video": {"output": {"price": Decimal("0.2"), "unit": "second"}},
         "web_search": {"price": 10},
     }
+
+
+def test_audio_per_character_is_rewritten_beside_the_text_input_speech_reads() -> None:
+    block = {"audio": {"input": {"price": 40, "unit": "character"}}}
+    columns = RateColumns(unit="character", input_price_per_million=Decimal(4), output_price_per_million=Decimal(0))
+
+    written = rates_with_columns(block, columns)
+
+    assert written["audio"]["input"] == written["text"]["input"] == {"price": Decimal(4), "unit": "character"}

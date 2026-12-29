@@ -134,8 +134,9 @@ class OrganizationModelPricingUpdate(OrganizationModelPricingRates):
     The exception is a price in ``rates`` that no rate field holds (web search,
     another modality, reasoning, a multiplier): omitting ``rates`` keeps it
     while ``unit`` is unchanged (a web search price, being per search, through a
-    change of unit too), and sending ``rates`` replaces the whole block. A
-    seeded row's are dropped once an edit moves a rate field.
+    change of unit too), and sending ``rates`` replaces the whole block. A row
+    nobody has edited since the catalog seeded it drops them once an edit moves
+    a rate field.
 
     ``model_key`` is absent because it is immutable. Repointing an override at
     another model is retiring one and creating another, which is two requests.

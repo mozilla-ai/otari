@@ -163,21 +163,20 @@ def _block_at(columns: RateColumns, slot: _Slot) -> dict[str, Any]:
 def rates_with_columns(
     block: Mapping[str, Any] | None, columns: RateColumns, *, keep_details: bool = True
 ) -> dict[str, Any]:
-    """``block`` with the slot the columns are a view of rewritten from them.
+    """``block`` with the prices the columns are a view of rewritten from them.
 
     The other prices are kept while the unit is unchanged, one per a unit not
     known here included; a change of unit keeps only the web search price, which
     is per search. ``keep_details=False`` keeps nothing the columns do not say,
     for a block nobody chose.
 
-    The slot written is the one ``block``'s columns are read from, where its unit
-    is unchanged (a video price per second stays on video), else the one the unit
-    chooses.
+    The columns are written where their unit is metered, so that no other price
+    is overwritten: see :func:`_written_slots`.
     """
     if not block:
         return rates_from_columns(columns)
-    slot, same_unit = _rewritten_slot(block, columns.unit)
-    fresh = _block_at(columns, slot)
+    slots, same_unit = _written_slots(block, columns.unit)
+    fresh = {key: prices for slot in slots for key, prices in _block_at(columns, slot).items()}
     if not keep_details:
         return fresh
     if not same_unit:
@@ -193,7 +192,7 @@ def rates_with_columns(
                 kept[direction] = _merged_price(kept.get(direction), price)
             merged[key] = kept
     # A one-price slot holds no output price, so there is none to compare.
-    held = [name for name in _RATE_FIELDS if slot.made is not None or name != TIER_RATES["output"]]
+    held = [name for name in _RATE_FIELDS if slots[0].made is not None or name != TIER_RATES["output"]]
     try:
         read = columns_from_rates(readable_rates(merged))
         # What is read back is rounded to the column's places, so float noise is no difference.
@@ -203,18 +202,29 @@ def rates_with_columns(
     return merged if same and read.unit == columns.unit else fresh
 
 
-def _rewritten_slot(block: Mapping[str, Any], unit: PriceUnit) -> tuple[_Slot, bool]:
-    """The slot to write, and whether ``block``'s columns are in ``unit``."""
+def _written_slots(block: Mapping[str, Any], unit: PriceUnit) -> tuple[tuple[_Slot, ...], bool]:
+    """The slots a write in ``unit`` rewrites, and whether ``block``'s columns are in ``unit``.
+
+    The unit's own slot is the one its meter reads. Videos read video output by
+    the second, so a block whose columns are read from there is rewritten there
+    instead. Audio priced per character is rewritten too, beside the text input
+    speech reads.
+    """
+    own = _SLOTS[unit]
     pricing, _ = parse_pricing(readable_rates(block), units=PRICE_UNITS, path="rates")
     try:
-        slot = _column_slot(pricing)
+        read = _column_slot(pricing)
     except ValueError:
-        return _SLOTS[unit], True
-    given, made = _prices_in(pricing, slot)
+        return (own,), True
+    given, made = _prices_in(pricing, read)
     priced = given if given is not None and given.price is not None else made
-    if _unit_of(priced) == unit:
-        return slot, True
-    return _SLOTS[unit], False
+    if _unit_of(priced) != unit:
+        return (own,), False
+    if (unit, read.modality) == ("second", "video"):
+        return (read,), True
+    if (unit, read.modality) == ("character", "audio"):
+        return (own, read), True
+    return (own,), True
 
 
 def _merged_price(old: Mapping[str, Any] | None, fresh: Mapping[str, Any]) -> dict[str, Any]:

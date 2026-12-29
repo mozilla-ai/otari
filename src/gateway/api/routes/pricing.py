@@ -509,7 +509,9 @@ async def set_pricing(
     effective_at = normalize_effective_at(request.effective_at)
 
     pricing = await price_version_at(db, [normalized_key], effective_at, request.row_kind)
-    previous = pricing or await price_in_effect(db, [normalized_key], effective_at, request.row_kind)
+    previous = pricing or await price_in_effect(
+        db, _keys_that_price(normalized_key, request.row_kind), effective_at, request.row_kind
+    )
     stated: dict[str, Any] = {
         name: getattr(request, name) for name in CACHE_RATE_FIELDS if name in request.model_fields_set
     }
