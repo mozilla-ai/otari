@@ -33,7 +33,7 @@ export interface Period {
   before: string
 }
 
-const dayAfter = (time: number, days: number) =>
+export const dayAfter = (time: number, days: number) =>
   new Date(time).setDate(new Date(time).getDate() + days)
 
 const daysFrom = (start: number, count: number) =>

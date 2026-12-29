@@ -1,3 +1,5 @@
+import { HOUR, MINUTE, SECOND } from "./time"
+
 export type Point = readonly [x: number, y: number]
 
 const short = (value: number) => Number(value.toFixed(1))
@@ -90,6 +92,16 @@ export function gridOf(top: number): number[] {
   for (let at = step * size; at < top; at += step * size) lines.push(at)
   return lines
 }
+
+const CLOCK = [
+  ...[1, 2, 5, 10, 20, 30].map((one) => one * SECOND),
+  ...[1, 2, 5, 10, 20, 30].map((one) => one * MINUTE),
+  ...[1, 2, 3, 6, 12, 24, 48, 100, 200, 500].map((one) => one * HOUR),
+]
+
+/** The longest time under `top` that a clock would call round. */
+export const clockUnder = (top: number) =>
+  CLOCK.findLast((one) => one < top) ?? CLOCK[0]
 
 /** A round number over `value`, for a line that no bar reaches, nor its word. */
 export function roundOver(value: number): number {

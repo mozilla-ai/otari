@@ -25,6 +25,11 @@ the Billing page, in the message, in a `billing_url` field and in the
 `Otari-Billing-Url` header. Owners and admins also see a banner across the
 dashboard, and a refused Playground message offers **Add funds** in place.
 
+The banner stays away from a [plan](#subscription-plans) subscriber while the
+plan pays for their requests. When the plan is used up or its renewal is unpaid,
+and pay as you go is off, the banner and the Playground say so and link to the
+Billing page to turn on pay as you go or update the card.
+
 ## Your free first turn
 
 The organization created when you sign up gets one free first turn if it has no

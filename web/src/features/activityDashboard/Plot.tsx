@@ -198,6 +198,34 @@ const held = (share: number) => ({
   transform: `translateX(clamp(0px, ${share * 100}cqw - 50%, 100cqw - 100%))`,
 })
 
+/** A letter of the axis, in pixels, and what keeps two words apart. */
+const LETTER = 6.6
+const APART = 12
+
+/** Where a word stands on the axis, as `held` leaves it. */
+function standing(word: string, at: number, width: number) {
+  const long = word.length * LETTER
+  const from = Math.max(0, Math.min(at - long / 2, width - long))
+  return { from, to: from + long }
+}
+
+/** The ticks that are clear of the name of now. */
+export function clearOf(
+  nowName: string,
+  now: number,
+  ticks: AxisTick[],
+  bins: number,
+  width: number,
+): AxisTick[] {
+  if (!nowName) return ticks
+  const at = (place: number) => (place / bins) * width
+  const name = standing(nowName, at(now), width)
+  return ticks.filter(({ place, label }) => {
+    const { from, to } = standing(label, at(place), width)
+    return to + APART <= name.from || from >= name.to + APART
+  })
+}
+
 function Axis({
   ticks,
   width,
@@ -213,7 +241,6 @@ function Axis({
   now: number
   nowName: string
 }) {
-  const at = (place: number) => (place / bins) * width
   const word =
     "absolute top-0 left-0 text-mono-micro leading-[14px] whitespace-nowrap"
   return (
@@ -222,9 +249,8 @@ function Axis({
       className="@container absolute inset-x-0 h-3.5"
       style={{ top: height + 14 }}
     >
-      {ticks
-        .filter(({ place }) => !nowName || Math.abs(at(place) - at(now)) > 52)
-        .map(({ place, label, isLate }) => (
+      {clearOf(nowName, now, ticks, bins, width).map(
+        ({ place, label, isLate }) => (
           <span
             key={place}
             className={`${word} text-subtle ${isLate ? "transition-opacity duration-300 ease-out motion-reduce:transition-none starting:opacity-0" : ""}`}
@@ -232,7 +258,8 @@ function Axis({
           >
             {label}
           </span>
-        ))}
+        ),
+      )}
       <span className={`${word} text-foreground`} style={held(now / bins)}>
         {nowName}
       </span>

@@ -70,6 +70,18 @@ class SessionTask:
     task: ActivityTask
 
 
+@dataclass(frozen=True, slots=True)
+class StoredToolRun:
+    """One stored tool call, and when it began, or the nearest to it that is known."""
+
+    workspace_id: uuid.UUID
+    trace_id: str
+    span_id: str
+    name: str | None
+    server: str | None
+    at: datetime
+
+
 # Asked with the workspaces and the ids of the sessions, and answered oldest first.
 SessionTasksOf = Callable[[Collection[uuid.UUID], Collection[str]], Awaitable[Sequence[SessionTask]]]
 
@@ -98,6 +110,36 @@ class ActivityWork:
     tokens_out: list[int] = field(default_factory=list)
     cache_read: list[int] = field(default_factory=list)
     cost: list[float] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class ActivityTool:
+    name: str
+    server: str | None
+
+
+@dataclass
+class ActivityToolSessions:
+    id: list[str] = field(default_factory=list)
+    workspace_id: list[uuid.UUID] = field(default_factory=list)
+
+
+@dataclass
+class ActivityToolRuns:
+    session: list[int] = field(default_factory=list)
+    at: list[int] = field(default_factory=list)
+    tool: list[int] = field(default_factory=list)
+    count: list[int] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class TraceActivityTools:
+    start: int
+    end: int
+    tools: tuple[ActivityTool, ...]
+    sessions: ActivityToolSessions
+    runs: ActivityToolRuns
+    organization_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)

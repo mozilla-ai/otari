@@ -774,6 +774,104 @@
         "title": "ActivityTaskPublic",
         "type": "object"
       },
+      "ActivityToolPublic": {
+        "properties": {
+          "name": {
+            "description": "As its client names it, empty where it said none.",
+            "title": "Name",
+            "type": "string"
+          },
+          "server": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The MCP server it belongs to.",
+            "title": "Server"
+          }
+        },
+        "required": [
+          "name",
+          "server"
+        ],
+        "title": "ActivityToolPublic",
+        "type": "object"
+      },
+      "ActivityToolRunsPublic": {
+        "description": "One entry per session and tool in each quarter of an hour, by time.",
+        "properties": {
+          "at": {
+            "description": "When the quarter began, in epoch milliseconds.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "At",
+            "type": "array"
+          },
+          "count": {
+            "description": "How many times it ran. A call that was blocked or refused is none.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Count",
+            "type": "array"
+          },
+          "session": {
+            "description": "Index into `sessions`.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Session",
+            "type": "array"
+          },
+          "tool": {
+            "description": "Index into `tools`.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Tool",
+            "type": "array"
+          }
+        },
+        "required": [
+          "session",
+          "at",
+          "tool",
+          "count"
+        ],
+        "title": "ActivityToolRunsPublic",
+        "type": "object"
+      },
+      "ActivityToolSessionsPublic": {
+        "description": "One entry per session that ran a tool.",
+        "properties": {
+          "id": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Id",
+            "type": "array"
+          },
+          "workspace_id": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Workspace Id",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id"
+        ],
+        "title": "ActivityToolSessionsPublic",
+        "type": "object"
+      },
       "ActivityWorkPublic": {
         "description": "One entry per session, model and branch in each quarter of an hour, by time. A call is in the quarter it\nbegan in. Times are epoch milliseconds.",
         "properties": {
@@ -1417,6 +1515,7 @@
         "type": "object"
       },
       "AgentTelemetryDeleteRequest": {
+        "additionalProperties": false,
         "description": "Selection of agent_telemetry rows to delete.",
         "properties": {
           "api_key_id": {
@@ -32079,6 +32178,56 @@
         "title": "TraceActivityPublic",
         "type": "object"
       },
+      "TraceActivityToolsPublic": {
+        "description": "The tools the sessions of a window ran, by column.",
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "organization_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The organization this answers for, or null where it is the whole deployment.",
+            "title": "Organization Id"
+          },
+          "runs": {
+            "$ref": "#/components/schemas/ActivityToolRunsPublic"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/ActivityToolSessionsPublic"
+          },
+          "start": {
+            "description": "The window served, in epoch milliseconds.",
+            "title": "Start",
+            "type": "integer"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityToolPublic"
+            },
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "organization_id",
+          "start",
+          "end",
+          "tools",
+          "sessions",
+          "runs"
+        ],
+        "title": "TraceActivityToolsPublic",
+        "type": "object"
+      },
       "TraceBucketPublic": {
         "properties": {
           "bucket": {
@@ -34401,6 +34550,7 @@
         "type": "object"
       },
       "UsageDeleteRequest": {
+        "additionalProperties": false,
         "description": "Selection of imported usage rows to delete.",
         "properties": {
           "api_key_id": {
@@ -35552,6 +35702,7 @@
         "type": "object"
       },
       "UsageSetPriceRequest": {
+        "additionalProperties": false,
         "description": "Selection of imported usage rows plus the manual per-1M rates to price them at.\n\n``input`` and ``output`` are required (every row is charged for them); the cache\nrates are optional and, when omitted, those tokens fold into the fresh-input charge\nexactly as an unpriced cache rate does in normal metered pricing.",
         "properties": {
           "api_key_id": {
@@ -61846,6 +61997,258 @@
         ]
       }
     },
+    "/api/v1/organizations/me/traces/activity/tools": {
+      "get": {
+        "description": "How often the sessions of a window ran each tool, for each quarter of an hour.\n\nThe window and the filters are those of `/activity`, but only what ran between ``start`` and\n``end`` is counted. A window that holds too much starts later, at the ``start`` of the answer. A tool\ncall that both the gateway and the agent stored counts once.",
+        "operationId": "organization-traces-trace_activity_tools",
+        "parameters": [
+          {
+            "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Sessions active at or after this instant (ISO 8601).",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions active at or after this instant (ISO 8601).",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Sessions started before this instant (ISO 8601).",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions started before this instant (ISO 8601).",
+              "title": "End"
+            }
+          },
+          {
+            "description": "Owning users.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Owning users.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "API keys.",
+            "in": "query",
+            "name": "api_key_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "API keys.",
+              "title": "Api Key Id"
+            }
+          },
+          {
+            "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+              "title": "Model"
+            }
+          },
+          {
+            "description": "Agent harnesses.",
+            "in": "query",
+            "name": "harness",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Agent harnesses.",
+              "title": "Harness"
+            }
+          },
+          {
+            "description": "What grouped the session.",
+            "in": "query",
+            "name": "session_source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "client",
+                      "harness",
+                      "otlp",
+                      "none"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What grouped the session.",
+              "title": "Session Source"
+            }
+          },
+          {
+            "description": "Only sessions with, or without, an unrecovered error.",
+            "in": "query",
+            "name": "has_error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions with, or without, an unrecovered error.",
+              "title": "Has Error"
+            }
+          },
+          {
+            "description": "Part of a trace id, session name, harness or user id, in any case.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Part of a trace id, session name, harness or user id, in any case.",
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceActivityToolsPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Trace Activity Tools",
+        "tags": [
+          "organization-traces"
+        ]
+      }
+    },
     "/api/v1/organizations/me/traces/audit/break-glass": {
       "get": {
         "description": "The organization's owners' break-glass openings, newest first. Owners only.",
@@ -70966,6 +71369,258 @@
           }
         ],
         "summary": "Trace Activity",
+        "tags": [
+          "traces"
+        ]
+      }
+    },
+    "/api/v1/traces/activity/tools": {
+      "get": {
+        "description": "How often the sessions of a window ran each tool, for each quarter of an hour.\n\nThe window and the filters are those of `/activity`, but only what ran between ``start`` and\n``end`` is counted. A window that holds too much starts later, at the ``start`` of the answer. A tool\ncall that both the gateway and the agent stored counts once.",
+        "operationId": "traces-trace_activity_tools",
+        "parameters": [
+          {
+            "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Sessions active at or after this instant (ISO 8601).",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions active at or after this instant (ISO 8601).",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Sessions started before this instant (ISO 8601).",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions started before this instant (ISO 8601).",
+              "title": "End"
+            }
+          },
+          {
+            "description": "Owning users.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Owning users.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "API keys.",
+            "in": "query",
+            "name": "api_key_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "API keys.",
+              "title": "Api Key Id"
+            }
+          },
+          {
+            "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+              "title": "Model"
+            }
+          },
+          {
+            "description": "Agent harnesses.",
+            "in": "query",
+            "name": "harness",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Agent harnesses.",
+              "title": "Harness"
+            }
+          },
+          {
+            "description": "What grouped the session.",
+            "in": "query",
+            "name": "session_source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "client",
+                      "harness",
+                      "otlp",
+                      "none"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What grouped the session.",
+              "title": "Session Source"
+            }
+          },
+          {
+            "description": "Only sessions with, or without, an unrecovered error.",
+            "in": "query",
+            "name": "has_error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions with, or without, an unrecovered error.",
+              "title": "Has Error"
+            }
+          },
+          {
+            "description": "Part of a trace id, session name, harness or user id, in any case.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Part of a trace id, session name, harness or user id, in any case.",
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceActivityToolsPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Trace Activity Tools",
         "tags": [
           "traces"
         ]

@@ -138,6 +138,21 @@ def test_purge_by_filter_user_id_name_and_date_range(
     assert _get(db_session, "bob-1") is not None
 
 
+def test_purge_refuses_a_filter_it_does_not_have(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    _make_row(db_session, row_id="alice-1", user_id="alice")
+    db_session.commit()
+
+    resp = client.request(
+        "DELETE", DELETE_PATH, json={"by_filter": True, "session_label": "abc"}, headers=master_key_header
+    )
+
+    assert resp.status_code == 422, resp.text
+    db_session.expire_all()
+    assert _get(db_session, "alice-1") is not None
+
+
 def test_purge_by_filter_api_key_id(client: TestClient, master_key_header: dict[str, str], db_session: Session) -> None:
     _make_row(db_session, row_id="key-a-row", user_id="alice", api_key_id="key-a")
     _make_row(db_session, row_id="key-b-row", user_id="alice", api_key_id="key-b")

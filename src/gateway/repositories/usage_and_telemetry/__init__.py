@@ -16,6 +16,7 @@ from gateway.repositories.usage_and_telemetry.usage_log_repository import (
     group_hours,
     hour_of,
     new_usage_row,
+    rows_to_insert_again,
     settled_job_row,
 )
 from gateway.repositories.usage_and_telemetry.usage_rollup_repository import (
@@ -49,5 +50,6 @@ __all__ = [
     "hour_of",
     "new_usage_row",
     "reads_cells",
+    "rows_to_insert_again",
     "settled_job_row",
 ]

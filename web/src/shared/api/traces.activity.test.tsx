@@ -5,9 +5,9 @@ import { afterEach, expect, it, vi } from "vitest"
 import type { TraceActivity } from "@/client"
 import * as apiClient from "@/shared/api/client"
 import { ORGANIZATION_CONTEXT } from "@/shared/api/queryKeys"
-import { useTraceActivity } from "@/shared/api/traces"
+import { useTraceActivity, useTraceActivityTools } from "@/shared/api/traces"
 import { organizationContext } from "@/tests/fixtures"
-import { T0, testActivity } from "@/tests/traceActivity"
+import { T0, testActivity, testTools } from "@/tests/traceActivity"
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -35,8 +35,15 @@ const answer = (
   })
 
 /** The hook over these answers in turn, and a way to ask for the next one. */
-function setUp(answers: TraceActivity[], context = HERE) {
-  let now = context
+function setUp(answers: TraceActivity[]) {
+  return over(answers, () => useTraceActivity("me"))
+}
+
+function over<A, R extends { refetch: () => unknown }>(
+  answers: A[],
+  hook: () => R,
+) {
+  let now = HERE
   vi.spyOn(apiClient, "apiFetch").mockImplementation(((input: unknown) =>
     Promise.resolve(
       String(input) === "/organizations/me" ? now : answers.shift(),
@@ -48,7 +55,7 @@ function setUp(answers: TraceActivity[], context = HERE) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   )
-  const { result } = renderHook(() => useTraceActivity("me"), { wrapper })
+  const { result } = renderHook(hook, { wrapper })
   return {
     client,
     result,
@@ -94,4 +101,15 @@ it("keeps the sessions of an organization another tab moved to apart", async () 
     .getQueriesData<{ activity: TraceActivity }>({ queryKey: ["traces"] })
     .map(([, held]) => held?.activity.sessions.id)
   expect(kept).toEqual([["here"], ["there"]])
+})
+
+it("takes no tools of an organization another tab moved to", async () => {
+  const there = { ...testTools(), organization_id: "org-there" }
+  const { client, result } = over([there], () =>
+    useTraceActivityTools("me", T0, T0 + 1000),
+  )
+  const refreshed = vi.spyOn(client, "invalidateQueries")
+  await waitFor(() => expect(result.current.isError).toBe(true))
+  expect(result.current.data).toBeUndefined()
+  expect(refreshed).toHaveBeenCalledWith({ queryKey: ORGANIZATION_CONTEXT })
 })

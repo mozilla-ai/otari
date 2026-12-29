@@ -1,17 +1,28 @@
 """The batch writer keeps rows it could not write the first time, and drains on stop."""
 
 import asyncio
+import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlmodel import SQLModel
 
+import gateway.models  # noqa: F401  (registers every table on the metadata)
 from gateway.metrics import REGISTRY
 from gateway.models.usage import UsageLog
 from gateway.services import log_writer as log_writer_module
-from gateway.services.log_writer import BatchLogWriter
+from gateway.services.log_writer import BatchLogWriter, SingleLogWriter
+
+_RESET = OperationalError("INSERT", None, Exception("connection reset"))
+# asyncpg's refused and reset connections reach the caller unwrapped.
+_REFUSED = ConnectionRefusedError("connection refused")
+_UNREACHABLE = pytest.mark.parametrize("error", [_RESET, _REFUSED], ids=["wrapped", "bare"])
 
 
 class _FlakySession:
@@ -24,6 +35,15 @@ class _FlakySession:
     def add_all(self, rows: Any) -> None:
         self._pending.extend(rows)
 
+    async def rollback(self) -> None:
+        self._pending.clear()
+
+    async def scalars(self, statement: Any) -> list[str]:
+        return []
+
+    def add(self, row: Any) -> None:
+        self._pending.append(row)
+
     async def commit(self) -> None:
         self._store.commits += 1
         if self._store.hold_first_commit:
@@ -32,15 +52,16 @@ class _FlakySession:
             await self._store.release.wait()
         if self._store.failures > 0:
             self._store.failures -= 1
-            raise OperationalError("INSERT", None, Exception("connection reset"))
+            raise self._store.error
         if any(row in self._store.poison for row in self._pending):
             raise IntegrityError("INSERT", None, Exception("violates a constraint"))
         self._store.written.extend(self._pending)
 
 
 class _Store:
-    def __init__(self, failures: int = 0, poison: tuple[Any, ...] = ()) -> None:
+    def __init__(self, failures: int = 0, poison: tuple[Any, ...] = (), error: Exception = _RESET) -> None:
         self.failures = failures
+        self.error = error
         self.poison = poison
         self.commits = 0
         self.written: list[Any] = []
@@ -63,8 +84,9 @@ def _rows(n: int) -> list[UsageLog]:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_flush_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _Store(failures=2)
+@_UNREACHABLE
+async def test_a_failed_flush_is_retried(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    store = _Store(failures=2, error=error)
     _install(monkeypatch, store)
     rows = _rows(3)
 
@@ -146,8 +168,12 @@ async def _until(condition: Callable[[], bool]) -> None:
         await asyncio.sleep(0.001)
 
 
-def _dropped() -> float:
-    return REGISTRY.get_sample_value("gateway_usage_log_rows_total", {"writer": "batch", "result": "dropped"}) or 0.0
+def _written() -> float:
+    return REGISTRY.get_sample_value("gateway_usage_log_rows_total", {"writer": "batch", "result": "written"}) or 0.0
+
+
+def _dropped(writer: str = "batch") -> float:
+    return REGISTRY.get_sample_value("gateway_usage_log_rows_total", {"writer": writer, "result": "dropped"}) or 0.0
 
 
 @pytest.mark.asyncio
@@ -255,3 +281,79 @@ async def test_a_deadline_that_lands_mid_flush_also_ends_the_drain(monkeypatch: 
 
     assert store.written == []
     assert _dropped() - before == 2
+
+
+@pytest.mark.asyncio
+async def test_a_connection_lost_while_salvaging_drops_that_row_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = _rows(3)
+    store = _Store(failures=1, error=_REFUSED)
+    _install(monkeypatch, store)
+    before = _dropped()
+
+    await BatchLogWriter()._salvage(rows)
+
+    assert store.written == rows[1:]
+    assert _dropped() - before == 1
+
+
+@pytest.mark.asyncio
+@_UNREACHABLE
+async def test_an_inline_write_the_database_cannot_take_is_reported_as_dropped(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    _install(monkeypatch, _Store(failures=1, error=error))
+    before = _dropped("single")
+
+    assert await SingleLogWriter().put(_rows(1)[0]) is False
+    assert _dropped("single") - before == 1
+
+
+class _LosingSession(AsyncSession):
+    """Fails its first ``failures`` commits after the rows are flushed, keeping them first when ``lands``."""
+
+    failures = 0
+    lands = False
+    error: Exception = _RESET
+
+    async def commit(self) -> None:
+        cls = type(self)
+        if not cls.failures:
+            await super().commit()
+            return
+        cls.failures -= 1
+        await (super().commit() if cls.lands else self.flush())
+        raise cls.error
+
+
+@pytest.mark.asyncio
+@_UNREACHABLE
+@pytest.mark.parametrize("lands", [False, True], ids=["lost", "landed"])
+async def test_rows_of_a_failed_commit_are_stored_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: Exception, lands: bool
+) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'writer.db'}")
+    async with engine.begin() as conn:
+        await conn.run_sync(SQLModel.metadata.create_all)
+    monkeypatch.setattr(_LosingSession, "failures", 1)
+    monkeypatch.setattr(_LosingSession, "lands", lands)
+    monkeypatch.setattr(_LosingSession, "error", error)
+    factory = async_sessionmaker(engine, class_=_LosingSession, expire_on_commit=False)
+
+    @asynccontextmanager
+    async def _session() -> AsyncIterator[AsyncSession]:
+        async with factory() as session:
+            yield session
+
+    monkeypatch.setattr(log_writer_module, "create_log_session", _session)
+    written = _written()
+
+    rows = _rows(3)
+    for row in rows:
+        row.workspace_id, row.status = uuid.uuid4(), "success"
+
+    await BatchLogWriter(retry_backoff=0)._flush(rows)
+
+    async with async_sessionmaker(engine)() as db:
+        stored = await db.scalar(select(func.count()).select_from(UsageLog))
+    await engine.dispose()
+    assert (stored, _written() - written) == (3, 3)

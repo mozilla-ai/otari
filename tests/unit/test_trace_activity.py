@@ -18,13 +18,14 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.traces_exceptions import TraceActivityWindowFullError
 from gateway.repositories.traces import TracesRepositories, span_repository
 from gateway.services.traces import SpanContent, TraceService, _service
-from gateway.services.traces._activity import ActivityFold
+from gateway.services.traces._activity import ActivityFold, ToolFold
 from gateway.types.trace_activity import (
     ActivityModel,
     ActivitySession,
     ActivityTask,
     SessionTask,
     StoredCall,
+    StoredToolRun,
     TraceActivity,
 )
 from gateway.types.traces import SpanRecord, TraceFilter, TraceKey, TraceScope, TraceWrite
@@ -200,7 +201,7 @@ async def store() -> AsyncIterator[TraceService]:
         await engine.dispose()
 
 
-def _written(trace_id: str, *ended: datetime) -> TraceWrite:
+def _written(trace_id: str, *ended: datetime, **fields: Any) -> TraceWrite:
     return TraceWrite(
         workspace_id=_WORKSPACE,
         trace_id=trace_id,
@@ -210,12 +211,13 @@ def _written(trace_id: str, *ended: datetime) -> TraceWrite:
         spans=tuple(
             SpanRecord(
                 span_id=f"{trace_id}-{number}",
-                kind="llm",
+                kind=fields.get("kind", "llm"),
                 origin="otlp",
                 name="chat",
                 outcome="ok",
                 start_time=at,
                 end_time=at,
+                tool_name=fields.get("tool_name"),
             )
             for number, at in enumerate(ended)
         ),
@@ -298,3 +300,38 @@ async def test_a_session_read_in_several_parts_is_whole(store: TraceService, mon
 
     counts = map(len, activity.work.took)
     assert dict(zip(activity.sessions.id, counts, strict=True)) == {"s-big": 7, "s-small": 1, "s-two": 2}
+
+
+@pytest.mark.asyncio
+async def test_more_tools_than_one_answer_holds_start_later_with_the_newest(
+    store: TraceService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    old, new = now - timedelta(hours=3), now - timedelta(hours=1)
+    await store.write((_written("s-one", old, new, new, kind="tool", tool_name="Bash"),))
+
+    async def read() -> tuple[int, int]:
+        tools = await store.activity_tools(TraceScope.deployment(), TraceFilter(start=old), retention_days=30)
+        return sum(tools.runs.count), tools.start
+
+    assert await read() == (3, int(old.timestamp() * 1000))
+    monkeypatch.setattr(_service, "MAX_ACTIVITY_SPANS", 2)
+    assert await read() == (2, int(new.timestamp() * 1000) + 1)
+
+
+@pytest.mark.asyncio
+async def test_no_tool_is_folded_on_the_event_loop(store: TraceService, monkeypatch: pytest.MonkeyPatch) -> None:
+    threads: list[int] = []
+    add = ToolFold.add
+
+    def watched(fold: ToolFold, runs: Sequence[StoredToolRun]) -> None:
+        threads.append(threading.get_ident())
+        add(fold, runs)
+
+    monkeypatch.setattr(ToolFold, "add", watched)
+    await store.write((_written("s-one", datetime.now(UTC) - timedelta(minutes=1), kind="tool", tool_name="Bash"),))
+
+    tools = await store.activity_tools(TraceScope.deployment(), TraceFilter(), retention_days=30)
+
+    assert (tools.runs.count, len(threads)) == ([1], 1)
+    assert threading.get_ident() not in threads

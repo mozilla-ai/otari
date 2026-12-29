@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core import error_codes
 from gateway.core.config import END_USER_BUDGET_HEADER
+from gateway.core.database import DATABASE_IO_ERRORS
 from gateway.core.metered_pricing import estimate_metered_cost, priced_per_request
 from gateway.core.usage import cache_read_tokens_of, cache_write_tokens_of
 from gateway.log_config import logger
@@ -49,7 +50,6 @@ from gateway.services.budgets._refusals import (
     user_subject,
 )
 from gateway.services.budgets._scoped_enforcement import (
-    HOLD_ERRORS,
     ApplicableBudget,
     BudgetScopeRequest,
     blocked_axis,
@@ -760,7 +760,7 @@ async def _held_handle(
                     commit=False,
                 )
             await db.flush()
-        except HOLD_ERRORS:
+        except DATABASE_IO_ERRORS:
             # Before the commit, so nothing of this transaction landed.
             await give_back_scoped(
                 db,
@@ -772,11 +772,11 @@ async def _held_handle(
             raise
         try:
             await db.commit()
-        except HOLD_ERRORS:
+        except DATABASE_IO_ERRORS:
             # A commit can land and still report failure, a lost connection say,
             # and the sweep then returns the ceilings through the ledger row, so
             # they are given back here only once the row is known not to exist.
-            with contextlib.suppress(*HOLD_ERRORS):
+            with contextlib.suppress(*DATABASE_IO_ERRORS):
                 await db.rollback()
             if scoped and reservation_id is not None:
                 try:
@@ -787,8 +787,8 @@ async def _held_handle(
                         scoped_budget_ids=[item.budget_id for item in scoped],
                         held=ceiling_held,
                     )
-                except HOLD_ERRORS:
-                    with contextlib.suppress(*HOLD_ERRORS):
+                except DATABASE_IO_ERRORS:
+                    with contextlib.suppress(*DATABASE_IO_ERRORS):
                         await db.rollback()
                     logger.error(
                         "Could not tell whether reservation %s committed; its scoped budget holds are left in place.",
@@ -810,20 +810,10 @@ async def _held_handle(
             )
             if reservation_id is not None:
                 await db.commit()
-        except HOLD_ERRORS as exc:
-            if reservation_id is None and not isinstance(exc, SQLAlchemyError):
-                # No connection for the row, whose commit was never sent.
-                await give_back_scoped(
-                    db,
-                    [item.budget_id for item in scoped],
-                    ceiling_held.amount,
-                    tokens=ceiling_held.tokens,
-                    requests=ceiling_held.requests,
-                )
-                raise
+        except DATABASE_IO_ERRORS:
             # Leave the session usable for the caller's own settlement writes; a
             # failed commit otherwise poisons it for the rest of the request.
-            with contextlib.suppress(*HOLD_ERRORS):
+            with contextlib.suppress(*DATABASE_IO_ERRORS):
                 await db.rollback()
             # A commit can land and still report failure; the handle then settles through that row,
             # or the sweep would release its holds a second time.
@@ -831,8 +821,8 @@ async def _held_handle(
                 try:
                     if not await ledger.recorded(db, reservation_id, user_id=user_id):
                         reservation_id = None
-                except HOLD_ERRORS:
-                    with contextlib.suppress(*HOLD_ERRORS):
+                except DATABASE_IO_ERRORS:
+                    with contextlib.suppress(*DATABASE_IO_ERRORS):
                         await db.rollback()
                     # Dropping the id would let the request release a row the sweep may also release.
                     row_unconfirmed = True
@@ -1035,7 +1025,7 @@ async def reserve_budget(
                 )
                 .execution_options(synchronize_session=False)
             )
-        except HOLD_ERRORS:
+        except DATABASE_IO_ERRORS:
             await give_back_scoped(db, scoped_ids, usd or ZERO, tokens=held_tokens, requests=held_requests)
             raise
         return await _held_handle(
@@ -1087,7 +1077,7 @@ async def reserve_budget(
         refused_by_user = not getattr(result, "rowcount", 0)
         if refused_by_user:
             await db.commit()
-    except HOLD_ERRORS:
+    except DATABASE_IO_ERRORS:
         await give_back_scoped(db, scoped_ids, usd or ZERO, tokens=held_tokens, requests=held_requests)
         raise
 

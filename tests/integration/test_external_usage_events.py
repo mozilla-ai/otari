@@ -21,6 +21,7 @@ from gateway.models.pricing import OrganizationModelPricing
 from gateway.models.tenancy import Organization, OrganizationMember, Workspace
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
+from gateway.services import external_usage_service
 from gateway.services.tenancy.provisioning_service import BOOTSTRAP_IDENTITY_KEY
 
 from .conftest import ALL_KEY_SCOPES
@@ -785,6 +786,41 @@ def test_rejects_token_counts_above_column_width(client: TestClient, master_key_
     _seed_user(client, master_key_header)
     resp = _post(client, master_key_header, [_event(input_tokens=2_147_483_648)])
     assert resp.status_code == 422
+
+
+def test_rejects_token_counts_whose_total_is_above_column_width(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    _seed_user(client, master_key_header)
+    resp = _post(client, master_key_header, [_event(input_tokens=2_147_483_647, output_tokens=1)])
+    assert resp.status_code == 422, resp.text
+
+
+def test_an_event_the_database_refuses_is_rejected_not_counted_as_a_duplicate(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key deleted mid-import leaves rows naming an id the foreign key refuses."""
+    _seed_user(client, master_key_header)
+    build_row = external_usage_service._build_row
+
+    def _with_a_deleted_key(*args: Any) -> UsageLog:
+        row = build_row(*args)
+        if row.source_event_id == "refused":
+            row.api_key_id = "deleted-key"
+        return row
+
+    monkeypatch.setattr(external_usage_service, "_build_row", _with_a_deleted_key)
+
+    resp = _post(client, master_key_header, [_event("kept"), _event("refused")])
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "accepted": 1,
+        "duplicate": 0,
+        "rejected": 1,
+        "errors": [{"index": 1, "source_event_id": "refused", "detail": "The database refused this event."}],
+    }
+    assert [row.source_event_id for row in db_session.query(UsageLog).all()] == ["kept"]
 
 
 def test_accepts_a_model_id_with_an_at_sign_in_the_model_field_only(

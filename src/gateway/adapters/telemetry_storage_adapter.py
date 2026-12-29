@@ -88,6 +88,8 @@ def _conditions(filters: TelemetryFilter) -> list[ColumnElement[bool]]:
 
 def _build_row(api_key_id: str, user_id: str, record: TelemetryRecord) -> AgentTelemetry:
     row_fields = {k: v for k, v in record.__dict__.items() if k not in _DEDUP_ONLY_FIELDS}
+    # Converted here: the record's dedup key is made from the time as it was reported.
+    row_fields["timestamp"] = utc_bound(record.timestamp)
     return AgentTelemetry(api_key_id=api_key_id, user_id=user_id, **row_fields)
 
 

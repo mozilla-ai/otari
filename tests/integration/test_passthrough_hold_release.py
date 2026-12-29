@@ -363,16 +363,42 @@ def test_a_database_failure_at_any_call_before_the_provider_is_asked_leaves_noth
     assert _held_after_each(gateway, getattr(gateway, route), how, until_answered=True) == []
 
 
-@pytest.mark.parametrize("refused", [ConnectionRefusedError, TimeoutError])
-def test_a_ledger_row_with_no_connection_to_write_it_gives_the_ceilings_back(
-    gateway: Gateway, refused: type[Exception]
-) -> None:
+@pytest.fixture(params=[ConnectionRefusedError, TimeoutError])
+def no_connection_for_the_row(request: pytest.FixtureRequest, gateway: Gateway) -> Generator[AsyncMock]:
+    """A request that holds on ceilings alone goes on without its ledger row."""
     _hold_on_ceilings_alone(gateway)
-    with patch.object(ledger, "record", AsyncMock(side_effect=refused)), pytest.raises(refused):
-        gateway.embed()
+    with patch.object(ledger, "record", AsyncMock(side_effect=request.param)) as record:
+        yield record
 
+
+def test_a_request_served_with_no_connection_for_its_ledger_row_holds_nothing_afterwards(
+    gateway: Gateway, no_connection_for_the_row: AsyncMock
+) -> None:
+    assert gateway.embed().status_code == 200
+
+    assert no_connection_for_the_row.await_count == 1
+    assert gateway.held() == {}
+    assert gateway.answered == 1
+
+
+def test_a_request_refused_with_no_connection_for_its_ledger_row_holds_nothing_afterwards(
+    gateway: Gateway, no_connection_for_the_row: AsyncMock
+) -> None:
+    with _refused_after_reserving() as send:
+        assert send(gateway).status_code == 403
+
+    assert no_connection_for_the_row.await_count == 1
     assert gateway.held() == {}
     assert gateway.answered == 0
+
+
+@pytest.mark.parametrize("how", ["before", "during", "after", "failure", "refused"])
+def test_a_request_cut_short_with_no_connection_for_its_ledger_row_holds_nothing_afterwards(
+    gateway: Gateway, no_connection_for_the_row: AsyncMock, how: str
+) -> None:
+    assert _held_after_each(gateway, gateway.embed, how, until_answered=True) == []
+    # Requests cut short before they asked for the row add none.
+    assert no_connection_for_the_row.await_count > 3
 
 
 def test_a_request_cancelled_while_a_failure_gives_its_holds_back_ends_cancelled(gateway: Gateway) -> None:

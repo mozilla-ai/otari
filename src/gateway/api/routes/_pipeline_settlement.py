@@ -97,7 +97,7 @@ from gateway.core.config import (
     REQUEST_ID_HEADER,
     GatewayConfig,
 )
-from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
+from gateway.core.database import DATABASE_IO_ERRORS, describe_database_error, release_session
 from gateway.core.error_codes import (
     ErrorKind,
     error_code_of,
@@ -618,7 +618,7 @@ async def _apply_tool_charges(
             )(db, usage_log.workspace_id),
             model_search_rate=model_search_rate,
         )
-    except DATABASE_ERRORS as exc:
+    except DATABASE_IO_ERRORS as exc:
         logger.error(
             "Failed to price gateway tool calls; counts recorded without cost: %s", describe_database_error(exc)
         )
@@ -918,7 +918,7 @@ async def _settle_answer(
 async def _discard_uncommitted(ctx: RequestContext) -> None:
     try:
         await ctx.db.rollback()
-    except DATABASE_ERRORS as exc:
+    except DATABASE_IO_ERRORS as exc:
         logger.warning("Could not roll back a failed settlement: %s", describe_database_error(exc))
 
 

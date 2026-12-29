@@ -1,5 +1,6 @@
 import {
   keepPreviousData,
+  type QueryClient,
   replaceEqualDeep,
   useInfiniteQuery,
   useMutation,
@@ -8,6 +9,7 @@ import {
 } from "@tanstack/react-query"
 import type {
   TraceActivity,
+  TraceActivityTools,
   TraceBreakGlassReadList,
   TraceContentPolicy,
   TraceContentReadList,
@@ -470,6 +472,17 @@ interface HeldActivity {
   wholeAt: number
 }
 
+/** Another tab can have moved the account to another organization since the page asked. */
+function refuseAnotherOrganization(
+  client: QueryClient,
+  asked: string,
+  answered: string | null,
+) {
+  if (!asked || !answered || answered === asked) return
+  void client.invalidateQueries({ queryKey: ORGANIZATION_CONTEXT })
+  throw new Error("These sessions are another organization's")
+}
+
 /**
  * What one person's agents did in this organization, kept up to date while the
  * page is open. Reads nothing until it knows who.
@@ -497,15 +510,7 @@ export function useTraceActivity(userId: string) {
         `${ORGANIZATION_TRACES}/activity?${params}`,
         { signal },
       )
-      // Another tab can have moved the account to another organization since.
-      if (
-        organization &&
-        read.organization_id &&
-        read.organization_id !== organization
-      ) {
-        void client.invalidateQueries({ queryKey: ORGANIZATION_CONTEXT })
-        throw new Error("These sessions are another organization's")
-      }
+      refuseAnotherOrganization(client, organization, read.organization_id)
       if (isWhole) return { activity: read, tail: null, wholeAt: now }
       const { tail } = held
       const isSame =
@@ -527,5 +532,38 @@ export function useTraceActivity(userId: string) {
     staleTime: ACTIVITY_EVERY_MS,
     // Comparing this much deeply costs more than drawing it.
     structuralSharing: false,
+  })
+}
+
+const TOOLS_EVERY_MS = 60_000
+
+/** How often one person's sessions in this organization ran each tool, from `start` to `end`. */
+export function useTraceActivityTools(
+  userId: string,
+  start: number,
+  end: number,
+) {
+  const organization = useOrganizationContext().data?.organization.id ?? ""
+  return useQuery({
+    queryKey: [TRACES, "activity-tools", organization, userId, start, end],
+    enabled: userId !== "",
+    queryFn: async ({ client, signal }) => {
+      const params = traceParams({
+        workspaceId: "",
+        start: new Date(start).toISOString(),
+        end: new Date(end).toISOString(),
+        q: "",
+        userIds: [userId],
+      })
+      const read = await apiFetch<TraceActivityTools>(
+        `${ORGANIZATION_TRACES}/activity/tools?${params}`,
+        { signal },
+      )
+      refuseAnotherOrganization(client, organization, read.organization_id)
+      return read
+    },
+    placeholderData: keepPreviousData,
+    refetchInterval: TOOLS_EVERY_MS,
+    staleTime: TOOLS_EVERY_MS,
   })
 }

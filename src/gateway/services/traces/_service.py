@@ -33,12 +33,18 @@ from gateway.models.traces import (
     TraceSpan,
 )
 from gateway.repositories.traces import TraceGrowth, TraceKey, TracesRepositories
-from gateway.services.traces._activity import ActivityFold
+from gateway.services.traces._activity import ActivityFold, ToolFold
 from gateway.services.traces._collector import CALL_ID_DIGEST, call_id_digest
 from gateway.services.traces._content import SealItem, SpanContent
 from gateway.services.traces._native_tools import is_native_tool
 from gateway.services.traces._reading import MAX_SPANS_PER_READ, counted_errors, counted_once, trace_view
-from gateway.types.trace_activity import ActivitySession, SessionTask, SessionTasksOf, TraceActivity
+from gateway.types.trace_activity import (
+    ActivitySession,
+    SessionTask,
+    SessionTasksOf,
+    TraceActivity,
+    TraceActivityTools,
+)
 from gateway.types.trace_views import TraceView
 from gateway.types.traces import (
     MAX_SESSION_ERROR_GROUPS,
@@ -304,12 +310,7 @@ class TraceService:
         ``end`` defaults to now and never passes it, ``start`` defaults to a day before ``end``, and the
         window is at most ``retention_days`` long. One that holds too much starts later, with what is newest.
         """
-        now = datetime.now(UTC)
-        end = max(min(utc_bound(filters.end) or now, now), _EARLIEST_ACTIVITY_END)
-        start = utc_bound(filters.start) or end - ACTIVITY_DEFAULT_WINDOW
-        if start > end:
-            raise TraceActivityWindowError
-        start = max(start, end - timedelta(days=retention_days))
+        start, end = _activity_window(filters, retention_days)
         window = dataclasses.replace(filters, start=start, end=end)
         async with self._uow:
             newest = await self._traces.active(scope.reach, window, limit=MAX_ACTIVITY_SESSIONS + 1)
@@ -329,6 +330,23 @@ class TraceService:
                     await asyncio.to_thread(fold.add, key, calls)
         activity = await asyncio.to_thread(fold.result, start, end)
         return dataclasses.replace(activity, organization_id=scope.organization_id)
+
+    async def activity_tools(
+        self, scope: TraceScope, filters: TraceFilter, *, retention_days: int
+    ) -> TraceActivityTools:
+        """The tools those sessions ran within the window, which is bounded as ``activity`` bounds it."""
+        start, end = _activity_window(filters, retention_days)
+        async with self._uow:
+            matching = self._traces.matching(scope.reach, dataclasses.replace(filters, start=start, end=end))
+            fold = ToolFold(await self._spans.refused_tools(matching, limit=MAX_ACTIVITY_SPANS))
+            read = 0
+            async for runs in self._spans.tool_runs(matching, start=start, end=end, limit=MAX_ACTIVITY_SPANS):
+                await asyncio.to_thread(fold.add, runs)
+                read += len(runs)
+                if read == MAX_ACTIVITY_SPANS:
+                    start = _just_after(runs[-1].at)
+        tools = await asyncio.to_thread(fold.result, start, end)
+        return dataclasses.replace(tools, organization_id=scope.organization_id)
 
     async def count(self, scope: TraceScope, filters: TraceFilter) -> int:
         async with self._uow:
@@ -662,17 +680,29 @@ class TraceService:
             return await self._traces.delete_expired(idle_before=idle_before, started_before=started_before)
 
 
+def _activity_window(filters: TraceFilter, retention_days: int) -> tuple[datetime, datetime]:
+    now = datetime.now(UTC)
+    end = max(min(utc_bound(filters.end) or now, now), _EARLIEST_ACTIVITY_END)
+    start = utc_bound(filters.start) or end - ACTIVITY_DEFAULT_WINDOW
+    if start > end:
+        raise TraceActivityWindowError
+    return max(start, end - timedelta(days=retention_days)), end
+
+
 def _with_room(newest: list[ActivitySession], start: datetime) -> tuple[list[ActivitySession], datetime]:
     """The sessions one answer has room for, and when it starts so that none active after that is left out."""
     room = MAX_ACTIVITY_SPANS
     for number, session in enumerate(newest):
         room -= session.span_count
         if number and (room < 0 or number == MAX_ACTIVITY_SESSIONS):
-            # The answer gives its start in whole milliseconds.
-            left_out = session.last_activity_at
-            start = left_out.replace(microsecond=left_out.microsecond // 1000 * 1000) + timedelta(milliseconds=1)
+            start = _just_after(session.last_activity_at)
             return [one for one in newest[:number] if one.last_activity_at >= start], start
     return newest, start
+
+
+def _just_after(moment: datetime) -> datetime:
+    """The next whole millisecond, since that is what an answer gives its start in."""
+    return moment.replace(microsecond=moment.microsecond // 1000 * 1000) + timedelta(milliseconds=1)
 
 
 def _bucket_starts(lower: datetime, upper: datetime, grain: timedelta, limit: int) -> list[datetime]:

@@ -57,6 +57,13 @@ from gateway.types.tool_charges import LabelCalls
 from .conftest import _to_async_url
 from .test_scoped_budgets import Fixture, _build_tenancy, _counters, _request_counters, _scoped, move
 
+# asyncpg's refused and reset connections reach the caller unwrapped.
+_GONE = pytest.mark.parametrize(
+    "error",
+    [OperationalError("COMMIT", None, Exception("gone")), ConnectionResetError("reset")],
+    ids=["wrapped", "bare"],
+)
+
 
 @pytest_asyncio.fixture
 async def tenancy(async_db: AsyncSession) -> Fixture:
@@ -539,8 +546,9 @@ async def test_an_orphan_scope_line_does_not_block_the_release(async_db: AsyncSe
 
 
 @pytest.mark.asyncio
+@_GONE
 async def test_a_failed_ledger_write_refuses_the_request_holding_nothing(
-    async_db: AsyncSession, tenancy: Fixture
+    async_db: AsyncSession, tenancy: Fixture, error: Exception
 ) -> None:
     """The per-user hold commits with its row, so a failed write takes the hold with it.
 
@@ -555,8 +563,8 @@ async def test_a_failed_ledger_write_refuses_the_request_holding_nothing(
     cap_id, user_id, scope = cap.id, tenancy.user_id, tenancy.scope()
 
     with (
-        patch.object(ledger, "record", side_effect=OperationalError("INSERT", None, Exception("gone"))),
-        pytest.raises(OperationalError),
+        patch.object(ledger, "record", side_effect=error),
+        pytest.raises(type(error)),
     ):
         await reserve_budget(async_db, user_id, 2.0, scope=scope)
 
@@ -568,20 +576,52 @@ async def test_a_failed_ledger_write_refuses_the_request_holding_nothing(
 
 
 @pytest.mark.asyncio
+@_GONE
 async def test_a_failed_ledger_write_on_ceilings_alone_keeps_the_hold_unledgered(
-    async_db: AsyncSession, tenancy: Fixture
+    async_db: AsyncSession, tenancy: Fixture, error: Exception
 ) -> None:
     """With no per-user budget the ceilings' holds are already committed, so the request keeps them."""
     cap = await _scoped(async_db, scope_type="organization", scope_id=str(tenancy.organization_id), max_budget=10.0)
     async_db.add(cap)
     await async_db.commit()
 
-    with patch.object(ledger, "record", side_effect=OperationalError("INSERT", None, Exception("gone"))):
+    with patch.object(ledger, "record", side_effect=error):
         handle = await reserve_budget(async_db, tenancy.user_id, 2.0, scope=tenancy.scope())
 
     assert handle.reservation_id is None
     _, reserved = await _counters(async_db, cap.id)
     assert reserved == pytest.approx(2.0)
+
+
+@pytest.mark.asyncio
+@_GONE
+async def test_a_hold_whose_commit_fails_gives_the_ceilings_back(
+    async_db: AsyncSession, tenancy: Fixture, error: Exception
+) -> None:
+    await _with_budget(async_db, tenancy)
+    cap = await _scoped(async_db, scope_type="organization", scope_id=str(tenancy.organization_id), max_budget=10.0)
+    async_db.add(cap)
+    await async_db.commit()
+    cap_id, user_id, scope = cap.id, tenancy.user_id, tenancy.scope()
+    real_commit, real_rollback = async_db.commit, async_db.rollback
+    commits = 0
+
+    async def hold_commit_fails() -> None:
+        nonlocal commits
+        commits += 1
+        # The first commit is the ceiling's hold, the second the user's hold and its row.
+        if commits == 2:
+            await real_rollback()
+            raise error
+        await real_commit()
+
+    with patch.object(async_db, "commit", side_effect=hold_commit_fails), pytest.raises(type(error)):
+        await reserve_budget(async_db, user_id, 2.0, scope=scope)
+
+    user = await _user(async_db, user_id)
+    assert user.reserved == Decimal(0)
+    _, reserved = await _counters(async_db, cap_id)
+    assert reserved == pytest.approx(0.0)
 
 
 @pytest.mark.asyncio
