@@ -3133,9 +3133,9 @@ def test_a_comparison_is_held_to_the_job_time_limit(
     embeddings.fails = _refuses_all_but_short
     compare = _reindexing._FileCopies._leave_out_if_others_pass
 
-    async def with_no_time_left(self: Any, *args: Any) -> None:
+    async def with_no_time_left(self: Any, *args: Any, **kwargs: Any) -> None:
         self._limits = replace(self._limits, job_timeout=0.0)
-        await compare(self, *args)
+        await compare(self, *args, **kwargs)
 
     async def forever(*_args: Any) -> Any:
         await asyncio.Event().wait()

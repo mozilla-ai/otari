@@ -182,7 +182,7 @@ class VectorStoreReindexes:
                         estimated_cost=price.cost_usd,
                     )
                     counts = await self._counts([run])
-        access = await self._search_access(store, await payments.reached(model), payments)
+        access = await self._search_access(store, await payments.reached(run.to_embedding_target or model), payments)
         return VectorStoreReindexObject.of(run, counts=counts[run.id], search_access=access)
 
     async def list_runs(self, caller: StoreCaller, store_id: str, page: PageRequest) -> VectorStoreReindexList:
@@ -262,7 +262,8 @@ class VectorStoreReindexes:
             left = await self._repos.files.missing_size(store.id, run.to_index_version, besides=left_out)
             # Preparing the new index embeds a few samples, whatever the files.
             spends = left.text_bytes > 0 or run.to_embedding_target is None
-            model = run.to_embedding_model
+            # Its name may reach another model by now, or none.
+            model = run.to_embedding_target or run.to_embedding_model
         await (payments.admit if spends else payments.price)(model, text_bytes=left.text_bytes)
         with refusing_a_deleted_caller():
             async with self._uow:
