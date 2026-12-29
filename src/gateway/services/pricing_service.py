@@ -531,21 +531,13 @@ async def price_history(db: AsyncSession, keys: Sequence[str], kind: PricingKind
 
 
 async def price_rows_under_every_key(
-    db: AsyncSession, keys: Sequence[str], kind: PricingKind = MODEL_KIND
+    db: AsyncSession, keys: Sequence[str], kind: PricingKind = MODEL_KIND, *, effective_at: datetime | None = None
 ) -> list[ModelPricing]:
     """A lookup falls through from one key spelling to the next, so a delete takes them all."""
     stmt = select(ModelPricing).where(ModelPricing.kind == kind, ModelPricing.model_key.in_(keys))
+    if effective_at is not None:
+        stmt = stmt.where(ModelPricing.effective_at == effective_at)
     return list((await db.execute(stmt)).scalars())
-
-
-async def latest_price_version(db: AsyncSession, key: str, kind: PricingKind = MODEL_KIND) -> ModelPricing | None:
-    stmt = (
-        select(ModelPricing)
-        .where(ModelPricing.kind == kind, ModelPricing.model_key == key)
-        .order_by(ModelPricing.effective_at.desc())
-        .limit(1)
-    )
-    return (await db.execute(stmt)).scalar_one_or_none()
 
 
 async def price_version_at(

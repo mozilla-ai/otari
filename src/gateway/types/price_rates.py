@@ -163,36 +163,39 @@ def _block_at(columns: RateColumns, slot: _Slot) -> dict[str, Any]:
 def rates_with_columns(
     block: Mapping[str, Any] | None, columns: RateColumns, *, keep_details: bool = True
 ) -> dict[str, Any]:
-    """``block`` with the slot the columns are a view of rewritten from them, and every other price kept.
+    """``block`` with the slot the columns are a view of rewritten from them.
 
-    That slot is the one ``block``'s columns are read from, where its unit is
-    unchanged (a video price per second stays on video), else the one the unit
-    chooses. A writer that moves the columns alone moves the text price of a row
-    whose block also holds an image or a web search price, so those stay. Where
-    the rest of the block would read back as a different price than the columns
-    (the unit moved to another slot), the fresh block stands alone.
+    The other prices are kept while the unit is unchanged, one per a unit not
+    known here included; a change of unit keeps only the web search price, which
+    is per search. ``keep_details=False`` keeps nothing the columns do not say,
+    for a block nobody chose.
 
-    ``keep_details=False`` also drops what the rewritten prices held beyond the
-    columns (reasoning, storage, rules), for a block nobody chose.
+    The slot written is the one ``block``'s columns are read from, where its unit
+    is unchanged (a video price per second stays on video), else the one the unit
+    chooses.
     """
     if not block:
         return rates_from_columns(columns)
-    slot = _rewritten_slot(block, columns.unit)
+    slot, same_unit = _rewritten_slot(block, columns.unit)
     fresh = _block_at(columns, slot)
+    if not keep_details:
+        return fresh
+    if not same_unit:
+        block = {key: value for key, value in block.items() if key == "web_search"}
     merged = dict(block)
     for key, prices in fresh.items():
         old = block.get(key)
         if key == "web_search":
-            merged[key] = _merged_price(old if keep_details and isinstance(old, Mapping) else None, prices)
+            merged[key] = _merged_price(old if isinstance(old, Mapping) else None, prices)
         else:
             kept = dict(old) if isinstance(old, Mapping) else {}
             for direction, price in prices.items():
-                kept[direction] = _merged_price(kept.get(direction) if keep_details else None, price)
+                kept[direction] = _merged_price(kept.get(direction), price)
             merged[key] = kept
     # A one-price slot holds no output price, so there is none to compare.
     held = [name for name in _RATE_FIELDS if slot.made is not None or name != TIER_RATES["output"]]
     try:
-        read = columns_from_rates(merged)
+        read = columns_from_rates(readable_rates(merged))
         # What is read back is rounded to the column's places, so float noise is no difference.
         same = all(getattr(read, name) == _column(getattr(columns, name), Decimal(1)) for name in held)
     except ValueError:
@@ -200,17 +203,18 @@ def rates_with_columns(
     return merged if same and read.unit == columns.unit else fresh
 
 
-def _rewritten_slot(block: Mapping[str, Any], unit: PriceUnit) -> _Slot:
-    pricing, _ = parse_pricing(block, units=PRICE_UNITS, path="rates")
+def _rewritten_slot(block: Mapping[str, Any], unit: PriceUnit) -> tuple[_Slot, bool]:
+    """The slot to write, and whether ``block``'s columns are in ``unit``."""
+    pricing, _ = parse_pricing(readable_rates(block), units=PRICE_UNITS, path="rates")
     try:
         slot = _column_slot(pricing)
-        given, made = _prices_in(pricing, slot)
-        priced = given if given is not None and given.price is not None else made
-        if _unit_of(priced) == unit:
-            return slot
     except ValueError:
-        pass
-    return _SLOTS[unit]
+        return _SLOTS[unit], True
+    given, made = _prices_in(pricing, slot)
+    priced = given if given is not None and given.price is not None else made
+    if _unit_of(priced) == unit:
+        return slot, True
+    return _SLOTS[unit], False
 
 
 def _merged_price(old: Mapping[str, Any] | None, fresh: Mapping[str, Any]) -> dict[str, Any]:
@@ -354,11 +358,13 @@ def stored_rates(document: Mapping[str, Any]) -> "RatesDocument":
     is read back: a seeded row keeps the catalog's block whole, which may name
     a condition or a unit models.dev added after this version.
     """
-    return RatesDocument.model_validate(_in_known_units(document), context=_STORED)
+    return RatesDocument.model_validate(readable_rates(document), context=_STORED)
 
 
-def _in_known_units(document: Mapping[str, Any]) -> dict[str, Any]:
-    """``document`` without the prices per a unit not known here, which the wire model cannot hold."""
+def readable_rates(document: Mapping[str, Any]) -> dict[str, Any]:
+    """``document`` without the prices per a unit not known here, which neither the wire model nor a
+    column can hold.
+    """
 
     def known(price: object) -> bool:
         return not isinstance(price, Mapping) or price.get("unit") in (None, *PRICE_UNITS)

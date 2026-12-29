@@ -13047,7 +13047,7 @@
         "type": "object"
       },
       "HostedModelUpdateRequest": {
-        "description": "Reprice an offered model, toggle whether it is served, or both.\n\nA price is the input/output pair or nothing: sending the pair writes a new\npricing version. A cache rate the caller omits keeps the value in force\n(a scheduled price lends nothing), and an explicit null clears it. An\nomitted ``unit`` carries the stored one forward. ``enabled`` travels alone\nfreely, so a toggle never re-sends rates it did not change.",
+        "description": "Reprice an offered model, toggle whether it is served, or both.\n\nA price is the input/output pair or nothing: sending the pair writes a new\npricing version. A cache rate the caller omits keeps the value in force\nwhere an operator set it and ``unit`` is unchanged (a scheduled price lends\nnothing), and an explicit null clears it. An omitted ``unit`` carries the\nstored one forward. ``enabled`` travels alone freely, so a toggle never\nre-sends rates it did not change.",
         "example": {
           "enabled": false
         },
@@ -22706,7 +22706,7 @@
         "type": "object"
       },
       "OrganizationModelPricingUpdate": {
-        "description": "Replace an override's rates and period.\n\n``effective_from`` is required here, where a create defaults it to now. A\nreplacement states the whole row, so defaulting an omitted start would move a\nstored period to the present: an operator editing next quarter's rate through\na client that does not send the field would silently bring it into effect\ntoday, or collide with the period that currently applies. Stating it is the\nonly reading that cannot surprise.\n\nA full replacement rather than a patch: every rate field is present in the\nbody and an omitted optional rate is cleared. That is the opposite of\n``POST /api/v1/pricing``, which inherits an omitted cache rate from the\nmodel's previous version, and deliberately so: that surface versions a\ncatalog where each write adds a row, while this one edits a single row in\nplace and an inheriting patch would make the result depend on what happened\nto be stored before.\n\nThe exception is a price in ``rates`` that no rate field holds (web search,\nanother modality, reasoning, a multiplier): omitting ``rates`` keeps it\nwhile ``unit`` is unchanged, and sending ``rates`` replaces the whole block.\n\n``model_key`` is absent because it is immutable. Repointing an override at\nanother model is retiring one and creating another, which is two requests.",
+        "description": "Replace an override's rates and period.\n\n``effective_from`` is required here, where a create defaults it to now. A\nreplacement states the whole row, so defaulting an omitted start would move a\nstored period to the present: an operator editing next quarter's rate through\na client that does not send the field would silently bring it into effect\ntoday, or collide with the period that currently applies. Stating it is the\nonly reading that cannot surprise.\n\nA full replacement rather than a patch: every rate field is present in the\nbody and an omitted optional rate is cleared. That is the opposite of\n``POST /api/v1/pricing``, which keeps an omitted cache rate from the version\nin force where an operator set it in the same unit, and deliberately so:\nthat surface versions a catalog where each write adds a row, while this one\nedits a single row in place and an inheriting patch would make the result\ndepend on what happened to be stored before.\n\nThe exception is a price in ``rates`` that no rate field holds (web search,\nanother modality, reasoning, a multiplier): omitting ``rates`` keeps it\nwhile ``unit`` is unchanged (a web search price, being per search, through a\nchange of unit too), and sending ``rates`` replaces the whole block. A\nseeded row's are dropped once an edit moves a rate field.\n\n``model_key`` is absent because it is immutable. Repointing an override at\nanother model is retiring one and creating another, which is two requests.",
         "properties": {
           "cache_read_price_per_million": {
             "anyOf": [
@@ -67030,7 +67030,7 @@
         "x-otari-key-scopes": []
       },
       "post": {
-        "description": "Set or update pricing for a model.\n\nRejects an alias or a routing policy: pricing, budgets, and usage all key on\nthe model a request resolves to, so a row stored under either name would\nnever be read.",
+        "description": "Set or update pricing for a model.\n\nAn omitted cache rate or ``pricing_tiers``, and without ``rates`` every\nother price of the block, keeps the value of the version in force at\n``effective_at`` where an operator set it and ``unit`` is unchanged; a web\nsearch price is per search and stays through a change of unit. An explicit\nnull clears a cache rate or the tiers.\n\nRejects an alias or a routing policy: pricing, budgets, and usage all key on\nthe model a request resolves to, so a row stored under either name would\nnever be read.",
         "operationId": "pricing-set_pricing",
         "requestBody": {
           "content": {

@@ -555,7 +555,7 @@ async def refresh_price_snapshot(session: AsyncSession) -> None:
     if active_row is None:
         return
     await _apply_persisted_snapshots(session, active_row)
-    logger.info("Applied updated %s pricing snapshot accepted on another worker", MODELS_DEV_SOURCE)
+    logger.info("Applied updated %s pricing snapshot from the database", MODELS_DEV_SOURCE)
 
 
 async def run_price_snapshot_refresher(interval: float = PRICE_SNAPSHOT_REFRESH_TTL_SECONDS) -> None:

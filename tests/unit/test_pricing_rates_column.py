@@ -159,4 +159,19 @@ def test_a_column_moved_alone_keeps_the_other_prices_of_the_block(sessions: sess
         row.input_price_per_million = Decimal(40000)
         row.output_price_per_million = Decimal(0)
         session.commit()
-        assert set(row.rates) == {"image"}
+        assert set(row.rates) == {"image", "web_search"}
+        assert row.rates["web_search"] == {"price": Decimal(10)}
+
+
+def test_a_block_moved_alone_is_read_past_a_price_in_an_unknown_unit(sessions: sessionmaker[Session]) -> None:
+    block = {**_TOKEN, "image": {"input": {"price": 1, "unit": "hour"}}}
+    with sessions() as session:
+        session.add(_row(input_price_per_million=Decimal(3), output_price_per_million=Decimal(15), rates=block))
+        session.commit()
+        row = session.execute(select(ModelPricing)).scalar_one()
+
+        row.rates = {**block, "multipliers": [{"when": {"service_tier": {"equals": "flex"}}, "factor": 0.5}]}
+        session.commit()
+
+        assert (row.unit, row.input_price_per_million, row.output_price_per_million) == ("token", 3, 15)
+        assert row.rates["image"] == block["image"]

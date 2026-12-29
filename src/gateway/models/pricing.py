@@ -1,5 +1,6 @@
 import re
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal, cast
@@ -30,6 +31,7 @@ from gateway.types.price_rates import (
     load_rates,
     rates_from_columns,
     rates_with_columns,
+    readable_rates,
 )
 from gateway.types.price_unit import PriceUnit, current_unit_name
 
@@ -268,7 +270,47 @@ def rates_of(row: PriceRow) -> dict[str, Any]:
     return row.rates if row.rates is not None else rates_from_columns(rate_columns(row))
 
 
-def _apply_columns(row: PriceRow, columns: RateColumns) -> None:
+def set_by_operator(origin: str | None) -> bool:
+    """A seeded or listed rate is what a dataset or a provider said; nobody chose it."""
+    return origin not in (SEED_ORIGIN, LISTED_ORIGIN)
+
+
+def price_write(
+    previous: PriceRow | None,
+    *,
+    unit: PriceUnit,
+    input_price_per_million: Decimal,
+    output_price_per_million: Decimal,
+    stated: Mapping[str, Any],
+) -> tuple[RateColumns, dict[str, Any]]:
+    """The columns and block of a price written over ``previous``, the version in force when it takes effect.
+
+    ``stated`` holds the cache rates and ``pricing_tiers`` the writer named, a
+    ``None`` clearing one. A detail left unsaid is kept only from an operator's
+    version in the same unit; a web search price, being per search, is kept from
+    an operator's version in any unit.
+    """
+    chosen = previous is not None and set_by_operator(previous.origin)
+    kept = previous if previous is not None and chosen and (previous.unit or "token") == unit else None
+
+    def detail(name: str) -> Any:
+        if name in stated:
+            return stated[name]
+        return None if kept is None else getattr(kept, name)
+
+    columns = RateColumns(
+        unit=unit,
+        input_price_per_million=input_price_per_million,
+        output_price_per_million=output_price_per_million,
+        cache_read_price_per_million=to_usd_or_none(detail("cache_read_price_per_million")),
+        cache_write_price_per_million=to_usd_or_none(detail("cache_write_price_per_million")),
+        pricing_tiers=tuple(dict(tier) for tier in detail("pricing_tiers") or ()),
+    )
+    block = None if previous is None else rates_of(previous)
+    return columns, rates_with_columns(block, columns, keep_details=chosen)
+
+
+def apply_columns(row: PriceRow, columns: RateColumns) -> None:
     row.unit = columns.unit
     row.input_price_per_million = columns.input_price_per_million
     row.output_price_per_million = columns.output_price_per_million
@@ -281,7 +323,7 @@ def _before_insert(mapper: Mapper[Any], connection: Connection, row: PriceRow) -
     if row.rates is None:
         row.rates = rates_from_columns(rate_columns(row))
     elif row.input_price_per_million is None and row.output_price_per_million is None:
-        _apply_columns(row, columns_from_rates(row.rates))
+        apply_columns(row, columns_from_rates(row.rates))
 
 
 def _before_update(mapper: Mapper[Any], connection: Connection, row: PriceRow) -> None:
@@ -289,9 +331,11 @@ def _before_update(mapper: Mapper[Any], connection: Connection, row: PriceRow) -
     rates_moved = attrs.rates.history.has_changes()
     columns_moved = any(attrs[name].history.has_changes() for name in RATE_COLUMNS)
     if rates_moved and not columns_moved:
-        _apply_columns(row, columns_from_rates(row.rates))
+        apply_columns(row, columns_from_rates(readable_rates(row.rates)))
     elif columns_moved and not rates_moved:
-        row.rates = rates_with_columns(row.rates, rate_columns(row))
+        replaced = attrs.origin.history.deleted
+        origin = replaced[0] if replaced else row.origin
+        row.rates = rates_with_columns(row.rates, rate_columns(row), keep_details=set_by_operator(origin))
 
 
 for _table in (ModelPricing, OrganizationModelPricing):
