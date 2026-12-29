@@ -766,6 +766,7 @@ These routes are Otari's own: OpenAI's API has none for this.
 | `GET .../{reindex_id}/files` | List its files, a page at a time. `filter=failed` lists those that failed, each with its `last_error`. |
 | `POST .../{reindex_id}/resume` | Carry on with a paused one. Takes `skip_failed_files` and `retry_skipped_files`. |
 | `POST .../{reindex_id}/cancel` | Stop one that has not completed. The store keeps its model and index. |
+| `POST .../{reindex_id}/roll_back` | Go back to the model and index the store had before a completed one. |
 | `POST .../{reindex_id}/delete_old_index` | Delete the index a completed one left, before its time. |
 
 The store itself answers `reindex`, the id and status of its latest one, null if
@@ -818,15 +819,16 @@ again after a resume.
 | `unexpected` | Something failed in Otari itself. The gateway's log says what |
 
 **When it fails.** `status` is `failed` when no resume could help. The store keeps
-its model and index, the new index is deleted, and `error` says why. Start another
-once that is put right.
+its model and index, and `error` says why. The new index is deleted; one the store
+was going back to stays for as long as it is kept. Start another once that is put
+right.
 
 | `error.code` | What ended it |
 | --- | --- |
-| `embedding_dimension` | The new model does not make vectors of the dimension asked, or of one the database can hold |
+| `embedding_dimension` | The new model, or the earlier one when going back, does not make vectors of the dimension asked, or of one the database can hold |
 | `embedding_model` | The new model does not resolve on the deployment, or takes too little text at once for the store's passages |
 | `nothing_to_change` | The name reaches the model and dimension the store already uses |
-| `vector_database` | The database refuses an index of that dimension, or something other than Otari deleted the new index |
+| `vector_database` | The database refuses an index of that dimension, or something other than Otari deleted the new index, or the one to go back to |
 
 **Files that fail.** The store does not change while a file has failed. Resume to
 try those files again, or resume with `skip_failed_files: true` to go on without
@@ -852,6 +854,58 @@ is still only in the old index then shows as failed and can be attached again.
 While the store is being re-indexed again from the index this re-index built,
 `delete_old_index` answers 409: the new re-index may still need the old index. It
 still goes on its date.
+
+**Going back.** While the old index is kept, `roll_back` returns the store to it
+and to the model it was built with:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/vector_stores/<store-id>/reindexes/<reindex-id>/roll_back \
+  -H "Otari-Key: <key>"
+```
+
+It answers a new re-index, whose `rolls_back` is the id of the one it undoes.
+Follow it, resume it or cancel it like any other.
+
+- Files added since the change are embedded with the earlier model first, and the
+  key that asked pays for them. Until they are all in, the store stays as it is.
+  With no such file, the store changes within seconds and nothing is billed. The
+  one exception is a store that had no file before the change: its earlier index is
+  made, or checked against the model, which embeds a few sample texts. A budget can
+  refuse that. If that index is for vectors of another size than the model answers
+  with now, going back fails and the store stays as it is. The code is
+  `embedding_dimension` when the store was created with an `embedding_dimension` of
+  its own, and `vector_database` otherwise. Point the model's name back if it was
+  pointed elsewhere, start a re-index to the earlier model, or delete the old index.
+- If going back is cancelled while it is making the earlier index, going back again
+  uses the same model, whatever its name reaches by then. An index made with the
+  store, because its dimension was known, is still empty and tied to no model, so
+  going back again uses whatever the name reaches then.
+- If the earlier index had files, and the earlier model has since begun to answer
+  with vectors of another size, going back pauses with `embedding_dimension` when
+  there are files to embed. With none it completes, as nothing is embedded, and
+  searches fail until the model answers as before.
+- Files that were left out of the change are searchable again, with nothing to
+  attach or pay.
+- The index the store leaves is kept as long as any other, 7 days unless
+  `vector_store_reindex_kept_index_days` says otherwise, counted from the going
+  back. So you can roll back the going back too, with its own id.
+- Going forward again that way embeds only the files the newer index does not have:
+  those added since the store went back. Files that the first re-index left out, and
+  that were not attached again since, stay left out and show as `failed` again. If
+  that one was started with `skip_failed_files`, so is this one.
+- Asking twice answers the same re-index. Cancelling it keeps the store on the
+  newer model, and the old index until its time is over.
+- While it is under way, paused included, the old index is not deleted even if its
+  time runs out.
+
+It needs the scopes a start needs, and a key that may use the earlier model.
+Otari answers 409 when the re-index has not completed, when its old index was
+deleted or its time is over, when another re-index is under way, when the store is
+being deleted, or when it has changed index again since: roll back the latest one
+first. It also answers 409 when a store that had no file before the change already
+uses the earlier model, under another name. It answers 400 when the earlier model
+no longer resolves, even with nothing to embed, since no search would work after
+the change.
 
 #### Every store of a workspace
 
@@ -900,7 +954,8 @@ the key together. As for one store, nothing is held afterwards. If the budget ru
 store not finished pauses.
 
 **Resuming.** One call resumes every paused re-index of the stores the key
-reaches, whatever model each moves to, and this key pays from then on. It is
+reaches, whatever model each moves to, those going back included, and this key
+pays from then on. It is
 refused, and nothing resumes, when what they still have to embed does not fit the
 key's budgets together (403) or the organization's balance (402). A re-index
 whose model this key may not use, or that has no price where one is required,
@@ -940,9 +995,14 @@ starts, twice at most, together with what the call still has to embed for the
 others. After that it starts anyway, as a single store does, and
 each embedding call is checked when it is made. A resume does the same.
 
-A store whose re-index failed or was cancelled is `to_move` again, so another call
-starts it again, and embeds its files again. Look at `filter=failed` and
-`filter=cancelled` in the list first.
+A store whose re-index to this model failed or was cancelled is `to_move` again, so
+another call starts it again, and embeds its files again. Look at `filter=failed`
+and `filter=cancelled` in the list first. A store that went back from this model is
+`to_move` too: another call moves it forward again, and embeds all its files again.
+
+**Undoing it.** Call `roll_back` for each store, as [above](#re-indexing-to-another-model):
+it uses the index the store left. A start for the earlier model does not. It makes a
+new index for each store and embeds every file again.
 
 **Following it.** Ask for the estimate again: the move is over when `on_model`
 equals `total`. A store that stays `moving_elsewhere` has a re-index to another model

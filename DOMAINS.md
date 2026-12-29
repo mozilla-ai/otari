@@ -216,7 +216,8 @@ ingestion workers fill while the first keeps serving searches. Whether the
 calling key may pay for one is asked through an interface the route supplies
 (`ReindexPayments`), and how many of the workspace's keys may search the new
 model through the api-keys domain's `ApiKeyService`. Moving a whole workspace
-starts one such run per store and records nothing of its own.
+starts one such run per store and records nothing of its own. Going back to the
+index a re-index left is a re-index of its own, aimed at that index.
 
 Search embeds the query through an interface the caller supplies
 (`QueryEmbedder`), so the route, or a model's tool, decides how it is billed. It

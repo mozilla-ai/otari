@@ -37491,7 +37491,7 @@
         "type": "object"
       },
       "VectorStoreReindexObject": {
-        "description": "One re-index of a store. ``old_index_kept_until`` is null while there is no old index to delete, and again once\nit is deleted. ``search_access`` is only on the answer that starts one, null when the model does not resolve.",
+        "description": "One re-index of a store. ``old_index_kept_until`` is null while there is no old index to delete, and again once\nit is deleted or the store went back to it. ``rolls_back`` is the id of the re-index this one undoes, null for any\nother. ``search_access`` is only on the answer to a start or a ``roll_back``, a repeated one too, and null when\nthe model does not resolve.",
         "properties": {
           "completed_at": {
             "anyOf": [
@@ -37569,6 +37569,17 @@
             ],
             "title": "Old Index Kept Until"
           },
+          "rolls_back": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rolls Back"
+          },
           "search_access": {
             "anyOf": [
               {
@@ -37609,6 +37620,7 @@
           "created_at",
           "vector_store_id",
           "status",
+          "rolls_back",
           "from",
           "to",
           "file_counts",
@@ -75919,7 +75931,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/cancel": {
       "post": {
-        "description": "Stop a re-index. The store keeps the model and index it has, and a worker deletes the unfinished one.\n\nWhat was embedded so far stays billed. Cancelling twice changes nothing.",
+        "description": "Stop a re-index. The store keeps the model and index it has, and a worker deletes the unfinished one.\n\nOne that was taking the store back leaves the index it was going back to, for as long as that is kept, with the\nfiles added to it so far. What was embedded stays billed. Cancelling twice changes nothing.",
         "operationId": "vector-stores-cancel_vector_store_reindex",
         "parameters": [
           {
@@ -76025,7 +76037,7 @@
             "description": "The key reaches no such vector store or re-index."
           },
           "409": {
-            "description": "The re-index has not completed, the store is being re-indexed again from the index it built, or the store is being deleted."
+            "description": "The re-index has not completed, the store went back to its old index, another re-index of it is under way, or the store is being deleted."
           },
           "422": {
             "content": {
@@ -76301,6 +76313,87 @@
           }
         ],
         "summary": "Resume Vector Store Reindex",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:write"
+        ]
+      }
+    },
+    "/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/roll_back": {
+      "post": {
+        "description": "Take the store back to the model and index it had before a completed re-index, while that index is kept.\n\nAnswers a new re-index whose ``rolls_back`` is this one, to follow, resume or cancel as any other. Files added\nsince are embedded with the earlier model first, paid by the calling key; with none, the store changes at a\nworker's next step. Files the re-index had left out are searchable again without being ingested again. The index\nthe store leaves is kept as long as the other was, so this can be rolled back too. Asking twice answers the same\nre-index.",
+        "operationId": "vector-stores-roll_back_vector_store_reindex",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "reindex_id",
+            "required": true,
+            "schema": {
+              "title": "Reindex Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreReindexObject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "The earlier model does not resolve any more, or makes no embeddings."
+          },
+          "402": {
+            "description": "The model has no price where one is required, or the balance is too low."
+          },
+          "403": {
+            "description": "The key lacks files:read or inference:run, may not use the earlier model, or a budget does not cover the files added since, or making the earlier index where the store had no file before."
+          },
+          "404": {
+            "description": "The key reaches no such vector store or re-index."
+          },
+          "409": {
+            "description": "The re-index has not completed, its old index was deleted or its time is over, the store has changed index again since or already uses the earlier model, another re-index is under way, or the store is being deleted."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "description": "The key is over its rate limit. Retry-After gives the wait in seconds."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Roll Back Vector Store Reindex",
         "tags": [
           "vector-stores"
         ],

@@ -99,18 +99,22 @@ def failed_in_run(
 @dataclass(frozen=True)
 class LeftOut:
     """The files of a run that a resume would go on without: those ``skipped`` before, and those that failed before
-    the pause of this number. One that failed after that pause is tried again whatever the resume says.
+    the pause of this number. One that failed after that pause is tried again whatever the resume says. With
+    ``every``, all that failed: a run that completed left them out.
     """
 
     reindex_id: str | SQLColumnExpression[str]
     skipped: bool = False
     failed_before_pause: int | SQLColumnExpression[int] | None = None
+    every: bool = False
 
 
 def left_out_of_run(
     left_out: LeftOut, store_id: SQLColumnExpression[str], file_id: SQLColumnExpression[str]
 ) -> ColumnElement[bool]:
     failed = partial(failed_in_run, left_out.reindex_id, store_id, file_id)
+    if left_out.every:
+        return failed()
     which: list[ColumnElement[bool]] = [false()]
     if left_out.skipped:
         which.append(failed(waived=True))
@@ -458,6 +462,43 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             .execution_options(synchronize_session=False)
         )
 
+    async def carry_left_out(
+        self, from_reindex_id: str, to_reindex_id: str, file_ids: Sequence[str], now: datetime
+    ) -> None:
+        """What one run left out of these files, another leaves out too, for the same reason. The caller locks the
+        files.
+        """
+        for start in range(0, len(file_ids), _IDS_PER_QUERY):
+            result = await self.db.execute(
+                select(VectorStoreJob).where(
+                    VectorStoreJob.reindex_id == from_reindex_id,
+                    VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE,
+                    VectorStoreJob.status == VectorStoreJobStatus.FAILED,
+                    VectorStoreJob.file_id.in_(file_ids[start : start + _IDS_PER_QUERY]),
+                )
+            )
+            for job in result.scalars().all():
+                job_id = uuid.uuid4()
+                self.db.add(
+                    VectorStoreJob(
+                        id=job_id,
+                        generation=job_id,
+                        vector_store_id=job.vector_store_id,
+                        workspace_id=job.workspace_id,
+                        file_id=job.file_id,
+                        kind=VectorStoreJobKind.REINDEX_FILE,
+                        reindex_id=to_reindex_id,
+                        status=VectorStoreJobStatus.FAILED,
+                        waived=True,
+                        failed_after_pauses=0,
+                        last_error_code=job.last_error_code,
+                        last_error=job.last_error,
+                        run_after=now,
+                        created_at=now,
+                    )
+                )
+        await self.db.flush()
+
     async def wake_reindex(self, reindex_id: str, now: datetime) -> None:
         """The job steering the run is due now."""
         await self.db.execute(
@@ -514,6 +555,40 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                             "last_error": error[:1024],
                         }
                         for job_id in job_ids
+                    ],
+                )
+
+    async def restore_ingestion(self, vector_store_id: str, generations: dict[str, uuid.UUID]) -> None:
+        """The uploads of these files ended well, each in this generation: there is nothing left to try. A worker
+        still on one finds it is no longer its own. The caller locks the files.
+        """
+        file_ids = list(generations)
+        for start in range(0, len(file_ids), _IDS_PER_QUERY):
+            result = await self.db.execute(
+                select(VectorStoreJob.id, VectorStoreJob.file_id).where(
+                    VectorStoreJob.vector_store_id == vector_store_id,
+                    VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
+                    VectorStoreJob.status.in_(
+                        (VectorStoreJobStatus.FAILED, VectorStoreJobStatus.QUEUED, VectorStoreJobStatus.RUNNING)
+                    ),
+                    VectorStoreJob.file_id.in_(file_ids[start : start + _IDS_PER_QUERY]),
+                )
+            )
+            if jobs := result.all():
+                await self.db.execute(
+                    update(VectorStoreJob),
+                    [
+                        {
+                            "id": job_id,
+                            "status": VectorStoreJobStatus.SUCCEEDED,
+                            "generation": generations[file_id],
+                            "checkpoint": None,
+                            "kept_until": None,
+                            "last_error_code": None,
+                            "last_error": None,
+                        }
+                        for job_id, file_id in jobs
+                        if file_id is not None
                     ],
                 )
 

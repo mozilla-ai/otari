@@ -549,7 +549,9 @@ class VectorStoreReindexFileList(BaseModel):
 
 class VectorStoreReindexObject(BaseModel):
     """One re-index of a store. ``old_index_kept_until`` is null while there is no old index to delete, and again once
-    it is deleted. ``search_access`` is only on the answer that starts one, null when the model does not resolve.
+    it is deleted or the store went back to it. ``rolls_back`` is the id of the re-index this one undoes, null for any
+    other. ``search_access`` is only on the answer to a start or a ``roll_back``, a repeated one too, and null when
+    the model does not resolve.
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -559,6 +561,7 @@ class VectorStoreReindexObject(BaseModel):
     created_at: int
     vector_store_id: str
     status: ReindexStatus
+    rolls_back: str | None
     from_: EmbeddingSettings = Field(alias="from")
     to: EmbeddingSettings
     file_counts: FileCounts
@@ -588,6 +591,7 @@ class VectorStoreReindexObject(BaseModel):
                 "created_at": epoch_seconds(row.created_at),
                 "vector_store_id": row.vector_store_id,
                 "status": row.status,
+                "rolls_back": row.rolls_back,
                 "from": {
                     "embedding_model": row.from_embedding_model,
                     "embedding_dimension": row.from_embedding_dimension,

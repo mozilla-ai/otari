@@ -277,7 +277,8 @@ async def collections_of(repos: VectorStoreRepositories, store: VectorStore) -> 
     if (run := await repos.reindexes.active(store.id)) is not None:
         names.append(run.to_collection)
     names.extend(collection for _version, collection in await repos.reindexes.kept_indexes(store.id))
-    return names
+    # A store going back builds on one it kept.
+    return list(dict.fromkeys(names))
 
 
 async def collections_by_version(repos: VectorStoreRepositories, store_id: str) -> dict[int, str]:

@@ -34,6 +34,7 @@ _CERTIFICATE_REVISION = "a9c1e3f5b7d2"
 _PUBLICATIONS_REVISION = "a8c3e5f7b1d4"
 _COSTS_REVISION = "d3f7b1a9c5e8"
 _BEFORE_COSTS = "ea33948b600a"
+_ROLLBACKS_REVISION = "b6e1d4f8a2c7"
 _KEY_FK = "fk_vector_store_jobs_api_key"
 _USER_FK = "fk_vector_store_jobs_user"
 _TABLES = {
@@ -704,6 +705,88 @@ def test_a_searchable_file_being_removed_does_not_deadlock_the_publications_revi
     finally:
         with engine.begin() as connection:
             connection.execute(text("DELETE FROM vector_stores WHERE id = 'vs_pub'"))
+        command.upgrade(config, "head")
+
+
+@pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
+def test_going_back_comes_and_goes_beside_a_worker_that_holds_a_store_on_postgresql(
+    test_db: Session, postgres_url: str, direction: str
+) -> None:
+    """A worker locks the store, then its run. The revision waits for it rather than each for the other."""
+    engine = cast(Engine, test_db.get_bind())
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Back", organization_id=organization.id)
+    test_db.add(workspace)
+    test_db.commit()
+    workspace_id = workspace.id
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    failures: list[BaseException] = []
+
+    def migrate() -> None:
+        try:
+            if direction == "upgrade":
+                command.upgrade(config, _ROLLBACKS_REVISION)
+            else:
+                command.downgrade(config, _COSTS_REVISION)
+        except BaseException as exc:  # noqa: BLE001 - reported by the test's own thread
+            failures.append(exc)
+
+    def runs() -> list[tuple[str, bool]]:
+        with engine.connect() as connection:
+            query = "SELECT id, old_index_removed_at IS NOT NULL FROM vector_store_reindexes ORDER BY id"
+            return [(row[0], row[1]) for row in connection.execute(text(query))]
+
+    add_run = (
+        "INSERT INTO vector_store_reindexes (id, vector_store_id, workspace_id, status, from_index_version, "
+        "from_collection, from_embedding_model, to_index_version, to_collection, to_embedding_model, completed_at, "
+        "old_index_removed_at) VALUES (:id, 'vs_back', :workspace, 'completed', :left, 'c', 'm', :built, 'c2', 'm2', "
+        "now(), :removed)"
+    )
+    try:
+        command.downgrade(config, _COSTS_REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO vector_stores (id, workspace_id, metadata, collection_name, embedding_model) "
+                    "VALUES ('vs_back', :workspace, '{}', 'c', 'm')"
+                ),
+                {"workspace": workspace_id},
+            )
+            first = {"id": "vsri_1", "workspace": workspace_id, "left": 1, "built": 2, "removed": None}
+            connection.execute(text(add_run), first)
+        if direction == "downgrade":
+            command.upgrade(config, _ROLLBACKS_REVISION)
+            with engine.begin() as connection:
+                connection.execute(
+                    text(add_run), first | {"id": "vsri_2", "left": 2, "built": 1, "removed": "2026-12-30 00:00:00+00"}
+                )
+                connection.execute(text("UPDATE vector_store_reindexes SET rolls_back = 'vsri_1' WHERE id = 'vsri_2'"))
+                connection.execute(
+                    text(
+                        "INSERT INTO vector_store_jobs (id, generation, vector_store_id, workspace_id, kind, status, "
+                        "reindex_id) VALUES (:id, :id, 'vs_back', :workspace, 'reindex_store', 'succeeded', 'vsri_2')"
+                    ),
+                    {"id": uuid.uuid4(), "workspace": workspace_id},
+                )
+        migration = threading.Thread(target=migrate)
+        with engine.begin() as worker:
+            worker.execute(text("SELECT 1 FROM vector_stores WHERE id = 'vs_back' FOR UPDATE"))
+            migration.start()
+            asyncio.run(until_a_session_waits_on_a_lock(lambda: Session(engine)))
+            worker.execute(text("SELECT 1 FROM vector_store_reindexes WHERE id = 'vsri_1' FOR UPDATE"))
+        migration.join(timeout=60)
+        assert not migration.is_alive()
+        assert failures == []
+        assert runs() == [("vsri_1", direction == "downgrade")]
+        if direction == "downgrade":
+            with engine.connect() as connection:
+                jobs = text("SELECT COUNT(*) FROM vector_store_jobs WHERE vector_store_id = 'vs_back'")
+                assert connection.execute(jobs).scalar_one() == 0
+    finally:
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM vector_stores WHERE id = 'vs_back'"))
         command.upgrade(config, "head")
 
 

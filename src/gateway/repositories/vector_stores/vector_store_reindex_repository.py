@@ -7,7 +7,8 @@ from enum import StrEnum
 from functools import partial
 from typing import Any, Never
 
-from sqlalchemy import Select, Subquery, and_, case, delete, false, func, literal, or_, select, tuple_, update
+from sqlalchemy import ColumnElement, Select, Subquery, and_, case, delete, false, func, literal, or_, select, update
+from sqlalchemy.orm import aliased
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
@@ -76,9 +77,21 @@ def active_among(reindex_ids: Collection[str]) -> Subquery:
     )
 
 
+def _known_target() -> ColumnElement[str | None]:
+    """The provider:model a run embeds with, None where only its name says so: the rule of ``model_of``."""
+    undone = aliased(VectorStoreReindex)
+    return func.coalesce(
+        VectorStoreReindex.to_embedding_target,
+        select(undone.from_embedding_target)
+        .where(undone.id == VectorStoreReindex.rolls_back)
+        .correlate(VectorStoreReindex)
+        .scalar_subquery(),
+    )
+
+
 def paused_runs(audience: StoreAudience) -> Subquery:
-    """Those of every store ``audience`` reaches that is not being deleted. ``model`` is what the new index is made
-    with once it is ``prepared``, since the name may reach another model by now, and the name until then.
+    """Those of every store ``audience`` reaches that is not being deleted. ``model`` is what the run embeds with: a
+    name may reach another model by now, so it only counts where nothing says what it reached.
     """
     run = VectorStoreReindex
     return (
@@ -86,7 +99,7 @@ def paused_runs(audience: StoreAudience) -> Subquery:
             run.id,
             run.vector_store_id,
             run.to_index_version,
-            func.coalesce(run.to_embedding_target, run.to_embedding_model).label("model"),
+            func.coalesce(_known_target(), run.to_embedding_model).label("model"),
             run.to_embedding_target.is_not(None).label("prepared"),
             run.pauses,
         )
@@ -128,7 +141,7 @@ class WorkspaceMove:
         requested = case((run.to_dimension_requested.is_(True), run.to_embedding_dimension), else_=None)
         here = and_(run.to_embedding_model == self.model, requested.is_not_distinct_from(self.dimension))
         runs = (
-            select(run.vector_store_id, run.id, run.status, run.to_embedding_target, here.label("here"))
+            select(run.vector_store_id, run.id, run.status, _known_target().label("target"), here.label("here"))
             .where(run.status.in_(ACTIVE_REINDEX))
             .subquery()
         )
@@ -144,7 +157,7 @@ class WorkspaceMove:
                 stores,
                 runs.c.id.label("reindex_id"),
                 runs.c.status.label("reindex_status"),
-                runs.c.to_embedding_target.label("reindex_target"),
+                runs.c.target.label("reindex_target"),
                 standing.label("standing"),
             )
             .select_from(stores.outerjoin(runs, runs.c.vector_store_id == stores.c.id))
@@ -165,7 +178,7 @@ class SearchedModel:
     target: str | None
     """The provider:model it resolved to, None before the store's first file."""
     becomes: str | None
-    """The provider:model its new index is made with, None until a re-index has prepared one."""
+    """The provider:model its active run embeds with, None where only the name says so."""
 
 
 @dataclass(frozen=True)
@@ -186,6 +199,10 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         super().__init__(uow, VectorStoreReindex)
 
     async def add(self, **values: Any) -> VectorStoreReindex:
+        """The caller locks the store."""
+        if dialect_name(self.db) == "postgresql":
+            # One clock for all instances, read after the lock, so the runs of a store are in the order they began.
+            values["created_at"] = func.clock_timestamp()
         row = VectorStoreReindex(**values)
         self.db.add(row)
         async with _naming_the_caller():
@@ -317,15 +334,25 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         """The id and status of each store's last run, by store; no entry for a store that had none."""
         if not store_ids:
             return {}
-        last = (
-            select(VectorStoreReindex.vector_store_id, func.max(VectorStoreReindex.to_index_version))
+        latest_first = (
+            VectorStoreReindex.status.in_(ACTIVE_REINDEX).desc(),
+            VectorStoreReindex.created_at.desc(),
+            VectorStoreReindex.id.desc(),
+        )
+        runs = (
+            select(
+                VectorStoreReindex.vector_store_id,
+                VectorStoreReindex.id,
+                VectorStoreReindex.status,
+                func.row_number()
+                .over(partition_by=VectorStoreReindex.vector_store_id, order_by=latest_first)
+                .label("place"),
+            )
             .where(VectorStoreReindex.vector_store_id.in_(list(store_ids)))
-            .group_by(VectorStoreReindex.vector_store_id)
+            .subquery()
         )
         result = await self.db.execute(
-            select(VectorStoreReindex.vector_store_id, VectorStoreReindex.id, VectorStoreReindex.status).where(
-                tuple_(VectorStoreReindex.vector_store_id, VectorStoreReindex.to_index_version).in_(last)
-            )
+            select(runs.c.vector_store_id, runs.c.id, runs.c.status).where(runs.c.place == 1)
         )
         return {store_id: (reindex_id, status) for store_id, reindex_id, status in result.all()}
 
@@ -333,6 +360,17 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         result = await self.db.execute(
             select(VectorStoreReindex).where(
                 VectorStoreReindex.vector_store_id == store_id, VectorStoreReindex.status.in_(ACTIVE_REINDEX)
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def undone_by(self, run: VectorStoreReindex) -> VectorStoreReindex | None:
+        """The run that took the store back from this one: at most one does, since the old index is then in use."""
+        result = await self.db.execute(
+            select(VectorStoreReindex).where(
+                VectorStoreReindex.vector_store_id == run.vector_store_id,
+                VectorStoreReindex.rolls_back == run.id,
+                VectorStoreReindex.status == VectorStoreReindexStatus.COMPLETED,
             )
         )
         return result.scalar_one_or_none()
@@ -365,12 +403,13 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         return names
 
     async def kept_indexes(self, store_id: str) -> list[tuple[int, str]]:
-        """The version and collection of each index the store left and that is not removed yet."""
+        """The version and collection of each index the store left, did not go back to, and still has."""
         result = await self.db.execute(
             select(VectorStoreReindex.from_index_version, VectorStoreReindex.from_collection)
             .where(
                 VectorStoreReindex.vector_store_id == store_id,
                 VectorStoreReindex.status == VectorStoreReindexStatus.COMPLETED,
+                VectorStoreReindex.old_index_kept_until.is_not(None),
                 VectorStoreReindex.old_index_removed_at.is_(None),
             )
             .order_by(VectorStoreReindex.from_index_version)
