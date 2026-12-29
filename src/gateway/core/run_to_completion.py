@@ -1,5 +1,5 @@
-"""A client that drops the connection cancels the request and would lose the settlement's writes; a
-shield alone is not enough.
+"""Work that must land though its caller is cancelled, as a job past its time limit is, or a streamed
+answer whose client is gone; a shield alone is not enough.
 """
 
 from __future__ import annotations

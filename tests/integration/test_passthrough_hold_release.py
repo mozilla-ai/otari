@@ -33,7 +33,7 @@ from gateway.models.budgets import RESERVATION_ACTIVE, BudgetReservation, Scoped
 from gateway.models.tenancy import Organization
 from gateway.models.users import User
 from gateway.services.budgets import _ledger as ledger
-from gateway.services.budgets import increase_reservation, reserve_budget
+from gateway.services.budgets import increase_reservation, refund_reservation, reserve_budget
 
 from .conftest import ALL_KEY_SCOPES, app_for, build_test_client
 from .test_passthrough_disconnect import PROBE_BOOTSTRAP
@@ -258,7 +258,8 @@ def _interrupted_at_step(step: int | None, how: str) -> Iterator[Interruption]:
     """Interrupt the request at its ``step``-th database call, counted from just before it reserves.
 
     ``None`` lets it finish. A cancellation comes ``before`` the statement is sent, ``during`` it, or ``after`` it
-    landed, which hides the answer from an unshielded caller. ``failure`` makes the call fail with nothing landed.
+    landed, which hides the answer from an unshielded caller. ``failure`` makes the call fail with nothing landed, and
+    ``refused`` does as a connection the database refuses, which the driver raises as it is.
     """
 
     def counted(name: str) -> Any:
@@ -271,6 +272,9 @@ def _interrupted_at_step(step: int | None, how: str) -> Iterator[Interruption]:
             if len(interruption.steps) != step:
                 return await original(self, *args, **kwargs)
             interruption.landed = True
+            if how == "refused":
+                await self.rollback()
+                raise ConnectionRefusedError
             if how == "failure":
                 if name == "commit":
                     await self.rollback()
@@ -318,12 +322,12 @@ def _held_after_each(
                 answer = send()
             except (asyncio.CancelledError, concurrent.futures.CancelledError):
                 cancelled = True
-            except DBAPIError:
-                assert how == "failure"
+            except (DBAPIError, ConnectionRefusedError):
+                assert how in ("failure", "refused")
         assert interruption.steps[:step] == finished.steps[:step]
         if until_answered and gateway.answered > answered:
             break
-        if how != "failure" and not cancelled:
+        if how not in ("failure", "refused") and not cancelled:
             left.append((interruption.steps[-1], answer.status_code))
         if (now := gateway.held()) != held:
             left.append((interruption.steps[-1], now))
@@ -349,11 +353,72 @@ def test_a_request_cancelled_at_any_database_call_holds_nothing_and_pays_for_wha
     assert grown.await_count > 0 or route == "transcribe"
 
 
+@pytest.mark.parametrize("how", ["failure", "refused"])
 @pytest.mark.parametrize("route", ["embed", "transcribe"])
 def test_a_database_failure_at_any_call_before_the_provider_is_asked_leaves_nothing_held(
-    gateway: Gateway, route: str
+    gateway: Gateway, route: str, how: str
 ) -> None:
-    assert _held_after_each(gateway, getattr(gateway, route), "failure", until_answered=True) == []
+    assert _held_after_each(gateway, getattr(gateway, route), how, until_answered=True) == []
+
+
+@pytest.mark.parametrize("refused", [ConnectionRefusedError, TimeoutError])
+def test_a_ledger_row_with_no_connection_to_write_it_gives_the_ceilings_back(
+    gateway: Gateway, refused: type[Exception]
+) -> None:
+    _hold_on_ceilings_alone(gateway)
+    with patch.object(ledger, "record", AsyncMock(side_effect=refused)), pytest.raises(refused):
+        gateway.embed()
+
+    assert gateway.held() == {}
+    assert gateway.answered == 0
+
+
+def test_a_request_cancelled_while_a_failure_gives_its_holds_back_ends_cancelled(gateway: Gateway) -> None:
+    given_back = 0
+
+    async def failing(*_args: Any, **_kwargs: Any) -> None:
+        raise OperationalError("SELECT", {}, Exception("down"))
+
+    async def cancelled(db: AsyncSession, reservation: Any) -> None:
+        nonlocal given_back
+        given_back += 1
+        interruption.cancel()
+        await refund_reservation(db, reservation)
+
+    with (
+        _watched() as interruption,
+        patch.object(_passthrough, "resolve_model_pricing", failing),
+        patch.object(_passthrough, "refund_reservation", cancelled),
+        pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)),
+    ):
+        gateway.transcribe()
+
+    assert given_back == 1
+    assert gateway.held() == {}
+
+
+def test_a_funding_hold_that_fails_is_answered_though_its_rollback_fails_too(gateway: Gateway) -> None:
+    gateway.embed()
+    with _interrupted_at_step(None, "failure") as finished:
+        gateway.embed()
+    placing = next(i for i, step in enumerate(finished.steps, 1) if "probe_holds" in step)
+    answered = gateway.answered
+    failed = 0
+    rollback = AsyncSession.rollback
+
+    async def failing(db: AsyncSession) -> None:
+        nonlocal failed
+        await rollback(db)
+        if db is interruption.session and interruption.landed and not failed:
+            failed += 1
+            raise OperationalError("ROLLBACK", {}, Exception("down"))
+
+    with _interrupted_at_step(placing, "failure") as interruption, patch.object(AsyncSession, "rollback", failing):
+        assert gateway.embed().status_code == 503
+
+    assert failed == 1
+    assert gateway.held() == {}
+    assert gateway.answered == answered
 
 
 def _calls_left_holding(how: str, *, ledgered: bool = False) -> list[str]:

@@ -454,6 +454,48 @@ def test_a_store_whose_new_text_does_not_fit_the_budget_is_refused_by_name_and_t
     _post(client, api_key_header, expected=403)
 
 
+def _cancelled_while_giving_back(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The request is cancelled once, while its second check, which passes, gives its hold back."""
+    request: asyncio.Task[Any] | None = None
+    ask = PassthroughReindexPayments.admit_again
+    given_back: list[int] = []
+
+    async def asking(self: Any, *args: Any) -> Any:
+        nonlocal request
+        request = asyncio.current_task()
+        return await ask(self, *args)
+
+    async def cancelled(db: AsyncSession, handle: Any) -> None:
+        if request is not None and handle.token_estimate and not given_back:
+            given_back.append(handle.token_estimate)
+            request.cancel()
+            await asyncio.sleep(0)
+        await refund_reservation(db, handle)
+
+    monkeypatch.setattr(PassthroughReindexPayments, "admit_again", asking)
+    monkeypatch.setattr(_passthrough, "refund_reservation", cancelled)
+    return given_back
+
+
+def test_a_call_cancelled_while_a_passing_check_gives_its_hold_back_starts_no_more_stores(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _budget(client, master_key_header, test_db, token_limit=100_000)
+    grown, _other = sorted((ready, _add(test_db, ready)))
+    _filled_while_asked(monkeypatch, test_db, grown, 1)
+    given_back = _cancelled_while_giving_back(monkeypatch)
+    with pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)):
+        _post(client, api_key_header)
+    assert len(given_back) == 1
+    assert _moving(test_db) == set()
+    assert sum(user.reserved_tokens for user in test_db.query(User)) == 0
+
+
 def _cancelled_while_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """The request is cancelled while the budget refuses its second check."""
     request: asyncio.Task[Any] | None = None
@@ -667,8 +709,9 @@ def test_nothing_begins_when_a_call_is_cancelled_while_its_hold_cannot_be_given_
     funds = _HoldThatStays()
     app.state.container.bind(BillingPort, lambda _session: funds)
     body = {"embedding_model": _LARGE} if path == _ALL else None
-    response = client.post(path, json=body, headers=api_key_header)
-    assert (response.status_code, len(funds.held)) == (503, 1), response.text
+    with pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)):
+        client.post(path, json=body, headers=api_key_header)
+    assert len(funds.held) == 1
     assert funds.asked_back == funds.held
     test_db.expire_all()
     active = [run.status for run in test_db.query(VectorStoreReindex)]

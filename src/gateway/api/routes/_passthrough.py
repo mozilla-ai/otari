@@ -380,6 +380,12 @@ class StoppedBeforeSendingError(HTTPException):
         super().__init__(status.HTTP_409_CONFLICT, "Nothing is sent.")
 
 
+def _fate_of_hold(reservation: ReservationHandle) -> str:
+    if reservation.reservation_id is None:
+        return "it has no ledger row, so no sweep gives its hold back"
+    return "its hold waits for the sweep"
+
+
 async def _finish_or_cancel(work: Awaitable[ResultT]) -> ResultT:
     """``run_to_completion`` raises the work's own error in place of a cancellation that arrived meanwhile. Here
     the cancellation wins, since a caller that goes on after a refusal must not go on after a cancellation.
@@ -588,6 +594,21 @@ async def run_passthrough(
         # Set here, since a cancelled caller gets the cancellation in place of a result.
         given_back = released
 
+    async def release_or_log(reservation: ReservationHandle, ended: str) -> None:
+        """Logs a failure rather than raising it, since ``run_to_completion`` would raise it in place of a
+        cancellation.
+        """
+        try:
+            await release_and_refund(reservation)
+        except Exception as exc:
+            logger.error(
+                "Could not refund reservation %s for %s (%s); %s",
+                reservation.reservation_id,
+                ended,
+                describe_port_error(exc),
+                _fate_of_hold(reservation),
+            )
+
     async def _reserve(estimated_cost: Decimal, *, row_model: str, row_provider: str | None) -> ReservationHandle:
         """``usage_logs.user_id`` is a foreign key to ``users``, so an unknown user's 404 is left
         unlogged.
@@ -647,8 +668,8 @@ async def run_passthrough(
     async def _roll_back(failed: str) -> None:
         try:
             await db.rollback()
-        except DATABASE_ERRORS as exc:
-            logger.warning("Could not roll back a failed %s: %s", failed, describe_database_error(exc))
+        except Exception as exc:
+            logger.warning("Could not roll back a failed %s: %s", failed, describe_port_error(exc))
 
     async def _serve_hosted(
         resolved: ResolvedProvider, reservation: ReservationHandle, country_gate: CountryGate
@@ -1104,7 +1125,7 @@ async def run_passthrough(
                     deployment_charge.organization_id,
                     describe_port_error(exc),
                 )
-                await db.rollback()
+                await _roll_back("funding hold")
                 raise await _refuse(
                     reservation, resolved, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL
                 ) from exc
@@ -1138,23 +1159,10 @@ async def run_passthrough(
 
             async def give_back() -> None:
                 # An interrupted statement leaves the session unusable until it is rolled back.
-                await db.rollback()
-                await release_and_refund(unused)
+                await _roll_back("request")
+                await release_or_log(unused, "a request that ended before its provider call")
 
-            try:
-                await run_to_completion(give_back())
-            except asyncio.CancelledError:
-                # The refund it shielded has landed, so only what ended the request goes on.
-                pass
-            except Exception as refund_error:
-                logger.error(
-                    "Could not refund reservation %s for a request that ended before its provider call (%s); %s",
-                    unused.reservation_id,
-                    describe_port_error(refund_error),
-                    "its hold waits for the sweep"
-                    if unused.reservation_id is not None
-                    else "it has no ledger row, so no sweep gives its hold back",
-                )
+            await run_to_completion(give_back())
         raise
 
     usage_workspace_id = workspace_id
@@ -1188,41 +1196,15 @@ async def run_passthrough(
         served = True
 
     except (HTTPException, TenancyError) as refusal:
-        # Shielded like the cancellation below, so a task cancelled between the two writes does not
-        # keep the hold it was about to give back.
-        try:
-            await run_to_completion(release_and_refund(reservation))
-        except asyncio.CancelledError:
-            # A refusal raised from a cancelled scope carries that cancellation; the refund it
-            # shielded has landed, so only the refusal goes.
-            pass
-        except Exception as refund_error:
-            logger.error(
-                "Could not refund reservation %s for a refused request (%s); its hold waits for the sweep",
-                reservation.reservation_id,
-                describe_port_error(refund_error),
-            )
+        # A cancellation that arrives meanwhile is raised here in place of the refusal, which a caller may go on after.
+        await run_to_completion(release_or_log(reservation, "a refused request"))
         if isinstance(refusal, StoppedBeforeSendingError) and not given_back:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL) from refusal
         raise
     except asyncio.CancelledError:
         # A task cancelled during the provider call was never served, so its hold goes back here;
         # CancelledError never reaches the handler below.
-        try:
-            await run_to_completion(release_and_refund(reservation))
-        except asyncio.CancelledError:
-            # Refunding is shielded, so a cancellation raised from it is the cancellation arriving
-            # again, not a refund failure.
-            pass
-        except Exception as refund_error:
-            # Nothing was served, so nothing is owed: the hold stays for the sweep rather than
-            # being recorded as spend.
-            logger.error(
-                "Could not refund reservation %s after a cancelled request before the provider answered (%s); "
-                "its hold waits for the sweep",
-                reservation.reservation_id,
-                describe_port_error(refund_error),
-            )
+        await run_to_completion(release_or_log(reservation, "a request cancelled before the provider answered"))
         raise
     except Exception as e:
         if hosted_instance is not None:
@@ -1631,9 +1613,10 @@ async def _record_what_was_owed(
         raise
     except Exception as retry:
         logger.error(
-            "Could not record what reservation %s owed either (%r); its hold waits for the sweep",
+            "Could not record what reservation %s owed either (%r); %s",
             reservation.reservation_id,
             describe_port_error(retry),
+            _fate_of_hold(reservation),
         )
         return False
     return True
