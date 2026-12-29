@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Any, NamedTuple
 
 from fastapi import HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -95,6 +95,12 @@ class ExternalUsageEvent(BaseModel):
     duration_ms: int | None = Field(default=None, ge=0, le=_MAX_TOKENS)
     session_label: str | None = Field(default=None, max_length=256, pattern=_IDENT_PATTERN)
     user_id: str | None = Field(default=None, max_length=256)
+
+    @model_validator(mode="after")
+    def _total_fits_its_column(self) -> "ExternalUsageEvent":
+        if self.input_tokens + self.output_tokens > _MAX_TOKENS:
+            raise ValueError(f"input_tokens and output_tokens together must be at most {_MAX_TOKENS}")
+        return self
 
 
 class ExternalEventsRequest(BaseModel):
@@ -519,7 +525,7 @@ def _build_row(
 async def _insert_rows(
     db: AsyncSession,
     source: str,
-    rows: list[UsageLog],
+    rows: list[tuple[int, UsageLog]],
     result: ExternalIngestResult,
 ) -> None:
     """A refusal other than a duplicate (an API key deleted mid-import) fails the statement, so the
@@ -536,7 +542,7 @@ async def _insert_rows(
     # A bulk insert is no ORM flush, so the rows it wrote are added to their hours here.
     rollup = UsageRollupRepository(db)
     try:
-        inserted = await insert(db, rows)
+        inserted = await insert(db, [row for _, row in rows])
         await rollup.add_rows(inserted)
         await db.commit()
     except IntegrityError:
@@ -547,7 +553,7 @@ async def _insert_rows(
         return
 
     refused = 0
-    for row in rows:
+    for index, row in rows:
         try:
             inserted = await insert(db, [row])
             await rollup.add_rows(inserted)
@@ -555,7 +561,7 @@ async def _insert_rows(
         except IntegrityError:
             await db.rollback()
             refused += 1
-            result.duplicate += 1
+            _reject(result, index, row.source_event_id, "The database refused this event.")
         else:
             result.accepted += len(inserted)
             result.duplicate += 1 - len(inserted)
@@ -597,7 +603,7 @@ async def ingest_external_events(
     # workspace.
     usage_workspace_id = await resolve_workspace_id(db, api_key)
 
-    rows: list[UsageLog] = []
+    rows: list[tuple[int, UsageLog]] = []
 
     candidate_users = sorted(u for u in ({request.user_id, key_user} | {e.user_id for e in request.events}) if u)
     active_users: set[str] = set()
@@ -645,7 +651,7 @@ async def ingest_external_events(
         # price records ``cost=null`` and the row still lands.
         pricing = _resolve_pricing(pricing_index, event.provider, event.model, event.timestamp)
         row = _build_row(request.source, target_user, event, pricing, api_key_id, usage_workspace_id)
-        rows.append(row)
+        rows.append((index, row))
         if priced is not None and row.cost is not None:
             priced.append(
                 PricedEvent(
