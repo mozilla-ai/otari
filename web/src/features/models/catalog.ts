@@ -23,7 +23,7 @@ import type { UrlState } from "@/shared/helpers/urlState"
 // What the list can be narrowed by, and how a row is sorted. Pure, so the page
 // stays a composition and these can be pinned on their own.
 
-export const CATALOG_VIEWS = ["list", "table"] as const
+const CATALOG_VIEWS = ["list", "table"] as const
 export type CatalogView = (typeof CATALOG_VIEWS)[number]
 
 export const CATALOG_VIEW_OPTIONS = [

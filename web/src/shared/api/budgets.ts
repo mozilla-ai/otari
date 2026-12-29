@@ -430,7 +430,7 @@ export function useDeleteOrganizationSpendCeiling() {
 }
 
 /** A workspace membership's ceiling, as either surface reports it. */
-export type MemberCeilingRow = Pick<
+type MemberCeilingRow = Pick<
   ScopedBudget | OrganizationSpendCeiling,
   "id" | "budget_id" | "scope_id"
 >

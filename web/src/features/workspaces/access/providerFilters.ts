@@ -9,7 +9,7 @@ import { providerDisplayName } from "@/shared/helpers/providers"
 /** Chips a list shows in the tab before "+N more", and the dialog before "N selected". */
 export const CHIP_LIMIT = 8
 /** Characters a chip label keeps before it is cut, with the whole name in its `title`. */
-export const LABEL_LIMIT = 32
+const LABEL_LIMIT = 32
 
 /** Which filter a list belongs to: providers, or the companies that built the models. */
 export type FilterKind = "providers" | "vendors"
@@ -85,7 +85,7 @@ export function storedFilters(
 }
 
 /** The four lists as a request sends them; null or empty clears one. */
-export interface ProviderFilterPayload {
+interface ProviderFilterPayload {
   allowed_providers: string[] | null
   blocked_providers: string[] | null
   allowed_vendors: string[] | null
@@ -236,7 +236,7 @@ export function providerExclusion(
  * A name folded for search: lowercased, with spaces and punctuation dropped,
  * so "Deep Infra", "DeepInfra" and "deepinfra" all find the same provider.
  */
-export function searchKey(text: string): string {
+function searchKey(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
 }
 
@@ -313,7 +313,7 @@ export function labelOf(
  * A stored name where the preview cannot say how it reads. The gateway stores
  * names lowercased, so an unknown maker is capitalized.
  */
-export function storedLabel(kind: FilterKind, name: string): string {
+function storedLabel(kind: FilterKind, name: string): string {
   const known = providerDisplayName(name)
   if (kind === "providers" || known !== name) return known
   return name
@@ -365,7 +365,7 @@ export function refusesEverything(
 }
 
 /** How many names a banner spells out before "and N more". */
-export const BANNER_NAMES = 3
+const BANNER_NAMES = 3
 
 /**
  * What the Models page says about the organization's filters: one sentence per

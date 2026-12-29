@@ -62,7 +62,7 @@ export interface ContextMap {
 }
 
 /** Where the input came from, in the provider's own counts. */
-export interface CacheCounts {
+interface CacheCounts {
   read: number
   write: number
   fresh: number
@@ -464,7 +464,7 @@ const MIN_COUNT_HEIGHT = 56
 const MIN_CATEGORY_WIDTH = 150
 
 /** What a block of this size can write on itself. */
-export interface BlockLabel {
+interface BlockLabel {
   /** The title, or the shorter category when the title does not fit, or nothing. */
   text?: string
   count: boolean

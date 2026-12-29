@@ -18,7 +18,7 @@ export interface Explanation {
  * An MCP server's page, in the workspace the call ran in, with its access test
  * set to one key and tool when both are known.
  */
-export interface McpServerLink {
+interface McpServerLink {
   serverId: string
   workspace?: string
   key?: string

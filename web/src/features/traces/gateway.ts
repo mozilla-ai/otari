@@ -183,7 +183,7 @@ function guardrailEvent(
   }
 }
 
-export type LaterCalls = {
+type LaterCalls = {
   terminalOutcome: "error" | "cancelled" | undefined
   // The first later call of the request that answered.
   answer: TraceSpan | undefined
