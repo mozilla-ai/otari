@@ -328,9 +328,9 @@ describe("DashboardPage", () => {
       show()
       const [a, b, c, d] = await rows()
       await waitFor(() =>
-        expect(a).toHaveTextContent("fix-login1 edit, 12 commandsweb"),
+        expect(a).toHaveTextContent("fix-login1 edit, 12 commands"),
       )
-      expect(b).toHaveTextContent("1 readweb")
+      expect(b).toHaveTextContent("1 read")
       expect(c).toHaveTextContent("Answered")
       // It got no answer, so that is not said of it.
       expect(d).toHaveTextContent("Claude Code")
@@ -341,8 +341,36 @@ describe("DashboardPage", () => {
       api({ answers: [testActivity({ sessions })], tools: "refused" })
       show()
       const [a, b] = await rows()
-      expect(a).toHaveTextContent("fix-loginweb")
-      await waitFor(() => expect(b).toHaveTextContent("Claude Codeweb"))
+      expect(a).toHaveTextContent("fix-login")
+      await waitFor(() => expect(b).toHaveTextContent("Claude Code"))
+    })
+
+    it("does not say what was done before where the answer begins", async () => {
+      const runs = ["a", "b"].map((session) => ({ session, tool: "Read", at }))
+      api({
+        answers: [testActivity({ sessions })],
+        tools: testTools(runs, at),
+      })
+      show()
+      const [a, b, c] = await rows()
+      await waitFor(() => expect(a).toHaveTextContent("fix-login1 read"))
+      expect(b).not.toHaveTextContent("1 read")
+      expect(c).not.toHaveTextContent("Answered")
+    })
+
+    it("asks for no tools where nothing ran in the view", async () => {
+      const yesterday = [{ id: "a", calls: [{ at: at - DAY, cost: 1 }] }]
+      api({ answers: [testActivity({ sessions: yesterday })] })
+      show()
+      await chart()
+      const asked = () =>
+        vi
+          .mocked(fetch)
+          .mock.calls.filter(([url]) => String(url).includes("/activity/tools"))
+      await waitFor(() => expect(asked()).toHaveLength(1))
+      await userEvent.click(screen.getByRole("radio", { name: "Today" }))
+      expect(await screen.findByText("Nothing ran in this view.")).toBeVisible()
+      expect(asked()).toHaveLength(1)
     })
 
     it("waits to name one that only what it did can name", async () => {
@@ -358,12 +386,12 @@ describe("DashboardPage", () => {
       const calls = [
         { at, cost: 5, model: "big", in: 200_000, out: 0 },
         { at, cost: 1, model: "small", in: 3_000_000, out: 0 },
-      ]
+      ].map((call) => ({ ...call, task: "acme/web@fix-login" }))
       api({ answers: [testActivity({ sessions: [{ id: "a", calls }] })] })
       show()
       const [row] = await rows()
       const link = within(row).getByRole("link", {
-        name: /3\.2M tokens, small 3\.0M, big 200K, \$6\.00, open in Traces$/,
+        name: /^fix-login, web, .+3\.2M tokens, small 3\.0M, big 200K, \$6\.00, open in Traces$/,
       })
       expect(link).toHaveAttribute(
         "href",

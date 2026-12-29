@@ -338,10 +338,15 @@ class TraceService:
         start, end = _activity_window(filters, retention_days)
         async with self._uow:
             matching = self._traces.matching(scope.reach, dataclasses.replace(filters, start=start, end=end))
-            fold = ToolFold(await self._spans.refused_tools(matching))
+            fold = ToolFold(await self._spans.refused_tools(matching, limit=MAX_ACTIVITY_SPANS))
+            read = 0
             async for runs in self._spans.tool_runs(matching, start=start, end=end, limit=MAX_ACTIVITY_SPANS):
-                fold.add(runs)
-        return dataclasses.replace(fold.result(start, end), organization_id=scope.organization_id)
+                await asyncio.to_thread(fold.add, runs)
+                read += len(runs)
+                if read == MAX_ACTIVITY_SPANS:
+                    start = _just_after(runs[-1].at)
+        tools = await asyncio.to_thread(fold.result, start, end)
+        return dataclasses.replace(tools, organization_id=scope.organization_id)
 
     async def count(self, scope: TraceScope, filters: TraceFilter) -> int:
         async with self._uow:
@@ -690,11 +695,14 @@ def _with_room(newest: list[ActivitySession], start: datetime) -> tuple[list[Act
     for number, session in enumerate(newest):
         room -= session.span_count
         if number and (room < 0 or number == MAX_ACTIVITY_SESSIONS):
-            # The answer gives its start in whole milliseconds.
-            left_out = session.last_activity_at
-            start = left_out.replace(microsecond=left_out.microsecond // 1000 * 1000) + timedelta(milliseconds=1)
+            start = _just_after(session.last_activity_at)
             return [one for one in newest[:number] if one.last_activity_at >= start], start
     return newest, start
+
+
+def _just_after(moment: datetime) -> datetime:
+    """The next whole millisecond, since that is what an answer gives its start in."""
+    return moment.replace(microsecond=moment.microsecond // 1000 * 1000) + timedelta(milliseconds=1)
 
 
 def _bucket_starts(lower: datetime, upper: datetime, grain: timedelta, limit: int) -> list[datetime]:

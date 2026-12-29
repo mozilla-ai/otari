@@ -10,6 +10,9 @@ describe("what a tool does", () => {
     [tool("Grep"), "search", "searches"],
     [tool("MultiEdit"), "edit", "edits"],
     [tool("made_up"), "other action", "other actions"],
+    // A server's tool is that server's, whatever its name is short for elsewhere.
+    [tool("search", "notion"), "Notion call", "Notion calls"],
+    [tool("read", "github"), "GitHub call", "GitHub calls"],
     [tool("mcp__github__list_issues", "github"), "GitHub call", "GitHub calls"],
     [
       tool("mcp__github__create_pull_request", "github"),

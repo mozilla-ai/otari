@@ -49,14 +49,14 @@ export function useDone(
   return {
     isReading: isPending || isPlaceholderData,
     didOf: (row) => {
-      if (!data) return undefined
+      // Where there was too much to read, it begins later than was asked.
+      if (!data || row.start < data.start) return undefined
       const { workspace_id, id } = sessions
       const did = done?.get(
         dayKey(workspace_id[row.session], id[row.session], row.start),
       )
-      // A tool can have run since this was read, or before it begins.
-      const isKnown = row.start >= data.start && row.end <= data.end
-      return did ?? (isKnown ? "" : undefined)
+      // A tool can have run since this was read.
+      return did ?? (row.end <= data.end ? "" : undefined)
     },
   }
 }

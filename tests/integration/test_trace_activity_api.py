@@ -2,7 +2,8 @@
 
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -337,13 +338,12 @@ def test_tools_are_counted_by_session_for_those_the_list_shows(client: TestClien
     assert refused.status_code == status.HTTP_403_FORBIDDEN
 
 
-def test_a_tool_counts_when_it_ran_and_not_where_it_was_stopped(
-    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
-) -> None:
+@contextmanager
+def _more_of_mine(db_session_factory: Callable[[], Session]) -> Iterator[tuple[Callable[..., None], datetime]]:
+    """Adds spans to ``s-mine``, a ``Bash`` its agent reported unless told otherwise, and says when it began."""
     with db_session_factory() as session:
         call = session.scalars(select(TraceSpan).filter_by(trace_id="s-mine", kind="llm")).one()
-        started = call.start_time
-        assert started is not None
+        assert call.start_time is not None
 
         def add(span_id: str, **fields: Any) -> None:
             made: dict[str, Any] = {
@@ -351,6 +351,23 @@ def test_a_tool_counts_when_it_ran_and_not_where_it_was_stopped(
             } | fields  # fmt: skip
             session.add(TraceSpan(workspace_id=call.workspace_id, trace_id="s-mine", span_id=span_id, **made))
 
+        yield add, call.start_time
+        session.commit()
+
+
+def _tools(client: TestClient, world: dict[str, str]) -> dict[tuple[str, str | None], int]:
+    tools = _activity(client, world["member"], f"{_ORGANIZATION}/activity/tools")
+    counted: dict[tuple[str, str | None], int] = {}
+    for tool, count in zip(tools["runs"]["tool"], tools["runs"]["count"], strict=True):
+        name, server = tools["tools"][tool]["name"], tools["tools"][tool]["server"]
+        counted[(name, server)] = counted.get((name, server), 0) + count
+    return counted
+
+
+def test_a_tool_counts_when_it_ran_and_not_where_it_was_stopped(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    with _more_of_mine(db_session_factory) as (add, started):
         add("ran", start_time=started)
         add("again", start_time=started)
         add("blocked", start_time=started, outcome="blocked")
@@ -361,18 +378,32 @@ def test_a_tool_counts_when_it_ran_and_not_where_it_was_stopped(
         add("of-the-provider", tool_name="web_search", parent_span_id="llm-1")
         add("of-a-server", tool_name="mcp__linear__get_issue", start_time=started)
         add("by-the-gateway", tool_name="get_page", start_time=started, attributes={"otari.mcp.server": "notion"})
-        session.commit()
 
-    tools = _activity(client, world["member"], f"{_ORGANIZATION}/activity/tools")
-
-    counted: dict[tuple[str, str | None], int] = {}
-    for tool, count in zip(tools["runs"]["tool"], tools["runs"]["count"], strict=True):
-        name, server = tools["tools"][tool]["name"], tools["tools"][tool]["server"]
-        counted[(name, server)] = counted.get((name, server), 0) + count
-    assert counted == {
+    assert _tools(client, world) == {
         ("Bash", None): 2,
         ("web_search", None): 1,
         ("mcp__linear__get_issue", "linear"): 1,
         ("get_page", "notion"): 1,
         ("tool-mine", None): 1,
     }
+
+
+def test_a_tool_the_gateway_and_the_agent_both_stored_counts_once_and_as_the_agent_says(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    with _more_of_mine(db_session_factory) as (add, started):
+        at = {"start_time": started}
+        # A client can give two calls one id.
+        for number in (1, 2):
+            add(f"asked-{number}", origin="gateway", tool_call_id="tc-twice", end_time=started)
+            add(f"ran-{number}", tool_call_id="tc-twice", **at)
+        add("asked-refused", origin="gateway", tool_name="Write", tool_call_id="tc-refused", **at)
+        add("refused", tool_name="Write", tool_call_id="tc-refused", **at)
+        add("said-no", kind="step", parent_span_id="refused", attributes={"otari.tool.decision": "reject"}, **at)
+        add("asked-blocked", origin="gateway", tool_name="Edit", tool_call_id="tc-blocked", **at)
+        add("blocked", tool_name="Edit", tool_call_id="tc-blocked", outcome="blocked", **at)
+        add("asked-only", origin="gateway", tool_name="Read", tool_call_id="tc-asked", **at)
+        add("not-its-run", kind="step", tool_call_id="tc-asked", **at)
+        add("asked-with-no-id", origin="gateway", tool_name="Read", **at)
+
+    assert _tools(client, world) == {("Bash", None): 2, ("Read", None): 2, ("tool-mine", None): 1}

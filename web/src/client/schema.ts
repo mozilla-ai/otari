@@ -6088,7 +6088,8 @@ export interface paths {
          * @description How often the sessions of a window ran each tool, for each quarter of an hour.
          *
          *     The window and the filters are those of `/activity`, but only what ran between ``start`` and
-         *     ``end`` is counted. The newest 500,000 are, where there are more.
+         *     ``end`` is counted. A window that holds too much starts later, at the ``start`` of the answer. A tool
+         *     call that both the gateway and the agent stored counts once.
          */
         get: operations["organization-traces-trace_activity_tools"];
         put?: never;
@@ -8511,7 +8512,8 @@ export interface paths {
          * @description How often the sessions of a window ran each tool, for each quarter of an hour.
          *
          *     The window and the filters are those of `/activity`, but only what ran between ``start`` and
-         *     ``end`` is counted. The newest 500,000 are, where there are more.
+         *     ``end`` is counted. A window that holds too much starts later, at the ``start`` of the answer. A tool
+         *     call that both the gateway and the agent stored counts once.
          */
         get: operations["traces-trace_activity_tools"];
         put?: never;

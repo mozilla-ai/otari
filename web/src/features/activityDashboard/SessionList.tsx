@@ -23,14 +23,15 @@ const COLUMNS =
   "@min-[60rem]:grid-cols-[5.5rem_6rem_13rem_minmax(0,3.6fr)_minmax(0,1fr)_4.5rem_4.5rem_5rem]"
 /** Two lines where there is little room, and one line of columns where there is more. */
 const ROW = `grid h-14 grid-cols-[4rem_minmax(0,1fr)_auto] content-center items-center gap-x-4 gap-y-0.5 border-b border-border-subtle px-(--pad) text-caption last:border-border @min-[60rem]:h-9 @min-[60rem]:gap-0 @min-[60rem]:pointer-coarse:h-11 ${COLUMNS}`
-/** Where each part goes in both. */
+/** Where each part goes in both. Of the two lines, the second has the models and the repo in one place. */
 const AT = {
   started: "col-start-1 row-start-2 @min-[60rem]:row-start-1",
   size: "col-start-1 row-start-1 @min-[60rem]:col-start-2",
-  models:
-    "col-start-2 row-start-2 @min-[60rem]:col-start-3 @min-[60rem]:row-start-1",
+  where:
+    "col-start-2 row-start-2 flex min-w-0 items-center gap-2 @min-[60rem]:contents",
+  models: "@min-[60rem]:col-start-3 @min-[60rem]:row-start-1",
   session: "col-start-2 row-start-1 @min-[60rem]:col-start-4",
-  repo: "hidden @min-[60rem]:col-start-5 @min-[60rem]:block",
+  repo: "max-w-1/2 shrink-0 @min-[60rem]:col-start-5 @min-[60rem]:row-start-1 @min-[60rem]:max-w-none",
   failed:
     "col-start-3 row-start-2 @min-[60rem]:col-start-6 @min-[60rem]:row-start-1",
   took: "hidden @min-[60rem]:col-start-7 @min-[60rem]:block",
@@ -76,14 +77,16 @@ export const SessionListLoading = () => (
           <span className={AT.size}>
             <Blank className="w-16" />
           </span>
-          <span className={AT.models}>
-            <Blank className="w-32" />
+          <span className={AT.where}>
+            <span className={AT.models}>
+              <Blank className="w-32" />
+            </span>
+            <span className={AT.repo}>
+              <Blank className="w-14" />
+            </span>
           </span>
           <span className={AT.session}>
             <Blank className={name} />
-          </span>
-          <span className={AT.repo}>
-            <Blank className="w-14" />
           </span>
           <span className={`${AT.took} text-right`}>
             <Blank className="w-7" />
@@ -97,30 +100,30 @@ export const SessionListLoading = () => (
   </section>
 )
 
-export function SessionList({
-  ledger,
-  days,
-  now,
-}: {
+interface ListProps {
   ledger: Ledger
   days: SessionDay[]
   now: number
-}) {
+}
+
+export function SessionList(props: ListProps) {
+  if (props.days.length) return <Days {...props} />
+  return (
+    <p className="border-b border-border px-(--pad) py-10 text-caption">
+      Nothing ran in this view.
+    </p>
+  )
+}
+
+function Days({ ledger, days, now }: ListProps) {
   const [asked, setAsked] = useState<ReadonlyMap<number, number>>(new Map())
   const [shownDays, setShownDays] = useState(DAYS)
   const shown = days.slice(0, shownDays)
   const done = useDone(
     ledger,
-    shown.at(-1)?.day ?? now,
-    dayAfter(shown[0]?.day ?? now, 1),
+    shown[shown.length - 1].day,
+    dayAfter(shown[0].day, 1),
   )
-  if (days.length === 0) {
-    return (
-      <p className="border-b border-border px-(--pad) py-10 text-caption">
-        Nothing ran in this view.
-      </p>
-    )
-  }
   return (
     <section aria-label="Sessions" className="@container">
       <Head />
@@ -205,6 +208,7 @@ function Row({
   const title = named || said || agent?.name || "Session"
   const label = [
     title,
+    ...(row.repo ? [row.repo] : []),
     clock(row.start),
     `${tokensOf(row.tokens).join("")} tokens`,
     ...tokensByModel(row).map(
@@ -232,7 +236,12 @@ function Row({
       <span className={`${AT.size} flex self-stretch`}>
         <TokenBlock {...{ row, ledger }} />
       </span>
-      <Models lanes={row.models} ledger={ledger} />
+      <span className={AT.where}>
+        <Models lanes={row.models} ledger={ledger} />
+        <span className={`${AT.repo} truncate text-subtle @min-[60rem]:pr-3`}>
+          {row.repo}
+        </span>
+      </span>
       <span
         className={`${AT.session} flex min-w-0 items-center gap-2 @min-[60rem]:gap-3 @min-[60rem]:pr-4`}
       >
@@ -252,7 +261,6 @@ function Row({
           </span>
         )}
       </span>
-      <span className={`${AT.repo} truncate pr-3 text-subtle`}>{row.repo}</span>
       <span className={`${AT.failed} text-right whitespace-nowrap text-danger`}>
         {row.failed ? `${formatCount(row.failed)} failed` : null}
       </span>

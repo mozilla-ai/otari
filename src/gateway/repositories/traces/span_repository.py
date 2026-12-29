@@ -141,7 +141,7 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
     ) -> AsyncIterator[list[StoredToolRun]]:
         """The tool calls of those sessions from ``start`` to ``end``, newest first, without the blocked ones."""
         matched = sessions.subquery()
-        asker = aliased(TraceSpan)
+        asker, reported = aliased(TraceSpan), aliased(TraceSpan)
         # A tool the provider ran has no times of its own, only those of the call it ran in.
         asked = (
             select(asker.end_time)
@@ -153,6 +153,16 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
             .scalar_subquery()
         )
         at = func.coalesce(TraceSpan.start_time, TraceSpan.end_time, asked)
+        # The gateway stores a call the model asked for, and the agent that ran it can report the same one. The
+        # agent knows whether it ran.
+        is_reported = exists().where(
+            TraceSpan.origin == "gateway",
+            reported.workspace_id == TraceSpan.workspace_id,
+            reported.trace_id == TraceSpan.trace_id,
+            reported.tool_call_id == TraceSpan.tool_call_id,
+            reported.kind == "tool",
+            reported.origin == "otlp",
+        )
         result = await self.db.stream(
             select(
                 TraceSpan.workspace_id,
@@ -166,15 +176,15 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
                 matched,
                 and_(TraceSpan.workspace_id == matched.c.workspace_id, TraceSpan.trace_id == matched.c.trace_id),
             )
-            .where(TraceSpan.kind == "tool", TraceSpan.outcome != "blocked", at >= start, at < end)
+            .where(TraceSpan.kind == "tool", TraceSpan.outcome != "blocked", at >= start, at < end, ~is_reported)
             .order_by(at.desc(), TraceSpan.workspace_id, TraceSpan.trace_id, TraceSpan.span_id)
             .limit(limit)
         )
         async for rows in result.partitions(_CALLS_PER_PART):
             yield [StoredToolRun(*row) for row in rows]
 
-    async def refused_tools(self, sessions: Select[uuid.UUID, str]) -> set[tuple[uuid.UUID, str, str]]:
-        """The tool calls an agent said were refused in a span of its own, by workspace, trace and span."""
+    async def refused_tools(self, sessions: Select[uuid.UUID, str], *, limit: int) -> set[tuple[uuid.UUID, str, str]]:
+        """The newest tool calls an agent said were refused in a span of its own, by workspace, trace and span."""
         matched = sessions.subquery()
         result = await self.db.execute(
             select(TraceSpan.workspace_id, TraceSpan.trace_id, TraceSpan.parent_span_id)
@@ -187,6 +197,8 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
                 TraceSpan.parent_span_id.is_not(None),
                 TraceSpan.attributes["otari.tool.decision"].as_string() == "reject",
             )
+            .order_by(func.coalesce(TraceSpan.start_time, TraceSpan.end_time).desc())
+            .limit(limit)
         )
         return {(row[0], row[1], str(row[2])) for row in result.all()}
 

@@ -73,9 +73,7 @@ function serverName(server: string): string {
 }
 
 export function nounOf({ name, server }: Tool): Noun {
-  const known = BY_TOOL.get(name.toLowerCase())
-  if (known) return known
-  if (!server) return OTHER
+  if (!server) return BY_TOOL.get(name.toLowerCase()) ?? OTHER
   if (name.split("__").at(-1) === "create_pull_request") return PULL_REQUEST
   return noun(`${serverName(server)} call`)
 }

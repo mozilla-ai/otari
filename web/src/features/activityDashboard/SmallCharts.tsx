@@ -30,7 +30,7 @@ import {
 } from "./paths"
 import { axisOf, binName, type Period, placeOf } from "./period"
 import { useSize } from "./useSize"
-import { clocked, clockedRest, clockedRound } from "./words"
+import { clocked, clockedParts, clockedRound } from "./words"
 
 const HEIGHT = 88
 /** How near the day pointed at comes to another word before that one makes way. */
@@ -250,6 +250,7 @@ export function TimeChart({
   const { ref, x, bar, name, width, column, plot } = useSmall(props)
   const read = readingOf(props)
   const slow = slowest.bins[props.pointing.bin] ?? slowest.whole
+  const parts = clockedParts(read.time, slow)
   const most = Math.max(1000, ...bins.map((one) => one.time)) * 1.12
   const y = (value: number) => HEIGHT - (value / most) * HEIGHT
   const grid = props.whole.calls ? [clockUnder(most)] : []
@@ -274,18 +275,18 @@ export function TimeChart({
         <Figure
           name="Most calls"
           swatch="bg-chart-cat-1"
-          value={read.time > slow ? clockedRest(read.time, slow) : "None"}
+          value={read.time > slow ? parts.rest : "None"}
         />
         <Figure
           name="Slowest 10%"
           swatch="bg-chart-cat-other"
-          value={slow ? clocked(slow) : "None"}
+          value={slow ? parts.part : "None"}
         />
       </div>
       <div ref={ref}>
         <Plot
           label="Model time"
-          said={`${name} ${clocked(read.time)}, ${clocked(slow)} of it the slowest calls`}
+          said={`${name} ${clocked(read.time)}, ${slow ? parts.part : "none"} of it the slowest calls`}
           {...plot}
         >
           <defs>
