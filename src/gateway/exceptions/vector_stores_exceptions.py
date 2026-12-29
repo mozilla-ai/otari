@@ -80,7 +80,7 @@ class EmbeddingModelChangeRefusedError(TenancyValidationError):
     def __init__(self) -> None:
         super().__init__(
             "A vector store's embedding_model and embedding_dimension cannot be changed in place: its chunks were "
-            "embedded with that model. Re-index the store with POST /v1/vector_stores/{vector_store_id}/reindexes."
+            "embedded with that model. Re-index the store with POST /api/v1/vector_stores/{vector_store_id}/reindexes."
         )
 
 

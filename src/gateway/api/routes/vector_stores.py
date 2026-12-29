@@ -392,6 +392,9 @@ def _reindex_payments(
 
 
 ReindexPaymentsDep = Annotated[PassthroughReindexPayments, Depends(_reindex_payments)]
+_NO_SUCH_REINDEX: dict[int | str, dict[str, Any]] = {
+    404: {"description": "The key reaches no such vector store or re-index."}
+}
 _ESTIMATE_REFUSALS: dict[int | str, dict[str, Any]] = {
     400: {"description": "The store already uses that model, or the model does not resolve or makes no embeddings."},
     403: {"description": "The key may not use the model."},
@@ -433,13 +436,14 @@ async def create_vector_store_reindex(
     Workers embed every file again into a second index, and the store changes to it once all are there. Until then
     searches use the old one, and nothing about the store changes. Any key that may change the store may start this.
     It needs ``files:read`` and ``inference:run`` too (403 otherwise): this key pays for the embedding calls, each
-    billed as its own. The start is refused when the whole re-index, at about four characters per token, does not
-    fit the budgets that apply to the key.
+    billed as its own. The start is refused when the whole re-index, at about four bytes per token, does not fit the
+    dollar and token limits that apply to the key. A limit on requests is only checked for one more request: the
+    re-index makes many, and pauses when they run out.
 
-    A store is re-indexed once at a time. Asking again for the model it is already moving to answers that re-index;
-    asking for another answers 409. A file that cannot be brought over pauses the re-index, unless
-    ``skip_failed_files`` allows for it. The old index is kept for ``vector_store_reindex_kept_index_days`` after
-    the change.
+    A store is re-indexed once at a time. Asking again for the model it is already moving to answers that re-index as
+    it is, its ``skip_failed_files`` included; asking for another answers 409. A file that cannot be brought over
+    pauses the re-index, unless ``skip_failed_files`` allows for it. The old index is kept for
+    ``vector_store_reindex_kept_index_days`` after the change.
     """
     return await reindexes.start(_paying_caller(api_key, request, config), vector_store_id, body, payments)
 
@@ -455,12 +459,13 @@ async def estimate_vector_store_reindex(
     """What re-indexing a vector store to this model would cost and take. Starts nothing and spends nothing.
 
     The model is checked for this key as at a start, budgets and balance aside, so the price of a re-index it
-    cannot afford is still answered. For a re-index already under way with this model, answers what is left of it.
+    cannot afford is still answered. A model with no known price answers a null cost, where a deployment that requires
+    prices would refuse the start (402). For a re-index already under way with this model, answers what is left of it.
     """
     return await reindexes.estimate(_caller(api_key), vector_store_id, body, payments)
 
 
-@router.get("/{vector_store_id}/reindexes", openapi_extra=_READ)
+@router.get("/{vector_store_id}/reindexes", openapi_extra=_READ, responses=_NO_SUCH_REINDEX)
 async def list_vector_store_reindexes(
     api_key: CallingKey,
     reindexes: VectorStoreReindexesDep,
@@ -476,7 +481,7 @@ async def list_vector_store_reindexes(
     )
 
 
-@router.get("/{vector_store_id}/reindexes/{reindex_id}", openapi_extra=_READ)
+@router.get("/{vector_store_id}/reindexes/{reindex_id}", openapi_extra=_READ, responses=_NO_SUCH_REINDEX)
 async def get_vector_store_reindex(
     api_key: CallingKey, reindexes: VectorStoreReindexesDep, vector_store_id: str, reindex_id: str
 ) -> VectorStoreReindexObject:
@@ -484,7 +489,7 @@ async def get_vector_store_reindex(
     return await reindexes.get(_caller(api_key), vector_store_id, reindex_id)
 
 
-@router.get("/{vector_store_id}/reindexes/{reindex_id}/files", openapi_extra=_READ)
+@router.get("/{vector_store_id}/reindexes/{reindex_id}/files", openapi_extra=_READ, responses=_NO_SUCH_REINDEX)
 async def list_vector_store_reindex_files(
     api_key: CallingKey,
     reindexes: VectorStoreReindexesDep,
@@ -526,9 +531,9 @@ async def resume_vector_store_reindex(
     """Carry on with a paused re-index. Files already brought over are not embedded again.
 
     This key pays from here on, whoever started the re-index, and is checked as at the start, for the files still
-    left. Files that failed are tried again, or left out with ``skip_failed_files``: the store then changes without
-    them, and each shows as failed in it until it is attached again. Files skipped by an earlier resume stay
-    skipped, unless ``retry_skipped_files`` brings them back.
+    left; with nothing left to embed, its budgets are not. Files that failed are tried again, or left out with
+    ``skip_failed_files``: the store then changes without them, and each shows as failed in it until it is attached
+    again. Files skipped by an earlier resume stay skipped, unless ``retry_skipped_files`` brings them back.
     """
     return await reindexes.resume(
         _paying_caller(api_key, request, config),
@@ -542,7 +547,10 @@ async def resume_vector_store_reindex(
 @router.post(
     "/{vector_store_id}/reindexes/{reindex_id}/cancel",
     openapi_extra=_WRITE,
-    responses={409: {"description": "The re-index has completed or failed, or the store is being deleted."}},
+    responses={
+        **_NO_SUCH_REINDEX,
+        409: {"description": "The re-index has completed or failed, or the store is being deleted."},
+    },
 )
 async def cancel_vector_store_reindex(
     api_key: CallingKey, reindexes: VectorStoreReindexesDep, vector_store_id: str, reindex_id: str
@@ -557,7 +565,15 @@ async def cancel_vector_store_reindex(
 @router.post(
     "/{vector_store_id}/reindexes/{reindex_id}/delete_old_index",
     openapi_extra=_WRITE,
-    responses={409: {"description": "The re-index has not completed, or the store is being deleted."}},
+    responses={
+        **_NO_SUCH_REINDEX,
+        409: {
+            "description": (
+                "The re-index has not completed, the store is being re-indexed again from the index it built, or the "
+                "store is being deleted."
+            )
+        },
+    },
 )
 async def delete_vector_store_reindex_old_index(
     api_key: CallingKey, reindexes: VectorStoreReindexesDep, vector_store_id: str, reindex_id: str
@@ -565,7 +581,8 @@ async def delete_vector_store_reindex_old_index(
     """Delete the index a completed re-index left, before its time. Answers without reaching the vector database.
 
     A worker then drops the collection. A file still to be brought over from the old index, such as one that finished
-    ingesting while the store changed, fails in the store and can be attached again. Asking twice changes nothing.
+    ingesting while the store changed, fails in the store and can be attached again. While the store is re-indexed
+    again, the old index can still be needed, and this answers 409. Asking twice changes nothing.
     """
     return await reindexes.delete_old_index(_caller(api_key), vector_store_id, reindex_id)
 

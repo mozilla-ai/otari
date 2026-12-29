@@ -82,6 +82,7 @@ def failed_in_run(
     file_id: SQLColumnExpression[str],
     *,
     waived: bool | None = None,
+    before_pause: int | None = None,
 ) -> ColumnElement[bool]:
     """Whether the run failed on this file, and with ``waived`` whether that was agreed to or not."""
     failed = exists().where(
@@ -90,7 +91,32 @@ def failed_in_run(
         VectorStoreJob.reindex_id == reindex_id,
         VectorStoreJob.status == VectorStoreJobStatus.FAILED,
     )
-    return failed if waived is None else failed.where(VectorStoreJob.waived.is_(waived))
+    if waived is not None:
+        failed = failed.where(VectorStoreJob.waived.is_(waived))
+    return failed if before_pause is None else failed.where(VectorStoreJob.failed_after_pauses < before_pause)
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """The files of a run that a resume would go on without: those ``skipped`` before, and those that failed before
+    the pause of this number. One that failed after that pause is tried again whatever the resume says.
+    """
+
+    reindex_id: str
+    skipped: bool = False
+    failed_before_pause: int | None = None
+
+
+def left_out_of_run(
+    left_out: LeftOut, store_id: SQLColumnExpression[str], file_id: SQLColumnExpression[str]
+) -> ColumnElement[bool]:
+    failed = partial(failed_in_run, left_out.reindex_id, store_id, file_id)
+    which: list[ColumnElement[bool]] = [false()]
+    if left_out.skipped:
+        which.append(failed(waived=True))
+    if left_out.failed_before_pause is not None:
+        which.append(failed(waived=False, before_pause=left_out.failed_before_pause))
+    return or_(*which)
 
 
 def files_of_run(reindex_id: str) -> Subquery:
@@ -101,6 +127,7 @@ def files_of_run(reindex_id: str) -> Subquery:
             VectorStoreJob.file_id,
             VectorStoreJob.status,
             VectorStoreJob.waived,
+            VectorStoreJob.last_error_code,
             VectorStoreJob.last_error,
         )
         .where(VectorStoreJob.reindex_id == reindex_id, VectorStoreJob.kind == VectorStoreJobKind.REINDEX_FILE)
@@ -408,6 +435,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 ),
                 claimed_by=None,
                 heartbeat_at=None,
+                last_error_code=None,
                 last_error=None,
                 waived=False,
                 failed_after_pauses=None,

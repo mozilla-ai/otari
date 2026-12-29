@@ -46,10 +46,11 @@ async def already_moving(
         requested = active.to_embedding_dimension if active.to_dimension_requested else None
         if (active.to_embedding_model, requested) == (model, dimension):
             return active
-        raise ReindexInProgressError(active.id, active.to_embedding_model)
     current = store.embedding_dimension if store.embedding_dimension_requested else None
     if model == store.embedding_model and dimension in (current, store.embedding_dimension):
         raise ReindexUnnecessaryError(model)
+    if active is not None:
+        raise ReindexInProgressError(active.id, active.to_embedding_model)
     return None
 
 

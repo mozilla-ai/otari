@@ -405,6 +405,8 @@ class VectorStoreJob(Base):
     claimed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     heartbeat_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     checkpoint: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    # Of a re-index's file that failed; an upload's is on the file itself.
+    last_error_code: Mapped[str | None] = mapped_column(String(64), default=None)
     last_error: Mapped[str | None] = mapped_column(String(1024), default=None)
     kept_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
