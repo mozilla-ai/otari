@@ -496,7 +496,8 @@ class OIDCConnectionService:
         connection = await self._connections.get_for_organization(organization.id)
         if connection is None:
             raise OIDCConnectionNotFoundError
-        if connection.first_sign_in_at is None:
+        # Already required, the edit is to the exception, which must not wait on the route working.
+        if connection.first_sign_in_at is None and not organization.sso_required:
             raise OIDCConnectionUnprovenError
         if not connection.enabled:
             raise OIDCConnectionDisabledError
