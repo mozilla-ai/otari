@@ -1034,6 +1034,8 @@ async def _serve_from_hosted_credential(
             started_at=ctx.started_at,
             request_id=ctx.request_id,
             tags=ctx.tags,
+            safety_identifier=ctx.upstream_user,
+            error_code=error_code_of(denial.headers),
         )
         raise adapter.error(
             403, denied_detail, ErrorKind.PERMISSION, headers=dict(denial.headers) if denial.headers else None
@@ -1062,6 +1064,7 @@ async def _serve_from_hosted_credential(
             started_at=ctx.started_at,
             request_id=ctx.request_id,
             tags=ctx.tags,
+            safety_identifier=ctx.upstream_user,
         )
         raise adapter.error(502, HOSTED_CREDENTIAL_UNUSABLE_DETAIL, ErrorKind.API) from exc
 
@@ -1113,6 +1116,7 @@ async def _serve_from_hosted_credential(
             started_at=ctx.started_at,
             request_id=ctx.request_id,
             tags=ctx.tags,
+            safety_identifier=ctx.upstream_user,
         )
         raise adapter.error(400, detail, ErrorKind.INVALID_REQUEST) from exc
     except UnknownHostedUpstreamError as exc:
@@ -1137,6 +1141,7 @@ async def _serve_from_hosted_credential(
             started_at=ctx.started_at,
             request_id=ctx.request_id,
             tags=ctx.tags,
+            safety_identifier=ctx.upstream_user,
         )
         raise adapter.error(502, HOSTED_CREDENTIAL_UNUSABLE_DETAIL, ErrorKind.API) from exc
 
