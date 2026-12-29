@@ -26,7 +26,7 @@ from gateway.core.metered_pricing import (
     price_billable_usage,
     priced_per_request,
 )
-from gateway.core.sql import INGEST_LOCK_TIMEOUT_MS, insert_ignoring_duplicates
+from gateway.core.sql import INGEST_LOCK_TIMEOUT_MS, insert_ignoring_duplicates, utc_bound
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import MODEL_KIND, ModelPricing
@@ -95,6 +95,11 @@ class ExternalUsageEvent(BaseModel):
     duration_ms: int | None = Field(default=None, ge=0, le=_MAX_TOKENS)
     session_label: str | None = Field(default=None, max_length=256, pattern=_IDENT_PATTERN)
     user_id: str | None = Field(default=None, max_length=256)
+
+    @field_validator("timestamp")
+    @classmethod
+    def _in_utc(cls, value: datetime) -> datetime:
+        return utc_bound(value)
 
     @model_validator(mode="after")
     def _total_fits_its_column(self) -> "ExternalUsageEvent":

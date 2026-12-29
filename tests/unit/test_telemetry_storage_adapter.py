@@ -7,6 +7,7 @@ stores each record once and reports the rest as duplicates, without failing.
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
@@ -273,6 +274,20 @@ async def test_purge_user_of_a_user_with_no_row_erases_nothing() -> None:
     """With no user row, no telemetry names them and the foreign key refuses any that would."""
     async with _session(foreign_keys=True) as db:
         assert await DatabaseTelemetryStorageAdapter(db).purge_user(user_id="nobody") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_record_with_an_offset_is_stored_in_utc() -> None:
+    """SQLite drops an offset, so an unconverted time lands hours from the one reported."""
+    record = replace(_record("dedup-0"), timestamp=_TS.astimezone(timezone(timedelta(hours=5))))
+    async with _session() as db:
+        await DatabaseTelemetryStorageAdapter(db).record(
+            admitted_at=_ADMITTED, api_key_id="key-1", user_id="alice", records=(record,)
+        )
+
+        stored = (await db.execute(select(AgentTelemetry.timestamp))).scalar_one()
+
+    assert stored.replace(tzinfo=UTC) == _TS
 
 
 @pytest.mark.asyncio

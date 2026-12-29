@@ -28,7 +28,9 @@ def resolve_window(start_date: datetime | None, end_date: datetime | None) -> tu
     start_date = utc_bound(start_date)
     end_date = utc_bound(end_date)
     end = end_date or datetime.now(UTC)
-    start = start_date if start_date is not None else end - _DEFAULT_SUMMARY_LOOKBACK
+    start = start_date
+    if start is None:
+        start = end - min(_DEFAULT_SUMMARY_LOOKBACK, end - datetime.min.replace(tzinfo=UTC))
     if start > end:
         start = end
     if end - start > _MAX_SUMMARY_SPAN:
