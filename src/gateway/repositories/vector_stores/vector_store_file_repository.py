@@ -473,16 +473,15 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
     async def left_of_paused(
         self, audience: StoreAudience, *, skip_failed: bool, retry_skipped: bool
     ) -> dict[str, int]:
-        """The bytes of text that resuming every paused run ``audience`` reaches would embed, by the run's model; no
-        entry for a model with nothing left.
+        """The bytes of text that resuming every paused run ``audience`` reaches would embed, by run id; no
+        entry for a run with nothing left.
         """
         runs = paused_runs(audience)
         left_out = LeftOut(
             runs.c.id, skipped=not retry_skipped, failed_before_pause=runs.c.pauses if skip_failed else None
         )
-        model = runs.c.model
         result = await self.db.execute(
-            select(model, func.coalesce(func.sum(VectorStoreFile.usage_bytes), 0))
+            select(runs.c.id, func.coalesce(func.sum(VectorStoreFile.usage_bytes), 0))
             .select_from(runs)
             .join(VectorStoreFile, VectorStoreFile.vector_store_id == runs.c.vector_store_id)
             .where(
@@ -490,9 +489,9 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
                 _generation_in(runs.c.to_index_version).is_(None),
                 ~left_out_of_run(left_out, VectorStoreFile.vector_store_id, VectorStoreFile.file_id),
             )
-            .group_by(model)
+            .group_by(runs.c.id)
         )
-        return {name: int(size) for name, size in result.all()}
+        return {run_id: int(size) for run_id, size in result.all()}
 
     async def searchable_sizes(self, vector_store_ids: Collection[str] | Select[str]) -> dict[str, MissingFiles]:
         """What every searchable file of each store holds; no entry for a store without any."""

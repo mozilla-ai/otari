@@ -20,6 +20,7 @@ from gateway.repositories.vector_stores.vector_store_job_repository import LeftO
 from gateway.repositories.vector_stores.vector_store_leftover_repository import Finished, RemovalDatabase
 from gateway.repositories.vector_stores.vector_store_reindex_repository import (
     PausedRun,
+    SearchedModel,
     StandingStore,
     StoreMove,
     WorkspaceMove,
@@ -44,6 +45,7 @@ __all__ = [
     "MissingFiles",
     "PageCut",
     "PausedRun",
+    "SearchedModel",
     "PublishedFile",
     "ReindexedFile",
     "RemovalDatabase",

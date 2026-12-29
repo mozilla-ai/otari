@@ -119,7 +119,7 @@ class WorkspaceMove:
         requested = case((run.to_dimension_requested.is_(True), run.to_embedding_dimension), else_=None)
         here = and_(run.to_embedding_model == self.model, requested.is_not_distinct_from(self.dimension))
         runs = (
-            select(run.vector_store_id, run.id, run.status, here.label("here"))
+            select(run.vector_store_id, run.id, run.status, run.to_embedding_target, here.label("here"))
             .where(run.status.in_(ACTIVE_REINDEX))
             .subquery()
         )
@@ -135,6 +135,7 @@ class WorkspaceMove:
                 stores,
                 runs.c.id.label("reindex_id"),
                 runs.c.status.label("reindex_status"),
+                runs.c.to_embedding_target.label("reindex_target"),
                 standing.label("standing"),
             )
             .select_from(stores.outerjoin(runs, runs.c.vector_store_id == stores.c.id))
@@ -154,6 +155,8 @@ class SearchedModel:
     model: str
     target: str | None
     """The provider:model it resolved to, None before the store's first file."""
+    becomes: str | None
+    """The provider:model its new index is made with, None until a re-index has prepared one."""
 
 
 @dataclass(frozen=True)
@@ -256,11 +259,14 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         """What the stores to move or moving are searched with, each once."""
         stores = move.standings()
         result = await self.db.execute(
-            select(stores.c.visibility, stores.c.embedding_model, stores.c.embedding_target)
+            select(stores.c.visibility, stores.c.embedding_model, stores.c.embedding_target, stores.c.reindex_target)
             .where(stores.c.standing.in_((StoreMove.TO_MOVE, StoreMove.MOVING)))
             .distinct()
         )
-        return [SearchedModel(VectorStoreVisibility(seen_by), model, target) for seen_by, model, target in result.all()]
+        return [
+            SearchedModel(VectorStoreVisibility(seen_by), model, target, becomes)
+            for seen_by, model, target, becomes in result.all()
+        ]
 
     async def page_of_move(self, move: WorkspaceMove, cut: PageCut, *, standing: str | None) -> list[StandingStore]:
         stores = move.standings()

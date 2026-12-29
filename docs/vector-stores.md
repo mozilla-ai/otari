@@ -905,14 +905,15 @@ stays paused, and the others go on. The answer counts the `resumed`, the
 `refused` and those `left`, and `data` gives each store with its `refusal`. If
 `left` is above zero, make the same call again: one call stops after 20 seconds or
 500 stores, and one that pauses meanwhile waits for the next. After a call that
-resumed none, wait a moment first, since those left are busy. Only what is paused is resumed, so repeating the call is safe.
+resumed none, wait a moment first: `store_busy` and `store_changed` pass. Only
+what is paused is resumed, so repeating the call is safe.
 
 **Calling again is safe.** It starts only the stores still `to_move`. The answer
 says how many it `started`. If `store_counts.to_move` is above zero, make the same
 call again: one call stops starting after 20 seconds, and a store added or filled
 since it began waits for the next. `refusals` says why for each store that could
 not be started. `store_busy` (something else was changing it) and `store_changed`
-(text was added to it after it was priced) pass: wait a moment and repeat. Stop
+(it has more to embed than was checked) pass: wait a moment and repeat. Stop
 when a call has started none and gives any other reason, such as `server_error`.
 
 A store whose re-index failed or was cancelled is `to_move` again, so another call

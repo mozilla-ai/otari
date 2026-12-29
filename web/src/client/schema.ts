@@ -24029,8 +24029,8 @@ export interface components {
         };
         /**
          * ReindexRefusal
-         * @description Why a store is left as it was. ``store_busy`` (something else was changing it) and ``store_changed`` (text was
-         *     added to it after it was priced) pass: the same call can work later.
+         * @description Why a store is left as it was. ``store_busy`` (something else was changing it) and ``store_changed`` (it has
+         *     more to embed than was checked) pass: the same call can work later.
          */
         ReindexRefusal: {
             /** Code */
@@ -30068,7 +30068,7 @@ export interface components {
         /**
          * WorkspaceReindexResume
          * @description What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. After one
-         *     that resumed none, wait a moment first: those are busy.
+         *     that resumed none, wait a moment first: what holds those passes.
          */
         WorkspaceReindexResume: {
             /**

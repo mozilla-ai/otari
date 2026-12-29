@@ -742,8 +742,8 @@ class WorkspaceReindexEstimate(BaseModel):
 
 
 class ReindexRefusal(BaseModel):
-    """Why a store is left as it was. ``store_busy`` (something else was changing it) and ``store_changed`` (text was
-    added to it after it was priced) pass: the same call can work later.
+    """Why a store is left as it was. ``store_busy`` (something else was changing it) and ``store_changed`` (it has
+    more to embed than was checked) pass: the same call can work later.
     """
 
     code: str
@@ -816,7 +816,7 @@ class WorkspaceReindexResumeStore(BaseModel):
 
 class WorkspaceReindexResume(BaseModel):
     """What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. After one
-    that resumed none, wait a moment first: those are busy.
+    that resumed none, wait a moment first: what holds those passes.
     """
 
     object: Literal["vector_store.workspace_reindex.resume"] = "vector_store.workspace_reindex.resume"

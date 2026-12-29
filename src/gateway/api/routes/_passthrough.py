@@ -371,6 +371,15 @@ async def admit_passthrough(*, raw_request: Request, response: Response | None, 
 CALL_HOLD = timedelta(minutes=15)
 
 
+class StoppedBeforeSendingError(HTTPException):
+    """Raised by a ``call_provider`` that never sends, to learn whether the call would be admitted. The caller goes on
+    from it, so it only comes out once what the call held is given back; otherwise a 503 does.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(status.HTTP_409_CONFLICT, "Nothing is sent.")
+
+
 async def run_passthrough(
     *,
     endpoint: str,
@@ -1045,10 +1054,10 @@ async def run_passthrough(
                 reservation, resolved, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL
             ) from exc
 
-    async def _end_hold() -> None:
+    async def _end_hold() -> bool:
         nonlocal held
         if deployment_charge is None or held <= 0:
-            return
+            return True
         amount, held = held, ZERO
         try:
             async with db.begin_nested():
@@ -1060,6 +1069,8 @@ async def run_passthrough(
                 deployment_charge.organization_id,
                 describe_port_error(exc),
             )
+            return False
+        return True
 
     usage_workspace_id = workspace_id
 
@@ -1108,30 +1119,35 @@ async def run_passthrough(
     cost: Decimal | None = None
     billed_on_completion = billing.bills_on_completion
 
-    async def release_and_refund() -> None:
-        await _end_hold()
+    async def release_and_refund() -> bool:
+        released = await _end_hold()
         await refund_reservation(db, reservation)
+        return released
 
     try:
         require_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs)
         result = await call_provider(resolved)
         served = True
 
-    except (HTTPException, TenancyError):
+    except (HTTPException, TenancyError) as refusal:
+        given_back = True
         # Shielded like the cancellation below, so a task cancelled between the two writes does not
         # keep the hold it was about to give back.
         try:
-            await run_to_completion(release_and_refund())
+            given_back = await run_to_completion(release_and_refund())
         except asyncio.CancelledError:
             # A refusal raised from a cancelled scope carries that cancellation; the refund it
             # shielded has landed, so only the refusal goes.
             pass
         except Exception as refund_error:
+            given_back = False
             logger.error(
                 "Could not refund reservation %s for a refused request (%s); its hold waits for the sweep",
                 reservation.reservation_id,
                 describe_port_error(refund_error),
             )
+        if isinstance(refusal, StoppedBeforeSendingError) and not given_back:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL) from refusal
         raise
     except asyncio.CancelledError:
         # A task cancelled during the provider call was never served, so its hold goes back here;

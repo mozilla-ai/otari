@@ -19,7 +19,7 @@ from any_llm.exceptions import AnyLLMError
 from fastapi import HTTPException, Request, Response, status
 
 from gateway.api.deps import PortSessionDep, key_outside_budgets
-from gateway.api.routes._passthrough import run_passthrough
+from gateway.api.routes._passthrough import StoppedBeforeSendingError, run_passthrough
 from gateway.api.routes.embeddings import USAGE_ENDPOINT, refuse_non_embedding
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import (
@@ -49,16 +49,9 @@ from gateway.services.vector_stores import EmbeddingPrice, ModelRefusal, Reached
 from gateway.services.workspace_scope import organization_for_workspace_id
 
 
-class _Admitted(HTTPException):
-    """An HTTPException, so ``run_passthrough`` gives the hold back and records no call."""
-
-    def __init__(self) -> None:
-        super().__init__(status.HTTP_409_CONFLICT, "Nothing is sent.")
-
-
 class _InterruptedError(HTTPException):
-    """What stopped a check made while others hold, as an HTTPException for the reason ``_Admitted`` is one: anything
-    else would count as a failed call to the provider of each model that holds.
+    """What stopped a check made while others hold, as an HTTPException since anything else
+    would count as a failed call to the provider of each model that holds.
     """
 
     def __init__(self, cause: BaseException) -> None:
@@ -72,7 +65,7 @@ _WHOLE_SET_STATUSES = frozenset({status.HTTP_429_TOO_MANY_REQUESTS, status.HTTP_
 
 
 async def _send_nothing(_resolved: ResolvedProvider) -> NoReturn:
-    raise _Admitted
+    raise StoppedBeforeSendingError
 
 
 class PassthroughReindexPayments:
@@ -155,14 +148,16 @@ class PassthroughReindexPayments:
             if others:
                 try:
                     await self._hold_all(others, within=within or str(uuid4()))
-                except HTTPException:
-                    raise
                 except (Exception, asyncio.CancelledError) as exc:
-                    # The holds are given back on this same session, which a failed statement leaves unusable.
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await run_to_completion(self._uow.abandon())
+                    refusal = exc if isinstance(exc, HTTPException) else None
+                    if refusal is None or refusal.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR:
+                        # The holds are given back on this same session, which a failed statement leaves unusable.
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await run_to_completion(self._uow.abandon())
+                    if refusal is not None:
+                        raise
                     raise _InterruptedError(exc) from exc
-            raise _Admitted
+            raise StoppedBeforeSendingError
 
         await self._ask(
             self._api_key,
@@ -208,7 +203,7 @@ class PassthroughReindexPayments:
                 rate_limit_checked=rate_limit_checked,
                 within_request=within,
             )
-        except _Admitted:
+        except StoppedBeforeSendingError:
             pass
         # Priced again once a hosted provider's own rate is known, so the last one is what a call will cost.
         return EmbeddingPrice(cost_usd=costs[-1] if costs else None)

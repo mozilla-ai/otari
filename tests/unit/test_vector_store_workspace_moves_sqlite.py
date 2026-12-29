@@ -126,10 +126,10 @@ def test_stores_and_runs_are_counted_on_sqlite(tmp_path: Path) -> None:
                         PausedRun("vsri_elsewhere", "elsewhere", "new", prepared=False),
                         PausedRun("vsri_moving", "moving", "new", prepared=False),
                     ]
-                    for skip_failed, left in ((False, 30), (True, 20)):
+                    for skip_failed, moving in ((False, 30), (True, 20)):
                         assert await repos.files.left_of_paused(
                             move.audience, skip_failed=skip_failed, retry_skipped=False
-                        ) == {"new": left}
+                        ) == {"vsri_moving": moving}
         finally:
             await engine.dispose()
 

@@ -25,6 +25,7 @@ from gateway.models.usage import UsageLog
 from gateway.models.users import User
 from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob, VectorStoreReindex
 from gateway.repositories.vector_stores import VectorStoreRepositories
+from gateway.services.budgets import refund_reservation
 from gateway.services.pricing_service import resolve_model_pricing
 from gateway.services.vector_stores import _workspace_reindexes
 from gateway.services.vector_stores._reindexes import resume_reindex
@@ -39,7 +40,7 @@ from .test_vector_store_ingestion import (
 from .test_vector_store_reindex_routes import _budget, _new_key
 from .test_vector_store_reindexing import _LARGE, _SMALL, embeddings  # noqa: F401
 from .test_vector_store_search import fake_db  # noqa: F401
-from .test_vector_store_workspace_reindex import _ALL, _add, _noted_lock_waits
+from .test_vector_store_workspace_reindex import _ALL, _add, _add_file, _counts, _estimate, _noted_lock_waits, _post
 
 _ADA = "openai:text-embedding-ada-002"
 
@@ -411,6 +412,80 @@ def test_many_busy_stores_do_not_use_up_the_call(
     test_db.rollback()
     assert (_counted(answer), _outcomes(answer)[free]) == ((1, 0, 5), None)
     assert waits == [100, 100, 100, 50, 50, 50]
+
+
+@pytest.mark.parametrize("change", ["grew", "prepared"])
+def test_a_run_with_more_to_embed_than_was_checked_is_left_for_the_next_call(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    first, second = sorted(_paused(test_db, ready, prepared=False) for _ in range(2))
+    row = test_db.get(VectorStoreReindex, second)
+    assert row is not None
+    store_id = row.vector_store_id
+    test_db.rollback()
+
+    async def meanwhile(repos: VectorStoreRepositories, run: VectorStoreReindex, **options: Any) -> VectorStoreReindex:
+        if run.id == first and change == "grew":
+            _add_file(test_db, store_id, text_bytes=50)
+        elif run.id == first:
+            test_db.execute(
+                update(VectorStoreReindex).where(VectorStoreReindex.id == second).values(to_embedding_target=_ADA)
+            )
+            test_db.commit()
+        return await resume_reindex(repos, run, **options)
+
+    monkeypatch.setattr(_workspace_reindexes, "resume_reindex", meanwhile)
+    answer = _resume(client, api_key_header)
+    assert (_counted(answer), _outcomes(answer)) == ((1, 0, 1), {first: None, second: "store_changed"})
+    assert _outcomes(_resume(client, api_key_header)) == {second: None}
+
+
+def test_stores_already_moving_are_judged_by_the_model_their_indexes_are_made_with(
+    client: TestClient, master_key_header: dict[str, str], api_key_header: dict[str, str], ready: str, test_db: Session
+) -> None:
+    name = "a-name-that-reaches-nothing-now"
+    test_db.execute(update(VectorStore).where(VectorStore.id == ready).values(embedding_model=name))
+    _paused(test_db, ready, name=name, visibility="workspace")
+    _new_key(client, master_key_header, allowed_models=[_SMALL])
+    access = {"active_keys": 2, "keys_without_model": 1}
+    for answer in (
+        _estimate(client, api_key_header, embedding_model=name),
+        _post(client, api_key_header, embedding_model=name),
+    ):
+        assert (answer["store_counts"], answer["search_access"]) == (_counts(moving=1, on_model=1), access)
+    # One still to move would have to be started by that name.
+    _add(test_db, ready)
+    _post(client, api_key_header, embedding_model=name, expected=400)
+
+
+def test_a_hold_that_cannot_be_given_back_does_not_keep_the_others(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    models = (_LARGE, _ADA, _SMALL)
+    runs = {_paused(test_db, ready, model=model, text_bytes=400) for model in models}
+    _budget(client, master_key_header, test_db, token_limit=300)
+    failed: list[int] = []
+
+    async def broken(db: AsyncSession, handle: Any) -> None:
+        if handle.token_estimate and not failed:
+            failed.append(handle.token_estimate)
+            await db.execute(text("SELECT 1 / 0"))
+        await refund_reservation(db, handle)
+
+    monkeypatch.setattr(_passthrough, "refund_reservation", broken)
+    _resume(client, api_key_header, expected=503)
+    assert (failed, _still_paused(test_db)) == ([100], runs)
+    assert sum(user.reserved_tokens for user in test_db.query(User)) == 100
 
 
 @pytest.mark.parametrize("cancelled", [False, True])

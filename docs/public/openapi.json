@@ -27108,7 +27108,7 @@
         "type": "object"
       },
       "ReindexRefusal": {
-        "description": "Why a store is left as it was. ``store_busy`` (something else was changing it) and ``store_changed`` (text was\nadded to it after it was priced) pass: the same call can work later.",
+        "description": "Why a store is left as it was. ``store_busy`` (something else was changing it) and ``store_changed`` (it has\nmore to embed than was checked) pass: the same call can work later.",
         "properties": {
           "code": {
             "title": "Code",
@@ -41052,7 +41052,7 @@
         "type": "object"
       },
       "WorkspaceReindexResume": {
-        "description": "What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. After one\nthat resumed none, wait a moment first: those are busy.",
+        "description": "What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. After one\nthat resumed none, wait a moment first: what holds those passes.",
         "properties": {
           "data": {
             "description": "Those resumed, then those refused or busy, 500 at most. The counts are of them all.",
