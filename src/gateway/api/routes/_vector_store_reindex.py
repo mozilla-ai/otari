@@ -13,10 +13,10 @@ from functools import partial
 from typing import NoReturn
 
 from any_llm.exceptions import AnyLLMError
-from fastapi import HTTPException, Request, Response, status
+from fastapi import Request, Response
 
 from gateway.api.deps import PortSessionDep, key_outside_budgets
-from gateway.api.routes._passthrough import run_passthrough
+from gateway.api.routes._passthrough import StoppedBeforeSendingError, run_passthrough
 from gateway.api.routes.embeddings import USAGE_ENDPOINT, refuse_non_embedding
 from gateway.core.config import GatewayConfig
 from gateway.models.api_keys import APIKey
@@ -35,15 +35,8 @@ from gateway.services.vector_stores import EmbeddingPrice, ReachedModel
 from gateway.services.workspace_scope import organization_for_workspace_id
 
 
-class _Admitted(HTTPException):
-    """An HTTPException, so ``run_passthrough`` gives the hold back and records no call."""
-
-    def __init__(self) -> None:
-        super().__init__(status.HTTP_409_CONFLICT, "Nothing is sent.")
-
-
 async def _send_nothing(_resolved: ResolvedProvider) -> NoReturn:
-    raise _Admitted
+    raise StoppedBeforeSendingError
 
 
 class PassthroughReindexPayments:
@@ -116,7 +109,7 @@ class PassthroughReindexPayments:
                 estimated_tokens=tokens_of(text_bytes),
                 check_funds=check_funds,
             )
-        except _Admitted:
+        except StoppedBeforeSendingError:
             pass
         # Priced again once a hosted provider's own rate is known, so the last one is what a call will cost.
         return EmbeddingPrice(cost_usd=costs[-1] if costs else None)

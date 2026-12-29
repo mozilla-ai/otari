@@ -73,6 +73,9 @@ from gateway.types.key_scope import KeyScope
 SEARCH_SCOPES = (KeyScope.VECTOR_STORES_READ, KeyScope.FILES_READ, KeyScope.INFERENCE_RUN)
 # Indexes are numbered from 1, so none serves a file here: what is missing from it is everything searchable.
 _NO_INDEX = 0
+# How often a start, a resume or a return asks because uploads ended while it asked. After that it goes on: the
+# workers check every call, as they do for a file added later.
+_ADMISSIONS = 3
 
 
 @dataclass(frozen=True)
@@ -87,6 +90,22 @@ class ReachedModel:
     """The provider:model."""
     text_limit: int | None
     """The most tokens it takes in one text, None where that is not known."""
+
+
+@dataclass(frozen=True)
+class _Work:
+    """What the workers have left to embed for a run, and with which model."""
+
+    model: str
+    text_bytes: int
+    spends: bool
+
+    def exceeds(self, admitted: "_Work") -> bool:
+        return (
+            self.model != admitted.model
+            or self.text_bytes > admitted.text_bytes
+            or (self.spends and not admitted.spends)
+        )
 
 
 class ReindexPayments(Protocol):
@@ -139,6 +158,9 @@ class VectorStoreReindexes:
                     store.id, run.to_index_version, besides=LeftOut(run.id, skipped=True)
                 )
             )
+            if run is not None and run.to_embedding_target is not None:
+                # The name may reach another model by now, or none.
+                model = run.to_embedding_target
         price = await payments.price(model, text_bytes=left.text_bytes)
         reached = await payments.reached(model)
         return VectorStoreReindexEstimate.of(
@@ -170,12 +192,22 @@ class VectorStoreReindexes:
                 counts = await self._counts([run])
             else:
                 size = (await self._repos.files.missing_size(store.id, _NO_INDEX)).text_bytes
-        if run is None:
-            price = await payments.admit(model, text_bytes=size)
+        asked = 0
+        while run is None:
+            admitted = size
+            price = await payments.admit(model, text_bytes=admitted)
+            asked += 1
             with refusing_a_deleted_caller():
                 async with self._uow:
                     store = await reached_store(self._repos, caller, store_id, lock=True)
                     _refuse_removed(store)
+                    size = (await self._repos.files.missing_size(store.id, _NO_INDEX)).text_bytes
+                    if (
+                        size > admitted
+                        and asked < _ADMISSIONS
+                        and await already_moving(self._repos, store, model=model, dimension=dimension) is None
+                    ):
+                        continue
                     run = await start_reindex(
                         self._repos,
                         store,
@@ -256,31 +288,47 @@ class VectorStoreReindexes:
             store = await reached_store(self._repos, caller, store_id)
             _refuse_removed(store)
             run = await self._run(store, reindex_id)
-            if run.status != VectorStoreReindexStatus.PAUSED:
-                raise ReindexNotPausedError(run.status)
-            left_out = LeftOut(
-                run.id,
-                skipped=not request.retry_skipped_files,
-                failed_before_pause=run.pauses if request.skip_failed_files else None,
-            )
-            left = await self._repos.files.missing_size(store.id, run.to_index_version, besides=left_out)
-            # Preparing the new index embeds a few samples, whatever the files.
-            spends = left.text_bytes > 0 or run.to_embedding_target is None
+            work = await self._left_of(store, run, request)
+        asked = 0
+        while True:
+            admitted = work
+            await (payments.admit if work.spends else payments.price)(work.model, text_bytes=work.text_bytes)
+            asked += 1
+            with refusing_a_deleted_caller():
+                async with self._uow:
+                    store, run = await self._locked(caller, store_id, reindex_id)
+                    work = await self._left_of(store, run, request)
+                    if work.exceeds(admitted) and asked < _ADMISSIONS:
+                        continue
+                    run = await resume_reindex(
+                        self._repos,
+                        run,
+                        payer=_payer(caller),
+                        now=_now(),
+                        skip_failed_files=request.skip_failed_files,
+                        retry_skipped_files=request.retry_skipped_files,
+                    )
+                    return await self._shown(run)
+
+    async def _left_of(
+        self, store: VectorStore, run: VectorStoreReindex, request: VectorStoreReindexResumeRequest
+    ) -> _Work:
+        """What resuming this run this way would have the workers do."""
+        if run.status != VectorStoreReindexStatus.PAUSED:
+            raise ReindexNotPausedError(run.status)
+        left_out = LeftOut(
+            run.id,
+            skipped=not request.retry_skipped_files,
+            failed_before_pause=run.pauses if request.skip_failed_files else None,
+        )
+        left = await self._repos.files.missing_size(store.id, run.to_index_version, besides=left_out)
+        return _Work(
             # Its name may reach another model by now, or none.
-            model = run.to_embedding_target or run.to_embedding_model
-        await (payments.admit if spends else payments.price)(model, text_bytes=left.text_bytes)
-        with refusing_a_deleted_caller():
-            async with self._uow:
-                _store, run = await self._locked(caller, store_id, reindex_id)
-                run = await resume_reindex(
-                    self._repos,
-                    run,
-                    payer=_payer(caller),
-                    now=_now(),
-                    skip_failed_files=request.skip_failed_files,
-                    retry_skipped_files=request.retry_skipped_files,
-                )
-                return await self._shown(run)
+            model=run.to_embedding_target or run.to_embedding_model,
+            text_bytes=left.text_bytes,
+            # Preparing the new index embeds a few samples, whatever the files.
+            spends=left.text_bytes > 0 or run.to_embedding_target is None,
+        )
 
     async def cancel(self, caller: StoreCaller, store_id: str, reindex_id: str) -> VectorStoreReindexObject:
         async with self._uow:
@@ -298,29 +346,45 @@ class VectorStoreReindexes:
             store = await reached_store(self._repos, caller, store_id)
             _refuse_removed(store)
             run = await self._run(store, reindex_id)
-            # Its name may reach another model by now, or none.
-            model = run.from_embedding_target or run.from_embedding_model
             begun = await rolling_back(self._repos, store, run, now=_now())
+            work = await self._left_to_go_back(store, run)
             if begun is not None:
                 counts = await self._counts([begun])
-            else:
-                first = await first_built(self._repos, run)
-                left_out = None if first is None else LeftOut(first.id, every=True)
-                left = await self._repos.files.missing_size(store.id, run.from_index_version, besides=left_out)
-                size = left.text_bytes
-                # Preparing an index the store never had embeds a few samples, whatever the files.
-                spends = size > 0 or run.from_embedding_target is None
-        if begun is None:
-            price = await (payments.admit if spends else payments.price)(model, text_bytes=size)
+        asked = 0
+        while begun is None:
+            admitted = work
+            price = await (payments.admit if work.spends else payments.price)(work.model, text_bytes=work.text_bytes)
+            asked += 1
             with refusing_a_deleted_caller():
                 async with self._uow:
                     store, run = await self._locked(caller, store_id, reindex_id)
+                    work = await self._left_to_go_back(store, run)
+                    if (
+                        work.exceeds(admitted)
+                        and asked < _ADMISSIONS
+                        and await rolling_back(self._repos, store, run, now=_now()) is None
+                    ):
+                        continue
                     begun = await roll_back_reindex(
                         self._repos, store, run, payer=_payer(caller), now=_now(), estimated_cost=price.cost_usd
                     )
                     counts = await self._counts([begun])
-        access = await self._search_access(store, await payments.reached(begun.to_embedding_target or model), payments)
+        reached = await payments.reached(begun.to_embedding_target or work.model)
+        access = await self._search_access(store, reached, payments)
         return VectorStoreReindexObject.of(begun, counts=counts[begun.id], search_access=access)
+
+    async def _left_to_go_back(self, store: VectorStore, run: VectorStoreReindex) -> _Work:
+        """What undoing this run would have the workers do."""
+        first = await first_built(self._repos, run)
+        left_out = None if first is None else LeftOut(first.id, every=True)
+        left = await self._repos.files.missing_size(store.id, run.from_index_version, besides=left_out)
+        return _Work(
+            # Its name may reach another model by now, or none.
+            model=run.from_embedding_target or run.from_embedding_model,
+            text_bytes=left.text_bytes,
+            # Preparing an index the store never had embeds a few samples, whatever the files.
+            spends=left.text_bytes > 0 or run.from_embedding_target is None,
+        )
 
     async def delete_old_index(self, caller: StoreCaller, store_id: str, reindex_id: str) -> VectorStoreReindexObject:
         """Answers without reaching the database: a worker drops the collection afterwards."""

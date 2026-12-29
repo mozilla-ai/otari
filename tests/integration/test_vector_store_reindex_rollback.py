@@ -57,6 +57,7 @@ from .test_vector_store_reindex_routes import (
     _pause,
     _runs,
     _start,
+    _uploads_end_while_asked,
     named,  # noqa: F401
 )
 from .test_vector_store_reindexing import (
@@ -68,6 +69,7 @@ from .test_vector_store_reindexing import (
     _call,
     _collection,
     _drive,
+    _ends_late,
     _files_in,
     _on_store,
     _run,
@@ -1205,3 +1207,24 @@ def test_an_old_index_whose_time_runs_out_while_the_return_is_priced_is_not_gone
 @pytest.mark.parametrize("reason", ["embedding_model", "embedding_dimension", "vector_database"])
 def test_why_a_re_index_paused_is_true_of_a_return_too(reason: str) -> None:
     assert "new" not in _WHY[VectorStoreReindexReason(reason)].split()
+
+
+def test_a_return_with_nothing_to_embed_asks_what_the_key_may_spend_once_an_upload_ends(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    moved: str,
+    worker: VectorStoreReindexing,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    late = _add(client, api_key_header, ready, worker, "A harbor note that ends late.")
+    _ends_late(test_db, late, completed=False)
+    price = {"model_key": _SMALL, "input_price_per_million": 1_000_000, "output_price_per_million": 0.0}
+    assert client.post(f"{API_ROOT}/pricing", json=price, headers=master_key_header).status_code == 200
+    _budget(client, master_key_header, test_db, 0)
+    asked = _uploads_end_while_asked(monkeypatch, test_db, [late])
+    _back(client, api_key_header, ready, moved, expected=403)
+    assert [size > 0 for size in asked] == [False, True]
+    assert test_db.query(VectorStoreReindex).count() == 1

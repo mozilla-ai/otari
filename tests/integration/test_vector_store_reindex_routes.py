@@ -18,6 +18,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
+from gateway.api.routes import _passthrough
+from gateway.api.routes._vector_store_ingestion import GatewayEmbedder
 from gateway.api.routes._vector_store_reindex import PassthroughReindexPayments
 from gateway.core.config import API_KEY_HEADER, API_ROOT
 from gateway.models.api_keys import APIKey
@@ -29,6 +31,7 @@ from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorSto
 from gateway.ports.billing_port import BillingPort, InsufficientFundsError
 from gateway.repositories.vector_stores import VectorStoreFileRepository
 from gateway.services import catalog
+from gateway.services.budgets import reconcile_reservation
 from gateway.services.vector_stores import EmbeddingPrice, VectorStoreReindexing
 from gateway.types.key_scope import KeyScope
 
@@ -1305,3 +1308,172 @@ def test_a_catalog_id_is_counted_by_the_offering_its_calls_are_billed_for(
     # The key itself keeps its search: it is allowed the offering its calls reach.
     assert estimate["search_access"] == {"active_keys": 2, "keys_without_model": 0}
     assert estimate["passages_split_above_tokens"] == 6552
+
+
+def test_a_call_cancelled_while_it_is_charged_still_reports_its_cost(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    embeddings: TwoModels,
+    workspace_id: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _price(client, master_key_header, 1_000_000)
+    app = cast(Any, client.app)
+    reconcile = reconcile_reservation
+    calls: list[asyncio.Task[Any]] = []
+    costs: list[Decimal | None] = []
+
+    async def cancelled_meanwhile(*args: Any, **kwargs: Any) -> None:
+        calls[0].cancel()
+        await reconcile(*args, **kwargs)
+
+    async def send() -> None:
+        return None
+
+    async def billed(cost: Decimal | None) -> None:
+        costs.append(cost)
+
+    async def embed() -> None:
+        embedder = GatewayEmbedder(app, app.state.config)
+        acting = await embedder.identify(api_key_obj["id"], uuid.UUID(workspace_id), api_key_obj["user_id"])
+        call = embedder.embed(acting, _LARGE, ["harbor"], None, before_sending=send, billed=billed)
+        calls.append(asyncio.create_task(call))
+        with pytest.raises(asyncio.CancelledError):
+            await calls[0]
+
+    monkeypatch.setattr(_passthrough, "reconcile_reservation", cancelled_meanwhile)
+    portal = client.portal
+    assert portal is not None
+    portal.call(embed)
+    charged = test_db.execute(select(UsageLog.cost).where(UsageLog.status == "success")).scalar_one()
+    assert charged
+    assert costs == [charged]
+
+
+def test_a_start_whose_hold_is_not_given_back_is_refused(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    ready: str,
+    filled: tuple[str, str],
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fails(*_args: Any) -> None:
+        raise RuntimeError("the database went away")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_passthrough, "refund_reservation", fails)
+        assert "Retry later" in _start(client, api_key_header, ready, expected=503)["detail"]
+    assert test_db.query(VectorStoreReindex).count() == 0
+    _start(client, api_key_header, ready)
+
+
+@pytest.mark.parametrize("now", [_SMALL, None], ids=["repointed", "deleted"])
+def test_an_estimate_of_a_re_index_under_way_is_for_the_model_its_index_is_made_with(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    embeddings: TwoModels,
+    named: Callable[..., None],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    now: str | None,
+) -> None:
+    price = {"model_key": _OLD, "input_price_per_million": 1_000_000, "output_price_per_million": 0.0}
+    assert client.post(f"{API_ROOT}/pricing", json=price, headers=master_key_header).status_code == 200
+    _new_key(client, master_key_header, allowed_models=[_SMALL])
+    _start(client, api_key_header, ready, embedding_model="docs-embed")
+    assert _steer(client, worker)
+    before = _estimate(client, api_key_header, ready, embedding_model="docs-embed")
+    assert before["estimated_cost_usd"] == f"{before['estimated_tokens']}.000000"
+    assert before["search_access"] == {"active_keys": 2, "keys_without_model": 1}
+    named(now)
+    assert _estimate(client, api_key_header, ready, embedding_model="docs-embed") == before
+
+
+def _uploads_end_while_asked(monkeypatch: pytest.MonkeyPatch, test_db: Session, late: list[str]) -> list[int]:
+    """One of these files becomes searchable each time a key is asked what it may spend; the sizes asked about."""
+    asked: list[int] = []
+    for name in ("admit", "price"):
+        ask = getattr(PassthroughReindexPayments, name)
+
+        async def overtaken(
+            self: PassthroughReindexPayments, model: str, *, text_bytes: int, ask: Any = ask
+        ) -> EmbeddingPrice:
+            asked.append(text_bytes)
+            price: EmbeddingPrice = await ask(self, model, text_bytes=text_bytes)
+            if late:
+                _ends_late(test_db, late.pop(0), completed=True)
+            return price
+
+        monkeypatch.setattr(PassthroughReindexPayments, name, overtaken)
+    return asked
+
+
+def test_a_start_asks_again_for_an_upload_that_ended_while_it_asked(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    filled: tuple[str, str],
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sizes = {file_id: _file(client, api_key_header, ready, file_id)["usage_bytes"] for file_id in filled}
+    _price(client, master_key_header, 1_000_000)
+    spent = sum(user.spend for user in test_db.query(User))
+    _ends_late(test_db, filled[0], completed=False)
+    # Enough for the file that is ready, and not for both.
+    _budget(client, master_key_header, test_db, float(spent) + (sizes[filled[1]] + 3) // 4 + 1)
+    asked = _uploads_end_while_asked(monkeypatch, test_db, [filled[0]])
+    _start(client, api_key_header, ready, expected=403)
+    assert asked == [sizes[filled[1]], sum(sizes.values())]
+    assert test_db.query(VectorStoreReindex).count() == 0
+
+
+def test_a_start_goes_on_when_uploads_keep_ending_while_it_asks(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    late = [_attach(client, api_key_header, ready, content=f"Harbor note {n}.".encode()) for n in range(4)]
+    _work(client, worker)
+    for file_id in late:
+        _ends_late(test_db, file_id, completed=False)
+    asked = _uploads_end_while_asked(monkeypatch, test_db, late)
+    _start(client, api_key_header, ready)
+    assert len(asked) == 3
+    assert asked == sorted(set(asked))
+
+
+def test_a_resume_with_nothing_left_asks_what_the_key_may_spend_once_an_upload_ends(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    late = _attach(client, api_key_header, ready, content=b"A harbor note that ends late.")
+    _work(client, worker)
+    _ends_late(test_db, late, completed=False)
+    run_id = _start(client, api_key_header, ready)["id"]
+    for _ in range(2):
+        assert _steer(client, worker)
+    _work(client, worker)
+    _pause(test_db, run_id)
+    _price(client, master_key_header, 1_000_000)
+    _budget(client, master_key_header, test_db, 0)
+    asked = _uploads_end_while_asked(monkeypatch, test_db, [late])
+    _act(client, api_key_header, ready, run_id, "resume", expected=403)
+    assert [size > 0 for size in asked] == [False, True]
+    assert _get(client, api_key_header, ready, run_id)["status"] == "paused"
