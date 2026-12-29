@@ -21,7 +21,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from gateway.adapters.billing_adapter import NullBillingAdapter
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
+from gateway.api.routes import code_execution
 from gateway.api.routes.code_execution import SANDBOX_RUNS_NO_PYTHON_DETAIL
 from gateway.core.config import (
     API_KEY_HEADER,
@@ -37,9 +39,10 @@ from gateway.ports.billing_port import InsufficientFundsError
 from gateway.ports.code_execution_port import SandboxFileEntry, SandboxNotReachableError, SandboxSessionGoneError
 from gateway.services.code_execution import CONTAINER_ID_PREFIX, SandboxContainerRegistry
 from gateway.services.log_writer import SingleLogWriter
-from gateway.services.tools._code_execution_admission import SANDBOX_NOT_ENABLED_DETAIL
+from gateway.services.tools._code_execution_admission import SANDBOX_NOT_ENABLED_DETAIL, DeclaredCodeExecution
 from gateway.types.code_execution import CodeExecutionResult, ResultBlock
 
+from ._interrupts import Request, capped_key, claimed_containers, ending_badly, holdings
 from .conftest import ALL_SERVICE_KEY_SCOPES
 
 _SANDBOX_URL = "http://127.0.0.1:9999/sandbox"
@@ -941,3 +944,85 @@ def test_a_run_cancelled_while_it_is_recorded_is_still_charged(
     assert (spend, reserved) == (Decimal("0.005"), 0)
     (row,) = _rows(client, master_key_header, "stopped")
     assert row["status"] == "success"
+
+
+# Each await between the container claim and the answer: (owner, name, the call that is stopped,
+# whether that call lands before the stop). From "outputs" on, the command has run.
+_RUN_AWAITS: dict[str, tuple[Any, str, int, bool]] = {
+    "claim": (DeclaredCodeExecution, "admit", 1, True),
+    "rate": (code_execution, "resolve_tool_rate", 1, False),
+    "reserve": (code_execution, "reserve_budget", 1, True),
+    "funds-gate": (NullBillingAdapter, "require_funds_on_deposit", 1, False),
+    "commit": (code_execution, "release_session", 1, True),
+    "execute": (_FakeSession, "execute", 1, False),
+    "error-row": (SingleLogWriter, "put", 1, False),
+    "outputs": (_FakeSession, "list_files", 2, False),
+    "close": (SandboxContainerRegistry, "record", 1, False),
+    "record": (SingleLogWriter, "put", 1, False),
+}
+_RAN = {"outputs", "close", "record"}
+
+
+@pytest.mark.parametrize(
+    ("awaited", "how"),
+    [
+        *((awaited, "cancelled") for awaited in _RUN_AWAITS),
+        ("execute", "twice"),
+        ("error-row", "twice"),
+        ("outputs", "fails"),
+    ],
+)
+def test_a_run_stopped_part_way_holds_nothing_and_is_charged_once_it_ran(
+    client: TestClient,
+    port: _FakePort,
+    master_key_header: dict[str, str],
+    db_session_factory: Any,
+    tmp_file_store: None,
+    awaited: str,
+    how: str,
+) -> None:
+    _price(client, master_key_header, 5000.0)
+    headers = capped_key(client, master_key_header)
+    first = client.post(_ENDPOINT, json={"code": "print(1)", "container": "auto"}, headers=headers)
+    assert first.status_code == 200, first.text
+    resumed = {"code": "print(1)", "container": first.headers["Otari-Container-Id"]}
+    spent, _ = holdings(db_session_factory)
+    port.unreachable = awaited == "error-row"
+    request = Request()
+    owner, name, nth, landed = _RUN_AWAITS[awaited]
+    stopped = request.stopping(getattr(owner, name), nth=nth, landed=landed)
+    if how == "fails":
+
+        async def stopped(*_args: Any) -> list[SandboxFileEntry]:
+            if not port.executed[1:]:
+                return []
+            request.stopped += 1
+            raise SandboxNotReachableError("listing failed")
+
+    undoing = code_execution.refund_reservation
+    if how == "twice":
+        undoing = request.stopping(undoing)
+    response = None
+
+    with (
+        patch.object(
+            code_execution,
+            "resolve_passthrough_user_id",
+            request.remembering(code_execution.resolve_passthrough_user_id),
+        ),
+        patch.object(owner, name, stopped),
+        patch.object(code_execution, "refund_reservation", undoing),
+        ending_badly(),
+    ):
+        response = client.post(_ENDPOINT, json=resumed, headers=headers)
+
+    assert request.stopped == (2 if how == "twice" else 1)
+    spend, statuses = holdings(db_session_factory)
+    charged = awaited in _RAN
+    assert spend - spent == (Decimal("0.005") if charged else 0)
+    before_reserving = awaited in {"claim", "rate"}
+    expected = ["settled"] if before_reserving else ["settled", "settled" if charged else "released"]
+    assert sorted(statuses) == sorted(expected)
+    assert claimed_containers(db_session_factory) == 0
+    if how == "fails":
+        assert response is not None and response.status_code == 502

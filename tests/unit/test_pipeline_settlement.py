@@ -5590,19 +5590,21 @@ def _three_candidates() -> CompiledPlan:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failed", ["after-the-answer", "sandbox-lost"])
+@pytest.mark.parametrize("failed", ["after-the-answer", "sandbox-lost", "stream-sandbox-lost", "hosted-elsewhere"])
 async def test_a_failure_row_after_a_walk_names_the_candidate_that_was_sent(
-    monkeypatch: pytest.MonkeyPatch, failed: str
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failed: str
 ) -> None:
     settlement = _Settlement()
     settlement.install(monkeypatch)
+    # A hosted candidate is served under another instance name than the plan's.
+    served_by = "together-eu" if failed == "hosted-elsewhere" else "together"
 
     async def sent_to_the_second(**kwargs: Any) -> tuple[Attempt, Any]:
-        attempt = kwargs["attempts"][1]
+        attempt = dataclasses.replace(kwargs["attempts"][1], instance=served_by)
         return attempt, await kwargs["run_attempt"](attempt, {}, lambda: None)
 
     async def dispatched(**_kwargs: Any) -> Any:
-        if failed == "sandbox-lost":
+        if failed != "after-the-answer":
             lost = SandboxNotReachableError("gone")
             AnsweredRounds(result=_completion(usage=_ANSWERED)).attach(lost)
             raise lost
@@ -5613,15 +5615,17 @@ async def test_a_failure_row_after_a_walk_names_the_candidate_that_was_sent(
 
     monkeypatch.setattr(pipeline, "walk_attempts", sent_to_the_second)
     monkeypatch.setattr(pipeline, "dispatch_non_stream", dispatched)
+    monkeypatch.setattr(pipeline, "open_stream", dispatched)
     monkeypatch.setattr(pipeline_settlement, "top_up_reservation_for_attempt", AsyncMock())
     if failed == "after-the-answer":
         monkeypatch.setattr(pipeline, "bills_per_request", breaks)
     ctx = _ctx(GatewayConfig(), db=_RollbackDb(), log_writer=object(), reservation=_reservation())
     ctx.plan = _three_candidates()
     ctx.request_group_id = "group"
+    run = run_single_attempt_stream if failed == "stream-sandbox-lost" else run_non_stream
 
-    with pytest.raises(HTTPException):
-        await run_non_stream(
+    with caplog.at_level(logging.ERROR, logger="gateway"), pytest.raises(HTTPException):
+        await run(
             adapter=chat._ADAPTER,
             ctx=ctx,
             tool_ctx=_tool_ctx(),
@@ -5633,8 +5637,10 @@ async def test_a_failure_row_after_a_walk_names_the_candidate_that_was_sent(
         )
 
     logged = settlement.logged[-1]
-    assert (logged["provider"], logged["model"]) == ("together", "llama")
+    assert (logged["provider"], logged["model"]) == (served_by, "llama")
     assert logged["attribution"].position == 2
+    if failed != "after-the-answer":
+        assert f"Sandbox unreachable for {served_by}:llama" in caplog.text
 
 
 @pytest.mark.asyncio

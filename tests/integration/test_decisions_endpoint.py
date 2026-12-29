@@ -9,6 +9,8 @@ import asyncio
 import concurrent.futures
 import time
 from collections.abc import Callable
+from dataclasses import replace
+from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -17,7 +19,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from gateway.adapters.billing_adapter import NullBillingAdapter
 from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
+from gateway.api.routes import _passthrough
 from gateway.core.config import API_KEY_HEADER, API_ROOT, REQUEST_ID_HEADER, GatewayConfig
 from gateway.core.error_codes import ERROR_CODE_HEADER, MODEL_NOT_ALLOWED
 from gateway.models.budgets import BudgetReservation
@@ -28,6 +32,7 @@ from gateway.services.budgets import _ledger as ledger
 from gateway.services.inference import DecisionProviderError
 from gateway.services.log_writer import SingleLogWriter
 
+from ._interrupts import Request, capped_key, ending_badly, holdings
 from .test_passthrough_disconnect import _Request
 
 DECISIONS_USAGE_LABEL = "/v1/decisions"
@@ -533,3 +538,93 @@ def test_a_failed_decision_cancelled_while_its_row_is_written_holds_nothing(
     with db_session_factory() as db:
         assert list(db.scalars(select(BudgetReservation.status))) == ["released"]
     assert [row["status"] for row in _decision_rows(client, master_key_header, "dropped")] == ["error"]
+
+
+# Each await between the reservation and the answer: (owner, name, whether the call lands before the stop).
+_DECISION_AWAITS: dict[str, tuple[Any, str, bool]] = {
+    "reserve": (_passthrough, "reserve_budget", True),
+    "quoted-hold": (NullBillingAdapter, "hold", True),
+    "due-credit": (NullBillingAdapter, "apply_due_credit", False),
+    "funds-gate": (NullBillingAdapter, "require_funds_on_deposit", False),
+    "hold": (NullBillingAdapter, "hold", True),
+    "commit": (_passthrough, "release_session", True),
+    "dispatch": (_passthrough, "request_decision", False),
+    "failed-row": (SingleLogWriter, "put", False),
+    "charge": (NullBillingAdapter, "charge", False),
+}
+
+
+@pytest.mark.parametrize(
+    ("awaited", "how"),
+    [
+        *((awaited, "cancelled") for awaited in _DECISION_AWAITS),
+        ("quoted-hold", "twice"),
+        ("hold", "twice"),
+        ("dispatch", "twice"),
+        ("quoted-hold", "fails"),
+        ("funds-gate", "fails"),
+        ("hold", "fails"),
+    ],
+)
+def test_a_decision_stopped_part_way_holds_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    awaited: str,
+    how: str,
+) -> None:
+    client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": "typesafe:jev-latest", "input_price_per_million": 2.0, "output_price_per_million": 10.0},
+        headers=master_key_header,
+    )
+    headers = capped_key(client, master_key_header)
+    request = Request()
+    held: set[str] = set()
+    placing, releasing = NullBillingAdapter.hold, NullBillingAdapter.release_hold
+
+    async def hold(port: NullBillingAdapter, **kwargs: Any) -> None:
+        await placing(port, **kwargs)
+        held.add(kwargs["hold_id"])
+
+    async def release_hold(port: NullBillingAdapter, **kwargs: Any) -> None:
+        await releasing(port, **kwargs)
+        held.discard(kwargs["hold_id"])
+
+    async def answer(*_args: Any) -> dict[str, Any]:
+        if awaited == "failed-row":
+            raise DecisionProviderError("upstream said no", status_code=500)
+        return ANSWER
+
+    resolving = _passthrough.SelectorDecision.resolve
+
+    def resolve(call: Any) -> Any:
+        request.remember()
+        quote = resolving(call)
+        return replace(quote, charge=Decimal("0.0021")) if awaited == "quoted-hold" else quote
+
+    with (
+        patch.object(_passthrough.SelectorDecision, "resolve", resolve),
+        patch.object(NullBillingAdapter, "hold", hold),
+        patch.object(NullBillingAdapter, "release_hold", release_hold),
+        patch.object(_passthrough, "request_decision", answer),
+    ):
+        owner, name, landed = _DECISION_AWAITS[awaited]
+        stopped = request.stopping(getattr(owner, name), how=how, landed=landed and how != "fails")
+        undoing = _passthrough.refund_reservation
+        if how == "twice":
+            undoing = request.stopping(undoing)
+        with (
+            patch.object(owner, name, stopped),
+            patch.object(_passthrough, "refund_reservation", undoing),
+            ending_badly(),
+        ):
+            client.post(f"{API_ROOT}/decisions", json=PAYLOAD, headers=headers)
+
+    assert request.stopped == (2 if how == "twice" else 1)
+    charged = awaited == "charge"
+    assert holdings(db_session_factory) == ((Decimal("0.0021"), ["settled"]) if charged else (Decimal(0), ["released"]))
+    assert held == set()
+    if how == "fails":
+        (row,) = _decision_rows(client, master_key_header, "held")
+        assert row["status_code"] == 503
