@@ -32,6 +32,8 @@ _RETRY_REVISION = "f2b6d8a4c0e1"
 _BEFORE_RETRY = "d3a7c9e1f5b2"
 _CERTIFICATE_REVISION = "a9c1e3f5b7d2"
 _PUBLICATIONS_REVISION = "a8c3e5f7b1d4"
+_COSTS_REVISION = "d3f7b1a9c5e8"
+_BEFORE_COSTS = "ea33948b600a"
 _KEY_FK = "fk_vector_store_jobs_api_key"
 _USER_FK = "fk_vector_store_jobs_user"
 _TABLES = {
@@ -702,4 +704,69 @@ def test_a_searchable_file_being_removed_does_not_deadlock_the_publications_revi
     finally:
         with engine.begin() as connection:
             connection.execute(text("DELETE FROM vector_stores WHERE id = 'vs_pub'"))
+        command.upgrade(config, "head")
+
+
+@pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
+def test_re_index_costs_come_and_go_beside_a_worker_that_holds_a_store_on_postgresql(
+    test_db: Session, postgres_url: str, direction: str
+) -> None:
+    """A worker locks the store, then its run. The revisions wait for it rather than each for the other. The upgrade
+    goes to the last one, as a deployment's does, in one transaction.
+    """
+    engine = cast(Engine, test_db.get_bind())
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Costs", organization_id=organization.id)
+    test_db.add(workspace)
+    test_db.commit()
+    workspace_id = workspace.id
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    failures: list[BaseException] = []
+
+    def migrate() -> None:
+        try:
+            if direction == "upgrade":
+                command.upgrade(config, "head")
+            else:
+                command.downgrade(config, _BEFORE_COSTS)
+        except BaseException as exc:  # noqa: BLE001 - reported by the test's own thread
+            failures.append(exc)
+
+    try:
+        command.downgrade(config, _BEFORE_COSTS)
+        if direction == "downgrade":
+            command.upgrade(config, _COSTS_REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO vector_stores (id, workspace_id, metadata, collection_name, embedding_model) "
+                    "VALUES ('vs_costs', :workspace, '{}', 'c', 'm')"
+                ),
+                {"workspace": workspace_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_reindexes (id, vector_store_id, workspace_id, status, "
+                    "from_index_version, from_collection, from_embedding_model, to_index_version, to_collection, "
+                    "to_embedding_model) VALUES ('vsri_costs', 'vs_costs', :workspace, 'cancelled', 1, 'c', 'm', 2, "
+                    "'c2', 'm2')"
+                ),
+                {"workspace": workspace_id},
+            )
+        migration = threading.Thread(target=migrate)
+        with engine.begin() as worker:
+            worker.execute(text("SELECT 1 FROM vector_stores WHERE id = 'vs_costs' FOR UPDATE"))
+            migration.start()
+            asyncio.run(until_a_session_waits_on_a_lock(lambda: Session(engine)))
+            worker.execute(text("SELECT 1 FROM vector_store_reindexes WHERE id = 'vsri_costs' FOR UPDATE"))
+        migration.join(timeout=60)
+        assert not migration.is_alive()
+        assert failures == []
+        columns = {column["name"] for column in inspect(engine).get_columns("vector_store_reindexes")}
+        assert ("estimated_cost" in columns) is (direction == "upgrade")
+    finally:
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM vector_stores WHERE id = 'vs_costs'"))
         command.upgrade(config, "head")
