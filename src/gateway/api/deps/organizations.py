@@ -7,7 +7,6 @@ from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps._base import (
-    ContainerDep,
     UnitOfWorkDep,
     get_config,
 )
@@ -17,7 +16,6 @@ from gateway.core.config import (
 )
 from gateway.core.database import get_db
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.ports.rate_limit_store_port import RateLimitStorePort
 from gateway.repositories.api_keys import ApiKeyRepositories
 from gateway.repositories.budgets import BudgetRepositories
 from gateway.repositories.identity import BlockedEmailRepository
@@ -41,7 +39,6 @@ from gateway.services.organizations import (
     ExpiredInvitationCleanup,
     InvitationDelivery,
     InvitationFactsReader,
-    InvitationMailLimit,
     InvitationPolicy,
     MembershipListener,
     MembershipListeners,
@@ -141,18 +138,6 @@ def get_organization_domain_service(db: Annotated[AsyncSession, Depends(get_db)]
 
 
 OrganizationDomainServiceDep = Annotated[OrganizationDomainService, Depends(get_organization_domain_service)]
-
-
-def get_invitation_mail_limit(
-    config: Annotated[GatewayConfig, Depends(get_config)], container: ContainerDep
-) -> InvitationMailLimit:
-    return InvitationMailLimit(
-        container.resolve(RateLimitStorePort, None),
-        per_address=config.invitation_per_address_everywhere_per_day,
-    )
-
-
-InvitationMailLimitDep = Annotated[InvitationMailLimit, Depends(get_invitation_mail_limit)]
 
 
 def invitation_policy_of(config: GatewayConfig) -> InvitationPolicy:

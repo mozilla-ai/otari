@@ -46,9 +46,6 @@ class KeyCiphertexts:
             endpoint_auth_secret=seal(self.endpoint_auth_secret),
         )
 
-    def any_held(self) -> bool:
-        return any(value is not None for value in (self.api_key, self.client_args, self.endpoint_auth_secret))
-
 
 def resolve_active_key(candidates: Sequence[Candidate]) -> OrgProviderKey | None:
     """candidates must already be ordered oldest-first for the third tier; callers query in that

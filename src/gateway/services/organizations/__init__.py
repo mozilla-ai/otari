@@ -14,7 +14,6 @@ from gateway.services.organizations._delivery import InvitationDelivery
 from gateway.services.organizations._delivery_rule import DeliveryRule
 from gateway.services.organizations._invitation_facts import InvitationFactsReader
 from gateway.services.organizations._invitation_link import InvitationLink
-from gateway.services.organizations._invitation_mail_limit import InvitationMailLimit
 from gateway.services.organizations._invitations import (
     MAX_INVITATION_PAGE_SIZE,
     ActingMember,
@@ -52,7 +51,6 @@ __all__ = [
     "InvitationEntry",
     "InvitationFactsReader",
     "InvitationLink",
-    "InvitationMailLimit",
     "InvitationOffer",
     "InvitationPolicy",
     "Invitations",

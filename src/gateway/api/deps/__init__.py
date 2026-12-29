@@ -113,7 +113,6 @@ from gateway.api.deps.invitations import (
     get_invitations,
 )
 from gateway.api.deps.organizations import (
-    InvitationMailLimitDep,
     MembershipListenerDep,
     MembershipOrganizationServiceDep,
     OrganizationDomainServiceDep,
@@ -123,7 +122,6 @@ from gateway.api.deps.organizations import (
     WorkspaceServiceDep,
     build_invitation_cleanup,
     build_invitation_delivery,
-    get_invitation_mail_limit,
     get_membership_listener,
     get_membership_organization_service,
     get_organization_domain_service,
@@ -1101,7 +1099,6 @@ __all__ = [
     "InferenceServiceDep",
     "InvitationAcceptanceDep",
     "InvitationLinkDep",
-    "InvitationMailLimitDep",
     "InvitationsDep",
     "ListingServices",
     "MaintenanceModeDep",
@@ -1224,7 +1221,6 @@ __all__ = [
     "get_identity_service",
     "get_invitation_acceptance",
     "get_invitation_link",
-    "get_invitation_mail_limit",
     "get_invitations",
     "get_log_writer",
     "get_membership_listener",
