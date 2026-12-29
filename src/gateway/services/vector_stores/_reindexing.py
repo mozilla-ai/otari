@@ -408,7 +408,7 @@ class _FileCopies(VectorStoreIngestion):
                 await self._hand_back(claim, exc.message)
             return
         if isinstance(exc, TextRefusedError) and isinstance(target, _CopyTarget):
-            await self._leave_out_if_others_pass(claim, target, exc.message)
+            await self._leave_out_if_others_pass(claim, target, exc.message, code=exc.code)
             return
         if exc.reason is None:
             await self._leave_out(claim, target, exc.message, code=exc.code)
@@ -471,7 +471,9 @@ class _FileCopies(VectorStoreIngestion):
         else:
             await self._start_over_later(claim, target, message, wait=_LATE_FILE_WAIT)
 
-    async def _leave_out_if_others_pass(self, claim: _Claim, target: _CopyTarget, message: str) -> None:
+    async def _leave_out_if_others_pass(
+        self, claim: _Claim, target: _CopyTarget, message: str, *, code: str = "server_error"
+    ) -> None:
         """Only a real text of another file, embedded now, says that the file is what is wrong."""
         try:
             if await self._spent(claim) > self._limits.max_attempts + _COMPARISONS_CUT_SHORT:
@@ -498,7 +500,7 @@ class _FileCopies(VectorStoreIngestion):
         elif down is not None:
             await self._refused(claim, target, down)
         else:
-            await self._leave_out(claim, target, message)
+            await self._leave_out(claim, target, message, code=code)
 
     async def _outage(
         self, claim: _Claim, target: _CopyTarget, message: str

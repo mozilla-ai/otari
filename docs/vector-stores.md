@@ -800,7 +800,8 @@ is held for the whole re-index: other spending can still use the budget up
 meanwhile, and the re-index then pauses.
 
 **One at a time.** Starting the re-index that is already under way answers that
-one. Starting another while it is under way answers 409.
+one. Starting another while it is under way answers 409, except that asking for
+the model and dimension the store already uses answers 400.
 
 **When it pauses.** `status` is `paused`, `error.code` says why, and
 `error.message` what to do. Files already in the new index are not embedded
@@ -849,8 +850,9 @@ you to act on and blocks nothing.
 (`vector_store_reindex_kept_index_days`), until `old_index_kept_until`, and takes
 its space until then. `delete_old_index` has a worker delete it now. A file that
 is still only in the old index then shows as failed and can be attached again.
-While the store is re-indexed once more, `delete_old_index` answers 409: the new
-re-index may still need the old index. It still goes on its date.
+While the store is being re-indexed again from the index this re-index built,
+`delete_old_index` answers 409: the new re-index may still need the old index. It
+still goes on its date.
 
 **Going back.** While the old index is kept, `roll_back` returns the store to it
 and to the model it was built with:
