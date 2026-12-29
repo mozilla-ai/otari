@@ -661,7 +661,7 @@ def _build_result(kind: str | None, version: datetime) -> Any:
     return runner._Held(
         fingerprint=version,
         guardrail_name="lakera_guard",
-        guardrail=_Verdict() if kind == "built" else None,
+        guardrail=cast(Any, _Verdict()) if kind == "built" else None,
         failed_at=None if kind == "built" else time.monotonic(),
     )
 
