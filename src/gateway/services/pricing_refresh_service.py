@@ -308,7 +308,8 @@ async def confirm_price_refresh(
 
     global _applied_updated_at
     add_accepted_generation(PriceGeneration(effective_at=accepted_at, index=index), history_pruned=pruned)
-    _applied_updated_at = await _active_updated_at(session)
+    # Another worker may have accepted a snapshot not loaded here, so the next tick reloads the history.
+    _applied_updated_at = None
     return True
 
 
