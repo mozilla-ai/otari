@@ -611,7 +611,7 @@ nothing of a private store's files or search:
 
 | Route | What it does |
 | --- | --- |
-| `GET /api/v1/workspaces/{workspace_id}/vector-stores` | List every store of the workspace, private ones included: `id`, `name` (null for a private store), `visibility`, `created_by` (the creator's user id), `created_at`, `file_count` and `usage_bytes`. Paged and shaped like the store lists. |
+| `GET /api/v1/workspaces/{workspace_id}/vector-stores` | List every store of the workspace, private ones included: `id`, `name` (null for a private store), `visibility`, `created_by` (the creator's user id), `created_at`, `embedding_model`, `file_count` and `usage_bytes`. Paged and shaped like the store lists. |
 | `DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}` | Delete any store of the workspace, exactly as `DELETE /api/v1/vector_stores/{vector_store_id}` does. |
 | `POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget` | Forget a store whose database is gone (see [below](#forgetting-a-store-whose-database-is-gone)). |
 
@@ -906,6 +906,112 @@ first. It also answers 409 when a store that had no file before the change alrea
 uses the earlier model, under another name. It answers 400 when the earlier model
 no longer resolves, even with nothing to embed, since no search would work after
 the change.
+
+#### Every store of a workspace
+
+Changing a connection's `default_embedding_model` applies to new stores only. To
+move the stores you have, make one call:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/vector_stores/reindexes \
+  -H "Otari-Key: <key>" \
+  -H "Content-Type: application/json" \
+  -d '{"embedding_model": "openai:text-embedding-3-large"}'
+```
+
+It starts one re-index per store, each as described above, and this key pays for
+all of them.
+
+| Route | What it does |
+| --- | --- |
+| `POST /api/v1/vector_stores/reindexes/estimate` | What moving them would cost, in total and per store, and how each store stands. Takes `embedding_model` and `embedding_dimension`, and starts nothing. |
+| `POST /api/v1/vector_stores/reindexes` | Start them. Takes `embedding_model`, `embedding_dimension` and `skip_failed_files`, which applies to each store. |
+| `POST /api/v1/vector_stores/reindexes/resume` | Resume every paused one. Takes `skip_failed_files` and `retry_skipped_files`, which apply to each. |
+| `GET /api/v1/vector_stores/reindexes` | List the re-indexes of every store, newest first, a page at a time. `filter=paused` lists those that wait for you. |
+
+**Which stores.** Those the key reaches: the workspace's shared stores and its
+user's private ones. Private stores of other people are not moved, and no answer
+mentions them. Their owners move them with their own keys; owners and admins of
+the workspace see each store's `embedding_model` in the
+[list of every store](#who-reaches-a-store).
+
+**How each store stands.** `store_counts` counts the stores, and `data` lists them
+a page at a time, each with its `standing`:
+
+| `standing` | What it means | What a start does |
+| --- | --- | --- |
+| `to_move` | On another model or dimension | Starts its re-index |
+| `moving` | Being re-indexed to this model, paused included | Nothing: it is not started again |
+| `moving_elsewhere` | Being re-indexed to another model or dimension, even if it is on this one today | Nothing: cancel that one first |
+| `on_model` | Already on this model and dimension | Nothing |
+
+A store is on the model by the model's name. One [pinned](#the-embedding-model) to what the name used
+to point at counts as `on_model`, so a start does not move it.
+
+**The budget.** The start is refused (403), and no store moves, when the stores
+left to move do not fit the dollar and token limits of the budgets that apply to
+the key together. As for one store, nothing is held afterwards. If the budget runs out during the move, each
+store not finished pauses.
+
+**Resuming.** One call resumes every paused re-index of the stores the key
+reaches, whatever model each moves to, those going back included, and this key
+pays from then on. It is
+refused, and nothing resumes, when what they still have to embed does not fit the
+key's budgets together (403) or the organization's balance (402). A re-index
+whose model this key may not use, or that has no price where one is required,
+stays paused, and the others go on. The answer counts the `resumed`, the
+`refused` and those `left`, and `data` gives each store with its `refusal`. If
+`left` is above zero, make the same call again: one call stops after 20 seconds or
+500 resumed, one that pauses meanwhile waits for the next, and some are held up for
+a reason that passes, such as `store_busy` (something else was changing the store)
+or `check_unavailable` (what the key may spend could not be checked). One refused
+when its store grew during the call is in `left` whatever its code, even
+`budget_exceeded`: the next call gives the final answer. After a call that resumed
+none, wait a moment first.
+
+Stop when `left` is zero, when the call itself is refused, or when `left` has not
+fallen from one call to the next. One that a worker pauses again during the call
+counts as `left` and as `resumed`, so files that keep failing would otherwise be
+tried, and may be paid for, at every call. Then list the paused ones with
+`filter=paused`, read why in `error`, and act on it: for `files_failed`, resume that
+store's with `skip_failed_files`, or put the files right; for a budget, raise it.
+
+Those `refused` need what their `refusal` says put right, but `server_error` may
+pass: try it a few more times. Only what is paused is resumed. A 503 for the whole
+call passes too: nothing resumed.
+
+**Calling again is safe.** It starts only the stores still `to_move`. The answer
+says how many it `started`. If `store_counts.to_move` is above zero, make the same
+call again: one call stops starting after 20 seconds, and a store added since it
+began waits for the next. `refusals` says why for each store that could not be
+started. `store_busy` and `check_unavailable` pass: wait a moment and repeat.
+`server_error` may pass. Stop when `to_move` is zero, when the call itself is
+refused, or when a few calls in a row have started none and give nothing but
+`server_error`. A budget that no longer covers what is left refuses the next call as
+a whole. A 503 for the whole call passes: nothing started.
+
+A store that gained text since the budget was checked is checked again before it
+starts, twice at most, together with what the call still has to embed for the
+others. After that it starts anyway, as a single store does, and
+each embedding call is checked when it is made. A resume does the same.
+
+A store whose re-index to this model failed or was cancelled is `to_move` again, so
+another call starts it again, and embeds its files again. Look at `filter=failed`
+and `filter=cancelled` in the list first. A store that went back from this model is
+`to_move` too: another call moves it forward again, and embeds all its files again.
+
+**Undoing it.** Call `roll_back` for each store, as [above](#re-indexing-to-another-model):
+it uses the index the store left, so it only works while that index is kept, 7 days
+by default. A start for the earlier model does not. It makes a
+new index for each store and embeds every file again.
+
+**Following it.** Ask for the estimate again: the move is over when `on_model`
+equals `total`. A store that stays `moving_elsewhere` has a re-index to another model
+or dimension: let that one end or [cancel it](#re-indexing-to-another-model), then
+start again. Following a move works to the end, even if the model's name is changed
+or removed meanwhile. Each estimate, start and resume counts as one request against
+the key's rate limit. List the re-indexes for the progress of each and for why
+one is paused.
 
 ### Files
 
