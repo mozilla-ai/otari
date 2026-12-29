@@ -49,8 +49,8 @@ export function useDone(
   return {
     isReading: isPending || isPlaceholderData,
     didOf: (row) => {
-      // Where there was too much to read, it begins later than was asked.
-      if (!data || row.start < data.start) return undefined
+      // Where there was too much to read, it can begin partway through the day.
+      if (!data || startOfDay(row.start) < data.start) return undefined
       const { workspace_id, id } = sessions
       const did = done?.get(
         dayKey(workspace_id[row.session], id[row.session], row.start),

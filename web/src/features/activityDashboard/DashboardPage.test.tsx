@@ -357,17 +357,25 @@ describe("DashboardPage", () => {
       await waitFor(() => expect(b).toHaveTextContent("Claude Code"))
     })
 
-    it("does not say what was done before where the answer begins", async () => {
-      const runs = ["a", "b"].map((session) => ({ session, tool: "Read", at }))
+    it("does not say what was done on a day the answer begins in", async () => {
+      const calls = [{ at: at - DAY, cost: 1 }]
+      const yesterday = ["e", "f"].map((id) => ({ id, calls }))
+      const runs = [
+        { session: "a", tool: "Read", at },
+        { session: "e", tool: "Read", at: at - DAY },
+      ]
       api({
-        answers: [testActivity({ sessions })],
-        tools: testTools(runs, at),
+        answers: [testActivity({ sessions: [...sessions, ...yesterday] })],
+        tools: testTools(runs, at - DAY - 1),
       })
       show()
-      const [a, b, c] = await rows()
+      const [a, , c] = await rows()
       await waitFor(() => expect(a).toHaveTextContent("fix-login1 read"))
-      expect(b).not.toHaveTextContent("1 read")
-      expect(c).not.toHaveTextContent("Answered")
+      expect(c).toHaveTextContent("Answered")
+      const before = screen.getByRole("list", { name: "Yesterday" })
+      const [e, f] = within(before).getAllByRole("listitem")
+      expect(e).not.toHaveTextContent("1 read")
+      expect(f).not.toHaveTextContent("Answered")
     })
 
     it("asks for no tools where nothing ran in the view", async () => {
