@@ -398,3 +398,55 @@ async def test_finish_result_runs_the_guardrails_on_the_answer(monkeypatch: pyte
     await finish_result(_on_output(), "chat", _completion("fine"))
     with pytest.raises(AnswerRefused):
         await finish_result(_on_output(), "chat", _completion("a forbidden answer"))
+
+
+@pytest.mark.asyncio
+async def test_every_call_named_in_one_streamed_chunk_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    async def _allow(guardrails: list[GuardrailConfig], text: str, **_: object) -> GuardrailVerdict:
+        seen.append(text)
+        return GuardrailVerdict(
+            results=[GuardrailResult(profile=g.profile, mode=g.mode, valid=True) for g in guardrails]
+        )
+
+    calls = [
+        {"index": index, "id": f"call_{index}", "type": "function", "function": {"name": name}}
+        for index, name in enumerate(["first", "second"])
+    ]
+    chunk = ChatCompletionChunk.model_validate(
+        {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [{"index": 0, "delta": {"tool_calls": calls}, "finish_reason": "tool_calls"}],
+        }
+    )
+    monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", _allow)
+    guardrails = RequestGuardrails(
+        [GuardrailConfig(profile="mod", mode="block", on=["tool_calls"])], response=Response()
+    )
+
+    [event async for event in guarded_stream(_events(chunk), guardrails, "chat", _usage)]
+
+    assert seen == ["", ""]
+
+
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_reads_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    async def _allow(guardrails: list[GuardrailConfig], text: str, **_: object) -> GuardrailVerdict:
+        seen.append(text)
+        return GuardrailVerdict(
+            results=[GuardrailResult(profile=g.profile, mode=g.mode, valid=True) for g in guardrails]
+        )
+
+    delta = SimpleNamespace(type="response.refusal.delta", item_id="msg_1", content_index=0, delta="I cannot.")
+    monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", _allow)
+    guardrails = RequestGuardrails([GuardrailConfig(profile="mod", mode="block", on=["output"])], response=Response())
+
+    [event async for event in guarded_stream(_events(delta), guardrails, "responses", lambda _: None)]
+
+    assert seen == ["I cannot."]

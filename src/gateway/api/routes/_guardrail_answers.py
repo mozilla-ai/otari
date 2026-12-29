@@ -86,28 +86,30 @@ def _deltas(dialect: str, event: Any) -> list[_Delta]:
                 deltas.append(_Delta(("call", event.index), delta.partial_json))
     else:
         kind = getattr(event, "type", None)
-        if kind == "response.output_text.delta":
+        if kind in ("response.output_text.delta", "response.refusal.delta"):
             deltas.append(_Delta(("text", event.item_id, event.content_index), event.delta))
         elif kind in ("response.function_call_arguments.delta", "response.custom_tool_call_input.delta"):
             deltas.append(_Delta(("call", event.item_id), event.delta))
     return deltas
 
 
-def _tool_name(dialect: str, event: Any) -> tuple[tuple[Any, ...], str] | None:
+def _tool_names(dialect: str, event: Any) -> list[tuple[tuple[Any, ...], str]]:
     if dialect == "chat":
-        for choice in getattr(event, "choices", None) or []:
-            for call in (choice.delta.tool_calls if choice.delta is not None else None) or []:
-                if call.function is not None and call.function.name:
-                    return ("call", choice.index, call.index), call.function.name
+        return [
+            (("call", choice.index, call.index), call.function.name)
+            for choice in getattr(event, "choices", None) or []
+            for call in (choice.delta.tool_calls if choice.delta is not None else None) or []
+            if call.function is not None and call.function.name
+        ]
     elif dialect == "messages":
         block = getattr(event, "content_block", None)
         if block is not None and getattr(event, "type", None) == "content_block_start" and block.type == "tool_use":
-            return ("call", event.index), block.name
+            return [(("call", event.index), block.name)]
     else:
         item = getattr(event, "item", None)
         if item is not None and item.type in _RESPONSES_CALLS and event.type == "response.output_item.added":
-            return ("call", item.id), item.name
-    return None
+            return [(("call", item.id), item.name)]
+    return []
 
 
 def _complete_call(dialect: str, event: Any) -> tuple[tuple[Any, ...], str, str] | None:
@@ -147,8 +149,7 @@ async def guarded_stream(
             events.append(event)
             if (reported := usage_of(event)) is not None:
                 usage = reported if usage is None else merge_stream_usage(usage, reported)
-            if (named := _tool_name(dialect, event)) is not None:
-                names[named[0]] = named[1]
+            names.update(_tool_names(dialect, event))
             if (provider_call := _provider_call(dialect, event)) is not None:
                 provider_calls.add(provider_call)
             for delta in _deltas(dialect, event):

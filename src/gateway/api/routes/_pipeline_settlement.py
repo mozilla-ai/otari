@@ -960,6 +960,7 @@ async def _release_after_failure(
 
 _RESPONSES_OUTPUT_DELTAS = (
     "output_text.delta",
+    "refusal.delta",
     "function_call_arguments.delta",
     "custom_tool_call_input.delta",
     "reasoning_text.delta",
