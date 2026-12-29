@@ -223,7 +223,8 @@ def _bare_catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, s
     candidates = _bare_candidates(index.bare, deployment, spelling)
     if not candidates:
         dashed = spelling.replace(".", "-")
-        candidates = _bare_candidates(index.dashed, deployment, dashed)
+        organization = view.dashed if view is not None else None
+        candidates = _bare_candidates(index.dashed, organization, dashed)
     return candidates[0] if len(candidates) == 1 else None
 
 
