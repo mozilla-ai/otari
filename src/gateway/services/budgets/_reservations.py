@@ -57,7 +57,9 @@ from gateway.services.budgets._scoped_enforcement import (
     get_scope_ceilings,
     roll_and_list_applicable,
 )
+from gateway.services.budgets._scoped_enforcement import give_back as give_back_scoped
 from gateway.services.budgets._scoped_enforcement import release as release_scoped
+from gateway.services.budgets._scoped_enforcement import release_refused as release_refused_scoped
 from gateway.services.budgets._scoped_enforcement import reserve as reserve_scoped
 from gateway.services.budgets._scoped_enforcement import settle as settle_scoped
 from gateway.services.pricing import (
@@ -416,6 +418,8 @@ class ReservationHandle:
     reservation_id: str | None = None
     # The row's commit reported failure and the fence that would tell whether it landed failed too.
     row_unconfirmed: bool = False
+    # A refund's commit was sent, and one that reports failure may still have landed.
+    release_sent: bool = field(default=False, repr=False, compare=False)
     _claim_id: str | None = field(default=None, repr=False, compare=False)
     reservation_ttl_sec: int = DEFAULT_RESERVATION_TTL_SEC
     key_refusal_hint: KeyRefusalHint | None = None
@@ -758,16 +762,13 @@ async def _held_handle(
             await db.flush()
         except DATABASE_ERRORS:
             # Before the commit, so nothing of this transaction landed.
-            with contextlib.suppress(*DATABASE_ERRORS):
-                await db.rollback()
-            if scoped:
-                await release_scoped(
-                    db,
-                    [item.budget_id for item in scoped],
-                    ceiling_held.amount,
-                    tokens=ceiling_held.tokens,
-                    requests=ceiling_held.requests,
-                )
+            await give_back_scoped(
+                db,
+                [item.budget_id for item in scoped],
+                ceiling_held.amount,
+                tokens=ceiling_held.tokens,
+                requests=ceiling_held.requests,
+            )
             raise
         try:
             await db.commit()
@@ -1011,17 +1012,22 @@ async def reserve_budget(
             record_reservation=record_reservation,
         )
 
+    scoped_ids = [item.budget_id for item in scoped]
     if budget.max_budget is None and budget.token_limit is None and budget.request_limit is None:
-        await db.execute(
-            update(User)
-            .where(User.user_id == user_id, User.deleted_at.is_(None))
-            .values(
-                reserved=User.reserved + (usd or ZERO),
-                reserved_tokens=User.reserved_tokens + held_tokens,
-                reserved_requests=User.reserved_requests + held_requests,
+        try:
+            await db.execute(
+                update(User)
+                .where(User.user_id == user_id, User.deleted_at.is_(None))
+                .values(
+                    reserved=User.reserved + (usd or ZERO),
+                    reserved_tokens=User.reserved_tokens + held_tokens,
+                    reserved_requests=User.reserved_requests + held_requests,
+                )
+                .execution_options(synchronize_session=False)
             )
-            .execution_options(synchronize_session=False)
-        )
+        except DATABASE_ERRORS:
+            await give_back_scoped(db, scoped_ids, usd or ZERO, tokens=held_tokens, requests=held_requests)
+            raise
         return await _held_handle(
             db,
             user_id=user_id,
@@ -1053,31 +1059,31 @@ async def reserve_budget(
         guards += guards_for(User.current_tokens + User.reserved_tokens, held_tokens, budget.token_limit)
     if budget.request_limit is not None:
         guards += guards_for(User.current_requests + User.reserved_requests, held_requests, budget.request_limit)
-    result = await db.execute(
-        update(User)
-        .where(
-            User.user_id == user_id,
-            User.deleted_at.is_(None),
-            *guards,
+    try:
+        result = await db.execute(
+            update(User)
+            .where(
+                User.user_id == user_id,
+                User.deleted_at.is_(None),
+                *guards,
+            )
+            .values(
+                reserved=User.reserved + (usd or ZERO),
+                reserved_tokens=User.reserved_tokens + held_tokens,
+                reserved_requests=User.reserved_requests + held_requests,
+            )
+            .execution_options(synchronize_session=False)
         )
-        .values(
-            reserved=User.reserved + (usd or ZERO),
-            reserved_tokens=User.reserved_tokens + held_tokens,
-            reserved_requests=User.reserved_requests + held_requests,
-        )
-        .execution_options(synchronize_session=False)
-    )
+        refused_by_user = not getattr(result, "rowcount", 0)
+        if refused_by_user:
+            await db.commit()
+    except DATABASE_ERRORS:
+        await give_back_scoped(db, scoped_ids, usd or ZERO, tokens=held_tokens, requests=held_requests)
+        raise
 
-    if not getattr(result, "rowcount", 0):
-        await db.commit()
+    if refused_by_user:
         BUDGET_EXCEEDED.inc()
-        await release_scoped(
-            db,
-            [item.budget_id for item in scoped],
-            usd or ZERO,
-            tokens=held_tokens,
-            requests=held_requests,
-        )
+        await release_refused_scoped(db, scoped_ids, usd or ZERO, tokens=held_tokens, requests=held_requests)
         # Re-read for the message alone: the counters this request was gated on
         # are the ones on the row now, and the refusal path can afford a query
         # where the admission path cannot.
@@ -1274,6 +1280,7 @@ async def refund_reservation(db: AsyncSession, handle: ReservationHandle) -> Non
         requests=handle.scoped_request_estimate,
         commit=False,
     )
+    handle.release_sent = True
     await db.commit()
 
 

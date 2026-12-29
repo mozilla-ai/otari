@@ -4,6 +4,7 @@ independent, so children may sum to more than their parent.
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -13,6 +14,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import and_, select
 from sqlmodel import col
 
+from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
 from gateway.models.budgets import (
@@ -227,6 +229,41 @@ async def release(
         await db.commit()
 
 
+async def give_back(
+    db: AsyncSession, budget_ids: Sequence[str], amount: Decimal, *, tokens: int, requests: int
+) -> None:
+    """Release committed holds after a database error, which the caller then raises: a release that fails too is
+    logged rather than raised in its place.
+    """
+    # PostgreSQL refuses every statement after a failed one until the rollback.
+    with contextlib.suppress(*DATABASE_ERRORS):
+        await db.rollback()
+    try:
+        await release(db, budget_ids, amount, tokens=tokens, requests=requests)
+    except DATABASE_ERRORS as exc:
+        with contextlib.suppress(*DATABASE_ERRORS):
+            await db.rollback()
+        logger.error(
+            "Could not give back a failed reservation's holds on scoped budgets %s; they may stay held: %s",
+            ", ".join(budget_ids),
+            describe_database_error(exc),
+        )
+
+
+async def release_refused(
+    db: AsyncSession, budget_ids: Sequence[str], amount: Decimal, *, tokens: int, requests: int
+) -> None:
+    """``release``, tried again before its error is raised, unless it was the commit that failed: it may have landed."""
+    if not budget_ids:
+        return
+    try:
+        await release(db, budget_ids, amount, tokens=tokens, requests=requests, commit=False)
+    except DATABASE_ERRORS:
+        await give_back(db, budget_ids, amount, tokens=tokens, requests=requests)
+        raise
+    await db.commit()
+
+
 async def reserve(
     db: AsyncSession,
     budgets: Sequence[ApplicableBudget],
@@ -237,19 +274,31 @@ async def reserve(
     new_request: bool = True,
 ) -> ApplicableBudget | None:
     """One conditional UPDATE per ceiling, each committed before the next, so no lock spans two
-    rows; on refusal the holds already taken are released. new_request=False asks only whether a
+    rows; on a refusal or a database error the holds already taken are released. new_request=False asks only whether a
     top-up delta fits, since the request's own hold already took the slot.
     """
     ceilings = ScopedBudgetRepository(db)
+    held_amount = amount if amount is not None else ZERO
     taken: list[str] = []
-    for budget in budgets:
-        held = await ceilings.hold(budget.budget_id, amount, tokens=tokens, requests=requests, new_request=new_request)
-        await db.commit()
-        if not held:
-            await release(db, taken, amount if amount is not None else ZERO, tokens=tokens, requests=requests)
-            return budget
-        taken.append(budget.budget_id)
-    return None
+    refused: ApplicableBudget | None = None
+    try:
+        for budget in budgets:
+            held = await ceilings.hold(
+                budget.budget_id, amount, tokens=tokens, requests=requests, new_request=new_request
+            )
+            # A commit that reports failure may have landed. Its ceiling is not in ``taken`` then, since a release
+            # of a hold that never landed would take another request's.
+            await db.commit()
+            if not held:
+                refused = budget
+                break
+            taken.append(budget.budget_id)
+    except DATABASE_ERRORS:
+        await give_back(db, taken, held_amount, tokens=tokens, requests=requests)
+        raise
+    if refused is not None:
+        await release_refused(db, taken, held_amount, tokens=tokens, requests=requests)
+    return refused
 
 
 async def blocked_axis(
