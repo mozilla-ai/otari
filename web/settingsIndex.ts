@@ -1,19 +1,11 @@
-import { readdirSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { readdirSync, readFileSync, realpathSync } from "node:fs"
+import { dirname, join } from "node:path"
 import ts from "typescript"
 import type { Plugin } from "vite"
 
 /**
- * Writes the settings search's index at build time, by reading what each
- * settings page says: its headings, field labels, buttons and column names,
- * and the help under them. A page is searchable as soon as it is written, and
- * the index cannot name what a page no longer has.
- *
- * A module of its own so the superset build can import it as it does
- * `pwaManifest.ts`, with its own route directory added. Its imports resolve
- * through the build's own aliases, so an overlay's sections are read too. A
- * build without the plugin gets the empty index in `src/app/nav/settingsIndex.ts`
- * and finds pages by name alone.
+ * Writes the settings search's index at build time, from what each settings
+ * page says. A build without this plugin finds pages by name alone.
  */
 
 /** What something on a page is called, and the help beside it. */
@@ -100,9 +92,10 @@ export function settingsIn(source: string, fileName: string): IndexedSetting[] {
   const add = (label: string | undefined, help?: string) => {
     const name = tidy(label ?? "").replace(/( \(optional\))?[….:]*$/, "")
     if (name.length < 3 || name.length > 60) return
-    if (!/^[\p{Lu}\p{N}]/u.test(name) || FILLER.has(name.toLowerCase())) return
-    // "No servers yet" and the like are states of a page.
-    if (/^(No|I’ve) /.test(name)) return
+    if (!/^\p{Lu}/u.test(name) || FILLER.has(name.toLowerCase())) return
+    // "No servers yet", "Access token created" and the like are states of a page.
+    if (/^(No|Not|I’ve|Welcome) |\b(created|sent|saved|failed)$/.test(name))
+      return
     const about = tidy(help ?? "")
     found.push(about ? [name, about] : [name])
   }
@@ -167,11 +160,19 @@ function importsOf(source: string): string[] {
   )
 }
 
-/** Shared parts say nothing of a page: what a page puts in them is its own. */
-function isPagePart(file: string): boolean {
+/**
+ * Shared parts say nothing of a page: what a page puts in them is its own.
+ * Judged below the source root, since the folders above it are anyone's: the
+ * image builds in `/app`.
+ */
+function isPagePart(file: string, sourceRoots: readonly string[]): boolean {
+  const root = sourceRoots.find((one) => file.startsWith(`${one}/`))
   return (
+    root !== undefined &&
     file.endsWith(".tsx") &&
-    !/\/(node_modules|design-system|shared|client|app|routes|firstRun)\//.test(file)
+    !/\/(node_modules|design-system|shared|client|app|routes|firstRun)\//.test(
+      file.slice(root.length),
+    )
   )
 }
 
@@ -181,12 +182,15 @@ type Resolve = (specifier: string, from?: string) => Promise<string | undefined>
 async function settingsFrom(
   root: string,
   resolve: Resolve,
+  sourceRoots: readonly string[],
+  onRead: (file: string) => void,
 ): Promise<IndexedSetting[]> {
   const seen = new Set([root])
   const byName = new Map<string, IndexedSetting>()
   // A list that grows as it is walked, so a page's own words come first.
   const files = [root]
   for (const file of files) {
+    onRead(file)
     const source = readFileSync(file, "utf8")
     for (const setting of settingsIn(source, file)) {
       const key = setting[0].toLowerCase()
@@ -197,7 +201,7 @@ async function settingsFrom(
       importsOf(source).map((one) => resolve(one, file)),
     )
     for (const one of next) {
-      if (!one || seen.has(one) || !isPagePart(one)) continue
+      if (!one || seen.has(one) || !isPagePart(one, sourceRoots)) continue
       seen.add(one)
       files.push(one)
     }
@@ -208,7 +212,12 @@ async function settingsFrom(
 export async function buildSettingsIndex(
   routeDirectories: readonly string[],
   resolve: Resolve,
+  onRead: (file: string) => void = () => {},
 ): Promise<Record<string, IndexedSetting[]>> {
+  // As the resolver writes them: real, and with "/" on every platform.
+  const sourceRoots = routeDirectories.map((one) =>
+    realpathSync(dirname(one)).replaceAll("\\", "/"),
+  )
   const roots: [string, string][] = []
   for (const directory of routeDirectories) {
     for (const name of readdirSync(directory).sort()) {
@@ -230,7 +239,12 @@ export async function buildSettingsIndex(
   }
   const index: Record<string, IndexedSetting[]> = {}
   for (const [key, file] of roots) {
-    const settings = await settingsFrom(file, resolve)
+    const settings = await settingsFrom(
+      file,
+      resolve,
+      sourceRoots,
+      onRead,
+    )
     if (settings.length > 0) index[key] = [...(index[key] ?? []), ...settings]
   }
   return index
@@ -242,16 +256,34 @@ export function settingsIndex({
   /** Absolute paths of the route directories the build composes. */
   routeDirectories: readonly string[]
 }): Plugin {
+  const isIndex = (id: string) =>
+    id.split("?")[0].endsWith("/src/app/nav/settingsIndex.ts")
+  const read = new Set<string>()
+  const routes = routeDirectories.map((one) => one.replaceAll("\\", "/"))
   return {
     name: "otari-settings-index",
     async load(id) {
-      if (!id.split("?")[0].endsWith("/src/app/nav/settingsIndex.ts")) return
+      if (!isIndex(id)) return
       const index = await buildSettingsIndex(
         routeDirectories,
         async (specifier, from) =>
           (await this.resolve(specifier, from))?.id.split("?")[0],
+        (file) => {
+          read.add(file)
+          this.addWatchFile(file)
+        },
       )
       return `export const SETTINGS_INDEX = ${JSON.stringify(index)}`
+    },
+    // Read again on the next page load. The dev server does not do this for
+    // `addWatchFile`, and an update pushed here would remount the shell on
+    // every edit to a settings page.
+    hotUpdate({ file }) {
+      if (!read.has(file) && !routes.some((one) => file.startsWith(`${one}/`)))
+        return
+      const { moduleGraph } = this.environment
+      for (const [id, module] of moduleGraph.idToModuleMap)
+        if (isIndex(id)) moduleGraph.invalidateModule(module)
     },
   }
 }

@@ -48,7 +48,6 @@ import {
   railPathForPath,
   visibleNavSections,
 } from "@/app/nav/registry"
-import { revealSetting } from "@/app/nav/revealSetting"
 import {
   NAV_ICON_CLASS,
   NAV_SECTION_HEADING_CLASS,
@@ -89,7 +88,9 @@ import { StarPrompt } from "@/features/starPrompt/StarPrompt"
 import { UpdateCheckPrompt } from "@/features/updateCheck/UpdateCheckPrompt"
 import { UpdateNotice } from "@/features/updateCheck/UpdateNotice"
 import { useSessionCaller } from "@/shared/api/auth"
+import { useDeploymentOperator } from "@/shared/api/organizations"
 import { useSettings } from "@/shared/api/settings"
+import { revealSetting } from "@/shared/helpers/revealSetting"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useDocumentTitle } from "@/shared/hooks/useDocumentTitle"
@@ -523,6 +524,7 @@ export function AppShell() {
 
 function AppShellChrome() {
   const { feedback_enabled, passkeys_enabled } = useDeployment()
+  const { isOperator } = useDeploymentOperator()
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   // The rail's Create API key, which opens the dialog `CreateKeyHost` holds.
   const canCreateKey = useCanCreateKey()
@@ -1111,6 +1113,7 @@ function AppShellChrome() {
                   organizationItems,
                   deploymentItems,
                   isVisible,
+                  isOperator,
                   hasPasskeys: passkeys_enabled === true,
                 })}
                 query={settingsQuery}

@@ -1,6 +1,16 @@
-import { describe, expect, it } from "vitest"
+// @vitest-environment node
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { afterEach, describe, expect, it } from "vitest"
 
-import { settingsIn } from "../../../settingsIndex"
+import { buildSettingsIndex, settingsIn } from "../../../settingsIndex"
 import { SETTINGS_INDEX } from "./settingsIndex"
 
 const read = (jsx: string) => settingsIn(jsx, "Page.tsx")
@@ -34,6 +44,7 @@ describe("the settings index", () => {
         <h2>{name} models</h2>
         <EmptyState title="Nothing here" />
         <h2>No connection yet</h2>
+        <h2>Access token created</h2>
         <Button onPress={() => toast({ title: "Key archived" })}>Save</Button>
       </>`),
     ).toEqual([])
@@ -64,5 +75,48 @@ describe("the settings index", () => {
       "workspace:general",
       "workspace:providers",
     ])
+  })
+})
+
+describe("building the index", () => {
+  let folder = ""
+  afterEach(() => rmSync(folder, { recursive: true, force: true }))
+
+  /** Under `/app/web`, where the image is built. */
+  const build = async (files: Record<string, string>) => {
+    folder = realpathSync(mkdtempSync(join(tmpdir(), "settings-index-")))
+    const source = join(folder, "app/web/src")
+    for (const [name, text] of Object.entries({
+      "features/workspaces/WorkspaceGeneralForm.tsx": "",
+      "features/workspaces/access/WorkspaceAccessSection.tsx": "",
+      ...files,
+    })) {
+      mkdirSync(dirname(join(source, name)), { recursive: true })
+      writeFileSync(join(source, name), text)
+    }
+    const read: string[] = []
+    const index = await buildSettingsIndex(
+      [join(source, "routes")],
+      async (specifier) =>
+        specifier.startsWith("@/")
+          ? `${join(source, specifier.slice(2))}.tsx`
+          : undefined,
+      (file) => read.push(file.slice(source.length + 1)),
+    )
+    return { index, read }
+  }
+
+  const ROUTE = `import { Page } from "@/features/account/Page"
+    export const Route = createFileRoute("/account")({ component: Page })`
+
+  it("reads a page's parts wherever the checkout is, and reports each file", async () => {
+    const { index, read } = await build({
+      "routes/account.tsx": ROUTE,
+      "features/account/Page.tsx": `import { Shared } from "@/shared/Shared"
+        export function Page() { return <h2>Passkeys</h2> }`,
+      "shared/Shared.tsx": "export const Shared = () => <h2>Anything</h2>",
+    })
+    expect(index).toEqual({ "/account": [["Passkeys"]] })
+    expect(read).toContain("features/account/Page.tsx")
   })
 })

@@ -18,6 +18,7 @@ function entries(overrides: Partial<Options> = {}) {
     organizationItems: itemsOf(ORG_NAV_SECTIONS),
     deploymentItems: itemsOf(DEPLOYMENT_NAV_SECTIONS),
     isVisible: () => true,
+    isOperator: true,
     hasPasskeys: true,
     ...overrides,
   })
@@ -121,6 +122,25 @@ describe("settings search, by what is on a page", () => {
   ])("finds %s in the first five results", (query, id) => {
     const found = searchSettings(query, entries()).slice(0, 5)
     expect(found.map(({ entry }) => entry.id)).toContain(id)
+  })
+
+  it.each([
+    ["passwords", "Dashboard password"],
+    ["emails domains", "Email domains"],
+    ["add user", "Invite member"],
+    ["spend ceiling", "Spend ceilings"],
+  ])("finds %s as %s", (query, label) => {
+    const found = searchSettings(query, entries()).slice(0, 5)
+    expect(found.map((one) => one.label)).toContain(label)
+  })
+
+  it("keeps a workspace's budgets for an operator, as its page does", () => {
+    const budgets = (isOperator: boolean) =>
+      searchSettings("budget", entries({ isOperator })).filter(
+        ({ entry }) => entry.id === "workspace:general",
+      )
+    expect(budgets(true)).not.toEqual([])
+    expect(budgets(false)).toEqual([])
   })
 
   it("puts a page named for the query before a setting that is", () => {

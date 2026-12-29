@@ -14,15 +14,15 @@ import { FiSearch, FiX } from "react-icons/fi"
 import { Kbd } from "@/design-system/indicators/Kbd"
 import { Tooltip } from "@/design-system/overlays/Tooltip"
 import { useWarmRow } from "./PageWarmer"
-import { NAV_ICON_CLASS, NAV_TRANSITION, navRowClass } from "./rowStyles"
+import { NAV_ICON_CLASS, navRowClass } from "./rowStyles"
 import {
   type SettingsEntry,
   type SettingsResult,
   searchSettings,
 } from "./settingsEntries"
 
-// Not "Search settings", which is the Gateway page's own filter beside it.
 const LABEL = "Search all settings"
+
 /**
  * The settings rail's search: a field above the groups, whose results take
  * their place while something is typed. The caller holds the query, because it
@@ -57,15 +57,19 @@ export function SettingsSearch({
   const isFocusOwed = useRef(false)
   const listId = useId()
   const optionId = (index: number) => `${listId}-${index}`
-  const [activeIndex, setActiveIndex] = useState(0)
+  const [activeId, setActiveId] = useState<string>()
 
   const results = searchSettings(query, entries)
-  const active = Math.min(activeIndex, Math.max(results.length - 1, 0))
+  // By id: the gateway's config arrives while the results are being read.
+  const active = Math.max(
+    results.findIndex(({ id }) => id === activeId),
+    0,
+  )
   const isSearching = !isCollapsed && query.trim() !== ""
   const hasResults = isSearching && results.length > 0
 
   const change = (next: string) => {
-    setActiveIndex(0)
+    setActiveId(undefined)
     onQueryChange(next)
   }
 
@@ -91,7 +95,7 @@ export function SettingsSearch({
       if (
         event.target instanceof Element &&
         event.target.closest(
-          'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="alertdialog"]',
+          'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="dialog"], [role="alertdialog"]',
         )
       ) {
         return
@@ -140,7 +144,7 @@ export function SettingsSearch({
     if (step !== 0) {
       event.preventDefault()
       const next = (active + step + results.length) % results.length
-      setActiveIndex(next)
+      setActiveId(results[next].id)
       // jsdom has no `scrollIntoView`.
       document
         .getElementById(optionId(next))
@@ -183,12 +187,10 @@ export function SettingsSearch({
         isSearching ? "min-h-0 flex-1" : "shrink-0",
       )}
     >
-      {/* A row's lanes and height, so the glyph and the text line up with the
-          rows under it. */}
       <div
         className={cn(
-          "flex min-h-8 shrink-0 items-center gap-2 rounded-lg border-l-2 border-transparent px-3 text-muted hover:bg-surface-alt focus-within:bg-surface-alt has-data-focus-visible:otari-focus-ring pointer-coarse:min-h-11",
-          NAV_TRANSITION,
+          navRowClass(),
+          "shrink-0 focus-within:bg-surface-alt has-data-focus-visible:otari-focus-ring",
         )}
       >
         <FiSearch aria-hidden="true" className={NAV_ICON_CLASS} />
@@ -223,6 +225,13 @@ export function SettingsSearch({
               change("")
               inputRef.current?.focus()
             }}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return
+              event.preventDefault()
+              event.stopPropagation()
+              change("")
+              inputRef.current?.focus()
+            }}
             className="-mr-1.5 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md hover:text-foreground focus-visible:otari-focus-ring pointer-coarse:-mr-3 pointer-coarse:size-11"
           >
             <FiX aria-hidden="true" className="size-4" />
@@ -242,20 +251,25 @@ export function SettingsSearch({
               id={optionId(index)}
               result={result}
               isActive={index === active}
-              onPoint={() => setActiveIndex(index)}
+              onPoint={() => setActiveId(result.id)}
               onOpen={() => open(result)}
             />
           ))}
         </div>
       ) : null}
-      {isSearching ? (
-        <p
-          role="status"
-          className={hasResults ? "sr-only" : "px-3 text-caption"}
-        >
-          {hasResults ? null : "No settings found"}
-        </p>
-      ) : null}
+      {/* Always here, since a live region added with its words is not read. */}
+      <p
+        aria-live="polite"
+        className={isSearching && !hasResults ? "px-3 text-caption" : "sr-only"}
+      >
+        {!isSearching
+          ? null
+          : !hasResults
+            ? "No settings found"
+            : results.length === 1
+              ? "1 result"
+              : `${results.length} results`}
+      </p>
     </search>
   )
 }
@@ -286,10 +300,13 @@ function ResultRow({
       to={entry.to}
       params={entry.params}
       search={entry.search}
+      // Or the press takes focus from the field, and then the row is gone.
+      onMouseDown={(event) => event.preventDefault()}
       onMouseMove={onPoint}
       onClick={(event) => {
         // A new tab leaves this one, and its search, as they are.
-        if (event.metaKey || event.ctrlKey || event.shiftKey) return
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+          return
         event.preventDefault()
         onOpen()
       }}

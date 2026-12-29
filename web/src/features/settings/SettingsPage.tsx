@@ -39,6 +39,7 @@ import {
   useUpdateSettings,
 } from "@/shared/api/settings"
 import { updateCheckQuery } from "@/shared/api/updateCheck"
+import { REVEAL_SETTING_EVENT } from "@/shared/helpers/revealSetting"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
 
 // A single settable field maps onto one key of UpdateSettingsRequest. The keys
@@ -665,6 +666,14 @@ export function SettingsPage() {
 
   const [search, setSearch] = useState("")
   const [settableOnly, setSettableOnly] = useState(false)
+  useEffect(() => {
+    const showAll = () => {
+      setSearch("")
+      setSettableOnly(false)
+    }
+    window.addEventListener(REVEAL_SETTING_EVENT, showAll)
+    return () => window.removeEventListener(REVEAL_SETTING_EVENT, showAll)
+  }, [])
 
   const patch = (body: UpdateSettingsRequest) => updateSettings.mutate(body)
 

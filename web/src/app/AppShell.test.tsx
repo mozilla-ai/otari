@@ -2390,7 +2390,7 @@ describe("AppShell settings search", () => {
     expect(screen.getByRole("main")).toHaveFocus()
   })
 
-  it("reaches a page of the shut Deployment group, by click", async () => {
+  it("reaches a page of the shut Deployment group", async () => {
     mockMatchMedia(false)
     const user = userEvent.setup()
     await renderShell(bootstrap(), { url: "/organization/members" })
@@ -2399,6 +2399,57 @@ describe("AppShell settings search", () => {
     await user.type(await field(), "blocked emails")
     const result = screen.getByRole("option", { name: /^Blocked emails/ })
     expect(result).toHaveAttribute("href", "/admin/accounts")
+  })
+
+  it.each([
+    ["desktop", false],
+    ["phone", true],
+  ])("outlines a clicked setting on its page, on a %s", async (_, isPhone) => {
+    mockMatchMedia(isPhone)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), {
+      url: "/account",
+      page: <h2>Dashboard password</h2>,
+    })
+    if (isPhone)
+      await user.click(screen.getByRole("button", { name: "Open navigation" }))
+    await user.type(await field(), "password")
+    await user.click(
+      screen.getByRole("option", { name: /^Dashboard password/ }),
+    )
+    await waitFor(() =>
+      expect(document.querySelector("[data-found]")).toHaveTextContent(
+        "Dashboard password",
+      ),
+    )
+    expect(
+      isPhone
+        ? screen.getByRole("button", { name: "Open navigation" })
+        : screen.getByRole("main"),
+    ).toHaveFocus()
+  })
+
+  it("finds the running gateway's config, and says how many it found", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), {
+      url: "/organization/members",
+      settings: {
+        ...SETTINGS_WITH_PRICING,
+        config: [
+          {
+            key: "forwarded_allow_ips",
+            description: "Proxies uvicorn trusts",
+          } as GatewaySettings["config"][number],
+        ],
+      },
+    })
+    await screen.findByRole("button", { name: "Deployment" })
+    await user.type(await field(), "uvicorn")
+    expect(
+      await screen.findByRole("option", { name: /^forwarded_allow_ips/ }),
+    ).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByText("1 result")).toBeInTheDocument()
   })
 
   it("moves the choice with the arrows, around the ends", async () => {
@@ -2441,22 +2492,21 @@ describe("AppShell settings search", () => {
     expect(groups()).toBe(true)
   })
 
-  it("leaves / alone while typing in a dialog", async () => {
+  it("leaves / alone in a dialog", async () => {
     mockMatchMedia(false)
     const user = userEvent.setup()
     await renderShell(bootstrap(), {
       url: "/settings",
       page: (
         <div role="dialog" aria-label="Edit">
-          <input aria-label="Inside" />
+          <button type="button">Inside</button>
         </div>
       ),
     })
     await field()
-    await user.click(screen.getByRole("textbox", { name: "Inside" }))
+    await user.click(screen.getByRole("button", { name: "Inside" }))
     await user.keyboard("/")
-    expect(screen.getByRole("textbox", { name: "Inside" })).toHaveFocus()
-    expect(screen.getByRole("textbox", { name: "Inside" })).toHaveValue("/")
+    expect(screen.getByRole("button", { name: "Inside" })).toHaveFocus()
   })
 
   it("is not on the workspace rail", async () => {

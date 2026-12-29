@@ -55,6 +55,7 @@ export function settingsEntries({
   organizationItems,
   deploymentItems,
   isVisible,
+  isOperator,
   hasPasskeys,
 }: {
   index: Index
@@ -65,6 +66,8 @@ export function settingsEntries({
   organizationItems: readonly NavItem[]
   deploymentItems: readonly NavItem[]
   isVisible: (item: NavItem) => boolean
+  /** The workspace page keeps its budgets for a deployment operator. */
+  isOperator: boolean
   hasPasskeys: boolean
 }): SettingsEntry[] {
   const itemsAt = (key: string): SettingsItem[] =>
@@ -126,7 +129,10 @@ export function settingsEntries({
             label,
             icon,
             group: "Workspace",
-            items: itemsAt(`workspace:${tab}`),
+            items: itemsAt(`workspace:${tab}`).filter(
+              ({ label }) =>
+                isOperator || !/budget|per-provider defaults/i.test(label),
+            ),
             isRecorded: false,
           },
         ]
@@ -193,27 +199,44 @@ function indexedWords(text: string): readonly string[] {
   return found
 }
 
+function singular(word: string): string {
+  if (word.length < 4 || /(ss|us|is)$/.test(word)) return word
+  return word
+    .replace(/ies$/, "y")
+    .replace(/(ss|x|ch|sh)es$/, "$1")
+    .replace(/s$/, "")
+}
+
 /** Whether every typed word begins a word of these texts, in any order. */
 function matches(typed: readonly string[], ...texts: string[]): boolean {
   return typed.every((word) =>
     texts.some((text) =>
-      indexedWords(text).some((one) => one.startsWith(word)),
+      indexedWords(text).some(
+        (one) => one.startsWith(word) || singular(one) === singular(word),
+      ),
     ),
   )
 }
 
-/** The query said each other way it could be, a synonym swapped in. */
+const MAX_PHRASINGS = 60
+
+/** The query said each other way it could be, synonyms swapped in. */
 function rephrased(typed: readonly string[]): (readonly string[])[] {
-  const query = ` ${typed.join(" ")} `
-  return SYNONYMS.flatMap((group) => {
+  const original = ` ${typed.join(" ")} `
+  let phrasings = [original]
+  for (const group of SYNONYMS) {
     const forms = group.flatMap((one) => {
       const form = words(one).join(" ")
       return [form, `${form}s`]
     })
-    const said = forms.find((form) => query.includes(` ${form} `))
-    if (!said) return []
-    return group.map((one) => words(query.replace(` ${said} `, ` ${one} `)))
-  })
+    const said = forms.find((form) => original.includes(` ${form} `))
+    if (!said) continue
+    phrasings = phrasings.flatMap((phrasing) => [
+      phrasing,
+      ...group.map((one) => phrasing.replace(` ${said} `, ` ${one} `)),
+    ])
+  }
+  return [...new Set(phrasings)].slice(1, MAX_PHRASINGS).map(words)
 }
 
 const MAX_RESULTS = 30

@@ -66,8 +66,8 @@ row in it:
 
 A search field leads the rail, focused by `/` on any settings page. While something is typed, the results stand
 where the groups were: a page or a setting on one, and under it where it is. It finds only pages the caller has.
-Opening a setting scrolls to it and outlines it for a moment. Escape clears the search. Collapsed, it is an icon
-that opens the rail.
+Opening a setting scrolls to it and outlines it for a moment; one in a dialog opens its page. Escape clears the
+search. Collapsed, it is an icon that opens the rail.
 
 The index writes itself when the dashboard is built (`web/settingsIndex.ts`), from each page's headings, labels,
 help, buttons and columns. Write those as plain text, or a constant in the same file: words put together at run
