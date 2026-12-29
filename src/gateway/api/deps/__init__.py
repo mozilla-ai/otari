@@ -262,6 +262,7 @@ from gateway.api.deps.vector_stores import (
     get_vector_store_service,
     get_workspace_reindexes,
     kept_database_secrets,
+    key_kept,
     key_outside_budgets,
     vector_database_secrets,
 )
@@ -1273,6 +1274,7 @@ __all__ = [
     "get_vector_store_reindexes",
     "get_vector_store_search",
     "get_workspace_reindexes",
+    "key_kept",
     "key_outside_budgets",
     "get_vector_store_service",
     "get_video_job_service",

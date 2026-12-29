@@ -98,9 +98,14 @@ def get_vector_store_service(
 VectorStoreServiceDep = Annotated[VectorStoreService, Depends(get_vector_store_service)]
 
 
+def key_kept(api_key: APIKey) -> APIKey:
+    """A copy that outlives a rollback of the request's session."""
+    return detached_copy(api_key, allowed_models=api_key.allowed_models)
+
+
 def key_outside_budgets(api_key: APIKey) -> APIKey:
     """A copy to price a call with that no budget refuses. It must never pay for one."""
-    copy = detached_copy(api_key, allowed_models=api_key.allowed_models)
+    copy = key_kept(api_key)
     copy.exclude_from_budget = True
     return copy
 

@@ -223,8 +223,8 @@ async def create_workspace_reindex(
 
     Calling again starts only what is left, so it is safe to repeat. With very many stores one call can end before all
     are started: ``store_counts.to_move`` is then above zero, and the same call carries on. ``refusals`` says
-    why for each store that could not be started: stop when a call starts none for a reason other than ``store_busy``
-    or ``store_changed``, which pass. The answer has the first ``limit`` stores, newest first;
+    why for each store that could not be started. When a call starts none and gives nothing but ``server_error``, retry
+    a few times, then stop. The answer has the first ``limit`` stores, newest first;
     ``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.
     """
     return await reindexes.start(_paying_caller(api_key, request, config), body, payments, limit=limit)
@@ -256,7 +256,8 @@ async def estimate_workspace_reindex(
 
     The totals are of the stores still to move, and ``data`` lists every store a page at a time, each with how it
     stands. Asked again after a start, it says how many stores are on the model, moving, or still to move. The model is
-    checked for this key as at a start, budgets and balance aside.
+    checked for this key as at a start, budgets and balance aside, unless nothing is left to move and stores are on it
+    or moving to it.
     """
     return await reindexes.estimate(
         _caller(api_key),

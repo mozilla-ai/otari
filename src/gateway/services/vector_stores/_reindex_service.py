@@ -152,6 +152,12 @@ class ReindexPayments(Protocol):
         """
         ...
 
+    async def admit_again(self, model: str, texts: Mapping[str, int | None]) -> EmbeddingPrice | ModelRefusal:
+        """As ``admit_all``, once the texts of an admitted call have changed for ``model``: what that one costs now, or
+        what refuses it or the set. It counts as part of the same request.
+        """
+        ...
+
     async def price(self, model: str, *, text_bytes: int) -> EmbeddingPrice:
         """As ``admit``, but neither what is left to spend nor a price that is missing refuses."""
         ...

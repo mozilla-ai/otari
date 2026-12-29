@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from gateway.api.routes import _passthrough, _vector_store_reindex
+from gateway.api.routes._vector_store_reindex import PassthroughReindexPayments
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import Workspace
@@ -415,7 +416,7 @@ def test_many_busy_stores_do_not_use_up_the_call(
 
 
 @pytest.mark.parametrize("change", ["grew", "prepared"])
-def test_a_run_with_more_to_embed_than_was_checked_is_left_for_the_next_call(
+def test_a_run_that_takes_more_than_was_checked_is_asked_about_again(
     client: TestClient,
     api_key_header: dict[str, str],
     ready: str,
@@ -423,11 +424,17 @@ def test_a_run_with_more_to_embed_than_was_checked_is_left_for_the_next_call(
     monkeypatch: pytest.MonkeyPatch,
     change: str,
 ) -> None:
-    first, second = sorted(_paused(test_db, ready, prepared=False) for _ in range(2))
+    first, second = sorted(_paused(test_db, ready, prepared=False, text_bytes=40) for _ in range(2))
     row = test_db.get(VectorStoreReindex, second)
     assert row is not None
     store_id = row.vector_store_id
     test_db.rollback()
+    asked: list[tuple[str, dict[str, int | None]]] = []
+    ask = PassthroughReindexPayments.admit_again
+
+    async def noted(self: PassthroughReindexPayments, model: str, texts: dict[str, int | None]) -> Any:
+        asked.append((model, dict(texts)))
+        return await ask(self, model, texts)
 
     async def meanwhile(repos: VectorStoreRepositories, run: VectorStoreReindex, **options: Any) -> VectorStoreReindex:
         if run.id == first and change == "grew":
@@ -439,10 +446,112 @@ def test_a_run_with_more_to_embed_than_was_checked_is_left_for_the_next_call(
             test_db.commit()
         return await resume_reindex(repos, run, **options)
 
+    monkeypatch.setattr(PassthroughReindexPayments, "admit_again", noted)
     monkeypatch.setattr(_workspace_reindexes, "resume_reindex", meanwhile)
     answer = _resume(client, api_key_header)
-    assert (_counted(answer), _outcomes(answer)) == ((1, 0, 1), {first: None, second: "store_changed"})
-    assert _outcomes(_resume(client, api_key_header)) == {second: None}
+    assert (_counted(answer), _outcomes(answer)) == ((2, 0, 0), {first: None, second: None})
+    assert asked == [(_LARGE, {_LARGE: 130}) if change == "grew" else (_ADA, {_LARGE: 40, _ADA: 40})]
+
+
+def test_a_run_that_keeps_growing_is_resumed_after_three_checks(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = _paused(test_db, ready, text_bytes=40)
+    row = test_db.get(VectorStoreReindex, run_id)
+    assert row is not None
+    store_id = row.vector_store_id
+    test_db.rollback()
+    asked: list[int] = []
+    for name in ("admit_all", "admit_again"):
+        ask = getattr(PassthroughReindexPayments, name)
+
+        async def overtaken(self: Any, *args: Any, ask: Any = ask) -> Any:
+            asked.append(args[-1][_LARGE])
+            answer = await ask(self, *args)
+            _add_file(test_db, store_id, text_bytes=50)
+            return answer
+
+        monkeypatch.setattr(PassthroughReindexPayments, name, overtaken)
+    assert _counted(_resume(client, api_key_header)) == (1, 0, 0)
+    assert asked == [40, 90, 140]
+
+
+def test_a_run_whose_new_model_the_key_cannot_use_is_refused_for_that(
+    client: TestClient, master_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = sorted(_paused(test_db, ready, prepared=False, visibility="workspace") for _ in range(2))
+    _key_id, headers = _new_key(client, master_key_header, allowed_models=[_LARGE])
+
+    async def meanwhile(repos: VectorStoreRepositories, run: VectorStoreReindex, **options: Any) -> VectorStoreReindex:
+        test_db.execute(
+            update(VectorStoreReindex).where(VectorStoreReindex.id == second).values(to_embedding_target=_ADA)
+        )
+        test_db.commit()
+        return await resume_reindex(repos, run, **options)
+
+    monkeypatch.setattr(_workspace_reindexes, "resume_reindex", meanwhile)
+    answer = _resume(client, headers)
+    assert (_counted(answer), _outcomes(answer)) == ((1, 1, 0), {first: None, second: "model_not_allowed"})
+
+
+def test_runs_that_fail_do_not_keep_the_others_from_their_turn(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    *failing, last = sorted(_paused(test_db, ready) for _ in range(4))
+
+    async def refused(repos: VectorStoreRepositories, run: VectorStoreReindex, **options: Any) -> VectorStoreReindex:
+        if run.id in failing:
+            raise OperationalError("UPDATE", {}, Exception("refused this one"))
+        return await resume_reindex(repos, run, **options)
+
+    monkeypatch.setattr(_workspace_reindexes, "resume_reindex", refused)
+    monkeypatch.setattr(_workspace_reindexes, "_RESUMED_AT_ONCE", 2)
+    answer = _resume(client, api_key_header)
+    assert (_counted(answer), _still_paused(test_db)) == ((1, 3, 0), set(failing))
+    assert _outcomes(answer) == {last: None, **dict.fromkeys(failing, "server_error")}
+
+
+@pytest.mark.parametrize("name", ["deleted", _SMALL], ids=["deleted", "repointed"])
+def test_a_move_is_followed_to_its_end_though_its_name_no_longer_reaches_its_model(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    name: str,
+) -> None:
+    test_db.execute(
+        update(VectorStore).where(VectorStore.id == ready).values(embedding_model=name, embedding_target=_LARGE)
+    )
+    run_id = _paused(test_db, ready, name=name)
+    other = _paused(test_db, ready, name=name, model=_ADA)
+    unprepared = _paused(test_db, ready, name=name, prepared=False)
+    # One of the models these indexes are made with is not this key's.
+    _key_id, headers = _new_key(
+        client, master_key_header, user_id=_user_of(test_db, ready), allowed_models=[_LARGE, _SMALL]
+    )
+    for ended in (None, run_id, other, unprepared):
+        if ended is not None:
+            row = test_db.get(VectorStoreReindex, ended)
+            assert row is not None
+            store_id, target = row.vector_store_id, row.to_embedding_target
+            row.status = "completed"
+            test_db.execute(
+                update(VectorStore)
+                .where(VectorStore.id == store_id)
+                .values(embedding_model=name, embedding_target=target)
+            )
+            test_db.commit()
+        counts = [_estimate(client, key, embedding_model=name)["store_counts"] for key in (api_key_header, headers)]
+        assert counts[0] == counts[1]
+        assert _post(client, api_key_header, embedding_model=name)["store_counts"] == counts[0]
+    assert counts[0] == _counts(on_model=4)
+
+
+def _user_of(test_db: Session, store_id: str) -> str:
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None and store.created_by is not None
+    return str(store.created_by)
 
 
 def test_stores_already_moving_are_judged_by_the_model_their_indexes_are_made_with(
@@ -485,6 +594,32 @@ def test_a_hold_that_cannot_be_given_back_does_not_keep_the_others(
     monkeypatch.setattr(_passthrough, "refund_reservation", broken)
     _resume(client, api_key_header, expected=503)
     assert (failed, _still_paused(test_db)) == ([100], runs)
+    assert sum(user.reserved_tokens for user in test_db.query(User)) == 100
+
+
+def test_a_refusal_after_a_failed_give_back_does_not_keep_the_other_holds(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for model in (_LARGE, _ADA, _SMALL):
+        _paused(test_db, ready, model=model, text_bytes=400)
+    # Two fit, and the third is refused.
+    _budget(client, master_key_header, test_db, token_limit=250)
+    failed: list[int] = []
+
+    async def broken(db: AsyncSession, handle: Any) -> None:
+        if handle.token_estimate and not failed:
+            failed.append(handle.token_estimate)
+            await db.execute(text("SELECT 1 / 0"))
+        await refund_reservation(db, handle)
+
+    monkeypatch.setattr(_passthrough, "refund_reservation", broken)
+    _resume(client, api_key_header, expected=403)
+    assert failed == [100]
     assert sum(user.reserved_tokens for user in test_db.query(User)) == 100
 
 

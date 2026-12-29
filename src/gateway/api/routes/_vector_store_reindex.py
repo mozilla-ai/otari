@@ -18,7 +18,7 @@ from uuid import uuid4
 from any_llm.exceptions import AnyLLMError
 from fastapi import HTTPException, Request, Response, status
 
-from gateway.api.deps import PortSessionDep, key_outside_budgets
+from gateway.api.deps import PortSessionDep, key_kept, key_outside_budgets
 from gateway.api.routes._passthrough import StoppedBeforeSendingError, run_passthrough
 from gateway.api.routes.embeddings import USAGE_ENDPOINT, refuse_non_embedding
 from gateway.core.config import GatewayConfig
@@ -83,7 +83,8 @@ class PassthroughReindexPayments:
     ) -> None:
         self._raw_request = raw_request
         self._response = response
-        self._api_key = api_key
+        # Asked again between steps of the caller, and a rollback of one expires what the session loaded.
+        self._api_key = key_kept(api_key)
         self._db = db
         self._uow = uow
         self._config = config
@@ -138,6 +139,28 @@ class PassthroughReindexPayments:
                 raise exc.cause from None
         return refused
 
+    async def admit_again(self, model: str, texts: Mapping[str, int | None]) -> EmbeddingPrice | ModelRefusal:
+        try:
+            price = await self._ask(
+                key_outside_budgets(self._api_key),
+                model,
+                texts[model] or 0,
+                check_funds=False,
+                rate_limit_checked=True,
+            )
+            held = [(name, size) for name, size in texts.items() if size is not None]
+            if held:
+                await self._hold_all(held)
+        except _InterruptedError as exc:
+            raise exc.cause from None
+        except HTTPException as exc:
+            return _as_refusal(exc)
+        except Exception:
+            # The caller goes on to other stores on this session.
+            await self._uow.abandon()
+            raise
+        return price
+
     async def _hold_all(self, texts: Sequence[tuple[str, int]], *, within: str | None = None) -> None:
         """Each model asks while the holds of those before it stand, so the last one passes only if all fit. Together
         they count as one request.
@@ -149,12 +172,11 @@ class PassthroughReindexPayments:
                 try:
                     await self._hold_all(others, within=within or str(uuid4()))
                 except (Exception, asyncio.CancelledError) as exc:
-                    refusal = exc if isinstance(exc, HTTPException) else None
-                    if refusal is None or refusal.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR:
-                        # The holds are given back on this same session, which a failed statement leaves unusable.
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await run_to_completion(self._uow.abandon())
-                    if refusal is not None:
+                    # The holds are given back on this same session, which a failed statement leaves unusable. A
+                    # refusal does not tell: a failed give-back of its own is only logged.
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await run_to_completion(self._uow.abandon())
+                    if isinstance(exc, HTTPException):
                         raise
                     raise _InterruptedError(exc) from exc
             raise StoppedBeforeSendingError
@@ -210,11 +232,14 @@ class PassthroughReindexPayments:
 
 
 def _refusal_of(exc: HTTPException) -> ModelRefusal:
-    code = error_code_of(exc.headers)
-    if code in _WHOLE_SET_CODES or exc.status_code in _WHOLE_SET_STATUSES:
+    if error_code_of(exc.headers) in _WHOLE_SET_CODES or exc.status_code in _WHOLE_SET_STATUSES:
         raise exc
+    return _as_refusal(exc)
+
+
+def _as_refusal(exc: HTTPException) -> ModelRefusal:
     default = PROVIDER_ERROR if exc.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR else INVALID_REQUEST
-    return ModelRefusal(code or default, str(exc.detail))
+    return ModelRefusal(error_code_of(exc.headers) or default, str(exc.detail))
 
 
 def _noting(costs: list[Decimal | None], text_bytes: int) -> Callable[[ModelPricing | None], Decimal]:

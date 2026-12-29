@@ -742,8 +742,8 @@ class WorkspaceReindexEstimate(BaseModel):
 
 
 class ReindexRefusal(BaseModel):
-    """Why a store is left as it was. ``store_busy`` (something else was changing it) and ``store_changed`` (it has
-    more to embed than was checked) pass: the same call can work later.
+    """Why a store is left as it was. ``store_busy`` passes: something else was changing it. ``server_error`` may pass,
+    so it is worth a few more tries. Any other code is what an embeddings call would be refused with.
     """
 
     code: str
@@ -757,15 +757,18 @@ class WorkspaceReindexRefusal(BaseModel):
 
 class WorkspaceReindexStart(BaseModel):
     """What a start of the whole workspace did. ``store_counts`` and ``data`` are as the stores stand after it. With
-    ``to_move`` above zero, some are left: the same call starts those, unless it started none and ``refusals`` has a
-    reason that does not pass.
+    ``to_move`` above zero, some are left: the same call starts those, unless it started none and ``refusals`` has
+    nothing but ``server_error`` after a few tries.
     """
 
     object: Literal["vector_store.workspace_reindex"] = "vector_store.workspace_reindex"
     to: EmbeddingSettings
     started: int = Field(description="The re-indexes this call started.")
     refusals: list[WorkspaceReindexRefusal] = Field(
-        description="The stores this call tried and could not start, the first 500. They are still `to_move`."
+        description=(
+            "The stores this call tried and could not start, those that are busy first, 500 at most. They are still "
+            "`to_move`."
+        )
     )
     store_counts: StoreStandings
     estimated_cost_usd: str | None = Field(
@@ -815,8 +818,8 @@ class WorkspaceReindexResumeStore(BaseModel):
 
 
 class WorkspaceReindexResume(BaseModel):
-    """What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. After one
-    that resumed none, wait a moment first: what holds those passes.
+    """What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. At zero
+    there is nothing more to resume until what ``data`` says of those ``refused`` is put right.
     """
 
     object: Literal["vector_store.workspace_reindex.resume"] = "vector_store.workspace_reindex.resume"

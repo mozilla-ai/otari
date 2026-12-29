@@ -17,6 +17,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from gateway.api.routes._vector_store_reindex import PassthroughReindexPayments
 from gateway.core.config import API_ROOT
 from gateway.exceptions.vector_stores_exceptions import ReindexInProgressError, ReindexUnnecessaryError
 from gateway.models.api_keys import APIKey
@@ -378,26 +379,78 @@ def test_a_call_whose_time_is_gone_before_the_first_store_still_starts_one(
     assert [_post(client, api_key_header)["started"] for _ in range(3)] == [1, 1, 0]
 
 
-def test_a_store_added_or_filled_after_the_budget_check_waits_for_the_next_call(
+def _filled_while_asked(monkeypatch: pytest.MonkeyPatch, test_db: Session, store_id: str, times: int) -> list[int]:
+    """This store gains a file each time the whole is asked about; what was asked."""
+    asked: list[int] = []
+    for name in ("admit", "admit_again"):
+        ask = getattr(PassthroughReindexPayments, name)
+
+        async def overtaken(self: Any, model: str, *args: Any, ask: Any = ask, **options: Any) -> Any:
+            asked.append(options["text_bytes"] if "text_bytes" in options else sum(args[0].values()))
+            answer = await ask(self, model, *args, **options)
+            if len(asked) <= times:
+                _add_file(test_db, store_id, text_bytes=400)
+            return answer
+
+        monkeypatch.setattr(PassthroughReindexPayments, name, overtaken)
+    return asked
+
+
+@pytest.mark.parametrize(("times", "expected"), [(1, [0, 400]), (9, [0, 400, 800])])
+def test_a_store_that_gains_text_is_asked_about_again_and_then_started(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    times: int,
+    expected: list[int],
+) -> None:
+    _price(client, master_key_header, 1_000_000)
+    other = _add(test_db, ready)
+    asked = _filled_while_asked(monkeypatch, test_db, other, times)
+    started = _post(client, api_key_header)
+    assert (started["started"], started["refusals"], asked) == (2, [], expected)
+    assert _moving(test_db) == {ready, other}
+    assert started["estimated_cost_usd"] == f"{expected[-1] // 4}.000000"
+
+
+def test_a_store_whose_new_text_does_not_fit_the_budget_is_refused_by_name_and_the_others_start(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _price(client, master_key_header, 1_000_000)
+    _budget(client, master_key_header, test_db, 50)
+    grown, other = sorted((ready, _add(test_db, ready)))
+    _filled_while_asked(monkeypatch, test_db, grown, 1)
+    started = _post(client, api_key_header)
+    assert [(entry["vector_store_id"], entry["refusal"]["code"]) for entry in started["refusals"]] == [
+        (grown, "budget_exceeded")
+    ]
+    assert (started["started"], _moving(test_db)) == (1, {other})
+    # The next call is refused as a whole, so a client that repeats it stops.
+    _post(client, api_key_header, expected=403)
+
+
+def test_a_store_added_after_the_budget_check_waits_for_the_next_call(
     client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    stores = sorted({ready, *(_add(test_db, ready, text_bytes=100) for _ in range(2))})
     late: list[str] = []
 
     async def meanwhile(repos: VectorStoreRepositories, store: VectorStore, **options: Any) -> VectorStoreReindex:
         if not late:
-            _add_file(test_db, stores[2], text_bytes=50)
-            late.extend((stores[2], _add(test_db, ready, text_bytes=100)))
+            late.append(_add(test_db, ready, text_bytes=100))
         return await start_reindex(repos, store, **options)
 
     monkeypatch.setattr(_workspace_reindexes, "start_reindex", meanwhile)
     started = _post(client, api_key_header)
-    assert started["started"] == 2
-    assert [(entry["vector_store_id"], entry["refusal"]["code"]) for entry in started["refusals"]] == [
-        (stores[2], "store_changed")
-    ]
-    assert (started["store_counts"], _moving(test_db)) == (_counts(to_move=2, moving=2), set(stores[:2]))
-    assert (_post(client, api_key_header)["started"], _moving(test_db)) == (2, {*stores, *late})
+    assert (started["started"], started["store_counts"]) == (1, _counts(to_move=1, moving=1))
+    assert (_post(client, api_key_header)["started"], _moving(test_db)) == (1, {ready, *late})
 
 
 def test_a_store_held_by_another_change_is_passed_over(

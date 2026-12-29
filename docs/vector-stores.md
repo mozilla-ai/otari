@@ -904,24 +904,32 @@ whose model this key may not use, or that has no price where one is required,
 stays paused, and the others go on. The answer counts the `resumed`, the
 `refused` and those `left`, and `data` gives each store with its `refusal`. If
 `left` is above zero, make the same call again: one call stops after 20 seconds or
-500 stores, and one that pauses meanwhile waits for the next. After a call that
-resumed none, wait a moment first: `store_busy` and `store_changed` pass. Only
-what is paused is resumed, so repeating the call is safe.
+500 resumed, a store that something else was changing is `store_busy`, and one that
+pauses meanwhile waits for the next. After a call that resumed none, wait a moment
+first. Stop when `left` is zero. Those `refused` then need what their `refusal`
+says put right, but `server_error` may pass: try it a few more times. Only what is
+paused is resumed, so repeating the call is safe.
 
 **Calling again is safe.** It starts only the stores still `to_move`. The answer
 says how many it `started`. If `store_counts.to_move` is above zero, make the same
-call again: one call stops starting after 20 seconds, and a store added or filled
-since it began waits for the next. `refusals` says why for each store that could
-not be started. `store_busy` (something else was changing it) and `store_changed`
-(it has more to embed than was checked) pass: wait a moment and repeat. Stop
-when a call has started none and gives any other reason, such as `server_error`.
+call again: one call stops starting after 20 seconds, and a store added since it
+began waits for the next. `refusals` says why for each store that could not be
+started. `store_busy` passes, since something else was changing the store: wait a
+moment and repeat. `server_error` may pass. Stop when `to_move` is zero, or when a
+few calls in a row have started none and give nothing but `server_error`. A budget
+that no longer covers what is left refuses the next call as a whole.
+
+A store that gained text since the budget was checked is checked again before it
+starts, twice at most. After that it starts anyway, as a single store does, and
+each embedding call is checked when it is made. A resume does the same.
 
 A store whose re-index failed or was cancelled is `to_move` again, so another call
 starts it again, and embeds its files again. Look at `filter=failed` and
 `filter=cancelled` in the list first.
 
 **Following it.** Ask for the estimate again: the move is over when `to_move` and
-`moving` are both zero. List the re-indexes for the progress of each and for why
+`moving` are both zero. That works to the end, even if the model's name is changed
+or removed meanwhile. List the re-indexes for the progress of each and for why
 one is paused.
 
 ### Files

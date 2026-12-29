@@ -9067,8 +9067,8 @@ export interface paths {
          *
          *     Calling again starts only what is left, so it is safe to repeat. With very many stores one call can end before all
          *     are started: ``store_counts.to_move`` is then above zero, and the same call carries on. ``refusals`` says
-         *     why for each store that could not be started: stop when a call starts none for a reason other than ``store_busy``
-         *     or ``store_changed``, which pass. The answer has the first ``limit`` stores, newest first;
+         *     why for each store that could not be started. When a call starts none and gives nothing but ``server_error``, retry
+         *     a few times, then stop. The answer has the first ``limit`` stores, newest first;
          *     ``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.
          */
         post: operations["vector-stores-create_workspace_reindex"];
@@ -9094,7 +9094,8 @@ export interface paths {
          *
          *     The totals are of the stores still to move, and ``data`` lists every store a page at a time, each with how it
          *     stands. Asked again after a start, it says how many stores are on the model, moving, or still to move. The model is
-         *     checked for this key as at a start, budgets and balance aside.
+         *     checked for this key as at a start, budgets and balance aside, unless nothing is left to move and stores are on it
+         *     or moving to it.
          */
         post: operations["vector-stores-estimate_workspace_reindex"];
         delete?: never;
@@ -24029,8 +24030,8 @@ export interface components {
         };
         /**
          * ReindexRefusal
-         * @description Why a store is left as it was. ``store_busy`` (something else was changing it) and ``store_changed`` (it has
-         *     more to embed than was checked) pass: the same call can work later.
+         * @description Why a store is left as it was. ``store_busy`` passes: something else was changing it. ``server_error`` may pass,
+         *     so it is worth a few more tries. Any other code is what an embeddings call would be refused with.
          */
         ReindexRefusal: {
             /** Code */
@@ -30067,8 +30068,8 @@ export interface components {
         };
         /**
          * WorkspaceReindexResume
-         * @description What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. After one
-         *     that resumed none, wait a moment first: what holds those passes.
+         * @description What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. At zero
+         *     there is nothing more to resume until what ``data`` says of those ``refused`` is put right.
          */
         WorkspaceReindexResume: {
             /**
@@ -30112,8 +30113,8 @@ export interface components {
         /**
          * WorkspaceReindexStart
          * @description What a start of the whole workspace did. ``store_counts`` and ``data`` are as the stores stand after it. With
-         *     ``to_move`` above zero, some are left: the same call starts those, unless it started none and ``refusals`` has a
-         *     reason that does not pass.
+         *     ``to_move`` above zero, some are left: the same call starts those, unless it started none and ``refusals`` has
+         *     nothing but ``server_error`` after a few tries.
          */
         WorkspaceReindexStart: {
             /** Data */
@@ -30137,7 +30138,7 @@ export interface components {
             object: "vector_store.workspace_reindex";
             /**
              * Refusals
-             * @description The stores this call tried and could not start, the first 500. They are still `to_move`.
+             * @description The stores this call tried and could not start, those that are busy first, 500 at most. They are still `to_move`.
              */
             refusals: components["schemas"]["WorkspaceReindexRefusal"][];
             search_access: components["schemas"]["SearchAccess"] | null;
