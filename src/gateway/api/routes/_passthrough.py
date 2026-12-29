@@ -2011,6 +2011,14 @@ async def run_decision(
             headers=error_headers(PRICING_REQUIRED),
         )
 
+    async def admission_failed(exc: Exception) -> HTTPException:
+        logger.error(
+            "BillingPort failed to admit a decision: organization=%s: %s", organization_id, describe_port_error(exc)
+        )
+        await db.rollback()
+        await refund_reservation(db, reservation)
+        return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
+
     funding: _Funding | None = None
     # Names the decision's hold and keys its charge, so settling again after an unknown commit
     # outcome releases and charges once.
@@ -2018,7 +2026,9 @@ async def run_decision(
     if quote.charge is not None and organization_id is not None:
         funding = _Funding(organization_id=organization_id, hold=quote.charge)
         try:
-            await billing.hold(organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key)
+            # A port refuses a hold of nothing, which a router priced at zero quotes.
+            if funding.hold > 0:
+                await billing.hold(organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key)
         except InsufficientFundsError as exc:
             await refund_reservation(db, reservation)
             await log_rejection(
@@ -2034,6 +2044,8 @@ async def run_decision(
                 detail=exc.public_message,
                 headers=exc.refusal_headers(),
             ) from exc
+        except Exception as exc:
+            raise await admission_failed(exc) from exc
     elif organization_id is not None:
         funding = _Funding(organization_id=organization_id, hold=max(estimated, ZERO), bounded=False)
         try:
@@ -2063,16 +2075,7 @@ async def run_decision(
                 headers=exc.refusal_headers(),
             ) from exc
         except Exception as exc:
-            logger.error(
-                "BillingPort failed to admit a decision: organization=%s: %s",
-                organization_id,
-                describe_port_error(exc),
-            )
-            await db.rollback()
-            await refund_reservation(db, reservation)
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL
-            ) from exc
+            raise await admission_failed(exc) from exc
 
     async def undo() -> None:
         """The port commits nothing, so the session is rolled back first and the release lands in
