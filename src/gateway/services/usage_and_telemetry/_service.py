@@ -144,12 +144,6 @@ class _SummaryParts:
     labels: Mapping[str, Mapping[str, str | None]] = field(default_factory=dict)
 
 
-def _utc_window(start_date: datetime | None, end_date: datetime | None) -> tuple[datetime, datetime]:
-    # In UTC, not the caller's offset: SQLite compares a bound's wall-clock digits and drops the offset.
-    start, end = resolve_window(start_date, end_date)
-    return start.astimezone(UTC), end.astimezone(UTC)
-
-
 class UsageService:
     def __init__(
         self,
@@ -261,7 +255,7 @@ class UsageService:
         or set a budget for also carries their budget. Its spend is theirs alone, read
         ``budget_window`` back and not over the window, so it need not match the row's cost.
         """
-        start, end = _utc_window(start_date, end_date)
+        start, end = resolve_window(start_date, end_date)
         filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids)
         by_repo: dict[str, list[ReceiptRow]] = {}
         limits: dict[tuple[str, str], Decimal] = {}
@@ -307,7 +301,7 @@ class UsageService:
         end_date: datetime | None,
         user_ids: list[str] | None,
     ) -> ReceiptDetail | None:
-        start, end = _utc_window(start_date, end_date)
+        start, end = resolve_window(start_date, end_date)
         filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids)
         async with self._uow:
             # Totals are read apart from the two lists because each is capped and a total of a
@@ -506,7 +500,7 @@ class UsageService:
         include_series: bool = True,
         group_by_tag: str | None = None,
     ) -> UsageSummary:
-        start, end = _utc_window(filters.start_date, filters.end_date)
+        start, end = resolve_window(filters.start_date, filters.end_date)
         filters = replace(filters, start_date=start, end_date=end)
         requested = _ALL_SUMMARY_DIMENSIONS if dimensions is None else {d for d in dimensions if d != "none"}
         caps = {name: cap for name, cap in _SUMMARY_DIMENSIONS.items() if name in requested}

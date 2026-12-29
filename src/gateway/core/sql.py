@@ -184,12 +184,18 @@ def contains_pattern(term: str) -> str:
 
 
 def utc_bound(value: datetime | None) -> datetime | None:
-    """asyncpg reads a naive datetime as local, so an offset-less bound would select different rows
-    per deployment; it is pinned to UTC.
+    """asyncpg reads a naive datetime as local, and SQLite compares a bound's wall clock and drops its
+    offset, so every bound is put in UTC.
     """
-    if value is None or value.tzinfo is not None:
-        return value
-    return value.replace(tzinfo=UTC)
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    try:
+        return value.astimezone(UTC)
+    except OverflowError:
+        # An offset can carry the first or last year past what a datetime holds.
+        return (datetime.min if value.year == 1 else datetime.max).replace(tzinfo=UTC)
 
 
 def utc_iso(value: datetime) -> str:

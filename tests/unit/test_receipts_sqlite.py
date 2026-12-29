@@ -26,7 +26,7 @@ from gateway.repositories.usage_and_telemetry import (
     UsageLogRepository,
     UsageScope,
 )
-from gateway.services.usage_and_telemetry._service import _utc_window
+from gateway.services.usage_and_telemetry import resolve_window
 
 pytestmark = pytest.mark.asyncio
 
@@ -122,7 +122,7 @@ async def test_a_repeated_report_is_one_context(
 
 async def test_a_window_given_in_another_offset_is_read_in_utc() -> None:
     plus_two = timezone(timedelta(hours=2))
-    start, end = _utc_window(
+    start, end = resolve_window(
         datetime(2026, 6, 1, 13, 30, tzinfo=plus_two), datetime(2026, 6, 1, 14, 30, tzinfo=plus_two)
     )
 
