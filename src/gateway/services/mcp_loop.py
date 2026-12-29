@@ -389,6 +389,10 @@ def _result_activity(call: dict[str, Any], message: dict[str, Any]) -> dict[str,
     }
 
 
+# OpenAI ends a round that answers a named ``tool_choice`` with ``stop``.
+_TOOL_ROUND_FINISH_REASONS = ("tool_calls", "stop")
+
+
 class _ChatStreamState:
     def __init__(self) -> None:
         self.slots: dict[int, dict[str, Any]] = {}
@@ -464,7 +468,7 @@ class _ChatToolLoopStrategy:
             setattr(result, OTARI_TOOL_CALLS_FIELD, list(acc.tool_calls))
 
     def exit_before_split(self, result: ChatCompletion) -> bool:
-        return not result.choices or result.choices[0].finish_reason != "tool_calls"
+        return not result.choices or result.choices[0].finish_reason not in _TOOL_ROUND_FINISH_REASONS
 
     def split_owned(self, result: ChatCompletion, pool: ToolBackend) -> tuple[list[Any], bool]:
         if not result.choices:
@@ -612,7 +616,7 @@ class _ChatToolLoopStrategy:
         return bool(name) and pool.owns_tool(name)
 
     def stream_exiting(self, state: _ChatStreamState, pool: ToolBackend) -> bool:
-        if state.finish_reason != "tool_calls":
+        if state.finish_reason not in _TOOL_ROUND_FINISH_REASONS:
             return True
         tool_calls = _finalize_tool_calls(state.slots)
         state.mcp_calls, has_foreign = _execute_split(tool_calls, pool)
