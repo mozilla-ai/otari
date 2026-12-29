@@ -2368,16 +2368,16 @@ describe("AppShell settings search", () => {
   const groups = () =>
     screen.queryByRole("navigation", { name: "Sidebar" }) !== null
 
-  it("takes Ctrl+K on a settings page, and Enter opens the first result", async () => {
+  it("takes / on a settings page, and Enter opens the first result", async () => {
     mockMatchMedia(false)
     const user = userEvent.setup()
     await renderShell(bootstrap(), { url: "/settings" })
     await screen.findByRole("link", { name: "Members & roles" })
 
-    await user.keyboard("{Control>}k{/Control}")
+    await user.keyboard("/")
     expect(await field()).toHaveFocus()
 
-    await user.keyboard("memb")
+    await user.keyboard("members")
     expect(groups()).toBe(false)
     expect(
       screen.getByRole("option", { name: /^Members & roles/ }),
@@ -2397,7 +2397,7 @@ describe("AppShell settings search", () => {
     await screen.findByRole("button", { name: "Deployment" })
 
     await user.type(await field(), "blocked emails")
-    const result = screen.getByRole("option", { name: /^Accounts/ })
+    const result = screen.getByRole("option", { name: /^Blocked emails/ })
     expect(result).toHaveAttribute("href", "/admin/accounts")
   })
 
@@ -2432,7 +2432,7 @@ describe("AppShell settings search", () => {
     })
     await screen.findByRole("link", { name: "Members & roles" })
 
-    await user.type(await field(), "hosted")
+    await user.type(await field(), "blocked emails")
     expect(screen.queryByRole("option")).toBeNull()
     expect(screen.getByText("No settings found")).toBeInTheDocument()
 
@@ -2441,7 +2441,7 @@ describe("AppShell settings search", () => {
     expect(groups()).toBe(true)
   })
 
-  it("leaves Ctrl+K alone inside a dialog", async () => {
+  it("leaves / alone while typing in a dialog", async () => {
     mockMatchMedia(false)
     const user = userEvent.setup()
     await renderShell(bootstrap(), {
@@ -2454,8 +2454,9 @@ describe("AppShell settings search", () => {
     })
     await field()
     await user.click(screen.getByRole("textbox", { name: "Inside" }))
-    await user.keyboard("{Control>}k{/Control}")
+    await user.keyboard("/")
     expect(screen.getByRole("textbox", { name: "Inside" })).toHaveFocus()
+    expect(screen.getByRole("textbox", { name: "Inside" })).toHaveValue("/")
   })
 
   it("is not on the workspace rail", async () => {

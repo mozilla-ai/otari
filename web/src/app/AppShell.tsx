@@ -48,6 +48,7 @@ import {
   railPathForPath,
   visibleNavSections,
 } from "@/app/nav/registry"
+import { revealSetting } from "@/app/nav/revealSetting"
 import {
   NAV_ICON_CLASS,
   NAV_SECTION_HEADING_CLASS,
@@ -56,6 +57,7 @@ import {
 } from "@/app/nav/rowStyles"
 import { SettingsSearch } from "@/app/nav/SettingsSearch"
 import { settingsEntries } from "@/app/nav/settingsEntries"
+import { SETTINGS_INDEX } from "@/app/nav/settingsIndex"
 import { TeamBudget } from "@/app/nav/TeamBudget"
 import { TopBarActions } from "@/app/nav/TopBarActions"
 import type { NavItem, NavPath } from "@/app/nav/types"
@@ -87,6 +89,7 @@ import { StarPrompt } from "@/features/starPrompt/StarPrompt"
 import { UpdateCheckPrompt } from "@/features/updateCheck/UpdateCheckPrompt"
 import { UpdateNotice } from "@/features/updateCheck/UpdateNotice"
 import { useSessionCaller } from "@/shared/api/auth"
+import { useSettings } from "@/shared/api/settings"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useDocumentTitle } from "@/shared/hooks/useDocumentTitle"
@@ -691,6 +694,11 @@ function AppShellChrome() {
     DEPLOYMENT_NAV_SECTIONS,
     isRowShown,
   ).flatMap(({ items }) => items)
+  // Read once somebody is searching: only the gateway can list its config.
+  const gatewaySettings = useSettings(
+    settingsQuery.trim() !== "" &&
+      deploymentItems.some((item) => item.to === "/settings"),
+  )
   useWarmChunks(
     (showSettingsRail
       ? [...organizationItems, ...deploymentItems]
@@ -1097,6 +1105,8 @@ function AppShellChrome() {
             {showSettingsRail ? (
               <SettingsSearch
                 entries={settingsEntries({
+                  index: SETTINGS_INDEX,
+                  config: gatewaySettings.data?.config,
                   workspaceId: managedWorkspaceId,
                   organizationItems,
                   deploymentItems,
@@ -1108,12 +1118,16 @@ function AppShellChrome() {
                 isCollapsed={effectiveCollapsed}
                 onExpand={expandRail}
                 isShortcutOn={!isMobile || mobileNavOpen}
-                onOpened={({ to, isRecorded }) => {
+                onOpened={({ to, isRecorded }, arrived, setting) => {
                   if (isRecorded) recordNavigation(to, pathname === to)
                   closeMobileNav()
                   // The result is gone with the search, so focus goes to the
                   // page it opened. In the drawer, its toggle takes focus.
                   if (!isMobile) mainRef.current?.focus()
+                  if (setting === undefined) return
+                  void arrived.then(() => {
+                    if (mainRef.current) revealSetting(mainRef.current, setting)
+                  })
                 }}
               />
             ) : null}

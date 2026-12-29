@@ -134,14 +134,12 @@ const ORGANIZATION_NAV_SECTIONS = [
         label: "Workspaces",
         surface: "workspaces",
         icon: FiGrid,
-        holds: ["Create a workspace", "Default member budget"],
       },
       {
         to: "/organization/members",
         label: "Members & roles",
         surface: "organizations",
         icon: FiUsers,
-        holds: ["Invite people", "Invitations", "Roles"],
       },
       // Beside the roster because it is the other way somebody becomes a
       // member: added by hand there, or by proving a domain here.
@@ -150,7 +148,6 @@ const ORGANIZATION_NAV_SECTIONS = [
         label: "Email domains",
         surface: "organizations",
         icon: FiAtSign,
-        holds: ["Verify a domain", "DNS record"],
       },
       // Below the domains it admits through, since BYO OIDC reuses their
       // DNS proofs rather than carrying its own.
@@ -159,7 +156,6 @@ const ORGANIZATION_NAV_SECTIONS = [
         label: "Single sign-on",
         surface: "organization_sso",
         icon: FiLogIn,
-        holds: ["SSO", "OIDC", "Redirect URI", "Require sign-in"],
       },
     ],
   },
@@ -172,7 +168,6 @@ const ORGANIZATION_NAV_SECTIONS = [
         label: "Spend & budgets",
         surface: "budgets",
         icon: FiDollarSign,
-        holds: ["Spend ceilings", "Limits"],
       },
     ],
   },
@@ -194,13 +189,11 @@ const ORGANIZATION_NAV_SECTIONS = [
             to: "/organization/provider-keys",
             label: "Inference",
             icon: FiBox,
-            holds: ["Provider keys", "Models"],
           },
           {
             to: "/organization/web-search-keys",
             label: "Web search",
             icon: FiGlobe,
-            holds: ["Search and fetch keys"],
           },
         ],
       },
@@ -211,11 +204,6 @@ const ORGANIZATION_NAV_SECTIONS = [
         label: "Model & provider access",
         surface: "organization_guardrails",
         icon: FiLayers,
-        holds: [
-          "Restriction mode",
-          "Blocked providers",
-          "Blocked model makers",
-        ],
       },
       // The organization's own MCP servers, which every workspace of it
       // reaches. Beside Providers and gated as they are: like the provider
@@ -235,14 +223,12 @@ const ORGANIZATION_NAV_SECTIONS = [
         label: "Guardrails",
         surface: "organization_guardrails",
         icon: FiShield,
-        holds: ["Where they run"],
       },
       {
         to: "/organization",
         label: "General",
         surface: "organizations",
         icon: FiSliders,
-        holds: ["Organization name", "Delete organization"],
       },
     ],
   },
@@ -269,14 +255,6 @@ const DEPLOYMENT_SECTIONS = [
         surface: "settings",
         icon: FiSliders,
         operatorOnly: "refused",
-        holds: [
-          "Email delivery",
-          "Maintenance mode",
-          "Rate limit rules",
-          "Credential security",
-          "Master key",
-          "Country file",
-        ],
       },
       {
         to: "/admin/accounts",
@@ -284,7 +262,6 @@ const DEPLOYMENT_SECTIONS = [
         surface: "admin",
         operatorOnly: "unlisted",
         icon: FiUserCheck,
-        holds: ["Blocked emails", "Users", "Password link"],
       },
       // The keys the deployment serves inference on for a request that brings
       // none of its own. Unlisted like Accounts, because its API refuses a
@@ -335,7 +312,6 @@ const DEPLOYMENT_SECTIONS = [
         surface: "health_checks",
         icon: FiActivity,
         operatorOnly: "refused",
-        holds: ["Schedule", "Email alerts"],
       },
     ],
   },

@@ -23,10 +23,6 @@ import {
 
 // Not "Search settings", which is the Gateway page's own filter beside it.
 const LABEL = "Search all settings"
-const IS_APPLE =
-  typeof navigator !== "undefined" &&
-  /Mac|iPhone|iPad/.test(navigator.userAgent)
-
 /**
  * The settings rail's search: a field above the groups, whose results take
  * their place while something is typed. The caller holds the query, because it
@@ -49,8 +45,12 @@ export function SettingsSearch({
   onExpand: () => void
   /** False while the rail is off screen in a shut drawer. */
   isShortcutOn: boolean
-  /** A result was opened in this window. */
-  onOpened: (entry: SettingsEntry) => void
+  /** A result was opened in this window; `setting` is what to show on its page. */
+  onOpened: (
+    entry: SettingsEntry,
+    arrived: Promise<void>,
+    setting: string | undefined,
+  ) => void
 }) {
   const navigate = useNavigate()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -85,16 +85,14 @@ export function SettingsSearch({
     if (!isShortcutOn) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return
-      if (event.key.toLowerCase() !== "k") return
-      if (event.altKey || event.shiftKey) return
-      // Control+K deletes to the end of the line in a Mac text field.
-      const isChord = IS_APPLE
-        ? event.metaKey && !event.ctrlKey
-        : event.ctrlKey && !event.metaKey
-      if (!isChord) return
+      // By the character: some layouts type "/" with Shift.
+      if (event.key !== "/") return
+      if (event.metaKey || event.ctrlKey || event.altKey) return
       if (
         event.target instanceof Element &&
-        event.target.closest('[role="dialog"], [role="alertdialog"]')
+        event.target.closest(
+          'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="alertdialog"]',
+        )
       ) {
         return
       }
@@ -113,9 +111,18 @@ export function SettingsSearch({
   // Leaving the settings rail forgets the search.
   useEffect(() => () => onQueryChange(""), [onQueryChange])
 
-  const open = (entry: SettingsEntry) => {
+  const open = ({ entry, item }: SettingsResult) => {
     change("")
-    onOpened(entry)
+    onOpened(
+      entry,
+      // Once the page has changed, or the one being left could hold the name.
+      navigate({
+        to: entry.to,
+        params: entry.params,
+        search: entry.search,
+      }),
+      item?.label,
+    )
   }
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -142,13 +149,7 @@ export function SettingsSearch({
     }
     if (event.key === "Enter") {
       event.preventDefault()
-      const { entry } = results[active]
-      void navigate({
-        to: entry.to,
-        params: entry.params,
-        search: entry.search,
-      })
-      open(entry)
+      open(results[active])
     }
   }
 
@@ -160,7 +161,7 @@ export function SettingsSearch({
             {...trigger}
             type="button"
             aria-label={LABEL}
-            aria-keyshortcuts={IS_APPLE ? "Meta+K" : "Control+K"}
+            aria-keyshortcuts="/"
             onClick={expandAndFocus}
             className={cn(
               navRowClass({ isCollapsed: true }),
@@ -200,7 +201,7 @@ export function SettingsSearch({
           aria-expanded={hasResults}
           aria-controls={hasResults ? listId : undefined}
           aria-activedescendant={hasResults ? optionId(active) : undefined}
-          aria-keyshortcuts={IS_APPLE ? "Meta+K" : "Control+K"}
+          aria-keyshortcuts="/"
           autoComplete="off"
           spellCheck={false}
           placeholder="Search"
@@ -212,7 +213,7 @@ export function SettingsSearch({
         />
         {query === "" ? (
           <span aria-hidden="true" className="shrink-0 pointer-coarse:hidden">
-            <Kbd keys={[IS_APPLE ? "⌘" : "Ctrl", "K"]} />
+            <Kbd keys={["/"]} />
           </span>
         ) : (
           <button
@@ -237,12 +238,12 @@ export function SettingsSearch({
         >
           {results.map((result, index) => (
             <ResultRow
-              key={result.entry.id}
+              key={result.id}
               id={optionId(index)}
               result={result}
               isActive={index === active}
               onPoint={() => setActiveIndex(index)}
-              onOpen={() => open(result.entry)}
+              onOpen={() => open(result)}
             />
           ))}
         </div>
@@ -261,7 +262,7 @@ export function SettingsSearch({
 
 function ResultRow({
   id,
-  result: { entry, caption },
+  result: { entry, label, caption },
   isActive,
   onPoint,
   onOpen,
@@ -289,6 +290,7 @@ function ResultRow({
       onClick={(event) => {
         // A new tab leaves this one, and its search, as they are.
         if (event.metaKey || event.ctrlKey || event.shiftKey) return
+        event.preventDefault()
         onOpen()
       }}
       className={cn(
@@ -300,7 +302,9 @@ function ResultRow({
     >
       <Icon className={NAV_ICON_CLASS} aria-hidden="true" />
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate">{entry.label}</span>
+        <span className="truncate" title={label}>
+          {label}
+        </span>
         <span className="truncate text-caption" title={caption}>
           {caption}
         </span>

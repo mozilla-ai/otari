@@ -34,12 +34,6 @@ interface NavItemBase {
    */
   icon: IconType
   /**
-   * What is on the page, in the words someone would look for: its headings and
-   * settings. The settings search finds the page by them and shows the one that
-   * matched, so name only what the page always has.
-   */
-  holds?: readonly string[]
-  /**
    * Other addresses of this same destination: views of one page that each have
    * a URL (the Overview's tabs) but one row in the rail. The rail remembers them as
    * it remembers `to`, so coming back to it reopens the view that was open.
@@ -116,8 +110,6 @@ export interface NavChild {
    * a menu rather than under a parent, and have no indent to read.
    */
   icon: IconType
-  /** As on `NavItem`. */
-  holds?: readonly string[]
   /**
    * The surface this destination needs, when it is not the parent's.
    *

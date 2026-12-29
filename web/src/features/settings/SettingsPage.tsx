@@ -665,26 +665,6 @@ export function SettingsPage() {
 
   const [search, setSearch] = useState("")
   const [settableOnly, setSettableOnly] = useState(false)
-  const searchRef = useRef<HTMLInputElement>(null)
-
-  // "/" focuses the search box (a common shortcut for filter-heavy pages),
-  // unless the user is already typing in a field.
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      const target = event.target as HTMLElement | null
-      const typing =
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT")
-      if (event.key === "/" && !typing) {
-        event.preventDefault()
-        searchRef.current?.focus()
-      }
-    }
-    window.addEventListener("keydown", onKeyDown)
-    return () => window.removeEventListener("keydown", onKeyDown)
-  }, [])
 
   const patch = (body: UpdateSettingsRequest) => updateSettings.mutate(body)
 
@@ -708,18 +688,9 @@ export function SettingsPage() {
 
       <Toolbar>
         <input
-          ref={searchRef}
           type="search"
-          aria-label="Search settings"
-          // The shortcut is a keyboard's, so the hint asks for a fine pointer
-          // rather than for the field helper's "not coarse": with no pointer
-          // to go on, a hint about a key nobody may have is left out.
-          placeholder={
-            window.matchMedia?.("(pointer: fine)").matches
-              ? "Search settings (press / to focus)…"
-              : "Search settings…"
-          }
-          aria-keyshortcuts="/"
+          aria-label="Filter gateway settings"
+          placeholder="Filter these settings…"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           onKeyDown={(event) => {

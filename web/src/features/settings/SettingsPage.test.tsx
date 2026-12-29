@@ -861,7 +861,7 @@ describe("SettingsPage", () => {
     await screen.findByText(/Version 1.2.3/)
 
     await user.type(
-      screen.getByRole("searchbox", { name: "Search settings" }),
+      screen.getByRole("searchbox", { name: "Filter gateway settings" }),
       "zzzznomatch",
     )
     expect(
@@ -882,7 +882,7 @@ describe("SettingsPage", () => {
 
     // A fuzzy subsequence of the key still matches; unrelated fields drop out.
     await user.type(
-      screen.getByRole("searchbox", { name: "Search settings" }),
+      screen.getByRole("searchbox", { name: "Filter gateway settings" }),
       "mctts",
     )
     expect(screen.getByText("model_cache_ttl_seconds")).toBeInTheDocument()

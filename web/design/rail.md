@@ -64,11 +64,14 @@ row in it:
 - **Deployment**: the deployment registry, shut until its heading is opened and
   open on one of its own pages. Collapsed, the heading is an icon.
 
-A search field leads the rail, focused by Cmd+K (Ctrl+K off a Mac) on any settings page. While something is
-typed, the results stand where the groups were: a page's name, and under it whatever on the page matched
-and its group. It finds only rows the caller has. A new settings page lists its headings and settings in its registry
-entry's `holds`, or the search knows it by name alone. Escape clears it. Collapsed, it is an icon that opens the
-rail.
+A search field leads the rail, focused by `/` on any settings page. While something is typed, the results stand
+where the groups were: a page or a setting on one, and under it where it is. It finds only pages the caller has.
+Opening a setting scrolls to it and outlines it for a moment. Escape clears the search. Collapsed, it is an icon
+that opens the rail.
+
+The index writes itself when the dashboard is built (`web/settingsIndex.ts`), from each page's headings, labels,
+help, buttons and columns. Write those as plain text, or a constant in the same file: words put together at run
+time are not found. A word people use that no page says goes in `SYNONYMS` in `settingsEntries.ts`.
 
 ## Section headings in the rail
 

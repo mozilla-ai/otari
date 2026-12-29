@@ -3,13 +3,17 @@ import { describe, expect, it } from "vitest"
 
 import { DEPLOYMENT_NAV_SECTIONS, ORG_NAV_SECTIONS } from "./registry"
 import { searchSettings, settingsEntries } from "./settingsEntries"
+import { SETTINGS_INDEX } from "./settingsIndex"
 import type { NavItem } from "./types"
+
+type Options = Parameters<typeof settingsEntries>[0]
 
 const itemsOf = (sections: typeof ORG_NAV_SECTIONS) =>
   sections.flatMap((section) => section.items)
 
-function entries(overrides: Partial<Parameters<typeof settingsEntries>[0]>) {
+function entries(overrides: Partial<Options> = {}) {
   return settingsEntries({
+    index: SETTINGS_INDEX,
     workspaceId: "ws-1",
     organizationItems: itemsOf(ORG_NAV_SECTIONS),
     deploymentItems: itemsOf(DEPLOYMENT_NAV_SECTIONS),
@@ -19,40 +23,34 @@ function entries(overrides: Partial<Parameters<typeof settingsEntries>[0]>) {
   })
 }
 
-const find = (query: string, overrides = {}) =>
+const find = (query: string, overrides: Partial<Options> = {}) =>
   searchSettings(query, entries(overrides)).map(
-    ({ entry, caption }) => `${entry.label} (${caption})`,
+    ({ label, caption }) => `${label} (${caption})`,
   )
 
-describe("settings search", () => {
+/** Pages alone, for what is about their names. */
+const findPage = (query: string, overrides: Partial<Options> = {}) =>
+  find(query, { index: {}, ...overrides })
+
+describe("settings search, by page", () => {
   it("finds a page by the start of any word of its name, in any order", () => {
-    expect(find("roles mem")).toEqual(["Members & roles (Organization)"])
-    expect(find("embers")).toEqual([])
+    expect(findPage("roles mem")).toEqual(["Members & roles (Organization)"])
+    expect(findPage("embers")).toEqual([])
   })
 
   it("says which group each of two pages of one name is in", () => {
-    expect(find("general")).toEqual([
+    expect(findPage("general")).toEqual([
       "General (Workspace)",
       "General (Organization)",
     ])
-    expect(find("organization general")).toEqual(["General (Organization)"])
-  })
-
-  it("finds a page by what it holds, and says what matched", () => {
-    expect(find("password")).toEqual([
-      "Account settings (Dashboard password · Account)",
-      "Accounts (Password link · Deployment)",
-    ])
-  })
-
-  it("puts a page named for the query before one that only holds it", () => {
-    const [first] = find("spend")
-    expect(first).toBe("Spend & budgets (Organization)")
+    expect(findPage("organization general")).toEqual(["General (Organization)"])
   })
 
   it("names a nested page's parent, and finds it by the parent", () => {
-    expect(find("inference")).toEqual(["Inference (Organization · Providers)"])
-    expect(find("providers").slice(0, 2)).toEqual([
+    expect(findPage("inference")).toEqual([
+      "Inference (Organization · Providers)",
+    ])
+    expect(findPage("providers").slice(0, 2)).toEqual([
       "Inference (Organization · Providers)",
       "Web search (Organization · Providers)",
     ])
@@ -67,21 +65,9 @@ describe("settings search", () => {
         { to: "/organization/provider-keys", label: "Inference", icon: FiBox },
       ],
     }
-    expect(find("providers", { organizationItems: [item] })[0]).toBe(
+    expect(findPage("providers", { organizationItems: [item] })[0]).toBe(
       "Providers (Organization)",
     )
-  })
-
-  it("never names a page the rail does not offer", () => {
-    expect(
-      find("accounts", {
-        isVisible: (item: NavItem) => item.to !== "/admin/accounts",
-      }),
-    ).toEqual([])
-    expect(find("general", { workspaceId: undefined })).toEqual([
-      "General (Organization)",
-    ])
-    expect(find("passkeys", { hasPasskeys: false })).toEqual([])
   })
 
   it("finds nothing for a query with no letters or digits in it", () => {
@@ -89,9 +75,98 @@ describe("settings search", () => {
     expect(find("&")).toEqual([])
     expect(find("(.*")).toEqual([])
   })
+})
 
-  it("gives every page its own id", () => {
-    const ids = entries({}).map((entry) => entry.id)
+describe("settings search, by what is on a page", () => {
+  // Each is something a person would type and the page that has it, against the
+  // index the build writes. A page that loses the words fails here.
+  it.each([
+    ["password", "/account"],
+    ["dark", "/account"],
+    ["theme", "/account"],
+    ["access token", "/account"],
+    ["mfa", "/account"],
+    ["picture", "/account"],
+    ["delete account", "/account"],
+    ["trace content", "workspace:general"],
+    ["tool output", "workspace:general"],
+    ["workspace budget", "workspace:general"],
+    ["zdr", "workspace:providers"],
+    ["data residency", "workspace:providers"],
+    ["blocked providers", "/organization/provider-access"],
+    ["create workspace", "/workspaces"],
+    ["invite", "/organization/members"],
+    ["add user", "/organization/members"],
+    ["claim domain", "/organization/domains"],
+    ["dns", "/organization/domains"],
+    ["okta", "/organization/sso"],
+    ["redirect uri", "/organization/sso"],
+    ["client secret", "/organization/sso"],
+    ["spend cap", "/budgets"],
+    ["ceiling", "/budgets"],
+    ["cache read", "/organization/provider-keys"],
+    ["base url", "/organization/provider-keys"],
+    ["add mcp", "/organization/mcp-servers"],
+    ["mandate", "/organization/guardrails"],
+    ["rename organization", "/organization"],
+    ["maintenance", "/settings"],
+    ["smtp", "/settings"],
+    ["master key", "/settings"],
+    ["rpm", "/settings"],
+    ["blocked emails", "/admin/accounts"],
+    ["terms of service", "/admin/hosted-providers"],
+    ["searxng", "/admin/web-search"],
+    ["email alerts", "/health-checks"],
+    ["uptime", "/health-checks"],
+  ])("finds %s in the first five results", (query, id) => {
+    const found = searchSettings(query, entries()).slice(0, 5)
+    expect(found.map(({ entry }) => entry.id)).toContain(id)
+  })
+
+  it("puts a page named for the query before a setting that is", () => {
+    expect(find("spend")[0]).toBe("Spend & budgets (Organization)")
+  })
+
+  it("puts a person's own setting before the deployment's and its config", () => {
+    const config = [{ key: "password_reset_expiry_hours" }]
+    const found = find("password", { config })
+    expect(found[0]).toBe("Dashboard password (Account settings · Account)")
+    expect(found.at(-1)).toBe(
+      "password_reset_expiry_hours (Gateway · Deployment)",
+    )
+  })
+
+  it("finds a setting by its help, without showing the help", () => {
+    const index = {
+      "/account": [["Avatar", "Drawn beside your name"]] as const,
+    }
+    expect(find("drawn beside", { index })).toEqual([
+      "Avatar (Account settings · Account)",
+    ])
+  })
+
+  it("finds the running gateway's config by key and by description", () => {
+    const config = [
+      { key: "forwarded_allow_ips", description: "Proxies trusted by uvicorn" },
+    ]
+    const result = "forwarded_allow_ips (Gateway · Deployment)"
+    expect(find("forwarded ips", { config })).toContain(result)
+    expect(find("uvicorn", { config })).toEqual([result])
+  })
+
+  it("never names a page the rail does not offer, or a setting on one", () => {
+    const isVisible = (item: NavItem) => item.to !== "/admin/accounts"
+    expect(find("blocked emails", { isVisible })).toEqual([])
+    expect(
+      searchSettings("workspace", entries({ workspaceId: undefined })).some(
+        ({ entry }) => entry.id.startsWith("workspace:"),
+      ),
+    ).toBe(false)
+    expect(find("passkeys", { hasPasskeys: false })).toEqual([])
+  })
+
+  it("gives every result its own id", () => {
+    const ids = searchSettings("a", entries()).map(({ id }) => id)
     expect(new Set(ids).size).toBe(ids.length)
   })
 })
