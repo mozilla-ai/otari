@@ -2534,7 +2534,16 @@ async def resolve_request_context(
     if config.sandbox_configured() and declares_code_execution(declared.tools):
         try:
             code_execution_policy = await code_execution_policies.for_request(workspace_id)
-        except Exception:
+        except _UNUSABLE_SESSION_ERRORS:
+            try:
+                await uow.abandon()
+            finally:
+                with contextlib.suppress(*DATABASE_ERRORS):
+                    await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(
+                        db, reservation
+                    )
+            raise
+        except BaseException:
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             raise
         code_execution_policy_loaded = True
