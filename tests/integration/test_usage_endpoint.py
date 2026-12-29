@@ -692,3 +692,23 @@ def test_summary_breakdowns_carry_labels_for_opaque_keys(
     assert key_row["label"] == "Nightly batch"
     # A model is labeled with its name, which every spelling of it shares.
     assert [(row["key"], row["label"]) for row in body["by_model"]] == [("gpt-4", "gpt-4")]
+
+
+def test_pages_of_rows_sharing_a_timestamp_neither_repeat_nor_skip_one(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    ids = {str(uuid.uuid4()) for _ in range(60)}
+    for log_id in ids:
+        _make_log(db_session, user_id="ties", timestamp=datetime(2025, 6, 1, 12, 0, tzinfo=UTC), log_id=log_id)
+    db_session.commit()
+
+    seen: list[str] = []
+    for skip in range(0, len(ids), 7):
+        response = client.get(USAGE_PATH, headers=master_key_header, params={"skip": skip, "limit": 7})
+        assert response.status_code == 200, response.text
+        seen.extend(entry["id"] for entry in response.json())
+
+    assert len(seen) == len(ids)
+    assert set(seen) == ids

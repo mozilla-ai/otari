@@ -11,7 +11,12 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from gateway.metrics import REGISTRY
 from gateway.models.usage import UsageLog
 from gateway.services import log_writer as log_writer_module
-from gateway.services.log_writer import BatchLogWriter
+from gateway.services.log_writer import BatchLogWriter, SingleLogWriter
+
+_RESET = OperationalError("INSERT", None, Exception("connection reset"))
+# asyncpg's refused and reset connections reach the caller unwrapped.
+_REFUSED = ConnectionRefusedError("connection refused")
+_UNREACHABLE = pytest.mark.parametrize("error", [_RESET, _REFUSED], ids=["wrapped", "bare"])
 
 
 class _FlakySession:
@@ -24,6 +29,12 @@ class _FlakySession:
     def add_all(self, rows: Any) -> None:
         self._pending.extend(rows)
 
+    async def rollback(self) -> None:
+        self._pending.clear()
+
+    def add(self, row: Any) -> None:
+        self._pending.append(row)
+
     async def commit(self) -> None:
         self._store.commits += 1
         if self._store.hold_first_commit:
@@ -32,15 +43,16 @@ class _FlakySession:
             await self._store.release.wait()
         if self._store.failures > 0:
             self._store.failures -= 1
-            raise OperationalError("INSERT", None, Exception("connection reset"))
+            raise self._store.error
         if any(row in self._store.poison for row in self._pending):
             raise IntegrityError("INSERT", None, Exception("violates a constraint"))
         self._store.written.extend(self._pending)
 
 
 class _Store:
-    def __init__(self, failures: int = 0, poison: tuple[Any, ...] = ()) -> None:
+    def __init__(self, failures: int = 0, poison: tuple[Any, ...] = (), error: Exception = _RESET) -> None:
         self.failures = failures
+        self.error = error
         self.poison = poison
         self.commits = 0
         self.written: list[Any] = []
@@ -63,8 +75,9 @@ def _rows(n: int) -> list[UsageLog]:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_flush_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = _Store(failures=2)
+@_UNREACHABLE
+async def test_a_failed_flush_is_retried(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    store = _Store(failures=2, error=error)
     _install(monkeypatch, store)
     rows = _rows(3)
 
@@ -146,8 +159,8 @@ async def _until(condition: Callable[[], bool]) -> None:
         await asyncio.sleep(0.001)
 
 
-def _dropped() -> float:
-    return REGISTRY.get_sample_value("gateway_usage_log_rows_total", {"writer": "batch", "result": "dropped"}) or 0.0
+def _dropped(writer: str = "batch") -> float:
+    return REGISTRY.get_sample_value("gateway_usage_log_rows_total", {"writer": writer, "result": "dropped"}) or 0.0
 
 
 @pytest.mark.asyncio
@@ -255,3 +268,28 @@ async def test_a_deadline_that_lands_mid_flush_also_ends_the_drain(monkeypatch: 
 
     assert store.written == []
     assert _dropped() - before == 2
+
+
+@pytest.mark.asyncio
+async def test_a_connection_lost_while_salvaging_drops_that_row_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = _rows(3)
+    store = _Store(failures=1, error=_REFUSED)
+    _install(monkeypatch, store)
+    before = _dropped()
+
+    await BatchLogWriter()._salvage(rows)
+
+    assert store.written == rows[1:]
+    assert _dropped() - before == 1
+
+
+@pytest.mark.asyncio
+@_UNREACHABLE
+async def test_an_inline_write_the_database_cannot_take_is_reported_as_dropped(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    _install(monkeypatch, _Store(failures=1, error=error))
+    before = _dropped("single")
+
+    assert await SingleLogWriter().put(_rows(1)[0]) is False
+    assert _dropped("single") - before == 1
