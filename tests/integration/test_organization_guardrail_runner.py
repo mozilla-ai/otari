@@ -495,3 +495,84 @@ async def test_a_refresh_keeps_what_a_write_changed_while_it_was_building(
 
     assert (expected is None) is (write == "deleted")
     assert runner._held.get((organization_id, written_id)) is expected
+
+
+def _first_build_waits(
+    monkeypatch: pytest.MonkeyPatch, *, then_raises: type[Exception] | None = None
+) -> tuple[threading.Event, threading.Event]:
+    """The first build blocks until released; returns the events that say it started and let it finish."""
+    building, finish = threading.Event(), threading.Event()
+    builds: list[GuardrailName] = []
+
+    class _Stub:
+        @staticmethod
+        def create(guardrail_name: GuardrailName, **_kwargs: Any) -> Any:
+            builds.append(guardrail_name)
+            if len(builds) == 1:
+                building.set()
+                finish.wait(10)
+                if then_raises is not None:
+                    raise then_raises("the vendor was unreachable")
+            return _Built()
+
+    monkeypatch.setattr(runner, "AnyGuardrail", _Stub)
+    return building, finish
+
+
+@pytest.mark.parametrize("failure", [httpx.ConnectError, TimeoutError], ids=["failed", "timed-out"])
+@pytest.mark.parametrize("slower", ["save", "refresh"])
+async def test_a_build_that_goes_wrong_does_not_replace_a_good_one_of_the_same_version(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, slower: str, failure: type[Exception]
+) -> None:
+    organization = await _organization(async_db, slug="same-version")
+    definition = await _definition(async_db, organization, name="lakera")
+    organization_id, definition_id, updated_at = organization.id, definition.id, definition.updated_at
+    await async_db.commit()
+    building, finish = _first_build_waits(monkeypatch, then_raises=failure)
+
+    async def build(source: str, db: AsyncSession) -> None:
+        if source == "save":
+            await runner.rebuild_definition(UnitOfWork(db), organization_id, definition_id)
+        else:
+            await runner.refresh_guardrail_runner(UnitOfWork(db))
+
+    async with AsyncSession(async_db.bind, expire_on_commit=False) as other:
+        slow = asyncio.create_task(build(slower, other))
+        try:
+            assert await asyncio.to_thread(building.wait, 10)
+            await build("refresh" if slower == "save" else "save", async_db)
+        finally:
+            finish.set()
+            await slow
+
+    assert runner.build_state(organization_id, definition_id, updated_at) == "built"
+
+
+@pytest.mark.parametrize("write", ["rewritten", "disabled"])
+async def test_a_slow_save_does_not_undo_a_later_one(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    organization = await _organization(async_db, slug=f"overtaken-{write}")
+    definition = await _definition(async_db, organization, name="lakera")
+    organization_id, definition_id = organization.id, definition.id
+    await async_db.commit()
+    building, finish = _first_build_waits(monkeypatch)
+
+    async with AsyncSession(async_db.bind, expire_on_commit=False) as other:
+        slow = asyncio.create_task(runner.rebuild_definition(UnitOfWork(other), organization_id, definition_id))
+        try:
+            assert await asyncio.to_thread(building.wait, 10)
+            if write == "rewritten":
+                definition.updated_at = datetime.now(UTC)
+            else:
+                definition.enabled = False
+            await async_db.commit()
+            await runner.rebuild_definition(UnitOfWork(async_db), organization_id, definition_id)
+        finally:
+            finish.set()
+            await slow
+
+    if write == "rewritten":
+        assert runner.build_state(organization_id, definition_id, definition.updated_at) == "built"
+    else:
+        assert runner.handle(organization_id, definition_id) is None
