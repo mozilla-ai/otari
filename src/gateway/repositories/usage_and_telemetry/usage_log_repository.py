@@ -33,6 +33,7 @@ from sqlalchemy import literal_column as sa_literal_column
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import make_transient
 from sqlalchemy.sql.selectable import Subquery
 
 from gateway.core.metered_pricing import ChargeLine
@@ -243,6 +244,16 @@ _GROUP_COLUMNS: dict[str, Any] = {
     "endpoint": UsageLog.endpoint,
     "provider": UsageLog.provider,
 }
+
+
+async def rows_to_insert_again(db: AsyncSession, rows: list[UsageLog]) -> list[UsageLog]:
+    """A failed commit may have landed, and it leaves its rows looking stored, so adding them again
+    would insert none: this makes them new and drops those the database holds.
+    """
+    for row in rows:
+        make_transient(row)
+    stored = set(await db.scalars(select(UsageLog.id).where(UsageLog.id.in_([row.id for row in rows]))))
+    return [row for row in rows if row.id not in stored]
 
 
 def usage_conditions(filters: UsageFilters, scope: UsageScope, dialect: str) -> list[ColumnElement[bool]]:
@@ -477,7 +488,7 @@ def usage_hour(dialect: str) -> Any:
 
 def hour_of(timestamp: datetime) -> int:
     """The hour ``usage_hour`` gives a row with this timestamp, for a row already in hand."""
-    return math.floor(cast(datetime, utc_bound(timestamp)).timestamp()) // HOUR_S
+    return math.floor(utc_bound(timestamp).timestamp()) // HOUR_S
 
 
 def _sum(expr: Any, zero: Any = 0) -> Any:

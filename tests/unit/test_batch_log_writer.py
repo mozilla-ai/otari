@@ -1,13 +1,19 @@
 """The batch writer keeps rows it could not write the first time, and drains on stop."""
 
 import asyncio
+import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlmodel import SQLModel
 
+import gateway.models  # noqa: F401  (registers every table on the metadata)
 from gateway.metrics import REGISTRY
 from gateway.models.usage import UsageLog
 from gateway.services import log_writer as log_writer_module
@@ -31,6 +37,9 @@ class _FlakySession:
 
     async def rollback(self) -> None:
         self._pending.clear()
+
+    async def scalars(self, statement: Any) -> list[str]:
+        return []
 
     def add(self, row: Any) -> None:
         self._pending.append(row)
@@ -157,6 +166,10 @@ async def test_a_row_accepted_while_stop_flushes_is_written(monkeypatch: pytest.
 async def _until(condition: Callable[[], bool]) -> None:
     while not condition():
         await asyncio.sleep(0.001)
+
+
+def _written() -> float:
+    return REGISTRY.get_sample_value("gateway_usage_log_rows_total", {"writer": "batch", "result": "written"}) or 0.0
 
 
 def _dropped(writer: str = "batch") -> float:
@@ -293,3 +306,54 @@ async def test_an_inline_write_the_database_cannot_take_is_reported_as_dropped(
 
     assert await SingleLogWriter().put(_rows(1)[0]) is False
     assert _dropped("single") - before == 1
+
+
+class _LosingSession(AsyncSession):
+    """Fails its first ``failures`` commits after the rows are flushed, keeping them first when ``lands``."""
+
+    failures = 0
+    lands = False
+    error: Exception = _RESET
+
+    async def commit(self) -> None:
+        cls = type(self)
+        if not cls.failures:
+            await super().commit()
+            return
+        cls.failures -= 1
+        await (super().commit() if cls.lands else self.flush())
+        raise cls.error
+
+
+@pytest.mark.asyncio
+@_UNREACHABLE
+@pytest.mark.parametrize("lands", [False, True], ids=["lost", "landed"])
+async def test_rows_of_a_failed_commit_are_stored_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: Exception, lands: bool
+) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'writer.db'}")
+    async with engine.begin() as conn:
+        await conn.run_sync(SQLModel.metadata.create_all)
+    monkeypatch.setattr(_LosingSession, "failures", 1)
+    monkeypatch.setattr(_LosingSession, "lands", lands)
+    monkeypatch.setattr(_LosingSession, "error", error)
+    factory = async_sessionmaker(engine, class_=_LosingSession, expire_on_commit=False)
+
+    @asynccontextmanager
+    async def _session() -> AsyncIterator[AsyncSession]:
+        async with factory() as session:
+            yield session
+
+    monkeypatch.setattr(log_writer_module, "create_log_session", _session)
+    written = _written()
+
+    rows = _rows(3)
+    for row in rows:
+        row.workspace_id, row.status = uuid.uuid4(), "success"
+
+    await BatchLogWriter(retry_backoff=0)._flush(rows)
+
+    async with async_sessionmaker(engine)() as db:
+        stored = await db.scalar(select(func.count()).select_from(UsageLog))
+    await engine.dispose()
+    assert (stored, _written() - written) == (3, 3)

@@ -8,19 +8,17 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
 
-from gateway.core.database import DATA_ERRORS, DATABASE_ERRORS, create_log_session
+from gateway.core.database import DATA_ERRORS, DATABASE_IO_ERRORS, create_log_session
 from gateway.core.metered_pricing import billable_usage
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Counter, Gauge, Histogram
 from gateway.models.money import to_usd_or_none
 from gateway.models.usage import PLAYGROUND_USAGE_ENDPOINT, SERVED_HERE_SLUG, UsageLog
 from gateway.ports.usage_signal_port import RecordedUsage, UsageSignalPort
+from gateway.repositories.usage_and_telemetry import rows_to_insert_again
 from gateway.schemas.usage_and_telemetry import OfferingRatesRecord, read_routing_plan
 from gateway.services.pricing import routing_outcome
 from gateway.services.traces import LlmCall, RequestTraces
-
-# asyncpg's refused or reset connection arrives as a bare OSError.
-_WRITE_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError)
 
 QUEUE_DEPTH = Gauge(
     "gateway_usage_log_queue_depth",
@@ -73,7 +71,7 @@ class SingleLogWriter:
                 await db.commit()
                 ROWS.labels(writer="single", result="written").inc()
                 return True
-            except _WRITE_ERRORS as e:  # pragma: no cover - defensive logging
+            except DATABASE_IO_ERRORS as e:  # pragma: no cover - defensive logging
                 await db.rollback()
                 logger.error("SingleLogWriter failed: %s", e)
                 ROWS.labels(writer="single", result="dropped").inc()
@@ -201,8 +199,10 @@ class BatchLogWriter:
         QUEUE_DEPTH.set(self._queue.qsize())
         return batch
 
-    async def _write(self, rows: list[UsageLog]) -> None:
+    async def _write(self, rows: list[UsageLog], *, again: bool = False) -> None:
         async with create_log_session() as db:
+            if again:
+                rows = await rows_to_insert_again(db, rows)
             db.add_all(rows)
             await db.commit()
 
@@ -211,13 +211,13 @@ class BatchLogWriter:
         BATCH_SIZE.labels(writer="batch").observe(len(batch))
         for attempt in range(self._retries + 1):
             try:
-                await self._write(batch)
+                await self._write(batch, again=attempt > 0)
             except DATA_ERRORS as e:
                 logger.error("BatchLogWriter flush of %d rows refused; writing them one at a time: %s", len(batch), e)
                 FLUSH_DURATION.labels(writer="batch", result="error").observe(time.monotonic() - start)
                 await self._salvage(batch)
                 return
-            except _WRITE_ERRORS as e:
+            except DATABASE_IO_ERRORS as e:
                 if attempt < self._retries:
                     logger.warning("BatchLogWriter flush of %d rows failed, retrying: %s", len(batch), e)
                     await asyncio.sleep(self._retry_backoff * 2**attempt)
@@ -233,9 +233,9 @@ class BatchLogWriter:
     async def _salvage(self, batch: list[UsageLog]) -> None:
         for log in batch:
             try:
-                await self._write([log])
+                await self._write([log], again=True)
                 ROWS.labels(writer="batch", result="written").inc()
-            except _WRITE_ERRORS as e:
+            except DATABASE_IO_ERRORS as e:
                 logger.error("BatchLogWriter dropped a usage row: %s", e)
                 ROWS.labels(writer="batch", result="dropped").inc()
 

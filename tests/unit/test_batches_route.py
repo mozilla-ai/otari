@@ -265,6 +265,15 @@ class TestRecordBatch:
         assert session.add.call_args.args[0].deployment_paid is True
 
     @pytest.mark.asyncio
+    async def test_a_write_over_a_dropped_connection_is_tried_again(self) -> None:
+        session = self._session()
+        # asyncpg's refused and reset connections reach the caller unwrapped.
+        session.commit.side_effect = [ConnectionResetError("reset"), None]
+
+        assert await self._record(session) is True
+        assert session.add.call_count == 2
+
+    @pytest.mark.asyncio
     async def test_a_write_whose_commit_landed_before_it_raised_is_not_written_again(self) -> None:
         session = self._session(landed=True)
         session.commit.side_effect = OperationalError("COMMIT", {}, Exception("connection lost"))
