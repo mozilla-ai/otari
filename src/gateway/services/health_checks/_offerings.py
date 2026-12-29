@@ -1,5 +1,6 @@
 from typing import Any
 
+from gateway.core.config import DECISION_ONLY_PROVIDERS
 from gateway.services.catalog import metadata_entry, offering_model_type
 from gateway.services.health_checks._probe import HealthCheckOffering, is_chat_model
 from gateway.services.model_catalog_service import cached_models_dev_catalog
@@ -26,6 +27,8 @@ async def list_hosted_offerings(hosted: HostedProviderService) -> list[HealthChe
         if credential is None:
             continue
         implementation = credential.implementation or hosted_implementation(name) or name
+        if implementation in DECISION_ONLY_PROVIDERS:
+            continue
         kwargs = _call_kwargs(credential)
         for model in sorted(models):
             metadata = metadata_entry(catalog, implementation, model)

@@ -12,7 +12,11 @@ import type {
   UpdateAgentRecommenderRequest,
 } from "@/client"
 
+export type RecommenderMode = "hosted" | "custom"
+
 export interface RecommenderDraft {
+  mode: RecommenderMode
+  hostedProviderName: string
   provider: string
   model: string
   apiBase: string
@@ -22,6 +26,8 @@ export interface RecommenderDraft {
 }
 
 export const EMPTY_DRAFT: RecommenderDraft = {
+  mode: "custom",
+  hostedProviderName: "",
   provider: "typesafe",
   model: "",
   apiBase: "",
@@ -45,7 +51,15 @@ export function isSelfHosted(provider: string): boolean {
 }
 
 export type DraftErrors = Partial<
-  Record<"model" | "apiBase" | "apiKey" | "inputPrice" | "outputPrice", string>
+  Record<
+    | "hostedProviderName"
+    | "model"
+    | "apiBase"
+    | "apiKey"
+    | "inputPrice"
+    | "outputPrice",
+    string
+  >
 >
 
 export type PriceParse =
@@ -97,7 +111,10 @@ export function priceSummary(
 
 /** A draft from a stored router, without its key. */
 export function draftFrom(recommender: AgentRecommender): RecommenderDraft {
+  const hostedName = recommender.hosted_provider_name ?? ""
   return {
+    mode: hostedName ? "hosted" : "custom",
+    hostedProviderName: hostedName,
     provider: recommender.provider,
     model: recommender.model,
     apiBase: recommender.api_base ?? "",
@@ -114,6 +131,7 @@ function keepsStoredKey(
 ): boolean {
   return (
     stored !== undefined &&
+    !stored.hosted_provider_name &&
     stored.provider === draft.provider &&
     (stored.api_base ?? "") === draft.apiBase.trim() &&
     stored.has_api_key
@@ -126,6 +144,13 @@ export function checkDraft(
   stored: AgentRecommender | undefined,
 ): DraftErrors {
   const errors: DraftErrors = {}
+  if (draft.mode === "hosted") {
+    if (draft.hostedProviderName.trim() === "") {
+      errors.hostedProviderName = "Choose a hosted decision model."
+    }
+    if (draft.model.trim() === "") errors.model = "Enter the decision model."
+    return errors
+  }
   if (draft.model.trim() === "") errors.model = "Enter the decision model."
   const hasKey = draft.apiKey.trim() !== "" || keepsStoredKey(draft, stored)
   const selfHosted = isSelfHosted(draft.provider)
@@ -157,6 +182,12 @@ function priceValue(text: string): number {
 export function createBody(
   draft: RecommenderDraft,
 ): CreateAgentRecommenderRequest {
+  if (draft.mode === "hosted") {
+    return {
+      hosted_provider_name: draft.hostedProviderName.trim(),
+      model: draft.model.trim(),
+    }
+  }
   const apiBase = draft.apiBase.trim()
   const apiKey = draft.apiKey.trim()
   return {
@@ -172,9 +203,20 @@ export function createBody(
 /** The PATCH always carries `api_base`: blank goes back to the provider's own address. */
 export function patchBody(
   draft: RecommenderDraft,
+  stored?: AgentRecommender,
 ): UpdateAgentRecommenderRequest {
+  if (draft.mode === "hosted") {
+    return {
+      hosted_provider_name: draft.hostedProviderName.trim(),
+      model: draft.model.trim(),
+    }
+  }
   const { api_base, ...body } = createBody(draft)
-  return { ...body, api_base: api_base ?? "" }
+  return {
+    ...body,
+    ...(stored?.hosted_provider_name ? { hosted_provider_name: null } : {}),
+    api_base: api_base ?? "",
+  }
 }
 
 /** What the key box says when a stored key would be kept; blank otherwise. */

@@ -69,9 +69,28 @@ describe("priceSummary", () => {
 describe("draftFrom", () => {
   it("seeds every field but the key from a stored router", () => {
     expect(draftFrom(stored({ api_base: "https://proxy.example" }))).toEqual({
+      mode: "custom",
+      hostedProviderName: "",
       provider: "openrouter",
       model: "stored-decider",
       apiBase: "https://proxy.example",
+      apiKey: "",
+      inputPrice: "20",
+      outputPrice: "0",
+    })
+  })
+
+  it("seeds hosted mode from a hosted-backed router", () => {
+    expect(
+      draftFrom(
+        stored({ hosted_provider_name: "ts-prod", has_api_key: false }),
+      ),
+    ).toEqual({
+      mode: "hosted",
+      hostedProviderName: "ts-prod",
+      provider: "openrouter",
+      model: "stored-decider",
+      apiBase: "",
       apiKey: "",
       inputPrice: "20",
       outputPrice: "0",
@@ -82,6 +101,34 @@ describe("draftFrom", () => {
 describe("checkDraft", () => {
   it("passes a keyed provider with a price", () => {
     expect(checkDraft(draft(), undefined)).toEqual({})
+  })
+
+  it("requires only hosted provider and model in hosted mode", () => {
+    expect(
+      checkDraft(
+        draft({
+          mode: "hosted",
+          hostedProviderName: "",
+          model: "",
+          apiKey: "",
+        }),
+        undefined,
+      ),
+    ).toEqual({
+      hostedProviderName: "Choose a hosted decision model.",
+      model: "Enter the decision model.",
+    })
+    expect(
+      checkDraft(
+        draft({
+          mode: "hosted",
+          hostedProviderName: "ts-prod",
+          model: "jev-latest",
+          apiKey: "",
+        }),
+        undefined,
+      ),
+    ).toEqual({})
   })
 
   it("needs a model, and a key for a provider that takes one", () => {
@@ -161,6 +208,38 @@ describe("createBody and patchBody", () => {
       output_price_per_million: 0,
     })
     expect(body).not.toHaveProperty("margin_percent")
+  })
+
+  it("sends only hosted_provider_name and model in hosted mode", () => {
+    expect(
+      createBody(
+        draft({
+          mode: "hosted",
+          hostedProviderName: " ts-prod ",
+          model: " jev-latest ",
+        }),
+      ),
+    ).toEqual({
+      hosted_provider_name: "ts-prod",
+      model: "jev-latest",
+    })
+  })
+
+  it("clears hosted_provider_name when switching a hosted row to custom credentials", () => {
+    expect(
+      patchBody(
+        draft({ mode: "custom", apiKey: "k" }),
+        stored({ hosted_provider_name: "ts-prod", has_api_key: false }),
+      ),
+    ).toEqual({
+      hosted_provider_name: null,
+      provider: "openrouter",
+      model: "stored-decider",
+      api_key: "k",
+      api_base: "",
+      input_price_per_million: 20,
+      output_price_per_million: 0,
+    })
   })
 
   it("sends a blank address on a patch, so it goes back to the provider's own", () => {

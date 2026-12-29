@@ -4,6 +4,7 @@ import {
   BYO_UNSUPPORTED_PROVIDERS,
   credentialFieldsFor,
   credentialSpecFor,
+  HOSTED_UNSUPPORTED_PROVIDERS,
   mergeCredentialFields,
   REDACTED_CLIENT_ARG,
   splitClientArgs,
@@ -71,8 +72,9 @@ describe("the registry", () => {
     expect(credentialFieldsFor("")).toEqual([])
   })
 
-  it("withholds only the provider whose stored credential can never authenticate", () => {
-    expect(BYO_UNSUPPORTED_PROVIDERS).toEqual(["sagemaker"])
+  it("withholds providers whose stored credential can never authenticate on each surface", () => {
+    expect(HOSTED_UNSUPPORTED_PROVIDERS).toEqual(["sagemaker"])
+    expect(BYO_UNSUPPORTED_PROVIDERS).toEqual(["sagemaker", "typesafe"])
   })
 })
 

@@ -33,8 +33,10 @@ from gateway.schemas.inference import DecisionResponse
 from gateway.services.inference import (
     DecisionProvider,
     DecisionProviderError,
+    UnknownDecisionProviderError,
     decision_body,
     decision_provider_for,
+    decision_provider_from_hosted,
     request_decision,
 )
 from gateway.services.routing import (
@@ -43,6 +45,7 @@ from gateway.services.routing import (
     StoredRecommender,
     active_agent_recommender,
     build_decision_request,
+    current_recommender_hosted_credential,
     recommendation_from_decision,
 )
 
@@ -69,6 +72,17 @@ class DecisionProviderRecommender(AgentModelRecommenderPort):
 
     def quote(self) -> Quote:
         stored = self._router()
+        if stored.hosted_provider_name is not None:
+            return Quote(
+                provider=ROUTER_LABEL_PROVIDER,
+                model=ROUTER_LABEL_MODEL,
+                charge=stored.price.hold(),
+                served_by=stored.hosted_provider_name,
+                served_model=stored.model,
+                hosted_provider_name=stored.hosted_provider_name,
+                hosted_provider_id=stored.hosted_provider_id,
+                hosted_implementation=stored.provider,
+            )
         return Quote(
             provider=ROUTER_LABEL_PROVIDER,
             model=ROUTER_LABEL_MODEL,
@@ -79,13 +93,28 @@ class DecisionProviderRecommender(AgentModelRecommenderPort):
 
     async def recommend(self, spawn: SubagentSpawn, *, candidates: Mapping[str, str | None]) -> ModelRecommendation:
         stored = self._router()
-        provider = decision_provider_for(
-            stored.provider,
-            stored.provider,
-            api_key=stored.api_key,
-            api_base=stored.api_base,
-            timeout_s=TIMEOUT_SECONDS,
-        )
+        if stored.hosted_provider_name is not None:
+            credential = current_recommender_hosted_credential()
+            if credential is None:
+                raise RecommenderNotConfiguredError(NOT_CONFIGURED)
+            try:
+                provider = decision_provider_from_hosted(
+                    credential.response_provider,
+                    credential.upstream,
+                    api_key=credential.api_key,
+                    api_base=credential.api_base,
+                    timeout_s=TIMEOUT_SECONDS,
+                )
+            except UnknownDecisionProviderError:
+                raise RecommenderNotConfiguredError(NOT_CONFIGURED) from None
+        else:
+            provider = decision_provider_for(
+                stored.provider,
+                stored.provider,
+                api_key=stored.api_key,
+                api_base=stored.api_base,
+                timeout_s=TIMEOUT_SECONDS,
+            )
         request = build_decision_request(
             spawn, decision_model=f"{stored.provider}:{stored.model}", candidates=candidates
         )

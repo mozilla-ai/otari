@@ -10,10 +10,14 @@ from gateway.services.routing._agent_recommenders import (
     StoredRecommender,
     active_agent_recommender,
     apply_agent_recommenders,
+    current_recommender_hosted_credential,
     load_agent_recommenders_at_startup,
     refresh_agent_recommenders,
+    replace_agent_recommenders,
     reset_agent_recommenders,
     run_agent_recommender_refresher,
+    stored_decision_model,
+    using_recommender_hosted_credential,
 )
 from gateway.services.routing._automatic import AutomaticObservation, AutomaticRouter, preferred_region
 from gateway.services.routing._service import (
@@ -92,6 +96,7 @@ __all__ = [
     "UnreadableRecommendationError",
     "active_agent_recommender",
     "apply_agent_recommenders",
+    "current_recommender_hosted_credential",
     "backend_is_priority",
     "backend_is_weighted",
     "build_decision_request",
@@ -108,7 +113,10 @@ __all__ = [
     "needs_budget_state",
     "recommendation_from_decision",
     "refresh_agent_recommenders",
+    "replace_agent_recommenders",
     "reset_agent_recommenders",
     "run_agent_recommender_refresher",
     "selection_consults_router",
+    "stored_decision_model",
+    "using_recommender_hosted_credential",
 ]

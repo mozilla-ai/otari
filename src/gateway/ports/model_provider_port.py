@@ -46,6 +46,8 @@ class HostedCredential:
     # Where the upstream keeps request data: an ISO country code, ``EU`` or
     # ``GLOBAL``, or None when nobody declared it.
     data_location: str | None = None
+    # Database row id for stored providers, or None for config-backed providers.
+    provider_id: uuid.UUID | None = None
     # The same provider's other regions, in the order they are tried when this
     # one does not admit the request (its country, or its workspace's data
     # locations). Each is a whole credential of its own; none carries alternates.

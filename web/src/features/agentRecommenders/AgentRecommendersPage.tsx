@@ -111,13 +111,23 @@ export function AgentRecommendersPage() {
       id: "api_base",
       header: "Endpoint",
       cell: (row) =>
-        row.api_base ?? <span className="text-muted">Provider default</span>,
+        row.hosted_provider_name ? (
+          <span className="text-caption">
+            Hosted ({row.hosted_provider_name})
+          </span>
+        ) : (
+          (row.api_base ?? <span className="text-muted">Provider default</span>)
+        ),
     },
     {
       id: "key",
       header: "API key",
       cell: (row) =>
-        !row.has_api_key ? (
+        row.hosted_provider_name ? (
+          <span className="text-caption">
+            Hosted ({row.hosted_provider_name})
+          </span>
+        ) : !row.has_api_key ? (
           <Badge tone="warn">No key stored</Badge>
         ) : row.api_key_last4 ? (
           <span className="font-mono text-caption">

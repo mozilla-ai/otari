@@ -131,8 +131,8 @@ ENV_BRIDGED_FIELDS = (
 VISION_STRATEGIES = ("describe", "ocr", "off")
 MAIL_TRANSPORT_SETTINGS = ("auto", "smtp", "none")
 
-# None of these is an any-llm provider, so they are declared under ``decision_providers`` rather
-# than ``providers``.
+# ``DECISION_ONLY_PROVIDERS`` serve only the decisions API (no chat completions).
+DECISION_ONLY_PROVIDERS: frozenset[str] = frozenset({"typesafe"})
 DECISION_PROVIDERS = ("typesafe", "openrouter", "gemini", "llamacpp")
 DECISION_PROVIDERS_SELF_HOSTED = ("llamacpp",)
 

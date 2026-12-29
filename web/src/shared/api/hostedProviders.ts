@@ -32,8 +32,10 @@ import type {
 } from "@/client"
 import { apiFetch, longRequestSignal } from "@/shared/api/client"
 import {
+  AGENT_RECOMMENDERS,
   AUTOMATIC_FALLBACKS,
   CATALOG,
+  DECISION_MODELS,
   HOSTED_CATALOG_UPDATE_PREVIEW,
   HOSTED_PRICE_RESET_PREVIEW,
   HOSTED_PROVIDER_AVAILABLE_MODELS,
@@ -81,6 +83,8 @@ function useInvalidateHosted() {
     void queryClient.invalidateQueries({ queryKey: [CATALOG] })
     void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
     void queryClient.invalidateQueries({ queryKey: [PROVIDER_HEALTH] })
+    void queryClient.invalidateQueries({ queryKey: [DECISION_MODELS] })
+    void queryClient.invalidateQueries({ queryKey: [AGENT_RECOMMENDERS] })
   }
 }
 

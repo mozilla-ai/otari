@@ -181,6 +181,7 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     providers.router,
     hosted_providers.router,
     agent_recommenders.router,
+    agent_recommenders.decision_models_router,
     keys.router,
     end_users.router,
     end_users.budgets_router,

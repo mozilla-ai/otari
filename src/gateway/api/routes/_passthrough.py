@@ -50,7 +50,7 @@ from gateway.api.routes._pipeline import (
     request_started,
     throttle_early_rejection,
 )
-from gateway.core.config import END_USER_BUDGET_HEADER, REQUEST_ID_HEADER, GatewayConfig
+from gateway.core.config import DECISION_PROVIDERS, END_USER_BUDGET_HEADER, REQUEST_ID_HEADER, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
 from gateway.core.error_codes import (
     INSUFFICIENT_FUNDS,
@@ -117,6 +117,7 @@ from gateway.services.inference import (
     admit_deployment_paid,
     billed_model,
     decision_body,
+    decision_provider_from_hosted,
     describe_port_error,
     is_provider_credential_rejection,
     reported_charge,
@@ -153,15 +154,20 @@ from gateway.services.provider_kwargs import (
     org_key_slug_provider,
     require_declared_credential,
     resolve_provider_selector,
+    split_selector,
 )
 from gateway.services.providers import (
     CountryGate,
     CountryNotServedError,
     UnknownHostedUpstreamError,
+    WorkspaceProviderFilteredError,
+    ensure_hosted_country,
     ensure_provider_country,
     filter_names_of,
+    hosted_credential_for,
     hosted_implementation,
     load_request_provider_filter,
+    organization_to_serve,
     provider_filter_refusal,
     serve_on_hosted_provider,
     unpriced_model_refusal,
@@ -1650,7 +1656,13 @@ class DecisionCall(Protocol[ResultT]):
     refused without a reservation.
     """
 
-    def resolve(self) -> DecisionQuote: ...
+    async def resolve(
+        self,
+        *,
+        organization_id: uuid.UUID | None,
+        workspace_id: uuid.UUID | None,
+        country_gate: CountryGate | None = None,
+    ) -> DecisionQuote: ...
 
     async def dispatch(self) -> DecisionOutcome[ResultT]: ...
 
@@ -1691,15 +1703,54 @@ def decision_input_chars(request: DecisionRequest) -> int:
 
 
 class SelectorDecision:
-    def __init__(self, config: GatewayConfig, request: DecisionRequest) -> None:
+    def __init__(self, config: GatewayConfig, request: DecisionRequest, model_provider: ModelProviderPort) -> None:
         self._config = config
         self._request = request
+        self._model_provider = model_provider
         self.prompt_chars = decision_input_chars(request)
         self.default_output_tokens = ESTIMATED_OUTPUT_TOKENS_PER_QUESTION * len(request.questions)
         self._provider: DecisionProvider | None = None
         self._model = ""
 
-    def resolve(self) -> DecisionQuote:
+    async def resolve(
+        self,
+        *,
+        organization_id: uuid.UUID | None,
+        workspace_id: uuid.UUID | None,
+        country_gate: CountryGate | None = None,
+    ) -> DecisionQuote:
+        split = split_selector(self._request.model)
+        if split is not None:
+            prefix, model = split
+            raw = await self._model_provider.resolve_hosted_credential(
+                organization_id=organization_to_serve(organization_id),
+                workspace_id=workspace_id,
+                provider=prefix,
+                model=model,
+            )
+            if raw is not None and raw.upstream in DECISION_PROVIDERS:
+                credential = await hosted_credential_for(
+                    self._model_provider,
+                    organization_id=organization_id,
+                    workspace_id=workspace_id,
+                    provider=prefix,
+                    model=model,
+                )
+                if credential is not None:
+                    credential = await ensure_hosted_country(country_gate, credential)
+                    try:
+                        self._provider = decision_provider_from_hosted(
+                            credential.response_provider,
+                            credential.upstream,
+                            api_key=credential.api_key,
+                            api_base=credential.api_base,
+                        )
+                    except UnknownDecisionProviderError as exc:
+                        raise DecisionUnavailableError(str(exc)) from exc
+                    self._model = model
+                    return DecisionQuote(
+                        provider=self._provider.name, model=self._model, provider_type=self._provider.provider
+                    )
         try:
             self._provider, self._model = resolve_decision_provider(self._config, self._request.model)
         except UnknownDecisionProviderError as exc:
@@ -1826,11 +1877,41 @@ async def run_decision(
             error_reason=error_reason,
         )
 
+    await load_request_provider_filter(db, organization_id, workspace_id)
+    gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
     try:
-        quote = call.resolve()
+        quote = await call.resolve(organization_id=organization_id, workspace_id=workspace_id, country_gate=gate)
     except DecisionUnavailableError as exc:
         await log_rejection(str(exc), row_model=selector, row_provider=None, status_code=400)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except WorkspaceProviderFilteredError as exc:
+        filtered_detail = provider_filtered_detail(selector, exc.refusal, through_alias=False)
+        await log_rejection(
+            filtered_detail,
+            row_model=selector,
+            row_provider=None,
+            status_code=403,
+            error_code=PROVIDER_FILTERED,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=filtered_detail,
+            headers=error_headers(PROVIDER_FILTERED),
+        ) from exc
+    except HostedAccessDeniedError as exc:
+        not_allowed_detail = model_not_allowed_detail(selector)
+        await log_rejection(not_allowed_detail, row_model=selector, row_provider=None, status_code=403)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=not_allowed_detail) from exc
+    except CountryNotServedError as exc:
+        refused = country_not_supported(exc, selector)
+        await log_rejection(
+            str(refused.detail),
+            row_model=selector,
+            row_provider=None,
+            status_code=403,
+            error_code=error_code_of(refused.headers),
+        )
+        raise refused from exc
     provider_name, model = quote.provider, quote.model
     # The allow-list and pricing rows are checked against the quoted label, which a bound
     # recommender may answer with in place of the selector.
@@ -1841,7 +1922,6 @@ async def run_decision(
         not_allowed_detail = model_not_allowed_detail(quoted)
         await log_rejection(not_allowed_detail, row_model=model, row_provider=provider_name, status_code=403)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=not_allowed_detail)
-    await load_request_provider_filter(db, organization_id, workspace_id)
     upstream = quote.served_by or provider_name
     filtered = provider_filter_refusal(
         workspace_id,
@@ -1866,7 +1946,6 @@ async def run_decision(
             headers=error_headers(PROVIDER_FILTERED),
         )
     try:
-        gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
         ensure_provider_country(
             config,
             gate,
@@ -2227,6 +2306,7 @@ class DecisionScaffold:
     log_writer: LogWriter
     billing: BillingPort
     budgets: BudgetService
+    model_provider: ModelProviderPort
 
     async def run(
         self,
@@ -2236,7 +2316,7 @@ class DecisionScaffold:
         request: DecisionRequest,
         auth_result: tuple[APIKey | None, bool],
     ) -> DecisionResponse:
-        call = SelectorDecision(self.config, request)
+        call = SelectorDecision(self.config, request, self.model_provider)
         settled = await self.run_call(
             raw_request=raw_request,
             response=response,
@@ -2294,4 +2374,5 @@ def get_decision_scaffold(
         log_writer=log_writer,
         billing=container.resolve(BillingPort, db),
         budgets=budgets,
+        model_provider=container.resolve(ModelProviderPort, db),
     )

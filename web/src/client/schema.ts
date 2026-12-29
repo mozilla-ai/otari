@@ -7409,6 +7409,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/routing/decision-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Decision Models
+         * @description List the decision models a routing policy or subagent router may name.
+         *
+         *     Returns names and capability metadata only; no API key or price leaves this endpoint.
+         */
+        get: operations["routing-list_decision_models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/routing/decisions/{decision_id}/outcome": {
         parameters: {
             query?: never;
@@ -11684,6 +11706,11 @@ export interface components {
              */
             api_key?: string | null;
             /**
+             * Hosted Provider Name
+             * @description Name of a hosted provider whose credentials and live prices back this router.
+             */
+            hosted_provider_name?: string | null;
+            /**
              * Input Price Per Million
              * @default 0
              */
@@ -11700,9 +11727,9 @@ export interface components {
             output_price_per_million: number;
             /**
              * Provider
-             * @description The decision provider: typesafe, openrouter, gemini or llamacpp.
+             * @description The decision provider: typesafe, openrouter, gemini or llamacpp. Optional when hosted_provider_name is set.
              */
-            provider: string;
+            provider?: string | null;
         };
         /**
          * AgentRecommenderPublic
@@ -11722,6 +11749,8 @@ export interface components {
             enabled: boolean;
             /** Has Api Key */
             has_api_key: boolean;
+            /** Hosted Provider Name */
+            hosted_provider_name?: string | null;
             /**
              * Id
              * Format: uuid
@@ -11755,6 +11784,8 @@ export interface components {
             api_key?: string | null;
             /** Enabled */
             enabled?: boolean | null;
+            /** Hosted Provider Name */
+            hosted_provider_name?: string | null;
             /** Input Price Per Million */
             input_price_per_million?: number | null;
             /** Model */
@@ -13651,7 +13682,7 @@ export interface components {
             discovered: boolean;
             /**
              * Endpoints
-             * @description The Otari routes its models.dev protocols map to, below the API base, in models.dev's order. `/decisions` and `/systemone` take only a `decision_providers` selector, not this one. Empty when not known: models.dev has no entry for the offering, or names no protocol Otari serves.
+             * @description The Otari routes its models.dev protocols map to, below the API base, in models.dev's order. Decision-only providers list `/decisions` and `/systemone` directly. Empty when not known: models.dev has no entry for the offering, or names no protocol Otari serves.
              */
             endpoints?: ("/chat/completions" | "/responses" | "/messages" | "/images/generations" | "/images/edits" | "/embeddings" | "/audio/speech" | "/audio/transcriptions" | "/systemone" | "/rerank" | "/decisions" | "/moderations" | "/videos")[];
             /**
@@ -15087,6 +15118,60 @@ export interface components {
             type: string;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * DecisionModelPublic
+         * @description One decision model a routing policy or subagent router may name.
+         *
+         *     No key and no price: this is a chooser, not the admin surface.
+         */
+        DecisionModelPublic: {
+            /**
+             * Enabled
+             * @description Whether it answers subagent recommendations.
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Implementation
+             * @description The decision provider kind: typesafe, openrouter, gemini or llamacpp.
+             */
+            implementation: string;
+            /**
+             * Model
+             * @description The decision model, as the provider names it.
+             */
+            model: string;
+            /**
+             * Provider
+             * @description The hosted provider name or decision provider kind.
+             */
+            provider: string;
+            /**
+             * Selector
+             * @description `<provider>:<model>`, which is what a policy's `model` field carries.
+             */
+            selector: string;
+            /**
+             * Source
+             * @description Where the decision model's credentials come from.
+             * @enum {string}
+             */
+            source: "hosted" | "config" | "recommender";
+            /**
+             * Zero Data Retention
+             * @description Whether the backing hosted provider declares zero data retention.
+             * @default false
+             */
+            zero_data_retention: boolean;
+        };
+        /**
+         * DecisionModelsPublic
+         * @description Decision models available from hosted providers and standalone subagent routers.
+         */
+        DecisionModelsPublic: {
+            /** Data */
+            data: components["schemas"]["DecisionModelPublic"][];
         };
         /**
          * DecisionRequest
@@ -43011,6 +43096,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "routing-list_decision_models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionModelsPublic"];
                 };
             };
         };

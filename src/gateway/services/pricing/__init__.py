@@ -1,4 +1,4 @@
-from gateway.services.pricing._deployment_pricing_service import DeploymentPricingService
+from gateway.services.pricing._deployment_pricing_service import DeploymentPricingService, latest_model_rates
 from gateway.services.pricing._price_rules import (
     NO_FACTS,
     AppliedRate,
@@ -122,6 +122,7 @@ __all__ = [
     "charged_as_reported",
     "current_index",
     "invalid_rate_count",
+    "latest_model_rates",
     "load_bundled_index",
     "model_search_rate",
     "paid_by_the_deployment",

@@ -305,8 +305,20 @@ class AgentRecommenderCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    provider: str = Field(
-        min_length=1, max_length=32, description="The decision provider: typesafe, openrouter, gemini or llamacpp."
+    hosted_provider_name: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="Name of a hosted provider whose credentials and live prices back this router.",
+    )
+    provider: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=32,
+        description=(
+            "The decision provider: typesafe, openrouter, gemini or llamacpp. "
+            "Optional when hosted_provider_name is set."
+        ),
     )
     model: str = Field(min_length=1, max_length=255, description="The decision model, as the provider names it.")
     api_base: str | None = Field(
@@ -331,6 +343,7 @@ class AgentRecommenderUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    hosted_provider_name: str | None = Field(default=None, min_length=1, max_length=64)
     provider: str | None = Field(default=None, min_length=1, max_length=32)
     model: str | None = Field(default=None, min_length=1, max_length=255)
     api_base: str | None = Field(default=None, max_length=1024)
@@ -344,6 +357,7 @@ class AgentRecommenderPublic(BaseModel):
     """One stored subagent router, known by its provider, model and the tail of its key."""
 
     id: uuid.UUID
+    hosted_provider_name: str | None = None
     provider: str
     model: str
     api_base: str | None
@@ -360,3 +374,32 @@ class AgentRecommendersPublic(BaseModel):
     """Every stored subagent router, oldest first."""
 
     data: list[AgentRecommenderPublic]
+
+
+class DecisionModelPublic(BaseModel):
+    """One decision model a routing policy or subagent router may name.
+
+    No key and no price: this is a chooser, not the admin surface.
+    """
+
+    provider: str = Field(description="The hosted provider name or decision provider kind.")
+    implementation: str = Field(description="The decision provider kind: typesafe, openrouter, gemini or llamacpp.")
+    model: str = Field(description="The decision model, as the provider names it.")
+    selector: str = Field(description="`<provider>:<model>`, which is what a policy's `model` field carries.")
+    source: Literal["hosted", "config", "recommender"] = Field(
+        description="Where the decision model's credentials come from."
+    )
+    zero_data_retention: bool = Field(
+        default=False,
+        description="Whether the backing hosted provider declares zero data retention.",
+    )
+    enabled: bool = Field(
+        default=False,
+        description="Whether it answers subagent recommendations.",
+    )
+
+
+class DecisionModelsPublic(BaseModel):
+    """Decision models available from hosted providers and standalone subagent routers."""
+
+    data: list[DecisionModelPublic]

@@ -29,7 +29,7 @@ from gateway.api.deps import (
 )
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import private_inference_allowed
-from gateway.core.config import HOSTED_OFFERING_INSTANCE, GatewayConfig
+from gateway.core.config import DECISION_ONLY_PROVIDERS, HOSTED_OFFERING_INSTANCE, GatewayConfig
 from gateway.core.metered_pricing import effective_rates
 from gateway.core.private_inference import PrivateInference, is_private_provider, private_route
 from gateway.models.api_keys import APIKey
@@ -252,7 +252,7 @@ class CatalogOffering(BaseModel):
         default_factory=list,
         description=(
             "The Otari routes its models.dev protocols map to, below the API base, in models.dev's order. "
-            "`/decisions` and `/systemone` take only a `decision_providers` selector, not this one. "
+            "Decision-only providers list `/decisions` and `/systemone` directly. "
             "Empty when not known: models.dev has no entry for the offering, or names no protocol Otari serves."
         ),
     )
@@ -436,7 +436,11 @@ async def _group(
                 price_reference=reference,
                 metadata_input_price_per_million=metadata.cost_input if metadata else None,
                 metadata_output_price_per_million=metadata.cost_output if metadata else None,
-                endpoints=list(metadata.endpoints) if metadata else [],
+                endpoints=(
+                    list(metadata.endpoints)
+                    if metadata and metadata.endpoints
+                    else (["/decisions", "/systemone"] if implementation in DECISION_ONLY_PROVIDERS else [])
+                ),
             ),
             metadata=metadata,
             model_id=model_id,

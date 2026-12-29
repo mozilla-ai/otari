@@ -2,6 +2,7 @@
 value that never crosses the API boundary.
 """
 
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -47,6 +48,8 @@ class ResolvedHostedProvider:
     """The slug of the region it serves from, or None for a provider with no regions."""
     data_location: str | None = None
     """Where the upstream keeps request data (a country code, ``EU`` or ``GLOBAL``), or None when undeclared."""
+    provider_id: uuid.UUID | None = None
+    """Database row id for stored providers, or None for config-backed providers."""
 
 
 def last4(api_key: str) -> str | None:
@@ -182,6 +185,7 @@ def credential_of(row: HostedProvider, *, quiet: bool = False) -> ResolvedHosted
         implementation=row.provider,
         supported_countries=tuple(row.supported_countries) if row.supported_countries is not None else None,
         data_location=row.data_location,
+        provider_id=row.id,
     )
 
 
@@ -237,6 +241,7 @@ def region_credential_of(
         region=region.slug,
         # A region's own declaration, never the provider's: it is copied when the region is created.
         data_location=region.data_location,
+        provider_id=provider.provider_id,
     )
 
 

@@ -13,6 +13,7 @@ from gateway.schemas.routing import (
     AgentRecommenderPublic,
     AgentRecommendersPublic,
     AgentRecommenderUpdate,
+    DecisionModelsPublic,
 )
 
 router = APIRouter(
@@ -58,3 +59,19 @@ async def update_agent_recommender(
 async def delete_agent_recommender(service: AgentRecommenderServiceDep, recommender_id: uuid.UUID) -> None:
     """Remove a subagent router and its key. With none left, no recommendation is served."""
     await service.delete(recommender_id)
+
+
+decision_models_router = APIRouter(
+    prefix="/routing/decision-models",
+    tags=["routing"],
+    dependencies=[Depends(verify_master_key)],
+)
+
+
+@decision_models_router.get("")
+async def list_decision_models(service: AgentRecommenderServiceDep) -> DecisionModelsPublic:
+    """List the decision models a routing policy or subagent router may name.
+
+    Returns names and capability metadata only; no API key or price leaves this endpoint.
+    """
+    return await service.decision_models()

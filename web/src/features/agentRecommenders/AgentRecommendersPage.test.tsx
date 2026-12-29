@@ -49,6 +49,16 @@ function mockApi(
     /** Answers the list 404, as the router refusing a non-operator. */
     listRefused?: boolean
     rows?: AgentRecommender[]
+    decisionModels?: Array<{
+      provider: string
+      implementation: string
+      model: string
+      selector: string
+      source: "hosted" | "config" | "recommender"
+      zero_data_retention?: boolean
+      enabled?: boolean
+    }>
+    decisionModelsStatus?: number
   } = {},
 ) {
   const granted = opts.granted ?? true
@@ -63,6 +73,15 @@ function mockApi(
 
     if (url.includes(`${API_ROOT}/admin/access`)) {
       return jsonResponse({ granted })
+    }
+    if (url.includes(`${API_ROOT}/routing/decision-models`)) {
+      if (opts.decisionModelsStatus && opts.decisionModelsStatus >= 400) {
+        return jsonResponse(
+          { detail: "Decision models unavailable" },
+          opts.decisionModelsStatus,
+        )
+      }
+      return jsonResponse({ data: opts.decisionModels ?? [] })
     }
     if (url.includes(`${API_ROOT}/routing/recommenders`)) {
       if (opts.listRefused) return jsonResponse({ detail: "Not found" }, 404)
@@ -312,6 +331,88 @@ describe("AgentRecommendersPage", () => {
     )
 
     expect(key).toHaveValue("")
+  })
+
+  it("displays hosted-backed rows with Hosted (<name>) in Endpoint and API key", async () => {
+    mockApi({
+      rows: [
+        recommender({
+          hosted_provider_name: "ts-prod",
+          provider: "typesafe",
+          model: "jev-latest",
+          has_api_key: false,
+          api_key_last4: null,
+        }),
+      ],
+    })
+    await renderPage()
+
+    const table = await screen.findByRole("grid", { name: "Subagent routers" })
+    const row = await within(table).findByRole("row", { name: /jev-latest/ })
+    expect(within(row).getAllByText("Hosted (ts-prod)")).toHaveLength(2)
+  })
+
+  it("shows chooser error and retry instead of empty guidance when decision models fail", async () => {
+    const user = userEvent.setup()
+    let fail = true
+    const requests: Request[] = []
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? "GET").toUpperCase()
+      requests.push({ url, method, body: undefined })
+      if (url.includes(`${API_ROOT}/admin/access`)) {
+        return jsonResponse({ granted: true })
+      }
+      if (url.includes(`${API_ROOT}/routing/recommenders`)) {
+        return jsonResponse({ data: [] })
+      }
+      if (url.includes(`${API_ROOT}/routing/decision-models`)) {
+        if (fail) {
+          return jsonResponse({ detail: "Decision models unavailable" }, 500)
+        }
+        return jsonResponse({
+          data: [
+            {
+              provider: "ts-prod",
+              implementation: "typesafe",
+              model: "jev-latest",
+              selector: "ts-prod:jev-latest",
+              source: "hosted",
+              zero_data_retention: true,
+              enabled: false,
+            },
+          ],
+        })
+      }
+      return jsonResponse({ detail: `unmocked ${method} ${url}` }, 500)
+    })
+
+    await renderPage()
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Add router" }))[0],
+    )
+    const dialog = await screen.findByRole("dialog", { name: "New router" })
+    await user.click(
+      within(dialog).getByRole("radio", { name: /Hosted provider/ }),
+    )
+
+    expect(
+      await within(dialog).findByText("Decision models unavailable"),
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).queryByText(/No hosted decision models are enabled yet/),
+    ).not.toBeInTheDocument()
+
+    fail = false
+    await user.click(within(dialog).getByRole("button", { name: "Retry" }))
+    await waitFor(() => {
+      expect(
+        within(dialog).queryByText("Decision models unavailable"),
+      ).not.toBeInTheDocument()
+    })
+    expect(
+      requests.filter((r) => r.url.includes("/routing/decision-models")),
+    ).toHaveLength(2)
   })
 
   it("edits a router, naming the kept key by its tail and leaving it out of the patch", async () => {

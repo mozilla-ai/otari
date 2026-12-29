@@ -8,9 +8,11 @@ import json
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlsplit
 
 import httpx
 
+from gateway.core.config import DECISION_PROVIDERS, DECISION_PROVIDERS_SELF_HOSTED
 from gateway.core.metered_pricing import quantize_cost
 from gateway.services.provider_kwargs import split_selector
 
@@ -86,6 +88,61 @@ def resolve_decision_provider(config: GatewayConfig, selector: str) -> tuple[Dec
             timeout_s=float(entry.get("timeout") or _DEFAULT_TIMEOUT_S),
         ),
         model,
+    )
+
+
+def _normalize_hosted_api_base(implementation: str, api_base: str | None) -> str | None:
+    if api_base is None:
+        return None
+    trimmed = api_base.strip().rstrip("/")
+    if not trimmed:
+        return None
+    lower = trimmed.lower()
+    if implementation in ("llamacpp", "typesafe", "openrouter") and lower.endswith("/v1"):
+        return trimmed[:-3]
+    if implementation == "gemini" and lower.endswith("/v1beta"):
+        return trimmed[:-7]
+    return trimmed
+
+
+def _validate_hosted_api_base(name: str, implementation: str, api_base: str | None, api_key: str | None) -> None:
+    self_hosted = implementation in DECISION_PROVIDERS_SELF_HOSTED
+    if api_base is None:
+        if self_hosted:
+            msg = f"Hosted decision provider '{name}' requires an api_base."
+            raise UnknownDecisionProviderError(msg)
+        return
+    try:
+        scheme = urlsplit(api_base).scheme.lower()
+    except ValueError:
+        scheme = ""
+    if scheme != "https" and not (scheme == "http" and self_hosted and not api_key):
+        msg = f"Hosted decision provider '{name}' api_base must use https when it carries an api_key."
+        raise UnknownDecisionProviderError(msg)
+
+
+def decision_provider_from_hosted(
+    name: str,
+    implementation: str,
+    *,
+    api_key: str | None,
+    api_base: str | None,
+    timeout_s: float = _DEFAULT_TIMEOUT_S,
+) -> DecisionProvider:
+    if implementation not in DECISION_PROVIDERS:
+        msg = (
+            f"Hosted provider '{name}' uses '{implementation}', which is not a supported decision provider "
+            f"(one of: {', '.join(DECISION_PROVIDERS)})."
+        )
+        raise UnknownDecisionProviderError(msg)
+    normalized = _normalize_hosted_api_base(implementation, api_base)
+    _validate_hosted_api_base(name, implementation, normalized, api_key)
+    return decision_provider_for(
+        name,
+        implementation,
+        api_key=api_key,
+        api_base=normalized,
+        timeout_s=timeout_s,
     )
 
 

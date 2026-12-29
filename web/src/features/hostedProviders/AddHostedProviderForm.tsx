@@ -11,10 +11,10 @@ import {
   ConnectionTestResult,
 } from "@/features/providers/ConnectionTest"
 import {
-  BYO_UNSUPPORTED_PROVIDERS,
   type CredentialFieldValues,
   credentialFieldsFor,
   credentialSpecFor,
+  HOSTED_UNSUPPORTED_PROVIDERS,
   mergeCredentialFields,
   validateCredentialFields,
 } from "@/features/providers/providerCredentialFields"
@@ -201,7 +201,7 @@ export function AddHostedProviderForm({
         onChange={(provider) =>
           setDraft({ ...draft, provider, credentials: {} })
         }
-        excludeIds={BYO_UNSUPPORTED_PROVIDERS}
+        excludeIds={HOSTED_UNSUPPORTED_PROVIDERS}
         description="The implementation that serves it, so it has to be one this build can dispatch to."
       />
       <Field

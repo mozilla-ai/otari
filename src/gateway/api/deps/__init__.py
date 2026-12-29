@@ -369,6 +369,7 @@ from gateway.services.routing import (
     AgentRecommenderService,
     AutomaticRouter,
     RoutingService,
+    replace_agent_recommenders,
 )
 from gateway.services.tenancy import OrganizationService, organization_guardrail_runner
 from gateway.services.tenancy.authorization import WorkspaceAccess
@@ -689,9 +690,16 @@ def build_hosted_provider_service(uow: UnitOfWork, *, config: GatewayConfig) -> 
     sources = HostedSources(config, providers, regions)
     models = HostedProviderModelRepository(uow)
     vendors = HostedProviderVendorRepository(uow)
+    recommenders = AgentRecommenderRepository(uow)
 
     def serving(*, read_all: bool) -> HostedServing:
         return HostedServing(uow, sources=sources, models=models, vendors=vendors, read_all=read_all)
+
+    async def retire_recommenders(name: str) -> None:
+        await recommenders.disable_for_hosted_provider(name)
+
+    async def refresh_recommenders(_name: str) -> None:
+        await replace_agent_recommenders(uow, config)
 
     return HostedProviderService(
         uow,
@@ -707,6 +715,8 @@ def build_hosted_provider_service(uow: UnitOfWork, *, config: GatewayConfig) -> 
         organization_exists=OrganizationRepository(uow).exists,
         metadata_overrides=build_model_metadata_override_service(uow),
         serving=serving,
+        on_provider_deleted=retire_recommenders,
+        after_provider_deleted=refresh_recommenders,
     )
 
 
@@ -735,8 +745,11 @@ def get_platform_connect_service(
 PlatformConnectServiceDep = Annotated[PlatformConnectService, Depends(get_platform_connect_service)]
 
 
-def get_agent_recommender_service(uow: Annotated[UnitOfWork, Depends(get_unit_of_work)]) -> AgentRecommenderService:
-    return AgentRecommenderService(uow, AgentRecommenderRepository(uow))
+def get_agent_recommender_service(
+    uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
+    config: Annotated[GatewayConfig, Depends(get_config)],
+) -> AgentRecommenderService:
+    return AgentRecommenderService(uow, AgentRecommenderRepository(uow), config=config)
 
 
 AgentRecommenderServiceDep = Annotated[AgentRecommenderService, Depends(get_agent_recommender_service)]

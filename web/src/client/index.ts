@@ -434,8 +434,13 @@ export type HostedModel = Schemas["HostedModelPublic"]
 // stored key is known by its last four characters and nothing else.
 export type AgentRecommender = Schemas["AgentRecommenderPublic"]
 export type AgentRecommenders = Schemas["AgentRecommendersPublic"]
-export type CreateAgentRecommenderRequest = Schemas["AgentRecommenderCreate"]
+export type CreateAgentRecommenderRequest = Defaulted<
+  Schemas["AgentRecommenderCreate"],
+  "input_price_per_million" | "output_price_per_million"
+>
 export type UpdateAgentRecommenderRequest = Schemas["AgentRecommenderUpdate"]
+export type DecisionModel = Schemas["DecisionModelPublic"]
+export type DecisionModels = Schemas["DecisionModelsPublic"]
 
 // What the subagent router saved: the tokens routed subagents consumed, priced
 // at the models they ran on and at the models they would have started on.
