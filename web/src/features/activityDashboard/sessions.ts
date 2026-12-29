@@ -16,10 +16,13 @@ export interface SessionRow {
   /** Model lanes, dearest first. */
   models: number[]
   tokens: number
+  calls: number
   failed: number
   cost: number
   /** Cost by model lane. */
   byModel: Map<number, number>
+  /** Tokens by model lane. */
+  tokensByModel: Map<number, number>
 }
 
 export interface SessionDay {
@@ -76,9 +79,11 @@ function sessionsBy(
           agent: agentOf[one],
           models: [],
           tokens: 0,
+          calls: 0,
           failed: 0,
           cost: 0,
           byModel: new Map(),
+          tokensByModel: new Map(),
         },
         tasks: new Map(),
       }
@@ -86,8 +91,11 @@ function sessionsBy(
     }
     const { row } = draft
     row.end = Math.max(row.end, work.until[one])
-    row.tokens += work.tokens_in[one] + work.tokens_out[one]
+    const tokens = work.tokens_in[one] + work.tokens_out[one]
+    row.tokens += tokens
+    add(row.tokensByModel, modelOf[one], tokens)
     row.cost += work.cost[one]
+    row.calls += work.took[one].length + work.failed[one]
     row.failed += work.failed[one]
     add(row.byModel, modelOf[one], work.cost[one])
     if (work.task[one] >= 0) add(draft.tasks, work.task[one], work.cost[one])

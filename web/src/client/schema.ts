@@ -6076,6 +6076,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/traces/activity/tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Trace Activity Tools
+         * @description How often the sessions of a window ran each tool, for each quarter of an hour.
+         *
+         *     The window and the filters are those of `/activity`, but only what ran between ``start`` and
+         *     ``end`` is counted. The newest 500,000 are, where there are more.
+         */
+        get: operations["organization-traces-trace_activity_tools"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/traces/audit/break-glass": {
         parameters: {
             query?: never;
@@ -8468,6 +8491,29 @@ export interface paths {
          *     whole, with what ran before ``start`` or after ``end``. One that called no model is left out.
          */
         get: operations["traces-trace_activity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/traces/activity/tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Trace Activity Tools
+         * @description How often the sessions of a window ran each tool, for each quarter of an hour.
+         *
+         *     The window and the filters are those of `/activity`, but only what ran between ``start`` and
+         *     ``end`` is counted. The newest 500,000 are, where there are more.
+         */
+        get: operations["traces-trace_activity_tools"];
         put?: never;
         post?: never;
         delete?: never;
@@ -11492,6 +11538,55 @@ export interface components {
             branch: string;
             /** Repo */
             repo: string;
+        };
+        /** ActivityToolPublic */
+        ActivityToolPublic: {
+            /**
+             * Name
+             * @description As its client names it, empty where it said none.
+             */
+            name: string;
+            /**
+             * Server
+             * @description The MCP server it belongs to.
+             */
+            server: string | null;
+        };
+        /**
+         * ActivityToolRunsPublic
+         * @description One entry per session and tool in each quarter of an hour, by time.
+         */
+        ActivityToolRunsPublic: {
+            /**
+             * At
+             * @description When the quarter began, in epoch milliseconds.
+             */
+            at: number[];
+            /**
+             * Count
+             * @description How many times it ran. A call that was blocked or refused is none.
+             */
+            count: number[];
+            /**
+             * Session
+             * @description Index into `sessions`.
+             */
+            session: number[];
+            /**
+             * Tool
+             * @description Index into `tools`.
+             */
+            tool: number[];
+        };
+        /**
+         * ActivityToolSessionsPublic
+         * @description One entry per session that ran a tool.
+         */
+        ActivityToolSessionsPublic: {
+            /** Id */
+            id: string[];
+            /** Workspace Id */
+            workspace_id: string[];
         };
         /**
          * ActivityWorkPublic
@@ -26610,6 +26705,28 @@ export interface components {
             tasks: components["schemas"]["ActivityTaskPublic"][];
             work: components["schemas"]["ActivityWorkPublic"];
         };
+        /**
+         * TraceActivityToolsPublic
+         * @description The tools the sessions of a window ran, by column.
+         */
+        TraceActivityToolsPublic: {
+            /** End */
+            end: number;
+            /**
+             * Organization Id
+             * @description The organization this answers for, or null where it is the whole deployment.
+             */
+            organization_id: string | null;
+            runs: components["schemas"]["ActivityToolRunsPublic"];
+            sessions: components["schemas"]["ActivityToolSessionsPublic"];
+            /**
+             * Start
+             * @description The window served, in epoch milliseconds.
+             */
+            start: number;
+            /** Tools */
+            tools: components["schemas"]["ActivityToolPublic"][];
+        };
         /** TraceBucketPublic */
         TraceBucketPublic: {
             /**
@@ -40607,6 +40724,56 @@ export interface operations {
             };
         };
     };
+    "organization-traces-trace_activity_tools": {
+        parameters: {
+            query?: {
+                /** @description Only sessions in this workspace. Narrows the caller's scope; never widens it. */
+                workspace_id?: string | null;
+                /** @description Sessions active at or after this instant (ISO 8601). */
+                start?: string | null;
+                /** @description Sessions started before this instant (ISO 8601). */
+                end?: string | null;
+                /** @description Owning users. */
+                user_id?: string[] | null;
+                /** @description API keys. */
+                api_key_id?: string[] | null;
+                /** @description Sessions with an LLM call recorded under any of these model ids (exact match). */
+                model?: string[] | null;
+                /** @description Agent harnesses. */
+                harness?: string[] | null;
+                /** @description What grouped the session. */
+                session_source?: ("client" | "harness" | "otlp" | "none")[] | null;
+                /** @description Only sessions with, or without, an unrecovered error. */
+                has_error?: boolean | null;
+                /** @description Part of a trace id, session name, harness or user id, in any case. */
+                q?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceActivityToolsPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "organization-traces-list_organization_break_glass_reads": {
         parameters: {
             query?: {
@@ -44563,6 +44730,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TraceActivityPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "traces-trace_activity_tools": {
+        parameters: {
+            query?: {
+                /** @description Only sessions in this workspace. Narrows the caller's scope; never widens it. */
+                workspace_id?: string | null;
+                /** @description Sessions active at or after this instant (ISO 8601). */
+                start?: string | null;
+                /** @description Sessions started before this instant (ISO 8601). */
+                end?: string | null;
+                /** @description Owning users. */
+                user_id?: string[] | null;
+                /** @description API keys. */
+                api_key_id?: string[] | null;
+                /** @description Sessions with an LLM call recorded under any of these model ids (exact match). */
+                model?: string[] | null;
+                /** @description Agent harnesses. */
+                harness?: string[] | null;
+                /** @description What grouped the session. */
+                session_source?: ("client" | "harness" | "otlp" | "none")[] | null;
+                /** @description Only sessions with, or without, an unrecovered error. */
+                has_error?: boolean | null;
+                /** @description Part of a trace id, session name, harness or user id, in any case. */
+                q?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceActivityToolsPublic"];
                 };
             };
             /** @description Validation Error */

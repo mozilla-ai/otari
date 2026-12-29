@@ -253,6 +253,28 @@ describe("a session's row", () => {
       ["api", "fix-login", "Tidy the docs"],
     ])
   })
+
+  it("counts its calls, and the tokens of each model", () => {
+    const at = T0
+    const calls = [
+      { at, model: "big", cost: 5, in: 200, out: 20 },
+      { at, model: "small", cost: 1, in: 900, out: 90 },
+      { at: at + MINUTE, model: "small", in: 0, out: 0, failed: true },
+    ]
+    const ledger = ledgerOf(testActivity({ sessions: [{ id: "a", calls }] }))
+    const [day] = sessionDays(ledger, picked(ledger, NOBODY), T0, T0 + HOUR)
+    const [row] = day.rows
+    expect([row.calls, row.failed, row.tokens]).toEqual([3, 1, 1210])
+    expect(
+      [...row.tokensByModel].map(([lane, tokens]) => [
+        ledger.models[lane].name,
+        tokens,
+      ]),
+    ).toEqual([
+      ["big", 220],
+      ["small", 990],
+    ])
+  })
 })
 
 describe("a period", () => {

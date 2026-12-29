@@ -32,6 +32,7 @@ from gateway.schemas.traces import (
     ContentSharePublic,
     PlatformBreakGlassCreate,
     TraceActivityPublic,
+    TraceActivityToolsPublic,
     TraceContentPolicyPublic,
     TraceCountPublic,
     TraceCountsByUserPublic,
@@ -41,6 +42,7 @@ from gateway.schemas.traces import (
     TraceSummaryPublic,
     TraceUserCountPublic,
     activity_public,
+    activity_tools_public,
     break_glass_read_public,
     detail_public,
     list_public,
@@ -193,6 +195,22 @@ def build_trace_router(router: APIRouter, scope_dependency: Callable[..., Any]) 
         whole, with what ran before ``start`` or after ``end``. One that called no model is left out.
         """
         return activity_public(await traces.activity(scope, filters, retention_days=config.trace_retention_days))
+
+    @router.get("/activity/tools", response_model=TraceActivityToolsPublic)
+    async def trace_activity_tools(
+        traces: TraceServiceDep,
+        scope: ScopeDep,
+        filters: FiltersDep,
+        config: Annotated[GatewayConfig, Depends(get_config)],
+    ) -> TraceActivityToolsPublic:
+        """How often the sessions of a window ran each tool, for each quarter of an hour.
+
+        The window and the filters are those of `/activity`, but only what ran between ``start`` and
+        ``end`` is counted. The newest 500,000 are, where there are more.
+        """
+        return activity_tools_public(
+            await traces.activity_tools(scope, filters, retention_days=config.trace_retention_days)
+        )
 
     @router.get("/{trace_id}", response_model=TraceDetailPublic)
     async def get_trace(

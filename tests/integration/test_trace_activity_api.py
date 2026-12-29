@@ -319,3 +319,60 @@ def test_the_operator_route_serves_the_deployment_and_refuses_a_member(
     assert activity["organization_id"] is None
     assert activity["sessions"]["id"] == ["s-mine", "s-colleague"]
     assert _get(client, world["member"], f"{API_ROOT}/traces/activity").status_code == status.HTTP_403_FORBIDDEN
+
+
+def test_tools_are_counted_by_session_for_those_the_list_shows(client: TestClient, world: dict[str, str]) -> None:
+    week = {"start": (datetime.now(UTC) - timedelta(days=7)).isoformat()}
+
+    mine = _activity(client, world["member"], f"{_ORGANIZATION}/activity/tools", **week)
+
+    assert mine["organization_id"] == world["organization_id"]
+    assert mine["sessions"]["id"] == ["s-mine"]
+    assert mine["tools"] == [{"name": "tool-mine", "server": None}]
+    assert (mine["runs"]["session"], mine["runs"]["tool"], mine["runs"]["count"]) == ([0], [0], [1])
+    assert mine["runs"]["at"][0] % (15 * 60 * 1000) == 0
+    everyone = _activity(client, world["owner"], f"{_ORGANIZATION}/activity/tools", **week)
+    assert sorted(everyone["sessions"]["id"]) == ["s-colleague", "s-mine", "s-two"]
+    refused = _get(client, world["member"], f"{API_ROOT}/traces/activity/tools")
+    assert refused.status_code == status.HTTP_403_FORBIDDEN
+
+
+def test_a_tool_counts_when_it_ran_and_not_where_it_was_stopped(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    with db_session_factory() as session:
+        call = session.scalars(select(TraceSpan).filter_by(trace_id="s-mine", kind="llm")).one()
+        started = call.start_time
+        assert started is not None
+
+        def add(span_id: str, **fields: Any) -> None:
+            made: dict[str, Any] = {
+                "kind": "tool", "origin": "otlp", "name": "execute_tool", "outcome": "ok", "tool_name": "Bash",
+            } | fields  # fmt: skip
+            session.add(TraceSpan(workspace_id=call.workspace_id, trace_id="s-mine", span_id=span_id, **made))
+
+        add("ran", start_time=started)
+        add("again", start_time=started)
+        add("blocked", start_time=started, outcome="blocked")
+        add("refused", start_time=started)
+        add("said-no", kind="step", parent_span_id="refused", attributes={"otari.tool.decision": "reject"})
+        add("said-yes", kind="step", parent_span_id="ran", attributes={"otari.tool.decision": "accept"})
+        add("long-ago", start_time=started - timedelta(days=2))
+        add("of-the-provider", tool_name="web_search", parent_span_id="llm-1")
+        add("of-a-server", tool_name="mcp__linear__get_issue", start_time=started)
+        add("by-the-gateway", tool_name="get_page", start_time=started, attributes={"otari.mcp.server": "notion"})
+        session.commit()
+
+    tools = _activity(client, world["member"], f"{_ORGANIZATION}/activity/tools")
+
+    counted: dict[tuple[str, str | None], int] = {}
+    for tool, count in zip(tools["runs"]["tool"], tools["runs"]["count"], strict=True):
+        name, server = tools["tools"][tool]["name"], tools["tools"][tool]["server"]
+        counted[(name, server)] = counted.get((name, server), 0) + count
+    assert counted == {
+        ("Bash", None): 2,
+        ("web_search", None): 1,
+        ("mcp__linear__get_issue", "linear"): 1,
+        ("get_page", "notion"): 1,
+        ("tool-mine", None): 1,
+    }

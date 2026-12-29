@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query"
 import type {
   TraceActivity,
+  TraceActivityTools,
   TraceBreakGlassReadList,
   TraceContentPolicy,
   TraceContentReadList,
@@ -527,5 +528,36 @@ export function useTraceActivity(userId: string) {
     staleTime: ACTIVITY_EVERY_MS,
     // Comparing this much deeply costs more than drawing it.
     structuralSharing: false,
+  })
+}
+
+const TOOLS_EVERY_MS = 60_000
+
+/** How often one person's sessions in this organization ran each tool, from `start` to `end`. */
+export function useTraceActivityTools(
+  userId: string,
+  start: number,
+  end: number,
+) {
+  const organization = useOrganizationContext().data?.organization.id ?? ""
+  return useQuery({
+    queryKey: [TRACES, "activity-tools", organization, userId, start, end],
+    enabled: userId !== "",
+    queryFn: ({ signal }) => {
+      const params = traceParams({
+        workspaceId: "",
+        start: new Date(start).toISOString(),
+        end: new Date(end).toISOString(),
+        q: "",
+        userIds: [userId],
+      })
+      return apiFetch<TraceActivityTools>(
+        `${ORGANIZATION_TRACES}/activity/tools?${params}`,
+        { signal },
+      )
+    },
+    placeholderData: keepPreviousData,
+    refetchInterval: TOOLS_EVERY_MS,
+    staleTime: TOOLS_EVERY_MS,
   })
 }

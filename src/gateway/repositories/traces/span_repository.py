@@ -13,7 +13,7 @@ from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.traces import TraceSpan
 from gateway.repositories.base_repository import BaseRepository
-from gateway.types.trace_activity import StoredCall
+from gateway.types.trace_activity import StoredCall, StoredToolRun
 from gateway.types.traces import TraceKey
 
 # Few enough that requests this process is serving run between them.
@@ -135,6 +135,60 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
                 calls.append(StoredCall(*call))
         if held is not None:
             yield held, calls
+
+    async def tool_runs(
+        self, sessions: Select[uuid.UUID, str], *, start: datetime, end: datetime, limit: int
+    ) -> AsyncIterator[list[StoredToolRun]]:
+        """The tool calls of those sessions from ``start`` to ``end``, newest first, without the blocked ones."""
+        matched = sessions.subquery()
+        asker = aliased(TraceSpan)
+        # A tool the provider ran has no times of its own, only those of the call it ran in.
+        asked = (
+            select(asker.end_time)
+            .where(
+                asker.workspace_id == TraceSpan.workspace_id,
+                asker.trace_id == TraceSpan.trace_id,
+                asker.span_id == TraceSpan.parent_span_id,
+            )
+            .scalar_subquery()
+        )
+        at = func.coalesce(TraceSpan.start_time, TraceSpan.end_time, asked)
+        result = await self.db.stream(
+            select(
+                TraceSpan.workspace_id,
+                TraceSpan.trace_id,
+                TraceSpan.span_id,
+                TraceSpan.tool_name,
+                TraceSpan.attributes["otari.mcp.server"].as_string(),
+                at,
+            )
+            .join(
+                matched,
+                and_(TraceSpan.workspace_id == matched.c.workspace_id, TraceSpan.trace_id == matched.c.trace_id),
+            )
+            .where(TraceSpan.kind == "tool", TraceSpan.outcome != "blocked", at >= start, at < end)
+            .order_by(at.desc(), TraceSpan.workspace_id, TraceSpan.trace_id, TraceSpan.span_id)
+            .limit(limit)
+        )
+        async for rows in result.partitions(_CALLS_PER_PART):
+            yield [StoredToolRun(*row) for row in rows]
+
+    async def refused_tools(self, sessions: Select[uuid.UUID, str]) -> set[tuple[uuid.UUID, str, str]]:
+        """The tool calls an agent said were refused in a span of its own, by workspace, trace and span."""
+        matched = sessions.subquery()
+        result = await self.db.execute(
+            select(TraceSpan.workspace_id, TraceSpan.trace_id, TraceSpan.parent_span_id)
+            .join(
+                matched,
+                and_(TraceSpan.workspace_id == matched.c.workspace_id, TraceSpan.trace_id == matched.c.trace_id),
+            )
+            .where(
+                TraceSpan.kind != "tool",
+                TraceSpan.parent_span_id.is_not(None),
+                TraceSpan.attributes["otari.tool.decision"].as_string() == "reject",
+            )
+        )
+        return {(row[0], row[1], str(row[2])) for row in result.all()}
 
     async def session_flags(self, keys: Collection[TraceKey]) -> dict[TraceKey, tuple[bool, int]]:
         if not keys:
