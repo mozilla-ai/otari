@@ -9,6 +9,7 @@ import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
+import { RadioGroup, type RadioOption } from "@/design-system/forms/RadioGroup"
 import { Chip } from "@/design-system/indicators/Chip"
 import { Dot } from "@/design-system/indicators/Dot"
 import { PageStack } from "@/design-system/layout/PageStack"
@@ -40,10 +41,12 @@ import { useMcpServerCheck } from "@/features/tools/useMcpServerCheck"
 import { WorkspaceRequestMcpServers } from "@/features/tools/WorkspaceRequestMcpServers"
 import {
   type McpServerScope,
+  ORGANIZATION_MCP_SCOPE,
   workspaceMcpScope,
 } from "@/shared/api/mcpServerScope"
 import {
   useCreateOrganizationMcpServer,
+  useDeleteOrganizationMcpServer,
   useOrganizationMcpServer,
 } from "@/shared/api/organizationMcpServers"
 import { useOrganizationContext } from "@/shared/api/organizations"
@@ -51,6 +54,7 @@ import {
   useCreateWorkspaceMcpServer,
   useDeleteWorkspaceMcpServer,
   useMyMcpConnections,
+  useSetWorkspaceMcpServerOverride,
   useWorkspaceMcpServerLogos,
   useWorkspaceMcpServers,
 } from "@/shared/api/tools"
@@ -177,8 +181,12 @@ export function WorkspaceMcpServersCard() {
   const create = useCreateWorkspaceMcpServer()
   const createForOrganization = useCreateOrganizationMcpServer()
   const remove = useDeleteWorkspaceMcpServer()
-  const check = useMcpServerCheck({
+  const workspaceCheck = useMcpServerCheck({
     scope: workspaceMcpScope(selected?.workspace_id ?? ""),
+    returnTo: "/mcp-servers",
+  })
+  const organizationCheck = useMcpServerCheck({
+    scope: ORGANIZATION_MCP_SCOPE,
     returnTo: "/mcp-servers",
   })
   const navigate = useNavigate()
@@ -198,7 +206,10 @@ export function WorkspaceMcpServersCard() {
   // on the way in. Clearing it on close would blank the fields while the dialog
   // is still animating away.
   const [openCount, setOpenCount] = useState(0)
-  const [pendingDelete, setPendingDelete] = useState<WorkspaceMcpServer>()
+  const [removal, setRemoval] = useState<{
+    workspaceId: string
+    serverId: string
+  }>()
   // The catalog is a feature a deployment can switch off, and its dialog is
   // keyed like the form's so each open starts from nothing picked.
   const hasCatalog = useSurfaces()("mcp_catalog")
@@ -244,9 +255,13 @@ export function WorkspaceMcpServersCard() {
     setDialogOpen(true)
   }
 
-  const openDelete = (server: WorkspaceMcpServer) => {
+  const pendingDelete =
+    manages && removal?.workspaceId === selected.workspace_id
+      ? rows.find((row) => row.id === removal.serverId)
+      : undefined
+  const openRemoval = (server: WorkspaceMcpServer) => {
     remove.reset()
-    setPendingDelete(server)
+    setRemoval({ workspaceId: selected.workspace_id, serverId: server.id })
   }
 
   const openServer = (serverId: string) =>
@@ -352,45 +367,49 @@ export function WorkspaceMcpServersCard() {
     columns.push({
       id: "actions",
       header: "",
-      cell: (row) => (
-        <RowActionRow>
-          {!isOrganizationServer(row) ? (
+      cell: (row) => {
+        const shared = isOrganizationServer(row)
+        const check = shared ? organizationCheck : workspaceCheck
+        const managesServer = !shared || managesOrganization
+        return (
+          <RowActionRow>
+            {managesServer ? (
+              <RowAction
+                icon={FiActivity}
+                label={
+                  row.credential_mode === "per_user"
+                    ? "Check this server (opens a sign-in, connects nothing)"
+                    : "Check this server"
+                }
+                ariaLabel={`Check ${row.name}`}
+                isDisabled={check.isRunning(row.id)}
+                onPress={() => check.run(row)}
+              />
+            ) : null}
             <RowAction
-              icon={FiActivity}
-              label={
-                row.credential_mode === "per_user"
-                  ? "Check this server (opens a sign-in, connects nothing)"
-                  : "Check this server"
-              }
-              ariaLabel={`Check ${row.name}`}
-              isDisabled={check.isRunning(row.id)}
-              onPress={() => check.run(row)}
+              icon={FiChevronRight}
+              label="Manage"
+              ariaLabel={`Manage ${row.name}`}
+              onPress={() => openServer(row.id)}
             />
-          ) : null}
-          <RowAction
-            icon={FiChevronRight}
-            label="Manage"
-            ariaLabel={`Manage ${row.name}`}
-            onPress={() => openServer(row.id)}
-          />
-          {!isOrganizationServer(row) || managesOrganization ? (
-            <RowAction
-              icon={FiCopy}
-              label="Duplicate"
-              ariaLabel={`Duplicate ${row.name}`}
-              onPress={() => openAdd(row)}
-            />
-          ) : null}
-          {!isOrganizationServer(row) ? (
+            {managesServer ? (
+              <RowAction
+                icon={FiCopy}
+                label="Duplicate"
+                ariaLabel={`Duplicate ${row.name}`}
+                onPress={() => openAdd(row)}
+              />
+            ) : null}
             <RowAction
               icon={FiTrash2}
               label="Delete…"
+              isDisabled={!managesServer && !row.enabled}
               isDestructive
-              onPress={() => openDelete(row)}
+              onPress={() => openRemoval(row)}
             />
-          ) : null}
-        </RowActionRow>
-      ),
+          </RowActionRow>
+        )
+      },
     })
   }
 
@@ -418,8 +437,17 @@ export function WorkspaceMcpServersCard() {
 
       <McpConnectionNoticeBanner />
       <ErrorBanner error={query.error} />
-      {check.error ? (
-        <McpNotice message={check.error} onDismiss={check.dismissError} />
+      {workspaceCheck.error ? (
+        <McpNotice
+          message={workspaceCheck.error}
+          onDismiss={workspaceCheck.dismissError}
+        />
+      ) : null}
+      {organizationCheck.error ? (
+        <McpNotice
+          message={organizationCheck.error}
+          onDismiss={organizationCheck.dismissError}
+        />
       ) : null}
       <ErrorBanner error={workspace.error} />
       {rows.length > 0 ? (
@@ -508,31 +536,115 @@ export function WorkspaceMcpServersCard() {
         />
       ) : null}
 
-      <ConfirmDialog
-        isOpen={pendingDelete !== undefined}
-        onOpenChange={(open) => {
-          if (!open) setPendingDelete(undefined)
-        }}
-        heading="Delete MCP server"
-        body={
-          pendingDelete
-            ? `${pendingDelete.name} is removed, with its token and its access rules. Requests that still ask for it will fail.`
-            : null
-        }
-        confirmLabel="Delete server"
-        isPending={remove.isPending}
-        error={remove.error}
-        onConfirm={() => {
-          if (!pendingDelete) return
-          remove.mutate(
-            {
-              workspaceId: selected.workspace_id,
-              serverId: pendingDelete.id,
-            },
-            { onSuccess: () => setPendingDelete(undefined) },
-          )
-        }}
-      />
+      {pendingDelete && isOrganizationServer(pendingDelete) ? (
+        <SharedServerRemoval
+          server={pendingDelete}
+          workspaceId={selected.workspace_id}
+          workspaceName={selected.name}
+          canDelete={managesOrganization}
+          onClose={() => setRemoval(undefined)}
+        />
+      ) : (
+        <ConfirmDialog
+          isOpen={pendingDelete !== undefined}
+          onOpenChange={(open) => {
+            if (!open) setRemoval(undefined)
+          }}
+          heading="Delete MCP server"
+          body={
+            pendingDelete
+              ? `${pendingDelete.name} is removed, with its token and its access rules. Requests that still ask for it will fail.`
+              : null
+          }
+          confirmLabel="Delete server"
+          isPending={remove.isPending}
+          error={remove.error}
+          onConfirm={() => {
+            if (!pendingDelete) return
+            remove.mutate(
+              {
+                workspaceId: selected.workspace_id,
+                serverId: pendingDelete.id,
+              },
+              { onSuccess: () => setRemoval(undefined) },
+            )
+          }}
+        />
+      )}
     </PageStack>
+  )
+}
+
+function SharedServerRemoval({
+  server,
+  workspaceId,
+  workspaceName,
+  canDelete,
+  onClose,
+}: {
+  server: WorkspaceMcpServer
+  workspaceId: string
+  workspaceName: string
+  canDelete: boolean
+  onClose: () => void
+}) {
+  const disable = useSetWorkspaceMcpServerOverride()
+  const remove = useDeleteOrganizationMcpServer()
+  const [deleteEverywhere, setDeleteEverywhere] = useState(false)
+  const deleting = canDelete && deleteEverywhere
+  const pending = disable.isPending || remove.isPending
+  const disabled = !server.enabled
+  const options: RadioOption[] = [
+    {
+      value: "disable",
+      label: `Disable in ${workspaceName}`,
+      description: disabled
+        ? "Already disabled in this workspace."
+        : "Other workspaces keep access. You can re-enable this server later.",
+      isDisabled: disabled,
+    },
+  ]
+  if (canDelete) {
+    options.push({
+      value: "delete",
+      label: "Delete from all workspaces",
+      description:
+        "Permanently delete the server, its credentials, and all connections across the organization. This cannot be undone.",
+    })
+  }
+  return (
+    <ConfirmDialog
+      isOpen
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+      heading={
+        canDelete ? "Delete or disable MCP server" : "Disable MCP server"
+      }
+      body={
+        <RadioGroup
+          label={`What would you like to do with ${server.name}?`}
+          value={deleting ? "delete" : disabled ? "" : "disable"}
+          isDisabled={pending}
+          options={options}
+          onChange={(value) => setDeleteEverywhere(value === "delete")}
+        />
+      }
+      confirmLabel={deleting ? "Delete server" : "Disable server"}
+      confirmVariant={deleting ? "danger" : "primary"}
+      isConfirmDisabled={!deleting && disabled}
+      isPending={pending}
+      error={deleting ? remove.error : disable.error}
+      onConfirm={() => {
+        if (deleting) {
+          remove.mutate(server.id, { onSuccess: onClose })
+        } else if (!disabled) {
+          disable.mutate(
+            { workspaceId, serverId: server.id, body: { enabled: false } },
+            { onSuccess: onClose },
+          )
+        }
+      }}
+    />
   )
 }

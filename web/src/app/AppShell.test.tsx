@@ -1500,6 +1500,17 @@ describe("AppShell entitlement gating", () => {
     expect(guideRow).toHaveClass("md:hidden")
   })
 
+  it.each([
+    ["/mcp-servers", "MCP servers · Otari"],
+    ["/mcp-servers/abc", "MCP servers · Otari"],
+    ["/organization/mcp-servers", "Org MCP servers · Otari"],
+    ["/organization/mcp-servers/abc", "Org MCP servers · Otari"],
+  ])("sets the browser title for %s", async (url, title) => {
+    mockMatchMedia(false)
+    await renderShell(bootstrap(), { url })
+    await waitFor(() => expect(document.title).toBe(title))
+  })
+
   it("titles a nested destination after itself, not after its group", async () => {
     mockMatchMedia(false)
     // `navItemForPath` answers with the entry that gates a path, which for a

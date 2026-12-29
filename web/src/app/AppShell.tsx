@@ -539,7 +539,13 @@ function AppShellChrome() {
   const recordNavigation = useRecordNavigation()
   const pathname = useDashboardPath()
   const navigate = useNavigate()
-  useDocumentTitle(pathname ? pageLabelForPath(pathname) : "Page not found")
+  const currentItem = navItemForPath(pathname)
+  const pageTitle = pathname ? pageLabelForPath(pathname) : "Page not found"
+  useDocumentTitle(
+    currentItem?.to === "/organization/mcp-servers"
+      ? "Org MCP servers"
+      : pageTitle,
+  )
   // Every signed-in page, so an avatar picked before picks were stored reaches
   // the profile on the first load, whichever page that is.
   useAdoptBrowserAvatar()
@@ -547,7 +553,6 @@ function AppShellChrome() {
   // shell answers those with a panel instead of a page whose every request the
   // server would refuse. An unregistered path (the guide, the 404 splat) has no
   // entry and is never gated.
-  const currentItem = navItemForPath(pathname)
   // Wait for the caller's role before deciding whether to send them Home.
   const location = useLocation()
   const access = useRouteAccess()(location.pathname)

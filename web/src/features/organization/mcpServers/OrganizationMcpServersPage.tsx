@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
-import { FiActivity, FiChevronRight, FiCopy } from "react-icons/fi"
+import { FiActivity, FiChevronRight, FiCopy, FiTrash2 } from "react-icons/fi"
 
 import type { WorkspaceMcpServer } from "@/client"
 import { Button } from "@/design-system/actions/Button"
@@ -36,6 +36,8 @@ import {
   useOrganizationMcpServers,
 } from "@/shared/api/organizationMcpServers"
 import { useOrganizationContext } from "@/shared/api/organizations"
+
+import { DeleteOrganizationMcpServerDialog } from "./DeleteOrganizationMcpServerDialog"
 
 /** How many members connected their own account to a Personal server. */
 function PersonalConnectionsCell({ server }: { server: WorkspaceMcpServer }) {
@@ -80,6 +82,8 @@ export function OrganizationMcpServersPage() {
 
   const rows = query.data?.data ?? []
 
+  const [deleteId, setDeleteId] = useState<string>()
+  const pendingDelete = rows.find((row) => row.id === deleteId)
   const [duplicate, setDuplicate] = useState<WorkspaceMcpServer>()
   const openAdd = (source?: WorkspaceMcpServer) => {
     setDuplicate(source)
@@ -167,6 +171,12 @@ export function OrganizationMcpServersPage() {
             ariaLabel={`Duplicate ${row.name}`}
             onPress={() => openAdd(row)}
           />
+          <RowAction
+            icon={FiTrash2}
+            label="Delete…"
+            isDestructive
+            onPress={() => setDeleteId(row.id)}
+          />
         </RowActionRow>
       ),
     },
@@ -221,6 +231,13 @@ export function OrganizationMcpServersPage() {
             />
           </TableScrollFrame>
         </SettingsGroup>
+      ) : null}
+
+      {canEdit && pendingDelete ? (
+        <DeleteOrganizationMcpServerDialog
+          server={pendingDelete}
+          onClose={() => setDeleteId(undefined)}
+        />
       ) : null}
 
       {/* Keyed on the open count, so each open starts with a fresh draft. */}

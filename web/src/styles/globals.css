@@ -2923,10 +2923,13 @@ body {
   width: calc(10.5rem + var(--outer));
   min-width: calc(10.5rem + var(--outer));
 }
-/* Three 24px actions 16px apart, plus the cell's padding. */
 .otari-mcp-table .table__column[data-key="actions"] {
-  width: calc(8.5rem + var(--outer));
-  min-width: calc(8.5rem + var(--outer));
+  width: calc(3.5rem + var(--outer));
+  min-width: calc(3.5rem + var(--outer));
+}
+.otari-mcp-table .table__column[data-key="actions"],
+.otari-mcp-table .table__cell[data-column="actions"] {
+  padding-inline-start: 0.5rem;
 }
 /* A server's exceptions: two 24px actions keep a fixed lane while who and
    what share the rest. */

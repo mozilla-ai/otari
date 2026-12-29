@@ -665,6 +665,98 @@ describe("WorkspaceMcpServersCard", () => {
     )
   })
 
+  it.each(["owner", "admin"] as const)(
+    "lets an organization %s delete a shared server only after confirming the organization-wide impact",
+    async (role) => {
+      const server = workspaceMcpServer({
+        scope: "organization",
+        workspace_id: null,
+      })
+      const calls = mockApi({ servers: [server], role })
+      const user = userEvent.setup()
+      await renderLoaded([server])
+      await pressRowAction(user, "Delete…")
+      const dialog = await screen.findByRole("alertdialog")
+      expect(
+        within(dialog).getByRole("radio", { name: /Disable in Alpha/ }),
+      ).toBeChecked()
+      await user.click(
+        within(dialog).getByRole("radio", {
+          name: /Delete from all workspaces/,
+        }),
+      )
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+      expect(writes(calls)).toEqual([])
+      await pressRowAction(user, "Delete…")
+      expect(
+        await screen.findByRole("radio", { name: /Disable in Alpha/ }),
+      ).toBeChecked()
+      await user.click(
+        screen.getByRole("radio", { name: /Delete from all workspaces/ }),
+      )
+      await user.click(screen.getByRole("button", { name: "Delete server" }))
+      await waitFor(() =>
+        expect(writes(calls)).toEqual([
+          expect.objectContaining({
+            method: "DELETE",
+            url: `/api/v1/organizations/me/mcp-servers/${server.id}`,
+          }),
+        ]),
+      )
+    },
+  )
+
+  it.each(["member", "owner"] as const)(
+    "disables only the selected workspace for an organization %s",
+    async (role) => {
+      const server = workspaceMcpServer({
+        scope: "organization",
+        workspace_id: null,
+      })
+      const calls = mockApi({ servers: [server], role })
+      const user = userEvent.setup()
+      await renderLoaded([server])
+      await pressRowAction(user, "Delete…")
+      const dialog = within(await screen.findByRole("alertdialog"))
+      if (role === "member")
+        expect(dialog.queryByRole("radio", { name: /Delete/ })).toBeNull()
+      await user.click(dialog.getByRole("button", { name: "Disable server" }))
+      await waitFor(() =>
+        expect(writes(calls)).toEqual([
+          expect.objectContaining({
+            method: "PATCH",
+            url: `/api/v1/workspaces/${ALPHA}/mcp-servers/${server.id}/override`,
+            body: { enabled: false },
+          }),
+        ]),
+      )
+    },
+  )
+
+  it("requires an explicit choice to delete an already disabled server", async () => {
+    const server = workspaceMcpServer({
+      scope: "organization",
+      workspace_id: null,
+      enabled: false,
+    })
+    mockApi({ servers: [server], role: "owner" })
+    const user = userEvent.setup()
+    await renderLoaded([server])
+    await pressRowAction(user, "Delete…")
+    const dialog = within(await screen.findByRole("alertdialog"))
+    expect(dialog.getByText(/Already disabled/)).toBeVisible()
+    expect(
+      dialog.getByRole("radio", { name: /Disable in Alpha/ }),
+    ).toBeDisabled()
+    expect(
+      dialog.getByRole("radio", { name: /Delete from all/ }),
+    ).not.toBeChecked()
+    expect(
+      dialog.getByRole("button", { name: "Disable server" }),
+    ).toBeDisabled()
+  })
+
   it("gives a member a card for each server they use, with no admin controls", async () => {
     const servers = [
       workspaceMcpServer({
@@ -1037,11 +1129,42 @@ describe("WorkspaceMcpServersCard", () => {
         writes(calls).some(
           (call) =>
             call.method === "POST" &&
-            call.url.endsWith(`/mcp-servers/${servers[0].id}/check`),
+            call.url ===
+              `/api/v1/workspaces/${ALPHA}/mcp-servers/${servers[0].id}/check`,
         ),
       ).toBe(true),
     )
   })
+
+  it.each(["owner", "admin"] as const)(
+    "checks an organization server as an organization %s and refreshes the workspace list",
+    async (role) => {
+      const server = workspaceMcpServer({
+        scope: "organization",
+        workspace_id: null,
+      })
+      const calls = mockApi({ servers: [server], role })
+      const user = userEvent.setup()
+      await renderLoaded([server])
+      calls.length = 0
+      await pressRowAction(user, "Check github")
+      await waitFor(() =>
+        expect(
+          calls.some(
+            ({ method, url }) =>
+              method === "GET" &&
+              url.split("?")[0] === `/api/v1/workspaces/${ALPHA}/mcp-servers`,
+          ),
+        ).toBe(true),
+      )
+      expect(writes(calls)).toEqual([
+        expect.objectContaining({
+          method: "POST",
+          url: `/api/v1/organizations/me/mcp-servers/${server.id}/check`,
+        }),
+      ])
+    },
+  )
 
   it("says when a check could not run, in a line that can be dismissed, and says nothing when it ran", async () => {
     const servers = [workspaceMcpServer()]
@@ -1058,41 +1181,51 @@ describe("WorkspaceMcpServersCard", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument()
   })
 
-  it("checks a Personal server through a sign-in in a popup, never with a connection", async () => {
-    const servers = [
-      workspaceMcpServer({ name: "notion", credential_mode: "per_user" }),
-    ]
-    const calls = mockApi({ servers })
-    const popup = {
-      closed: false,
-      close: vi.fn(),
-      opener: {},
-      location: { href: "" },
-      document: { title: "", body: { textContent: "" } },
-    }
-    vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window)
-    const user = userEvent.setup()
-    await renderLoaded(servers)
+  it.each(["workspace", "organization"] as const)(
+    "checks a Personal %s server through a sign-in in a popup, never with a connection",
+    async (scope) => {
+      const servers = [
+        workspaceMcpServer({
+          name: "notion",
+          credential_mode: "per_user",
+          scope,
+          workspace_id: scope === "organization" ? null : ALPHA,
+        }),
+      ]
+      const calls = mockApi({ servers, role: "admin" })
+      const popup = {
+        closed: false,
+        close: vi.fn(),
+        opener: {},
+        location: { href: "" },
+        document: { title: "", body: { textContent: "" } },
+      }
+      vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window)
+      const user = userEvent.setup()
+      await renderLoaded(servers)
 
-    expect(
-      screen.getByRole("img", { name: /^notion: Not checked/ }),
-    ).toBeVisible()
-    await pressRowAction(user, "Check notion")
+      expect(
+        screen.getByRole("img", { name: /^notion: Not checked/ }),
+      ).toBeVisible()
+      await pressRowAction(user, "Check notion")
 
-    await waitFor(() =>
-      expect(popup.location.href).toBe(
-        "https://auth.example.com/authorize?state=check-state",
-      ),
-    )
-    expect(popup.opener).toBeNull()
-    expect(
-      writes(calls).map((call) => call.url.replace(/^.*\/mcp-servers/, "")),
-    ).toEqual([`/${servers[0].id}/check/sign-in`])
-    // The popup's callback page knows this sign-in as one of its own.
-    expect(window.localStorage.getItem("otari.mcp-sign-in.windows")).toContain(
-      "check-state",
-    )
-  })
+      await waitFor(() =>
+        expect(popup.location.href).toBe(
+          "https://auth.example.com/authorize?state=check-state",
+        ),
+      )
+      expect(popup.opener).toBeNull()
+      const parent =
+        scope === "organization" ? "organizations/me" : `workspaces/${ALPHA}`
+      expect(writes(calls).map((call) => call.url)).toEqual([
+        `/api/v1/${parent}/mcp-servers/${servers[0].id}/check/sign-in`,
+      ])
+      // The popup's callback page knows this sign-in as one of its own.
+      expect(
+        window.localStorage.getItem("otari.mcp-sign-in.windows"),
+      ).toContain("check-state")
+    },
+  )
 
   it("keeps each row's status to one line, leaving the default policy to the server's page", async () => {
     const servers = [workspaceMcpServer({ name: "github", everyone_tools: [] })]
@@ -1494,7 +1627,7 @@ describe("WorkspaceMcpServersCard", () => {
     ).not.toBeInTheDocument()
   })
 
-  it("lists the organization's servers beside the workspace's own, labeled, with no actions the organization keeps", async () => {
+  it("disables Delete for a workspace admin on an organization server already off here", async () => {
     const own = workspaceMcpServer({ name: "github" })
     const shared = workspaceMcpServer({
       id: "99999999-9999-9999-9999-999999999999",
@@ -1526,7 +1659,11 @@ describe("WorkspaceMcpServersCard", () => {
         ?.textContent?.includes("Organization"),
     ).toBe(false)
 
-    expect(await findRowMenuItem(user, "Delete…", row)).toBeNull()
+    expect(await findRowMenuItem(user, "Delete…", row)).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    )
+    await user.keyboard("{Escape}")
     expect(await findRowMenuItem(user, "Check hub", row)).toBeNull()
     expect(await findRowMenuItem(user, "Duplicate hub", row)).toBeNull()
     expect(await findRowMenuItem(user, "Manage hub", row)).not.toBeNull()

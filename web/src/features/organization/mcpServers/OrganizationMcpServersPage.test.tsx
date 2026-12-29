@@ -7,6 +7,7 @@ import type { OrganizationContext, WorkspaceMcpServer } from "@/client"
 import { OrganizationMcpServersPage } from "@/features/organization/mcpServers/OrganizationMcpServersPage"
 import * as apiClient from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
+import { ToastProvider } from "@/shared/hooks/useToast"
 import {
   bootstrap,
   organizationContext,
@@ -51,6 +52,10 @@ function mockApi({
       return { data: [] } as never
     }
     if (path.startsWith(SERVERS)) {
+      if (method === "DELETE") {
+        servers = servers.filter((server) => path !== `${SERVERS}/${server.id}`)
+        return undefined as never
+      }
       if (method === "POST") {
         return {
           ...GITHUB,
@@ -75,7 +80,9 @@ function renderPage() {
   return render(
     <DeploymentProvider value={bootstrap()}>
       <QueryClientProvider client={client}>
-        <OrganizationMcpServersPage />
+        <ToastProvider>
+          <OrganizationMcpServersPage />
+        </ToastProvider>
       </QueryClientProvider>
     </DeploymentProvider>,
     { wrapper: withRouter({ url: "/organization/mcp-servers" }) },
@@ -101,6 +108,33 @@ describe("OrganizationMcpServersPage", () => {
         "Servers every workspace in your organization can use. Each workspace's admins can narrow access or turn one off, never widen it.",
       ),
     ).toBeVisible()
+  })
+
+  it("confirms organization-wide deletion from the row and refreshes the list", async () => {
+    const calls = mockApi({ role: "admin" })
+    const user = userEvent.setup()
+    renderPage()
+    await pressRowAction(user, "Delete…")
+    const dialog = within(await screen.findByRole("alertdialog"))
+    expect(
+      dialog.getByText(/github is removed from every workspace/),
+    ).toBeVisible()
+    await user.click(dialog.getByRole("button", { name: "Cancel" }))
+    expect(calls.filter((call) => call.method !== "GET")).toEqual([])
+
+    await pressRowAction(user, "Delete…")
+    await user.click(
+      await screen.findByRole("button", { name: "Delete server" }),
+    )
+    expect(
+      await screen.findByText("No organization MCP servers yet."),
+    ).toBeVisible()
+    expect(calls.filter((call) => call.method !== "GET")).toEqual([
+      expect.objectContaining({
+        method: "DELETE",
+        path: `${SERVERS}/${GITHUB.id}`,
+      }),
+    ])
   })
 
   it("opens a prefilled duplicate and discards it on cancel", async () => {

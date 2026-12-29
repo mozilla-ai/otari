@@ -5,7 +5,6 @@ import { FiSettings } from "react-icons/fi"
 import type { WorkspaceMcpServer } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { CopyableValue } from "@/design-system/actions/CopyField"
-import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
@@ -33,15 +32,12 @@ import {
 } from "@/features/tools/mcpAvailability"
 import { healthDetail } from "@/features/tools/mcpServerHealth"
 import { ORGANIZATION_MCP_SCOPE } from "@/shared/api/mcpServerScope"
-import {
-  useDeleteOrganizationMcpServer,
-  useOrganizationMcpServer,
-} from "@/shared/api/organizationMcpServers"
+import { useOrganizationMcpServer } from "@/shared/api/organizationMcpServers"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import { useUpdateMcpServer } from "@/shared/api/tools"
 import { BackLink } from "@/shared/components/BackLink"
-import { useToast } from "@/shared/hooks/useToast"
 
+import { DeleteOrganizationMcpServerDialog } from "./DeleteOrganizationMcpServerDialog"
 import { OrganizationMcpServerWorkspaces } from "./OrganizationMcpServerWorkspaces"
 
 const SCOPE = ORGANIZATION_MCP_SCOPE
@@ -75,8 +71,6 @@ export function OrganizationMcpServerDetailPage({
   const canEdit = canManage(context.data)
   const query = useOrganizationMcpServer(serverId, canEdit)
   const update = useUpdateMcpServer()
-  const remove = useDeleteOrganizationMcpServer()
-  const toast = useToast()
   const [isDeleting, setDeleting] = useState(false)
   // Settings is remounted on each opening, so `count` is its key.
   const [settings, setSettings] = useState<{
@@ -123,10 +117,6 @@ export function OrganizationMcpServerDetailPage({
     )
   }
 
-  const openDelete = () => {
-    remove.reset()
-    setDeleting(true)
-  }
   const addClient = () => openSettings("client_id")
   const availability = availabilityOf(server)
 
@@ -243,28 +233,16 @@ export function OrganizationMcpServerDetailPage({
           setUnchecked(saved)
           closeSettings()
         }}
-        onDelete={openDelete}
+        onDelete={() => setDeleting(true)}
       />
 
-      <ConfirmDialog
-        isOpen={isDeleting}
-        onOpenChange={setDeleting}
-        heading="Delete MCP server"
-        body={`${server.name} is removed from every workspace, with its token and everyone's connection to it. Requests that still ask for it will fail.`}
-        confirmLabel="Delete server"
-        isPending={remove.isPending}
-        error={remove.error}
-        onConfirm={() => {
-          const deletedName = server.name
-          remove.mutate(server.id, {
-            onSuccess: () => {
-              setDeleting(false)
-              void navigate({ to: "/organization/mcp-servers" })
-              toast.show({ title: "Server deleted", description: deletedName })
-            },
-          })
-        }}
-      />
+      {isDeleting ? (
+        <DeleteOrganizationMcpServerDialog
+          server={server}
+          onClose={() => setDeleting(false)}
+          onDeleted={() => void navigate({ to: "/organization/mcp-servers" })}
+        />
+      ) : null}
     </PageStack>
   )
 }
