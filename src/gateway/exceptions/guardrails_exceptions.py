@@ -87,8 +87,8 @@ class OrganizationGuardrailArgumentsUnreadableError(TenancyValidationError):
     def __init__(self) -> None:
         super().__init__(
             "This guardrail's stored arguments cannot be read with this gateway's secret key, so it cannot be "
-            "moved to another endpoint, definition or profile. Check the gateway's secret key, or delete the "
-            "guardrail and add it again."
+            "tested with them, or moved to another endpoint, definition or profile. Check the gateway's secret "
+            "key, or delete the guardrail and add it again."
         )
 
 

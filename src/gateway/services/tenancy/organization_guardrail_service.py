@@ -654,16 +654,6 @@ class OrganizationGuardrailService:
         """
         organization_id = await self._manageable_organization_id(user)
 
-        existing = (
-            await self.db.execute(
-                select(func.count())
-                .select_from(OrganizationGuardrail)
-                .where(OrganizationGuardrail.organization_id == organization_id)
-            )
-        ).scalar_one()
-        if existing >= MAX_GUARDRAILS_PER_ORGANIZATION:
-            raise OrganizationGuardrailLimitReachedError(MAX_GUARDRAILS_PER_ORGANIZATION)
-
         url = _blank_to_none(request.url)
         credential = _blank_to_none(request.credential)
         _require_single_backend(url, credential is not None, request.definition_id)
@@ -678,6 +668,19 @@ class OrganizationGuardrailService:
         workspace_ids = await self._require_workspaces_in_organization(
             organization_id, [] if request.applies_to_all_workspaces else request.workspace_ids
         )
+
+        # Held from the count to the commit, and taken after the network checks above.
+        await self.organizations.organizations.lock_settings(organization_id)
+        existing = (
+            await self.db.execute(
+                select(func.count())
+                .select_from(OrganizationGuardrail)
+                .where(OrganizationGuardrail.organization_id == organization_id)
+            )
+        ).scalar_one()
+        if existing >= MAX_GUARDRAILS_PER_ORGANIZATION:
+            await self.db.rollback()
+            raise OrganizationGuardrailLimitReachedError(MAX_GUARDRAILS_PER_ORGANIZATION)
 
         guardrail = OrganizationGuardrail(
             organization_id=organization_id,
@@ -772,7 +775,9 @@ class OrganizationGuardrailService:
         if (moves or reprofiles) and stored_arguments is None and guardrail.encrypted_validate_kwargs is not None:
             logger.warning("Organization guardrail edit refused reason=arguments_unreadable id=%s", guardrail.id)
             raise OrganizationGuardrailArgumentsUnreadableError
-        if effective_url is not None:
+        # An unchanged pair is left to the request path's check, so an entry whose host stopped
+        # resolving can still be paused or monitored.
+        if effective_url is not None and (effective_url != guardrail.url or new_credential is not _UNSET):
             await _validate_url(effective_url, has_credential=effective_has_credential)
         if new_definition_id is not _UNSET and new_definition_id is not None:
             await self._require_definition_in_organization(organization_id, new_definition_id)
@@ -881,6 +886,13 @@ class OrganizationGuardrailService:
         ):
             logger.warning("Organization guardrail test refused reason=stored_secrets_elsewhere id=%s", guardrail.id)
             raise OrganizationGuardrailCredentialRequiredError
+        if (
+            "validate_kwargs" not in request.model_fields_set
+            and stored_kwargs is None
+            and guardrail.encrypted_validate_kwargs is not None
+        ):
+            logger.warning("Organization guardrail test refused reason=arguments_unreadable id=%s", guardrail.id)
+            raise OrganizationGuardrailArgumentsUnreadableError
         validate_kwargs = (
             restore_redacted_values(request.validate_kwargs, stored_kwargs)
             if "validate_kwargs" in request.model_fields_set
