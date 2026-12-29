@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gateway.exceptions import TenancyValidationError
 from gateway.exceptions.guardrails_exceptions import (
     OrganizationGuardrailAlreadyExistsError,
     OrganizationGuardrailArgumentsNotDeclaredError,
@@ -1623,8 +1624,21 @@ def _resolves_to(monkeypatch: pytest.MonkeyPatch, *addresses: str) -> None:
 
 @pytest.mark.parametrize(
     "change",
-    [{"enabled": False}, {"mode": "monitor"}, {"enabled": False, "url": _NAMED_URL}],
-    ids=["disabled", "monitor", "url-sent-unchanged"],
+    [
+        {"enabled": False},
+        {"mode": "monitor"},
+        {"enabled": False, "url": _NAMED_URL},
+        {"on_unavailable": "monitor"},
+        # What the edit dialog saves: every field it shows, one of them lowered.
+        {
+            "mode": "monitor",
+            "on": ["input"],
+            "on_unavailable": "block",
+            "applies_to_all_workspaces": False,
+            "workspace_ids": [],
+        },
+    ],
+    ids=["disabled", "monitor", "url-sent-unchanged", "allow-when-unavailable", "whole-form"],
 )
 async def test_a_mandate_whose_host_stopped_resolving_can_still_be_stood_down(
     async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
@@ -1641,6 +1655,80 @@ async def test_a_mandate_whose_host_stopped_resolving_can_still_be_stood_down(
     )
 
     assert (updated.enabled, updated.mode) == (change.get("enabled", True), change.get("mode", "block"))
+
+
+async def test_a_scoped_mandate_can_be_stood_down_by_a_form_that_repeats_its_scope(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    workspace = await _workspace(async_db, organization, owner=owner)
+    service = OrganizationGuardrailService(async_db)
+    _resolves_to(monkeypatch, "93.184.216.34")
+    created = await service.create_guardrail(
+        user=owner,
+        request=_create(url=_NAMED_URL, mode="block", workspace_ids=[workspace.id], validate_kwargs={"threshold": 0.8}),
+    )
+    _resolves_to(monkeypatch)
+
+    updated = await service.update_guardrail(
+        user=owner,
+        guardrail_id=created.id,
+        request=OrganizationGuardrailUpdate(
+            mode="monitor",
+            url=_NAMED_URL,
+            credential=None,
+            validate_kwargs={"threshold": 0.8},
+            applies_to_all_workspaces=False,
+            workspace_ids=[workspace.id],
+        ),
+    )
+
+    assert updated.mode == "monitor"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"enabled": True},
+        {"mode": "block"},
+        {"on_unavailable": "block"},
+        {"url": _NAMED_URL},
+        {"mode": "monitor", "enabled": True},
+        {"enabled": False, "profile": "toxicity"},
+        {"enabled": False, "on": ["input", "output"]},
+        {"mode": "monitor", "validate_kwargs": {"threshold": 0.5}},
+    ],
+    ids=[
+        "resumed",
+        "enforced",
+        "block-when-unavailable",
+        "url-sent-alone",
+        "lowered-and-resumed",
+        "paused-and-renamed",
+        "paused-and-widened",
+        "monitor-and-new-arguments",
+    ],
+)
+async def test_any_other_edit_of_a_mandate_checks_its_address_again(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    _resolves_to(monkeypatch, "93.184.216.34")
+    created = await service.create_guardrail(
+        user=owner, request=_create(url=_NAMED_URL, mode="monitor", on_unavailable="monitor")
+    )
+    await service.update_guardrail(
+        user=owner, guardrail_id=created.id, request=OrganizationGuardrailUpdate(enabled=False)
+    )
+    _resolves_to(monkeypatch)
+
+    with pytest.raises(OrganizationGuardrailUnsafeUrlError):
+        await service.update_guardrail(
+            user=owner, guardrail_id=created.id, request=OrganizationGuardrailUpdate.model_validate(change)
+        )
 
 
 @pytest.mark.parametrize(
@@ -1662,6 +1750,29 @@ async def test_an_unresolvable_endpoint_is_still_refused_for_a_new_url_or_creden
         await service.update_guardrail(
             user=owner, guardrail_id=created.id, request=OrganizationGuardrailUpdate.model_validate(change)
         )
+
+
+async def test_a_test_refuses_a_stored_credential_nobody_can_read(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(user=owner, request=_create(url=PUBLIC_URL, credential="s3cret"))
+    await async_db.execute(
+        update(OrganizationGuardrail)
+        .where(OrganizationGuardrail.id == created.id)
+        .values(encrypted_credential="sealed-under-another-key")
+        .execution_options(synchronize_session="fetch")
+    )
+    await async_db.commit()
+    seen = _stub_service(monkeypatch, _verdict(valid=True))
+
+    with pytest.raises(TenancyValidationError, match="stored credential cannot be read"):
+        await service.test_guardrail(
+            user=owner, guardrail_id=created.id, request=OrganizationGuardrailTest(text="hello"), default_url=None
+        )
+    assert seen == []
 
 
 async def test_a_test_refuses_stored_arguments_nobody_can_read(

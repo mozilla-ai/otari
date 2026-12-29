@@ -92,6 +92,16 @@ class OrganizationGuardrailArgumentsUnreadableError(TenancyValidationError):
         )
 
 
+class OrganizationGuardrailCredentialUnreadableError(TenancyValidationError):
+    """A test without the stored credential would not be the check a request runs."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This guardrail's stored credential cannot be read with this gateway's secret key, so it cannot be "
+            "tested. Check the gateway's secret key, or enter the credential again."
+        )
+
+
 class OrganizationGuardrailKwargsUnreadableError(TenancyValidationError):
     """Taken literally, the mask would be stored as the value and sent to the guardrail."""
 
@@ -260,6 +270,7 @@ __all__ = [
     "OrganizationGuardrailCheckFailedError",
     "OrganizationGuardrailCredentialNeedsUrlError",
     "OrganizationGuardrailCredentialRequiredError",
+    "OrganizationGuardrailCredentialUnreadableError",
     "OrganizationGuardrailDefinitionAlreadyExistsError",
     "OrganizationGuardrailDefinitionArgumentsError",
     "OrganizationGuardrailDefinitionCheckFailedError",
