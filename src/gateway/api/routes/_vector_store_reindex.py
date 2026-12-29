@@ -58,6 +58,7 @@ class PassthroughReindexPayments:
         self._config = config
         self._log_writer = log_writer
         self._budgets = budgets
+        self._request_counted = False
 
     async def reached(self, model: str) -> ReachedModel | None:
         # As ``run_passthrough`` resolves it, so that this is the offering the calls are billed for.
@@ -108,9 +109,11 @@ class PassthroughReindexPayments:
                 capability=EMBEDDING,
                 estimated_tokens=tokens_of(text_bytes),
                 check_funds=check_funds,
+                # One request may ask more than once.
+                rate_limit_checked=self._request_counted,
             )
         except StoppedBeforeSendingError:
-            pass
+            self._request_counted = True
         # Priced again once a hosted provider's own rate is known, so the last one is what a call will cost.
         return EmbeddingPrice(cost_usd=costs[-1] if costs else None)
 

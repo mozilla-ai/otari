@@ -1119,10 +1119,14 @@ async def run_passthrough(
     cost: Decimal | None = None
     billed_on_completion = billing.bills_on_completion
 
-    async def release_and_refund() -> bool:
+    given_back = False
+
+    async def release_and_refund() -> None:
+        nonlocal given_back
         released = await _end_hold()
         await refund_reservation(db, reservation)
-        return released
+        # Set here, since a cancelled caller gets the cancellation in place of a result.
+        given_back = released
 
     try:
         require_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs)
@@ -1130,17 +1134,15 @@ async def run_passthrough(
         served = True
 
     except (HTTPException, TenancyError) as refusal:
-        given_back = True
         # Shielded like the cancellation below, so a task cancelled between the two writes does not
         # keep the hold it was about to give back.
         try:
-            given_back = await run_to_completion(release_and_refund())
+            await run_to_completion(release_and_refund())
         except asyncio.CancelledError:
             # A refusal raised from a cancelled scope carries that cancellation; the refund it
             # shielded has landed, so only the refusal goes.
             pass
         except Exception as refund_error:
-            given_back = False
             logger.error(
                 "Could not refund reservation %s for a refused request (%s); its hold waits for the sweep",
                 reservation.reservation_id,

@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
+from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
 from gateway.api.routes import _passthrough
 from gateway.api.routes._vector_store_ingestion import GatewayEmbedder
 from gateway.api.routes._vector_store_reindex import PassthroughReindexPayments
@@ -29,6 +30,7 @@ from gateway.models.usage import UsageLog
 from gateway.models.users import User
 from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob, VectorStoreReindex
 from gateway.ports.billing_port import BillingPort, InsufficientFundsError
+from gateway.rate_limit import UserRateLimiter
 from gateway.repositories.vector_stores import VectorStoreFileRepository
 from gateway.services import catalog
 from gateway.services.budgets import reconcile_reservation
@@ -1477,3 +1479,27 @@ def test_a_resume_with_nothing_left_asks_what_the_key_may_spend_once_an_upload_e
     _act(client, api_key_header, ready, run_id, "resume", expected=403)
     assert [size > 0 for size in asked] == [False, True]
     assert _get(client, api_key_header, ready, run_id)["status"] == "paused"
+
+
+@pytest.mark.parametrize("action", ["start", "resume"])
+def test_asking_again_for_a_late_upload_counts_one_request_against_the_rate_limit(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    ready: str,
+    filled: tuple[str, str],
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+) -> None:
+    if action == "resume":
+        run_id = _start(client, api_key_header, ready)["id"]
+        _pause(test_db, run_id)
+    _ends_late(test_db, filled[0], completed=False)
+    asked = _uploads_end_while_asked(monkeypatch, test_db, [filled[0]])
+    monkeypatch.setattr(cast(Any, client.app).state, "rate_limiter", UserRateLimiter(InMemoryRateLimitStore(), 1))
+    if action == "start":
+        _start(client, api_key_header, ready)
+    else:
+        _act(client, api_key_header, ready, run_id, "resume")
+    assert len(asked) == 2
+    _estimate(client, api_key_header, ready, expected=429)
