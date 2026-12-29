@@ -480,7 +480,7 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         left_out = LeftOut(
             runs.c.id, skipped=not retry_skipped, failed_before_pause=runs.c.pauses if skip_failed else None
         )
-        model = runs.c.to_embedding_model
+        model = runs.c.model
         result = await self.db.execute(
             select(model, func.coalesce(func.sum(VectorStoreFile.usage_bytes), 0))
             .select_from(runs)

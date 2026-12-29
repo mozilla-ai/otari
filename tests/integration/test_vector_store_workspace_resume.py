@@ -52,6 +52,7 @@ def _paused(
     text_bytes: int | None = None,
     status: str = "paused",
     prepared: bool = True,
+    name: str | None = None,
     **store: Any,
 ) -> str:
     """The run of another store beside ``ready``, with one file of that size still to bring over."""
@@ -72,7 +73,7 @@ def _paused(
             from_embedding_model=_SMALL,
             to_index_version=2,
             to_collection=f"otari_{store_id}_v2",
-            to_embedding_model=model,
+            to_embedding_model=name or model,
             to_embedding_target=model if prepared else None,
         )
     )
@@ -281,6 +282,18 @@ def test_a_model_that_no_longer_resolves_holds_back_its_own_runs_only(
     answer = _resume(client, api_key_header)
     assert (_counted(answer), _outcomes(answer)[kept]) == ((1, 1, 0), None)
     assert _still_paused(test_db) == {gone}
+
+
+def test_a_run_is_resumed_on_the_model_its_index_is_made_with(
+    client: TestClient, master_key_header: dict[str, str], ready: str, test_db: Session
+) -> None:
+    shared: dict[str, Any] = {"visibility": "workspace", "text_bytes": 400}
+    renamed = _paused(test_db, ready, name="nowhere:some-model", **shared)
+    moved = _paused(test_db, ready, name=_LARGE, model=_ADA, **shared)
+    unprepared = _paused(test_db, ready, prepared=False, **shared)
+    _key_id, headers = _new_key(client, master_key_header, allowed_models=[_LARGE])
+    answer = _resume(client, headers)
+    assert _outcomes(answer) == {renamed: None, unprepared: None, moved: "model_not_allowed"}
 
 
 def test_private_stores_of_somebody_else_and_stores_being_deleted_are_left_out(

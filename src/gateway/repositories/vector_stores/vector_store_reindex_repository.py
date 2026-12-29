@@ -68,15 +68,17 @@ def runs_among(reindex_ids: Collection[str]) -> Subquery:
 
 
 def paused_runs(audience: StoreAudience) -> Subquery:
-    """Those of every store ``audience`` reaches that is not being deleted."""
+    """Those of every store ``audience`` reaches that is not being deleted. ``model`` is what the new index is made
+    with once it is ``prepared``, since the name may reach another model by now, and the name until then.
+    """
     run = VectorStoreReindex
     return (
         select(
             run.id,
             run.vector_store_id,
             run.to_index_version,
-            run.to_embedding_model,
-            run.to_embedding_target,
+            func.coalesce(run.to_embedding_target, run.to_embedding_model).label("model"),
+            run.to_embedding_target.is_not(None).label("prepared"),
             run.pauses,
         )
         .where(run.status == VectorStoreReindexStatus.PAUSED, run.vector_store_id.in_(stores_kept(audience)))
@@ -294,8 +296,8 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
 
     async def paused_by_model(self, audience: StoreAudience) -> dict[str, PausedRuns]:
         runs = paused_runs(audience)
-        model = runs.c.to_embedding_model
-        unprepared = func.count(case((runs.c.to_embedding_target.is_(None), 1)))
+        model = runs.c.model
+        unprepared = func.count(case((runs.c.prepared.is_(False), 1)))
         result = await self.db.execute(select(model, func.count(), unprepared).group_by(model).order_by(model))
         return {name: PausedRuns(int(count), int(waiting)) for name, count, waiting in result.all()}
 
@@ -305,8 +307,8 @@ class VectorStoreReindexRepository(BaseRepository[VectorStoreReindex, Never, Nev
         """The id, store and model of each paused run to one of these models, by run id, from past ``after``."""
         runs = paused_runs(audience)
         query = (
-            select(runs.c.id, runs.c.vector_store_id, runs.c.to_embedding_model)
-            .where(runs.c.to_embedding_model.in_(list(models)))
+            select(runs.c.id, runs.c.vector_store_id, runs.c.model)
+            .where(runs.c.model.in_(list(models)))
             .order_by(runs.c.id)
             .limit(limit)
         )
