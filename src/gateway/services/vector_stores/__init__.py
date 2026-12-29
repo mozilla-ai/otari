@@ -29,6 +29,7 @@ from gateway.services.vector_stores._reindexes import (
     ReindexPayer,
     cancel_reindex,
     resume_reindex,
+    roll_back_reindex,
     start_reindex,
 )
 from gateway.services.vector_stores._reindexing import ReindexSlots, VectorStoreReindexing
@@ -96,6 +97,7 @@ __all__ = [
     "close_database_clients",
     "reset_vector_store_backlog",
     "resume_reindex",
+    "roll_back_reindex",
     "run_vector_store_backlog",
     "start_reindex",
     "warn_of_another_account",

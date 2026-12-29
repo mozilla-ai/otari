@@ -419,6 +419,23 @@ _REINDEX_REFUSALS: dict[int | str, dict[str, Any]] = {
     },
     429: {"description": "The key is over its rate limit. Retry-After gives the wait in seconds."},
 }
+_ROLL_BACK_REFUSALS: dict[int | str, dict[str, Any]] = {
+    **_REINDEX_REFUSALS,
+    400: {"description": "The earlier model does not resolve any more, or makes no embeddings."},
+    403: {
+        "description": (
+            "The key lacks files:read or inference:run, may not use the earlier model, or a budget does not cover the "
+            "files added since, or making the earlier index where the store had no file before."
+        )
+    },
+    409: {
+        "description": (
+            "The re-index has not completed, its old index was deleted or its time is over, the store has changed "
+            "index again since or already uses the earlier model, another re-index is under way, or the store is being "
+            "deleted."
+        )
+    },
+}
 
 
 @router.post("/{vector_store_id}/reindexes", openapi_extra=_WRITE, responses=_REINDEX_REFUSALS)
@@ -557,9 +574,31 @@ async def cancel_vector_store_reindex(
 ) -> VectorStoreReindexObject:
     """Stop a re-index. The store keeps the model and index it has, and a worker deletes the unfinished one.
 
-    What was embedded so far stays billed. Cancelling twice changes nothing.
+    One that was taking the store back leaves the index it was going back to, for as long as that is kept, with the
+    files added to it so far. What was embedded stays billed. Cancelling twice changes nothing.
     """
     return await reindexes.cancel(_caller(api_key), vector_store_id, reindex_id)
+
+
+@router.post("/{vector_store_id}/reindexes/{reindex_id}/roll_back", openapi_extra=_WRITE, responses=_ROLL_BACK_REFUSALS)
+async def roll_back_vector_store_reindex(
+    api_key: CallingKey,
+    reindexes: VectorStoreReindexesDep,
+    payments: ReindexPaymentsDep,
+    vector_store_id: str,
+    reindex_id: str,
+    request: Request,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+) -> VectorStoreReindexObject:
+    """Take the store back to the model and index it had before a completed re-index, while that index is kept.
+
+    Answers a new re-index whose ``rolls_back`` is this one, to follow, resume or cancel as any other. Files added
+    since are embedded with the earlier model first, paid by the calling key; with none, the store changes at a
+    worker's next step. Files the re-index had left out are searchable again without being ingested again. The index
+    the store leaves is kept as long as the other was, so this can be rolled back too. Asking twice answers the same
+    re-index.
+    """
+    return await reindexes.roll_back(_paying_caller(api_key, request, config), vector_store_id, reindex_id, payments)
 
 
 @router.post(
@@ -569,8 +608,8 @@ async def cancel_vector_store_reindex(
         **_NO_SUCH_REINDEX,
         409: {
             "description": (
-                "The re-index has not completed, the store is being re-indexed again from the index it built, or the "
-                "store is being deleted."
+                "The re-index has not completed, the store went back to its old index, another re-index of it is under "
+                "way, or the store is being deleted."
             )
         },
     },

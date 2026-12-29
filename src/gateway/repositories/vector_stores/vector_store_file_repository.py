@@ -589,6 +589,50 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
                 ],
             )
 
+    async def restore(self, vector_store_id: str, index_version: int) -> dict[str, uuid.UUID]:
+        """The files this index has whole are searchable again as it recorded them, whether they failed since or are
+        being ingested again. Their generation in it, by file id, each file locked.
+        """
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStoreFile).where(false()))
+        publication = VectorStoreFilePublication
+        result = await self.db.execute(
+            select(VectorStoreFile.file_id, publication.generation, publication.chunk_count, publication.usage_bytes)
+            .join(
+                publication,
+                and_(
+                    publication.vector_store_id == VectorStoreFile.vector_store_id,
+                    publication.file_id == VectorStoreFile.file_id,
+                    publication.index_version == index_version,
+                ),
+            )
+            .where(
+                VectorStoreFile.vector_store_id == vector_store_id,
+                VectorStoreFile.status.in_((VectorStoreFileStatus.FAILED, VectorStoreFileStatus.IN_PROGRESS)),
+                VectorStoreFile.removing_at.is_(None),
+            )
+            .order_by(VectorStoreFile.file_id)
+            .with_for_update(of=VectorStoreFile)
+        )
+        served = result.all()
+        if served:
+            await self.db.execute(
+                update(VectorStoreFile),
+                [
+                    {
+                        "vector_store_id": vector_store_id,
+                        "file_id": file_id,
+                        "status": VectorStoreFileStatus.COMPLETED,
+                        "last_error_code": None,
+                        "last_error_message": None,
+                        "chunk_count": chunk_count,
+                        "usage_bytes": usage_bytes,
+                    }
+                    for file_id, _generation, chunk_count, usage_bytes in served
+                ],
+            )
+        return {file_id: generation for file_id, generation, _chunks, _bytes in served}
+
     async def chunking_strategies(self, vector_store_id: str) -> list[dict[str, Any]]:
         """Every way the store's files were cut."""
         written = cast(VectorStoreFile.chunking_strategy, String)

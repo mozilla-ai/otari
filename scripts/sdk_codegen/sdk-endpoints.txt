@@ -121,6 +121,7 @@ GET /api/v1/vector_stores/{vector_store_id}/reindexes                           
 GET /api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}                      # not yet wrapped
 POST /api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/resume              # not yet wrapped
 POST /api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/cancel              # not yet wrapped
+POST /api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/roll_back           # not yet wrapped
 POST /api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/delete_old_index    # not yet wrapped
 # Decisions: added to the gateway spec, not yet wrapped by any SDK shell. The
 # alias exists so TypeSafe's SDK and llama-server clients work unchanged, so an
