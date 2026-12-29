@@ -1958,129 +1958,21 @@ async def run_decision(
             default_output_tokens=default_output_tokens,
         )
     )
-    try:
-        reservation = await reserve_budget(
-            db,
-            user_id,
-            estimated,
-            estimated_tokens=estimate_tokens(
-                prompt_chars=prompt_chars,
-                max_output_tokens=None,
-                default_output_tokens=default_output_tokens,
-            ),
-            # Not the selector: ``model`` only drives reserve_budget's free-model shortcut, which
-            # splits it through any-llm.
-            model=None,
-            strategy=config.budget_strategy,
-            counts_toward_budget=not budget_exempt,
-            scope=BudgetScopeRequest(api_key=api_key, provider_instance=provider_name),
-            organization_id=organization_id,
-        )
-    except HTTPException as exc:
-        # An unknown user's 404 cannot satisfy usage_logs.user_id's foreign key.
-        if exc.status_code != status.HTTP_404_NOT_FOUND:
-            await log_rejection(
-                str(exc.detail),
-                row_model=model,
-                row_provider=provider_name,
-                status_code=exc.status_code,
-                error_code=error_code_of(exc.headers),
-                error_reason=error_reason_of(exc.headers),
-            )
-        raise
-    if (
-        quote.charge is None
-        and not budget_exempt
-        and pricing_required_but_missing(pricing, require_pricing=config.require_pricing)
-    ):
-        await refund_reservation(db, reservation)
-        no_pricing_detail = no_pricing_error_detail(quoted)
-        logger.warning(
-            "Rejected a request for model '%s' with 402: no pricing is configured and require_pricing is on", quoted
-        )
-        await log_rejection(
-            no_pricing_detail,
-            row_model=model,
-            row_provider=provider_name,
-            status_code=402,
-            error_code=PRICING_REQUIRED,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail=no_pricing_detail,
-            headers=error_headers(PRICING_REQUIRED),
-        )
-
-    async def admission_failed(exc: Exception) -> HTTPException:
-        logger.error(
-            "BillingPort failed to admit a decision: organization=%s: %s", organization_id, describe_port_error(exc)
-        )
-        await db.rollback()
-        await refund_reservation(db, reservation)
-        return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
-
+    reservation: ReservationHandle | None = None
     funding: _Funding | None = None
     # Names the decision's hold and keys its charge, so settling again after an unknown commit
     # outcome releases and charges once.
     call_key = str(uuid.uuid4())
-    if quote.charge is not None and organization_id is not None:
-        funding = _Funding(organization_id=organization_id, hold=quote.charge)
-        try:
-            # A port refuses a hold of nothing, which a router priced at zero quotes.
-            if funding.hold > 0:
-                await billing.hold(organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key)
-        except InsufficientFundsError as exc:
-            await refund_reservation(db, reservation)
-            await log_rejection(
-                exc.public_message,
-                row_model=model,
-                row_provider=provider_name,
-                status_code=402,
-                error_code=INSUFFICIENT_FUNDS,
-                error_reason=exc.reason,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                detail=exc.public_message,
-                headers=exc.refusal_headers(),
-            ) from exc
-        except Exception as exc:
-            raise await admission_failed(exc) from exc
-    elif organization_id is not None:
-        funding = _Funding(organization_id=organization_id, hold=max(estimated, ZERO), bounded=False)
-        try:
-            await billing.apply_due_credit(organization_id=organization_id)
-            await billing.require_funds_on_deposit(
-                organization_id=organization_id,
-                billed=None,
-                tools=frozenset(),
-                actor_user_id=actor_user_id_for(user_id),
-                api_key_id=api_key_id,
-            )
-            if funding.hold > 0:
-                await billing.hold(organization_id=organization_id, amount=funding.hold, hold_id=call_key)
-        except InsufficientFundsError as exc:
-            await refund_reservation(db, reservation)
-            await log_rejection(
-                exc.public_message,
-                row_model=model,
-                row_provider=provider_name,
-                status_code=402,
-                error_code=INSUFFICIENT_FUNDS,
-                error_reason=exc.reason,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                detail=exc.public_message,
-                headers=exc.refusal_headers(),
-            ) from exc
-        except Exception as exc:
-            raise await admission_failed(exc) from exc
+    given_back = False
 
     async def undo() -> None:
         """The port commits nothing, so the session is rolled back first and the release lands in
         the refund's commit; one already released lands nothing.
         """
+        nonlocal given_back
+        if given_back or reservation is None:
+            return
+        given_back = True
         await db.rollback()
         try:
             if funding is not None and funding.hold > 0:
@@ -2117,52 +2009,184 @@ async def run_decision(
             **outcome,
         )
 
-    if not await release_session(db) and funding is not None and funding.hold > 0:
-        # A commit that raised may still have landed, so the hold is ended by its name either way.
+    async def admission_failed(exc: Exception) -> HTTPException:
+        nonlocal funding
         logger.error(
-            "Could not commit a decision's hold: organization=%s request_id=%s", funding.organization_id, request_id
+            "BillingPort failed to admit a decision: organization=%s: %s", organization_id, describe_port_error(exc)
         )
-        try:
-            await billing.release_hold(organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key)
-        except Exception as exc:
-            logger.error(
-                "Could not end a decision's hold of %s on organization %s; it stays claimed until it lapses: %s",
-                funding.hold,
-                funding.organization_id,
-                describe_port_error(exc),
-            )
-        await refund_reservation(db, reservation)
+        # A hold the port failed to place goes with the rollback.
+        funding = None
+        await run_to_completion(undo())
         await log_rejection(
             FUNDS_CHECK_UNAVAILABLE_DETAIL, row_model=model, row_provider=provider_name, status_code=503
         )
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
-    track_request(
-        raw_request,
-        endpoint=DECISIONS_ENDPOINT,
-        model=model,
-        provider=provider_name,
-        user_id=user_id,
-        api_key_id=api_key_id,
-    )
+        return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
 
-    try:
-        outcome = await call.dispatch()
-    except DecisionCallError as exc:
-        failed_row = usage_row(
-            status="error", error_message=stored_error_message(str(exc)), status_code=exc.logged_status
+    async def reserve() -> None:
+        nonlocal reservation
+        reservation = await reserve_budget(
+            db,
+            user_id,
+            estimated,
+            estimated_tokens=estimate_tokens(
+                prompt_chars=prompt_chars,
+                max_output_tokens=None,
+                default_output_tokens=default_output_tokens,
+            ),
+            # Not the selector: ``model`` only drives reserve_budget's free-model shortcut, which
+            # splits it through any-llm.
+            model=None,
+            strategy=config.budget_strategy,
+            counts_toward_budget=not budget_exempt,
+            scope=BudgetScopeRequest(api_key=api_key, provider_instance=provider_name),
+            organization_id=organization_id,
         )
 
-        async def record_and_undo() -> None:
-            try:
-                await log_writer.put(failed_row)
-            finally:
-                await undo()
+    # Whatever ends the request before the provider answered gives every hold back.
+    try:
+        try:
+            # Shielded, so a hold it takes is never left without a handle.
+            await run_to_completion(reserve())
+        except HTTPException as exc:
+            # An unknown user's 404 cannot satisfy usage_logs.user_id's foreign key.
+            if exc.status_code != status.HTTP_404_NOT_FOUND:
+                await log_rejection(
+                    str(exc.detail),
+                    row_model=model,
+                    row_provider=provider_name,
+                    status_code=exc.status_code,
+                    error_code=error_code_of(exc.headers),
+                    error_reason=error_reason_of(exc.headers),
+                )
+            raise
+        if (
+            quote.charge is None
+            and not budget_exempt
+            and pricing_required_but_missing(pricing, require_pricing=config.require_pricing)
+        ):
+            await run_to_completion(undo())
+            no_pricing_detail = no_pricing_error_detail(quoted)
+            logger.warning(
+                "Rejected a request for model '%s' with 402: no pricing is configured and require_pricing is on", quoted
+            )
+            await log_rejection(
+                no_pricing_detail,
+                row_model=model,
+                row_provider=provider_name,
+                status_code=402,
+                error_code=PRICING_REQUIRED,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail=no_pricing_detail,
+                headers=error_headers(PRICING_REQUIRED),
+            )
 
-        await run_to_completion(record_and_undo())
-        logger.error("Decision failed for %s:%s: %s", provider_name, model, exc)
-        raise exc.response from exc
+        if quote.charge is not None and organization_id is not None:
+            funding = _Funding(organization_id=organization_id, hold=quote.charge)
+            try:
+                # A port refuses a hold of nothing, which a router priced at zero quotes.
+                if funding.hold > 0:
+                    await billing.hold(organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key)
+            except InsufficientFundsError as exc:
+                funding = None
+                await run_to_completion(undo())
+                await log_rejection(
+                    exc.public_message,
+                    row_model=model,
+                    row_provider=provider_name,
+                    status_code=402,
+                    error_code=INSUFFICIENT_FUNDS,
+                    error_reason=exc.reason,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                    detail=exc.public_message,
+                    headers=exc.refusal_headers(),
+                ) from exc
+            except Exception as exc:
+                raise await admission_failed(exc) from exc
+        elif organization_id is not None:
+            funding = _Funding(organization_id=organization_id, hold=max(estimated, ZERO), bounded=False)
+            try:
+                await billing.apply_due_credit(organization_id=organization_id)
+                await billing.require_funds_on_deposit(
+                    organization_id=organization_id,
+                    billed=None,
+                    tools=frozenset(),
+                    actor_user_id=actor_user_id_for(user_id),
+                    api_key_id=api_key_id,
+                )
+                if funding.hold > 0:
+                    await billing.hold(organization_id=organization_id, amount=funding.hold, hold_id=call_key)
+            except InsufficientFundsError as exc:
+                funding = None
+                await run_to_completion(undo())
+                await log_rejection(
+                    exc.public_message,
+                    row_model=model,
+                    row_provider=provider_name,
+                    status_code=402,
+                    error_code=INSUFFICIENT_FUNDS,
+                    error_reason=exc.reason,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                    detail=exc.public_message,
+                    headers=exc.refusal_headers(),
+                ) from exc
+            except Exception as exc:
+                raise await admission_failed(exc) from exc
+
+        if not await release_session(db) and funding is not None and funding.hold > 0:
+            # A commit that raised may still have landed, so the hold is ended by its name either way.
+            logger.error(
+                "Could not commit a decision's hold: organization=%s request_id=%s", funding.organization_id, request_id
+            )
+            try:
+                await billing.release_hold(
+                    organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key
+                )
+            except Exception as exc:
+                logger.error(
+                    "Could not end a decision's hold of %s on organization %s; it stays claimed until it lapses: %s",
+                    funding.hold,
+                    funding.organization_id,
+                    describe_port_error(exc),
+                )
+            funding = None
+            await run_to_completion(undo())
+            await log_rejection(
+                FUNDS_CHECK_UNAVAILABLE_DETAIL, row_model=model, row_provider=provider_name, status_code=503
+            )
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
+        track_request(
+            raw_request,
+            endpoint=DECISIONS_ENDPOINT,
+            model=model,
+            provider=provider_name,
+            user_id=user_id,
+            api_key_id=api_key_id,
+        )
+
+        try:
+            outcome = await call.dispatch()
+        except DecisionCallError as exc:
+            failed_row = usage_row(
+                status="error", error_message=stored_error_message(str(exc)), status_code=exc.logged_status
+            )
+
+            async def record_and_undo() -> None:
+                try:
+                    await log_writer.put(failed_row)
+                finally:
+                    await undo()
+
+            await run_to_completion(record_and_undo())
+            logger.error("Decision failed for %s:%s: %s", provider_name, model, exc)
+            raise exc.response from exc
     except BaseException:
-        await undo()
+        await run_to_completion(undo())
         raise
 
     # Set once the writer has the row, so settling again never publishes a second priced one.
@@ -2173,6 +2197,7 @@ async def run_decision(
         with no reservation row has its spend counted again.
         """
         nonlocal published
+        assert reservation is not None
         if funding is not None:
             if funding.hold > 0:
                 await billing.release_hold(
@@ -2235,7 +2260,7 @@ async def run_decision(
             cost = funding.hold if cost is None else min(cost, funding.hold)
             row.cost = cost
     except BaseException:
-        await undo()
+        await run_to_completion(undo())
         raise
 
     async def settle_served() -> None:
