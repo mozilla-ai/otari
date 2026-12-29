@@ -2016,7 +2016,7 @@ async def run_decision(
         )
         # A hold the port failed to place goes with the rollback.
         funding = None
-        await run_to_completion(undo())
+        await _finish_or_cancel(undo())
         await log_rejection(
             FUNDS_CHECK_UNAVAILABLE_DETAIL, row_model=model, row_provider=provider_name, status_code=503
         )
@@ -2064,7 +2064,7 @@ async def run_decision(
             and not budget_exempt
             and pricing_required_but_missing(pricing, require_pricing=config.require_pricing)
         ):
-            await run_to_completion(undo())
+            await _finish_or_cancel(undo())
             no_pricing_detail = no_pricing_error_detail(quoted)
             logger.warning(
                 "Rejected a request for model '%s' with 402: no pricing is configured and require_pricing is on", quoted
@@ -2090,7 +2090,7 @@ async def run_decision(
                     await billing.hold(organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key)
             except InsufficientFundsError as exc:
                 funding = None
-                await run_to_completion(undo())
+                await _finish_or_cancel(undo())
                 await log_rejection(
                     exc.public_message,
                     row_model=model,
@@ -2121,7 +2121,7 @@ async def run_decision(
                     await billing.hold(organization_id=organization_id, amount=funding.hold, hold_id=call_key)
             except InsufficientFundsError as exc:
                 funding = None
-                await run_to_completion(undo())
+                await _finish_or_cancel(undo())
                 await log_rejection(
                     exc.public_message,
                     row_model=model,
@@ -2155,7 +2155,7 @@ async def run_decision(
                     describe_port_error(exc),
                 )
             funding = None
-            await run_to_completion(undo())
+            await _finish_or_cancel(undo())
             await log_rejection(
                 FUNDS_CHECK_UNAVAILABLE_DETAIL, row_model=model, row_provider=provider_name, status_code=503
             )
@@ -2186,7 +2186,13 @@ async def run_decision(
             logger.error("Decision failed for %s:%s: %s", provider_name, model, exc)
             raise exc.response from exc
     except BaseException:
-        await run_to_completion(undo())
+        try:
+            await _finish_or_cancel(undo())
+        except Exception as cleanup:
+            # What ended the request is raised, not the failure to clean up after it.
+            logger.error(
+                "Could not give back a decision's holds: request_id=%s: %s", request_id, describe_port_error(cleanup)
+            )
         raise
 
     # Set once the writer has the row, so settling again never publishes a second priced one.
@@ -2260,7 +2266,7 @@ async def run_decision(
             cost = funding.hold if cost is None else min(cost, funding.hold)
             row.cost = cost
     except BaseException:
-        await run_to_completion(undo())
+        await _finish_or_cancel(undo())
         raise
 
     async def settle_served() -> None:

@@ -71,7 +71,7 @@ from gateway.api.routes._unavailable_files import UnavailableFiles
 from gateway.core.config import (
     GatewayConfig,
 )
-from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
+from gateway.core.database import DATABASE_IO_ERRORS, describe_database_error, release_session
 from gateway.core.error_codes import (
     INSUFFICIENT_FUNDS,
     INVALID_MODEL,
@@ -639,7 +639,7 @@ async def _give_back_setup(
         # A failed or cancelled statement leaves the session unusable for the release.
         await ctx.uow.abandon()
     try:
-        with contextlib.suppress(*(DATABASE_ERRORS if broken_off else ())):
+        with contextlib.suppress(*(DATABASE_IO_ERRORS if broken_off else ())):
             await release_reservation(ctx)
     finally:
         await _release_unused_claims(
@@ -772,7 +772,7 @@ async def _release_unused_claims(claims: Iterable[_DeclaredClaims | _ToolRefusal
             continue
         try:
             await admitted.containers.release(admitted.container_lease)
-        except DATABASE_ERRORS as exc:
+        except DATABASE_IO_ERRORS as exc:
             logger.warning("could not release container claim %s: %s", container_id, describe_database_error(exc))
 
 

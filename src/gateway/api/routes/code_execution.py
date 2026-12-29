@@ -467,7 +467,15 @@ async def execute_code(
         # The command has run, so a cancellation waits for its row and charge.
         await run_to_completion(charge_run())
     except BaseException as exc:
-        await run_to_completion(close_out(exc))
+        try:
+            await run_to_completion(close_out(exc))
+        except Exception as cleanup:
+            # What ended the run is raised, not the failure to clean up after it.
+            logger.error(
+                "Could not settle a failed direct code execution: request_id=%s: %s",
+                request_id,
+                describe_port_error(cleanup),
+            )
         if isinstance(exc, SandboxNotReachableError):
             logger.error("Direct code execution failed on %s: %s", port.label, exc)
             raise _sandbox_failure(exc, claimed) from exc
