@@ -775,11 +775,12 @@ it never had any.
 **What it costs.** The estimate answers `estimated_cost_usd` and
 `estimated_tokens`, from the size of the files' text at about four bytes a token.
 That runs high for text outside the Latin alphabet. A model with no known price
-answers null, not zero. It also gives `estimated_index_bytes`, the text and
+answers null, not zero, and where the deployment requires prices
+(`require_pricing`), starting that re-index is refused (402). It also gives `estimated_index_bytes`, the text and
 vectors the new index will hold before what the database adds, when you name an
 `embedding_dimension`, and `passages_split_above_tokens`, above which passages are
 cut for the new model. It needs `vector-stores:read` only, and answers whatever
-is left of the key's budgets. The re-index keeps the figure it started with in
+is left of the key's budgets or the organization's balance. The re-index keeps the figure it started with in
 `estimated_cost_usd`, and adds up what its calls cost in `cost_usd`, which stays
 null until one had a price.
 
@@ -790,7 +791,11 @@ also need `files:read` and `inference:run`, as attaching a file does.
 **Who pays.** The key that started the re-index, and after a resume the key that
 resumed it. Each embedding call is billed as its own usage row. Before a start
 or a resume, Otari checks that the files still to embed, at about four bytes a
-token, fit the budgets that apply to the key, and refuses otherwise (403). Nothing
+token, fit the dollar and token limits of the budgets that apply to the key, and
+refuses otherwise (403). It answers 402 when the organization's balance is too low,
+or when the model has no price and the deployment requires one. A budget's limit
+on requests is only checked for one more request: how many calls the re-index will
+make is not known yet. A resume with nothing left to embed needs no budget. Nothing
 is held for the whole re-index: other spending can still use the budget up
 meanwhile, and the re-index then pauses.
 
@@ -807,28 +812,45 @@ again after a resume.
 | `budget` | A budget or balance is spent |
 | `access` | The key may not use the model |
 | `embedding_model` | The new model does not answer, or no longer resolves |
-| `embedding_dimension` | The model answers with another dimension than asked |
+| `embedding_dimension` | The model has begun to answer with vectors of another size than the new index holds |
 | `vector_database` | The workspace's database refuses or cannot be used |
 | `files_failed` | Some files could not be brought over |
+| `unexpected` | Something failed in Otari itself. The gateway's log says what |
+
+**When it fails.** `status` is `failed` when no resume could help. The store keeps
+its model and index, the new index is deleted, and `error` says why. Start another
+once that is put right.
+
+| `error.code` | What ended it |
+| --- | --- |
+| `embedding_dimension` | The new model does not make vectors of the dimension asked, or of one the database can hold |
+| `embedding_model` | The new model does not resolve on the deployment, or takes too little text at once for the store's passages |
+| `nothing_to_change` | The name reaches the model and dimension the store already uses |
+| `vector_database` | The database refuses an index of that dimension, or something other than Otari deleted the new index |
 
 **Files that fail.** The store does not change while a file has failed. Resume to
 try those files again, or resume with `skip_failed_files: true` to go on without
 them: each then shows as `failed` in the store and can be attached again. A file
 skipped this way stays skipped at later resumes, and a file that fails later
-pauses the re-index again. `retry_skipped_files: true` brings the skipped ones
-back. With `skip_failed_files: true` at the start, the re-index does not pause for
-failed files as long as they are at most one file in ten, after a resume too.
+pauses the re-index again, unless the start allowed for it.
+`retry_skipped_files: true` brings the skipped ones back. With
+`skip_failed_files: true` at the start, the re-index does not pause for failed
+files as long as they are at most one file in ten, after a resume too. The
+re-index shows that in `skip_failed_files`.
 
 **What a search key needs.** Searches embed their query with the store's model,
 so a key with a model allowlist must allow the new one. The estimate and the
 answer to a start have `search_access`: how many of the workspace's keys can
-search the store now (`active_keys`), and how many of those may not use the new
-model (`keys_without_model`). It is a count for you to act on and blocks nothing.
+search the store now (`active_keys`, those allowed its current model), and how
+many of those may not use the new model (`keys_without_model`). It is a count for
+you to act on and blocks nothing.
 
 **The old index** stays in your database for 7 days after the change
 (`vector_store_reindex_kept_index_days`), until `old_index_kept_until`, and takes
 its space until then. `delete_old_index` has a worker delete it now. A file that
 is still only in the old index then shows as failed and can be attached again.
+While the store is re-indexed once more, `delete_old_index` answers 409: the new
+re-index may still need the old index. It still goes on its date.
 
 **Going back.** While the old index is kept, `roll_back` returns the store to it
 and to the model it was built with:

@@ -1,5 +1,6 @@
 """The re-index migrations on SQLite. Going back below ``ea33948b600a`` writes what a re-index served to the files, and
-is refused while one is unfinished. ``d3f7b1a9c5e8`` adds what a run costs, ``b6e1d4f8a2c7`` going back.
+is refused while one is unfinished. ``d3f7b1a9c5e8`` adds what a run costs and why a file failed, ``b6e1d4f8a2c7``
+going back.
 """
 
 import uuid
@@ -141,8 +142,9 @@ def test_a_run_from_before_costs_were_kept_has_none(moved: tuple[Config, Engine]
     config, engine = moved
     _run(engine, "paused", removed=False)
 
-    def columns() -> set[str]:
-        return {column["name"] for column in inspect(engine).get_columns("vector_store_reindexes")}
+    def columns() -> set[tuple[str, str]]:
+        tables = ("vector_store_reindexes", "vector_store_jobs")
+        return {(table, column["name"]) for table in tables for column in inspect(engine).get_columns(table)}
 
     before = columns()
     _cut_short(engine, on=True)
@@ -154,6 +156,7 @@ def test_a_run_from_before_costs_were_kept_has_none(moved: tuple[Config, Engine]
     with engine.connect() as connection:
         costs = connection.execute(text("SELECT estimated_cost, cost FROM vector_store_reindexes")).all()
     assert costs == [(None, None)]
+    assert ("vector_store_jobs", "last_error_code") in columns() - before
 
     command.downgrade(config, _REVISION)
     assert columns() == before

@@ -37155,7 +37155,7 @@
                 "type": "null"
               }
             ],
-            "description": "Null where the model has no known price.",
+            "description": "Null where the model has no known price. A deployment that requires prices then refuses the start (402).",
             "title": "Estimated Cost Usd"
           },
           "estimated_index_bytes": {
@@ -37497,6 +37497,11 @@
               }
             ]
           },
+          "skip_failed_files": {
+            "description": "Whether it was started to leave out files that cannot be brought over, up to one in ten. Asking again for a re-index under way does not change it.",
+            "title": "Skip Failed Files",
+            "type": "boolean"
+          },
           "status": {
             "enum": [
               "queued",
@@ -37526,6 +37531,7 @@
           "from",
           "to",
           "file_counts",
+          "skip_failed_files",
           "estimated_cost_usd",
           "cost_usd",
           "error",
@@ -37545,7 +37551,7 @@
           },
           "skip_failed_files": {
             "default": false,
-            "description": "Go on without the files that failed before this pause. By default they are tried again. One that fails later pauses the re-index again.",
+            "description": "Go on without the files that failed before this pause. By default they are tried again. One that fails later pauses the re-index again, unless it was started with `skip_failed_files`: that allowance holds throughout, and no resume changes it.",
             "title": "Skip Failed Files",
             "type": "boolean"
           }
@@ -74753,6 +74759,9 @@
             },
             "description": "Successful Response"
           },
+          "404": {
+            "description": "The key reaches no such vector store or re-index."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -74781,7 +74790,7 @@
         ]
       },
       "post": {
-        "description": "Move a vector store to another embedding model while it stays searchable.\n\nWorkers embed every file again into a second index, and the store changes to it once all are there. Until then\nsearches use the old one, and nothing about the store changes. Any key that may change the store may start this.\nIt needs ``files:read`` and ``inference:run`` too (403 otherwise): this key pays for the embedding calls, each\nbilled as its own. The start is refused when the whole re-index, at about four characters per token, does not\nfit the budgets that apply to the key.\n\nA store is re-indexed once at a time. Asking again for the model it is already moving to answers that re-index;\nasking for another answers 409. A file that cannot be brought over pauses the re-index, unless\n``skip_failed_files`` allows for it. The old index is kept for ``vector_store_reindex_kept_index_days`` after\nthe change.",
+        "description": "Move a vector store to another embedding model while it stays searchable.\n\nWorkers embed every file again into a second index, and the store changes to it once all are there. Until then\nsearches use the old one, and nothing about the store changes. Any key that may change the store may start this.\nIt needs ``files:read`` and ``inference:run`` too (403 otherwise): this key pays for the embedding calls, each\nbilled as its own. The start is refused when the whole re-index, at about four bytes per token, does not fit the\ndollar and token limits that apply to the key. A limit on requests is only checked for one more request: the\nre-index makes many, and pauses when they run out.\n\nA store is re-indexed once at a time. Asking again for the model it is already moving to answers that re-index as\nit is, its ``skip_failed_files`` included; asking for another answers 409. A file that cannot be brought over\npauses the re-index, unless ``skip_failed_files`` allows for it. The old index is kept for\n``vector_store_reindex_kept_index_days`` after the change.",
         "operationId": "vector-stores-create_vector_store_reindex",
         "parameters": [
           {
@@ -74863,7 +74872,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}/reindexes/estimate": {
       "post": {
-        "description": "What re-indexing a vector store to this model would cost and take. Starts nothing and spends nothing.\n\nThe model is checked for this key as at a start, budgets and balance aside, so the price of a re-index it\ncannot afford is still answered. For a re-index already under way with this model, answers what is left of it.",
+        "description": "What re-indexing a vector store to this model would cost and take. Starts nothing and spends nothing.\n\nThe model is checked for this key as at a start, budgets and balance aside, so the price of a re-index it\ncannot afford is still answered. A model with no known price answers a null cost, where a deployment that requires\nprices would refuse the start (402). For a re-index already under way with this model, answers what is left of it.",
         "operationId": "vector-stores-estimate_vector_store_reindex",
         "parameters": [
           {
@@ -74975,6 +74984,9 @@
             },
             "description": "Successful Response"
           },
+          "404": {
+            "description": "The key reaches no such vector store or re-index."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -75038,6 +75050,9 @@
             },
             "description": "Successful Response"
           },
+          "404": {
+            "description": "The key reaches no such vector store or re-index."
+          },
           "409": {
             "description": "The re-index has completed or failed, or the store is being deleted."
           },
@@ -75071,7 +75086,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/delete_old_index": {
       "post": {
-        "description": "Delete the index a completed re-index left, before its time. Answers without reaching the vector database.\n\nA worker then drops the collection. A file still to be brought over from the old index, such as one that finished\ningesting while the store changed, fails in the store and can be attached again. Asking twice changes nothing.",
+        "description": "Delete the index a completed re-index left, before its time. Answers without reaching the vector database.\n\nA worker then drops the collection. A file still to be brought over from the old index, such as one that finished\ningesting while the store changed, fails in the store and can be attached again. While the store is re-indexed\nagain, the old index can still be needed, and this answers 409. Asking twice changes nothing.",
         "operationId": "vector-stores-delete_vector_store_reindex_old_index",
         "parameters": [
           {
@@ -75104,8 +75119,11 @@
             },
             "description": "Successful Response"
           },
+          "404": {
+            "description": "The key reaches no such vector store or re-index."
+          },
           "409": {
-            "description": "The re-index has not completed, the store went back to its old index or is doing so, or the store is being deleted."
+            "description": "The re-index has not completed, the store went back to its old index, another re-index of it is under way, or the store is being deleted."
           },
           "422": {
             "content": {
@@ -75260,6 +75278,9 @@
             },
             "description": "Successful Response"
           },
+          "404": {
+            "description": "The key reaches no such vector store or re-index."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -75290,7 +75311,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}/reindexes/{reindex_id}/resume": {
       "post": {
-        "description": "Carry on with a paused re-index. Files already brought over are not embedded again.\n\nThis key pays from here on, whoever started the re-index, and is checked as at the start, for the files still\nleft. Files that failed are tried again, or left out with ``skip_failed_files``: the store then changes without\nthem, and each shows as failed in it until it is attached again. Files skipped by an earlier resume stay\nskipped, unless ``retry_skipped_files`` brings them back.",
+        "description": "Carry on with a paused re-index. Files already brought over are not embedded again.\n\nThis key pays from here on, whoever started the re-index, and is checked as at the start, for the files still\nleft; with nothing left to embed, its budgets are not. Files that failed are tried again, or left out with\n``skip_failed_files``: the store then changes without them, and each shows as failed in it until it is attached\nagain. Files skipped by an earlier resume stay skipped, unless ``retry_skipped_files`` brings them back.",
         "operationId": "vector-stores-resume_vector_store_reindex",
         "parameters": [
           {

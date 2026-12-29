@@ -9178,13 +9178,14 @@ export interface paths {
          *     Workers embed every file again into a second index, and the store changes to it once all are there. Until then
          *     searches use the old one, and nothing about the store changes. Any key that may change the store may start this.
          *     It needs ``files:read`` and ``inference:run`` too (403 otherwise): this key pays for the embedding calls, each
-         *     billed as its own. The start is refused when the whole re-index, at about four characters per token, does not
-         *     fit the budgets that apply to the key.
+         *     billed as its own. The start is refused when the whole re-index, at about four bytes per token, does not fit the
+         *     dollar and token limits that apply to the key. A limit on requests is only checked for one more request: the
+         *     re-index makes many, and pauses when they run out.
          *
-         *     A store is re-indexed once at a time. Asking again for the model it is already moving to answers that re-index;
-         *     asking for another answers 409. A file that cannot be brought over pauses the re-index, unless
-         *     ``skip_failed_files`` allows for it. The old index is kept for ``vector_store_reindex_kept_index_days`` after
-         *     the change.
+         *     A store is re-indexed once at a time. Asking again for the model it is already moving to answers that re-index as
+         *     it is, its ``skip_failed_files`` included; asking for another answers 409. A file that cannot be brought over
+         *     pauses the re-index, unless ``skip_failed_files`` allows for it. The old index is kept for
+         *     ``vector_store_reindex_kept_index_days`` after the change.
          */
         post: operations["vector-stores-create_vector_store_reindex"];
         delete?: never;
@@ -9207,7 +9208,8 @@ export interface paths {
          * @description What re-indexing a vector store to this model would cost and take. Starts nothing and spends nothing.
          *
          *     The model is checked for this key as at a start, budgets and balance aside, so the price of a re-index it
-         *     cannot afford is still answered. For a re-index already under way with this model, answers what is left of it.
+         *     cannot afford is still answered. A model with no known price answers a null cost, where a deployment that requires
+         *     prices would refuse the start (402). For a re-index already under way with this model, answers what is left of it.
          */
         post: operations["vector-stores-estimate_vector_store_reindex"];
         delete?: never;
@@ -9272,7 +9274,8 @@ export interface paths {
          * @description Delete the index a completed re-index left, before its time. Answers without reaching the vector database.
          *
          *     A worker then drops the collection. A file still to be brought over from the old index, such as one that finished
-         *     ingesting while the store changed, fails in the store and can be attached again. Asking twice changes nothing.
+         *     ingesting while the store changed, fails in the store and can be attached again. While the store is re-indexed
+         *     again, the old index can still be needed, and this answers 409. Asking twice changes nothing.
          */
         post: operations["vector-stores-delete_vector_store_reindex_old_index"];
         delete?: never;
@@ -9317,9 +9320,9 @@ export interface paths {
          * @description Carry on with a paused re-index. Files already brought over are not embedded again.
          *
          *     This key pays from here on, whoever started the re-index, and is checked as at the start, for the files still
-         *     left. Files that failed are tried again, or left out with ``skip_failed_files``: the store then changes without
-         *     them, and each shows as failed in it until it is attached again. Files skipped by an earlier resume stay
-         *     skipped, unless ``retry_skipped_files`` brings them back.
+         *     left; with nothing left to embed, its budgets are not. Files that failed are tried again, or left out with
+         *     ``skip_failed_files``: the store then changes without them, and each shows as failed in it until it is attached
+         *     again. Files skipped by an earlier resume stay skipped, unless ``retry_skipped_files`` brings them back.
          */
         post: operations["vector-stores-resume_vector_store_reindex"];
         delete?: never;
@@ -28305,7 +28308,7 @@ export interface components {
         VectorStoreReindexEstimate: {
             /**
              * Estimated Cost Usd
-             * @description Null where the model has no known price.
+             * @description Null where the model has no known price. A deployment that requires prices then refuses the start (402).
              */
             estimated_cost_usd: string | null;
             /**
@@ -28441,6 +28444,11 @@ export interface components {
             rolls_back: string | null;
             search_access?: components["schemas"]["SearchAccess"] | null;
             /**
+             * Skip Failed Files
+             * @description Whether it was started to leave out files that cannot be brought over, up to one in ten. Asking again for a re-index under way does not change it.
+             */
+            skip_failed_files: boolean;
+            /**
              * Status
              * @enum {string}
              */
@@ -28459,7 +28467,7 @@ export interface components {
             retry_skipped_files: boolean;
             /**
              * Skip Failed Files
-             * @description Go on without the files that failed before this pause. By default they are tried again. One that fails later pauses the re-index again.
+             * @description Go on without the files that failed before this pause. By default they are tried again. One that fails later pauses the re-index again, unless it was started with `skip_failed_files`: that allowance holds throughout, and no resume changes it.
              * @default false
              */
             skip_failed_files: boolean;
@@ -45599,6 +45607,13 @@ export interface operations {
                     "application/json": components["schemas"]["VectorStoreReindexList"];
                 };
             };
+            /** @description The key reaches no such vector store or re-index. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -45778,6 +45793,13 @@ export interface operations {
                     "application/json": components["schemas"]["VectorStoreReindexObject"];
                 };
             };
+            /** @description The key reaches no such vector store or re-index. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -45809,6 +45831,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["VectorStoreReindexObject"];
                 };
+            };
+            /** @description The key reaches no such vector store or re-index. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description The re-index has completed or failed, or the store is being deleted. */
             409: {
@@ -45849,7 +45878,14 @@ export interface operations {
                     "application/json": components["schemas"]["VectorStoreReindexObject"];
                 };
             };
-            /** @description The re-index has not completed, the store went back to its old index or is doing so, or the store is being deleted. */
+            /** @description The key reaches no such vector store or re-index. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The re-index has not completed, the store went back to its old index, another re-index of it is under way, or the store is being deleted. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -45898,6 +45934,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["VectorStoreReindexFileList"];
                 };
+            };
+            /** @description The key reaches no such vector store or re-index. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

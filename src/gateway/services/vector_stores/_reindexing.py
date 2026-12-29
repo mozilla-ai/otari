@@ -411,7 +411,7 @@ class _FileCopies(VectorStoreIngestion):
             await self._leave_out_if_others_pass(claim, target, exc.message)
             return
         if exc.reason is None:
-            await self._leave_out(claim, target, exc.message)
+            await self._leave_out(claim, target, exc.message, code=exc.code)
             return
         if isinstance(exc, CollectionMissingError) and await self._end(claim):
             return
@@ -661,7 +661,9 @@ class _FileCopies(VectorStoreIngestion):
                 await _pause(repos, run, reason, now=self._clock(), error=error)
             return status
 
-    async def _leave_out(self, claim: _Claim, target: _Target | None, message: str) -> None:
+    async def _leave_out(
+        self, claim: _Claim, target: _Target | None, message: str, *, code: str = "server_error"
+    ) -> None:
         """The file stays searchable in the index it is in, and the run counts it as failed. What was written for it
         is kept, for a resume that tries it again.
         """
@@ -677,6 +679,7 @@ class _FileCopies(VectorStoreIngestion):
                     claim,
                     {
                         "status": VectorStoreJobStatus.FAILED,
+                        "last_error_code": code,
                         "last_error": message[:1024],
                         "failed_after_pauses": None if run is None else run.pauses,
                         "updated_at": now,

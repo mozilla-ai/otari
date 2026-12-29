@@ -413,7 +413,8 @@ class VectorStoreReindexResumeRequest(BaseModel):
         default=False,
         description=(
             "Go on without the files that failed before this pause. By default they are tried again. One that fails "
-            "later pauses the re-index again."
+            "later pauses the re-index again, unless it was started with `skip_failed_files`: that allowance holds "
+            "throughout, and no resume changes it."
         ),
     )
     retry_skipped_files: bool = Field(
@@ -453,6 +454,10 @@ class SearchAccess(BaseModel):
     keys_without_model: int
 
 
+def tokens_of(text_bytes: int) -> int:
+    return -(-text_bytes // 4)
+
+
 def _usd(amount: Decimal | None) -> str | None:
     return None if amount is None else f"{quantize_cost(amount):.6f}"
 
@@ -468,7 +473,11 @@ class VectorStoreReindexEstimate(BaseModel):
     to: EmbeddingSettings
     file_count: int = Field(description="The files left to embed.")
     estimated_tokens: int = Field(description="Their text at about four bytes a token, overlap included.")
-    estimated_cost_usd: str | None = Field(description="Null where the model has no known price.")
+    estimated_cost_usd: str | None = Field(
+        description=(
+            "Null where the model has no known price. A deployment that requires prices then refuses the start (402)."
+        )
+    )
     estimated_index_bytes: int | None = Field(
         description=(
             "The text and vectors the new index will hold, before what the database adds. Null when "
@@ -506,7 +515,7 @@ class VectorStoreReindexEstimate(BaseModel):
                 },
                 "to": {"embedding_model": target.embedding_model, "embedding_dimension": dimension},
                 "file_count": files,
-                "estimated_tokens": -(-text_bytes // 4),
+                "estimated_tokens": tokens_of(text_bytes),
                 "estimated_cost_usd": _usd(cost),
                 "estimated_index_bytes": None if dimension is None else text_bytes + chunks * dimension * 4,
                 "passages_split_above_tokens": text_limit,
@@ -555,6 +564,12 @@ class VectorStoreReindexObject(BaseModel):
     from_: EmbeddingSettings = Field(alias="from")
     to: EmbeddingSettings
     file_counts: FileCounts
+    skip_failed_files: bool = Field(
+        description=(
+            "Whether it was started to leave out files that cannot be brought over, up to one in ten. Asking again "
+            "for a re-index under way does not change it."
+        )
+    )
     estimated_cost_usd: str | None = Field(
         description="What the start expected the whole re-index to cost. Null where the model had no known price."
     )
@@ -582,6 +597,7 @@ class VectorStoreReindexObject(BaseModel):
                 },
                 "to": {"embedding_model": row.to_embedding_model, "embedding_dimension": row.to_embedding_dimension},
                 "file_counts": counts,
+                "skip_failed_files": row.skip_failed_files,
                 "estimated_cost_usd": _usd(row.estimated_cost),
                 "cost_usd": _usd(row.cost),
                 "error": None if row.reason is None else {"code": row.reason, "message": row.error or ""},

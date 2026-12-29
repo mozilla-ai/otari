@@ -401,6 +401,8 @@ async def run_passthrough(
     rate_limit_checked: bool = False,
     within_request: str | None = None,
     capability: EndpointCapability | None = None,
+    estimated_tokens: int = 0,
+    check_funds: bool = True,
 ) -> PassthroughOutcome[ResultT]:
     """``enforce_require_pricing`` is honored only on the resolve-first path; a
     ``reserve_before_resolve`` route skips the gate and serves unpriced.
@@ -414,6 +416,9 @@ async def run_passthrough(
 
     ``capability`` is what the endpoint needs of a provider: a catalog id lands on an offering that
     has it, and a provider without it is refused.
+
+    ``estimated_tokens`` is held against token limits while the call runs. ``check_funds`` is False only to price a
+    call that ``call_provider`` never sends: the organization's balance is neither asked nor charged.
     """
     request_id = within_request or str(uuid.uuid4())
     if within_request is None:
@@ -510,6 +515,7 @@ async def run_passthrough(
                 # Freeness is priced on the resolved target once there is one, as the request is billed.
                 model=model if row_provider is None else row_model,
                 pricing_provider=row_provider,
+                estimated_tokens=estimated_tokens,
                 strategy=config.budget_strategy,
                 counts_toward_budget=not budget_exempt,
                 scope=BudgetScopeRequest(api_key=api_key, provider_instance=row_provider),
@@ -598,6 +604,8 @@ async def run_passthrough(
                     **error_headers(UNSUPPORTED_ENDPOINT),
                 )
             )
+        if not check_funds:
+            return served, None
         try:
             charge = await admit_deployment_paid(
                 billing_port_on(raw_request, db),

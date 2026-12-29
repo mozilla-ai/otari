@@ -1,7 +1,7 @@
-"""Add what a vector store re-index was expected to cost, and what it has cost.
+"""Add what a vector store re-index was expected to cost, what it has cost, and why each file failed.
 
-Both are null for a run started before, and for one whose model has no known price.
-A downgrade forgets them; the usage rows keep every call.
+Both costs are null for a run started before, and for one whose model has no known price. The code of a file's
+failure is null for one that failed before. A downgrade forgets them; the usage rows keep every call.
 
 Revision ID: d3f7b1a9c5e8
 Revises: ea33948b600a
@@ -19,6 +19,7 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 _RUNS = "vector_store_reindexes"
+_JOBS = "vector_store_jobs"
 
 
 def _in_one_step() -> None:
@@ -31,9 +32,11 @@ def upgrade() -> None:
     _in_one_step()
     op.add_column(_RUNS, sa.Column("estimated_cost", sa.Numeric(18, 6), nullable=True))
     op.add_column(_RUNS, sa.Column("cost", sa.Numeric(18, 6), nullable=True))
+    op.add_column(_JOBS, sa.Column("last_error_code", sa.String(64), nullable=True))
 
 
 def downgrade() -> None:
     _in_one_step()
+    op.drop_column(_JOBS, "last_error_code")
     op.drop_column(_RUNS, "cost")
     op.drop_column(_RUNS, "estimated_cost")

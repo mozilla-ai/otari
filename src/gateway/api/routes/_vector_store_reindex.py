@@ -2,7 +2,8 @@
 the provider.
 
 ``run_passthrough`` refuses here exactly what it will refuse the workers later: a model the key may not use, a
-country, a missing price, a budget the whole run does not fit in. The hold it takes for the whole run is given back at
+country, a missing price, a dollar or token budget the whole run does not fit in. A request limit is asked for one call
+only, since how many the run will make is not known yet. The hold it takes for the whole run is given back at
 once, since each embedding call of the run takes its own.
 """
 
@@ -18,17 +19,20 @@ from gateway.api.deps import PortSessionDep, key_outside_budgets
 from gateway.api.routes._passthrough import run_passthrough
 from gateway.api.routes.embeddings import USAGE_ENDPOINT, refuse_non_embedding
 from gateway.core.config import GatewayConfig
-from gateway.core.error_codes import INSUFFICIENT_FUNDS, error_code_of
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
+from gateway.schemas.vector_stores import tokens_of
 from gateway.services.budgets import ZERO, BudgetService, estimate_cost
 from gateway.services.catalog import EMBEDDING
 from gateway.services.inference import EMBEDDINGS_BILLING
 from gateway.services.log_writer import LogWriter
+from gateway.services.model_access import resolve_request_allowlist
 from gateway.services.pricing import can_price
 from gateway.services.pricing_service import model_context_window
 from gateway.services.provider_kwargs import ResolvedProvider, resolve_provider_selector
-from gateway.services.vector_stores import EmbeddingPrice
+from gateway.services.providers import load_request_provider_filter
+from gateway.services.vector_stores import EmbeddingPrice, ReachedModel
+from gateway.services.workspace_scope import organization_for_workspace_id
 
 
 class _Admitted(HTTPException):
@@ -62,39 +66,35 @@ class PassthroughReindexPayments:
         self._log_writer = log_writer
         self._budgets = budgets
 
-    def _resolved(self, model: str) -> ResolvedProvider | None:
+    async def reached(self, model: str) -> ReachedModel | None:
+        # As ``run_passthrough`` resolves it, so that this is the offering the calls are billed for.
+        workspace_id = self._api_key.workspace_id
+        organization_id = await organization_for_workspace_id(self._db, workspace_id)
+        await load_request_provider_filter(self._db, organization_id, workspace_id)
         try:
             resolved = resolve_provider_selector(
-                self._config, model, self._api_key.user_id, workspace_id=self._api_key.workspace_id
+                self._config,
+                model,
+                self._api_key.user_id,
+                workspace_id=workspace_id,
+                capability=EMBEDDING,
+                allowlist=await resolve_request_allowlist(self._db, self._api_key),
             )
         except (ValueError, AnyLLMError):
             return None
-        return resolved
-
-    def reaches(self, model: str) -> str | None:
-        resolved = self._resolved(model)
-        return None if resolved is None else f"{resolved.instance}:{resolved.model}"
-
-    def text_limit(self, model: str) -> int | None:
-        resolved = self._resolved(model)
-        return None if resolved is None else model_context_window(resolved.provider.value, resolved.model)
+        return ReachedModel(
+            target=f"{resolved.instance}:{resolved.model}",
+            text_limit=model_context_window(resolved.provider.value, resolved.model),
+        )
 
     async def admit(self, model: str, *, text_bytes: int) -> EmbeddingPrice:
-        costs: list[Decimal | None] = []
-        await self._ask(self._api_key, model, text_bytes, costs)
-        return _last(costs)
+        return await self._ask(self._api_key, model, text_bytes)
 
     async def price(self, model: str, *, text_bytes: int) -> EmbeddingPrice:
-        costs: list[Decimal | None] = []
-        try:
-            await self._ask(key_outside_budgets(self._api_key), model, text_bytes, costs)
-        except HTTPException as exc:
-            # The organization's balance is not one of the key's budgets.
-            if error_code_of(exc.headers) != INSUFFICIENT_FUNDS or not costs:
-                raise
-        return _last(costs)
+        return await self._ask(key_outside_budgets(self._api_key), model, text_bytes, check_funds=False)
 
-    async def _ask(self, api_key: APIKey, model: str, text_bytes: int, costs: list[Decimal | None]) -> None:
+    async def _ask(self, api_key: APIKey, model: str, text_bytes: int, *, check_funds: bool = True) -> EmbeddingPrice:
+        costs: list[Decimal | None] = []
         try:
             await run_passthrough(
                 endpoint=USAGE_ENDPOINT,
@@ -113,14 +113,13 @@ class PassthroughReindexPayments:
                 enforce_require_pricing=True,
                 billing=EMBEDDINGS_BILLING,
                 capability=EMBEDDING,
+                estimated_tokens=tokens_of(text_bytes),
+                check_funds=check_funds,
             )
         except _Admitted:
             pass
-
-
-def _last(costs: list[Decimal | None]) -> EmbeddingPrice:
-    """Priced again once a hosted provider's own rate is known, so the last one is what a call will cost."""
-    return EmbeddingPrice(cost_usd=costs[-1] if costs else None)
+        # Priced again once a hosted provider's own rate is known, so the last one is what a call will cost.
+        return EmbeddingPrice(cost_usd=costs[-1] if costs else None)
 
 
 def _noting(costs: list[Decimal | None], text_bytes: int) -> Callable[[ModelPricing | None], Decimal]:

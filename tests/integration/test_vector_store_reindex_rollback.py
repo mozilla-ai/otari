@@ -53,6 +53,7 @@ from .test_vector_store_reindexing import (
     _collection,
     _drive,
     _files_in,
+    _on_store,
     _run,
     _search,
     _served,
@@ -169,6 +170,8 @@ def test_the_index_a_store_went_back_to_is_never_deleted_and_the_other_is_on_tim
     refused = _act(client, api_key_header, ready, moved, "delete_old_index", expected=409)
     assert "went back" in refused["detail"]
     assert _collection(fake_db, ready, 2)
+    kept = _on_store(client, ready, lambda repos, store: repos.reindexes.kept_indexes(store.id))
+    assert kept == [(2, f"otari_{ready}_v2")]
 
     clock.now += _WEEK
     _drive(client, worker, clock)
@@ -535,6 +538,25 @@ def test_a_spent_budget_stops_going_back_only_if_files_are_to_be_embedded(
     _back(client, api_key_header, ready, moved)
     _drive(client, worker, clock)
     assert _uses(test_db, ready) == (1, _SMALL)
+
+
+def test_going_back_to_an_index_that_was_never_made_needs_a_budget_to_make_it(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    embeddings: TwoModels,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    first = _start(client, api_key_header, ready)["id"]
+    _drive(client, worker, clock)
+    price = {"model_key": _SMALL, "input_price_per_million": 1_000_000, "output_price_per_million": 0.0}
+    assert client.post(f"{API_ROOT}/pricing", json=price, headers=master_key_header).status_code == 200
+    _budget(client, master_key_header, test_db, 0)
+    _back(client, api_key_header, ready, first, expected=403)
+    assert test_db.query(VectorStoreReindex).count() == 1
 
 
 @pytest.mark.parametrize("while_", ["paused", "cancelled"])
