@@ -15,18 +15,26 @@ from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
+from gateway.api.routes import _passthrough
 from gateway.api.routes._vector_store_reindex import PassthroughReindexPayments
 from gateway.core.config import API_ROOT
 from gateway.exceptions.vector_stores_exceptions import ReindexInProgressError, ReindexUnnecessaryError
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import Workspace
 from gateway.models.users import User
-from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob, VectorStoreReindex
+from gateway.models.vector_stores import (
+    VectorStore,
+    VectorStoreFile,
+    VectorStoreFilePublication,
+    VectorStoreJob,
+    VectorStoreReindex,
+)
 from gateway.ports.billing_port import BillingPort
 from gateway.rate_limit import UserRateLimiter
 from gateway.repositories.vector_stores import (
@@ -37,6 +45,7 @@ from gateway.repositories.vector_stores import (
     VectorStoreRepository,
     WorkspaceMove,
 )
+from gateway.services.budgets import refund_reservation
 from gateway.services.vector_stores import VectorStoreReindexing, _workspace_reindexes, start_reindex
 from gateway.services.vector_stores._reindexes import already_moving
 from gateway.types.key_scope import KeyScope
@@ -441,6 +450,109 @@ def test_a_store_whose_new_text_does_not_fit_the_budget_is_refused_by_name_and_t
     assert (started["started"], _moving(test_db)) == (1, {other})
     # The next call is refused as a whole, so a client that repeats it stops.
     _post(client, api_key_header, expected=403)
+
+
+def _refund_that_fails(monkeypatch: pytest.MonkeyPatch, *, nth: int) -> list[int]:
+    """Giving back the nth token hold of the request breaks on the database; the holds given back or not."""
+    holds: list[int] = []
+
+    async def broken(db: AsyncSession, handle: Any) -> None:
+        if handle.token_estimate:
+            holds.append(handle.token_estimate)
+            if len(holds) == nth:
+                await db.execute(text("SELECT 1 / 0"))
+        await refund_reservation(db, handle)
+
+    monkeypatch.setattr(_passthrough, "refund_reservation", broken)
+    return holds
+
+
+@pytest.mark.parametrize("last", [False, True], ids=["others_follow", "last_store"])
+def test_a_second_check_whose_hold_stays_leaves_its_store_and_goes_on(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    last: bool,
+) -> None:
+    stores = sorted((ready, _add(test_db, ready)))
+    grown = stores[-1 if last else 0]
+    _budget(client, master_key_header, test_db, token_limit=100_000)
+    for store_id in stores:
+        _add_file(test_db, store_id, text_bytes=400)
+    _filled_while_asked(monkeypatch, test_db, grown, 1)
+    holds = _refund_that_fails(monkeypatch, nth=2)
+    started = _post(client, api_key_header)
+    assert len(holds) == 2
+    assert [(entry["vector_store_id"], entry["refusal"]["code"]) for entry in started["refusals"]] == [
+        (grown, "check_unavailable")
+    ]
+    assert (started["started"], _moving(test_db)) == (1, set(stores) - {grown})
+
+
+@pytest.mark.parametrize(("embedded", "limit", "fits"), [(True, 1000, True), (False, 1000, True), (False, 900, False)])
+def test_a_second_check_asks_for_what_the_stores_started_still_have_to_embed(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    embedded: bool,
+    limit: int,
+    fits: bool,
+) -> None:
+    _price(client, master_key_header, 1_000_000)
+    _budget(client, master_key_header, test_db, limit)
+    first, second = sorted((ready, _add(test_db, ready)))
+    _add_file(test_db, first, text_bytes=600 * 4)
+    _add_file(test_db, second, text_bytes=300 * 4)
+    steps: list[int] = []
+    wait = VectorStoreRepository.limit_lock_waits
+
+    async def meanwhile(self: VectorStoreRepository, milliseconds: int) -> None:
+        steps.append(milliseconds)
+        if len(steps) == 2:
+            _add_file(test_db, second, text_bytes=10 * 4)
+            if embedded:
+                _embedded(test_db, first, cost=600)
+        await wait(self, milliseconds)
+
+    monkeypatch.setattr(VectorStoreRepository, "limit_lock_waits", meanwhile)
+    started = _post(client, api_key_header)
+    assert started["started"] == (2 if fits else 1)
+    assert [entry["refusal"]["code"] for entry in started["refusals"]] == ([] if fits else ["budget_exceeded"])
+
+
+def _embedded(test_db: Session, store_id: str, *, cost: int) -> None:
+    """Every file of the store is in the next index, and its embedding was paid for."""
+    for file in test_db.query(VectorStoreFile).filter(VectorStoreFile.vector_store_id == store_id):
+        test_db.add(
+            VectorStoreFilePublication(
+                vector_store_id=store_id,
+                file_id=file.file_id,
+                index_version=2,
+                generation=uuid.uuid4(),
+                chunk_count=1,
+                usage_bytes=file.usage_bytes,
+            )
+        )
+    test_db.execute(update(User).where(User.user_id == "default").values(spend=User.spend + cost))
+    test_db.commit()
+
+
+@pytest.mark.parametrize("path", [_ALL, f"{_ALL}/estimate", f"{_ALL}/resume"], ids=["start", "estimate", "resume"])
+def test_a_call_with_nothing_to_do_counts_one_request_against_the_rate_limit(
+    client: TestClient, api_key_header: dict[str, str], ready: str, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    limiter = UserRateLimiter(InMemoryRateLimitStore(), 2)
+    monkeypatch.setattr(cast(Any, client.app).state, "rate_limiter", limiter)
+    # The store is on this model, and nothing is paused.
+    body = None if path.endswith("resume") else {"embedding_model": _SMALL}
+    statuses = [client.post(path, json=body, headers=api_key_header).status_code for _ in range(3)]
+    assert statuses == [200, 200, 429]
 
 
 def test_a_start_asked_about_more_than_once_and_an_estimate_each_count_one_request_against_the_rate_limit(

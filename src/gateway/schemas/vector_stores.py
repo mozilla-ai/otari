@@ -742,8 +742,9 @@ class WorkspaceReindexEstimate(BaseModel):
 
 
 class ReindexRefusal(BaseModel):
-    """Why a store is left as it was. ``store_busy`` passes: something else was changing it. ``server_error`` may pass,
-    so it is worth a few more tries. Any other code is what an embeddings call would be refused with.
+    """Why a store is left as it was. ``store_busy`` (something else was changing it) and ``check_unavailable`` (what
+    the key may spend could not be checked) pass. ``server_error`` may pass, so it is worth a few more tries. Any
+    other code is what an embeddings call would be refused with.
     """
 
     code: str
@@ -766,8 +767,8 @@ class WorkspaceReindexStart(BaseModel):
     started: int = Field(description="The re-indexes this call started.")
     refusals: list[WorkspaceReindexRefusal] = Field(
         description=(
-            "The stores this call tried and could not start, those that are busy first, 500 at most. They are still "
-            "`to_move`."
+            "The stores this call tried and could not start, those that only have to wait first, 500 at most. They "
+            "are still `to_move`."
         )
     )
     store_counts: StoreStandings
@@ -827,12 +828,14 @@ class WorkspaceReindexResume(BaseModel):
     refused: int = Field(description="Those that stay paused until the reason `data` gives is put right.")
     left: int = Field(
         description=(
-            "Those still paused that another call may resume: not reached in time, busy, or paused since this one "
-            "began."
+            "Those still paused that another call may resume: not reached in time, held up for a reason that "
+            "passes, or paused since this one began."
         )
     )
     data: list[WorkspaceReindexResumeStore] = Field(
-        description="Those resumed, then those refused or busy, 500 at most. The counts are of them all."
+        description=(
+            "Those refused, then those only held up, then those resumed, 500 at most. The counts are of them all."
+        )
     )
 
 

@@ -27108,7 +27108,7 @@
         "type": "object"
       },
       "ReindexRefusal": {
-        "description": "Why a store is left as it was. ``store_busy`` passes: something else was changing it. ``server_error`` may pass,\nso it is worth a few more tries. Any other code is what an embeddings call would be refused with.",
+        "description": "Why a store is left as it was. ``store_busy`` (something else was changing it) and ``check_unavailable`` (what\nthe key may spend could not be checked) pass. ``server_error`` may pass, so it is worth a few more tries. Any\nother code is what an embeddings call would be refused with.",
         "properties": {
           "code": {
             "title": "Code",
@@ -41055,7 +41055,7 @@
         "description": "What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. At zero\nthere is nothing more to resume until what ``data`` says of those ``refused`` is put right.",
         "properties": {
           "data": {
-            "description": "Those resumed, then those refused or busy, 500 at most. The counts are of them all.",
+            "description": "Those refused, then those only held up, then those resumed, 500 at most. The counts are of them all.",
             "items": {
               "$ref": "#/components/schemas/WorkspaceReindexResumeStore"
             },
@@ -41063,7 +41063,7 @@
             "type": "array"
           },
           "left": {
-            "description": "Those still paused that another call may resume: not reached in time, busy, or paused since this one began.",
+            "description": "Those still paused that another call may resume: not reached in time, held up for a reason that passes, or paused since this one began.",
             "title": "Left",
             "type": "integer"
           },
@@ -41183,7 +41183,7 @@
             "type": "string"
           },
           "refusals": {
-            "description": "The stores this call tried and could not start, those that are busy first, 500 at most. They are still `to_move`.",
+            "description": "The stores this call tried and could not start, those that only have to wait first, 500 at most. They are still `to_move`.",
             "items": {
               "$ref": "#/components/schemas/WorkspaceReindexRefusal"
             },

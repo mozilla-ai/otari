@@ -67,6 +67,15 @@ def runs_among(reindex_ids: Collection[str]) -> Subquery:
     )
 
 
+def active_among(reindex_ids: Collection[str]) -> Subquery:
+    run = VectorStoreReindex
+    return (
+        select(run.id, run.vector_store_id, run.to_index_version)
+        .where(run.id.in_(list(reindex_ids)), run.status.in_(ACTIVE_REINDEX))
+        .subquery()
+    )
+
+
 def paused_runs(audience: StoreAudience) -> Subquery:
     """Those of every store ``audience`` reaches that is not being deleted. ``model`` is what the new index is made
     with once it is ``prepared``, since the name may reach another model by now, and the name until then.

@@ -9,6 +9,7 @@ from sqlalchemy import (
     ColumnElement,
     Select,
     String,
+    Subquery,
     and_,
     case,
     cast,
@@ -43,7 +44,7 @@ from gateway.repositories.vector_stores.vector_store_job_repository import (
     in_a_run,
     left_out_of_run,
 )
-from gateway.repositories.vector_stores.vector_store_reindex_repository import paused_runs, runs_among
+from gateway.repositories.vector_stores.vector_store_reindex_repository import active_among, paused_runs, runs_among
 from gateway.repositories.vector_stores.vector_store_repository import (
     FOREIGN_KEY_VIOLATION,
     UNIQUE_VIOLATION,
@@ -480,6 +481,18 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         left_out = LeftOut(
             runs.c.id, skipped=not retry_skipped, failed_before_pause=runs.c.pauses if skip_failed else None
         )
+        return await self._left_of(runs, left_out)
+
+    async def left_of_active(self, reindex_ids: Collection[str]) -> dict[str, int]:
+        """The bytes of text those of these runs that have not ended still embed, by run id; no entry for a run with
+        nothing left.
+        """
+        if not reindex_ids:
+            return {}
+        runs = active_among(reindex_ids)
+        return await self._left_of(runs, LeftOut(runs.c.id, skipped=True))
+
+    async def _left_of(self, runs: Subquery, left_out: LeftOut) -> dict[str, int]:
         result = await self.db.execute(
             select(runs.c.id, func.coalesce(func.sum(VectorStoreFile.usage_bytes), 0))
             .select_from(runs)

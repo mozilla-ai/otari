@@ -24030,8 +24030,9 @@ export interface components {
         };
         /**
          * ReindexRefusal
-         * @description Why a store is left as it was. ``store_busy`` passes: something else was changing it. ``server_error`` may pass,
-         *     so it is worth a few more tries. Any other code is what an embeddings call would be refused with.
+         * @description Why a store is left as it was. ``store_busy`` (something else was changing it) and ``check_unavailable`` (what
+         *     the key may spend could not be checked) pass. ``server_error`` may pass, so it is worth a few more tries. Any
+         *     other code is what an embeddings call would be refused with.
          */
         ReindexRefusal: {
             /** Code */
@@ -30074,12 +30075,12 @@ export interface components {
         WorkspaceReindexResume: {
             /**
              * Data
-             * @description Those resumed, then those refused or busy, 500 at most. The counts are of them all.
+             * @description Those refused, then those only held up, then those resumed, 500 at most. The counts are of them all.
              */
             data: components["schemas"]["WorkspaceReindexResumeStore"][];
             /**
              * Left
-             * @description Those still paused that another call may resume: not reached in time, busy, or paused since this one began.
+             * @description Those still paused that another call may resume: not reached in time, held up for a reason that passes, or paused since this one began.
              */
             left: number;
             /**
@@ -30138,7 +30139,7 @@ export interface components {
             object: "vector_store.workspace_reindex";
             /**
              * Refusals
-             * @description The stores this call tried and could not start, those that are busy first, 500 at most. They are still `to_move`.
+             * @description The stores this call tried and could not start, those that only have to wait first, 500 at most. They are still `to_move`.
              */
             refusals: components["schemas"]["WorkspaceReindexRefusal"][];
             search_access: components["schemas"]["SearchAccess"] | null;

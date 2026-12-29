@@ -19,7 +19,7 @@ from any_llm.exceptions import AnyLLMError
 from fastapi import HTTPException, Request, Response, status
 
 from gateway.api.deps import PortSessionDep, key_kept, key_outside_budgets
-from gateway.api.routes._passthrough import StoppedBeforeSendingError, run_passthrough
+from gateway.api.routes._passthrough import StoppedBeforeSendingError, admit_passthrough, run_passthrough
 from gateway.api.routes.embeddings import USAGE_ENDPOINT, refuse_non_embedding
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import (
@@ -92,6 +92,10 @@ class PassthroughReindexPayments:
         self._budgets = budgets
         self._request_counted = False
 
+    async def count_request(self) -> None:
+        await admit_passthrough(raw_request=self._raw_request, response=self._response, api_key=self._api_key)
+        self._request_counted = True
+
     async def reached(self, model: str) -> ReachedModel | None:
         # As ``run_passthrough`` resolves it, so that this is the offering the calls are billed for.
         workspace_id = self._api_key.workspace_id
@@ -149,13 +153,14 @@ class PassthroughReindexPayments:
             held = [(name, size) for name, size in texts.items() if size is not None]
             if held:
                 await self._hold_all(held)
-        except _InterruptedError as exc:
-            raise exc.cause from None
-        except HTTPException as exc:
-            return _as_refusal(exc)
-        except Exception:
-            # The caller goes on to other stores on this session.
+        except Exception as exc:
+            # The caller goes on to other stores on this session, and a refusal does not tell of a give-back that
+            # failed.
             await self._uow.abandon()
+            if isinstance(exc, _InterruptedError):
+                raise exc.cause from None
+            if isinstance(exc, HTTPException):
+                return _as_refusal(exc)
             raise
         return price
 
@@ -236,8 +241,13 @@ def _refusal_of(exc: HTTPException) -> ModelRefusal:
 
 
 def _as_refusal(exc: HTTPException) -> ModelRefusal:
-    default = PROVIDER_ERROR if exc.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR else INVALID_REQUEST
-    return ModelRefusal(error_code_of(exc.headers) or default, str(exc.detail))
+    passes = exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    default = INVALID_REQUEST
+    if passes:
+        default = "check_unavailable"
+    elif exc.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR:
+        default = PROVIDER_ERROR
+    return ModelRefusal(error_code_of(exc.headers) or default, str(exc.detail), passes=passes)
 
 
 def _noting(costs: list[Decimal | None], text_bytes: int) -> Callable[[ModelPricing | None], Decimal]:

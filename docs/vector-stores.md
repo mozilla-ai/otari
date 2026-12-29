@@ -891,6 +891,9 @@ a page at a time, each with its `standing`:
 | `moving_elsewhere` | Being re-indexed to another model or dimension, even if it is on this one today | Nothing: cancel that one first |
 | `on_model` | Already on this model and dimension | Nothing |
 
+A store is on the model by the model's name. One [pinned](#the-embedding-model) to what the name used
+to point at counts as `on_model`, so a start does not move it.
+
 **The budget.** The start is refused (403), and no store moves, when the stores
 left to move do not fit the dollar and token limits of the budgets that apply to
 the key together. As for one store, nothing is held afterwards. If the budget runs out during the move, each
@@ -904,23 +907,27 @@ whose model this key may not use, or that has no price where one is required,
 stays paused, and the others go on. The answer counts the `resumed`, the
 `refused` and those `left`, and `data` gives each store with its `refusal`. If
 `left` is above zero, make the same call again: one call stops after 20 seconds or
-500 resumed, a store that something else was changing is `store_busy`, and one that
-pauses meanwhile waits for the next. After a call that resumed none, wait a moment
-first. Stop when `left` is zero. Those `refused` then need what their `refusal`
-says put right, but `server_error` may pass: try it a few more times. Only what is
-paused is resumed, so repeating the call is safe.
+500 resumed, one that pauses meanwhile waits for the next, and some are held up for
+a reason that passes, such as `store_busy` (something else was changing the store)
+or `check_unavailable` (what the key may spend could not be checked). After a call
+that resumed none, wait a moment first. Stop when `left` is zero, or when the call
+itself is refused. Those `refused` need what their `refusal` says put right, but
+`server_error` may pass: try it a few more times. Only what is paused is resumed, so
+repeating the call is safe. A 503 for the whole call passes too: nothing resumed.
 
 **Calling again is safe.** It starts only the stores still `to_move`. The answer
 says how many it `started`. If `store_counts.to_move` is above zero, make the same
 call again: one call stops starting after 20 seconds, and a store added since it
 began waits for the next. `refusals` says why for each store that could not be
-started. `store_busy` passes, since something else was changing the store: wait a
-moment and repeat. `server_error` may pass. Stop when `to_move` is zero, or when a
-few calls in a row have started none and give nothing but `server_error`. A budget
-that no longer covers what is left refuses the next call as a whole.
+started. `store_busy` and `check_unavailable` pass: wait a moment and repeat.
+`server_error` may pass. Stop when `to_move` is zero, when the call itself is
+refused, or when a few calls in a row have started none and give nothing but
+`server_error`. A budget that no longer covers what is left refuses the next call as
+a whole. A 503 for the whole call passes: nothing started.
 
 A store that gained text since the budget was checked is checked again before it
-starts, twice at most. After that it starts anyway, as a single store does, and
+starts, twice at most, together with what the call still has to embed for the
+others. After that it starts anyway, as a single store does, and
 each embedding call is checked when it is made. A resume does the same.
 
 A store whose re-index failed or was cancelled is `to_move` again, so another call
@@ -929,7 +936,8 @@ starts it again, and embeds its files again. Look at `filter=failed` and
 
 **Following it.** Ask for the estimate again: the move is over when `to_move` and
 `moving` are both zero. That works to the end, even if the model's name is changed
-or removed meanwhile. List the re-indexes for the progress of each and for why
+or removed meanwhile. Each estimate, start and resume counts as one request against
+the key's rate limit. List the re-indexes for the progress of each and for why
 one is paused.
 
 ### Files

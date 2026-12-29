@@ -92,6 +92,8 @@ class ReachedModel:
 class ModelRefusal:
     code: str
     message: str
+    passes: bool = False
+    """Whether the same call can work later with nothing put right."""
 
 
 @dataclass(frozen=True)
@@ -136,6 +138,10 @@ async def _left_of(
 
 class ReindexPayments(Protocol):
     """The calling key, as whoever pays for the embedding calls. ``text_bytes`` is all the text still to embed."""
+
+    async def count_request(self) -> None:
+        """Against the key's rate limit, which refuses. What is asked afterwards counts no more."""
+        ...
 
     async def reached(self, model: str) -> ReachedModel | None:
         """What this name resolves to for the key, None when it does not."""

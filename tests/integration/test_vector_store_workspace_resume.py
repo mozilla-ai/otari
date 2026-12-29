@@ -27,7 +27,7 @@ from gateway.models.usage import UsageLog
 from gateway.models.users import User
 from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob, VectorStoreReindex
 from gateway.rate_limit import UserRateLimiter
-from gateway.repositories.vector_stores import VectorStoreRepositories
+from gateway.repositories.vector_stores import VectorStoreRepositories, VectorStoreRepository
 from gateway.services.budgets import refund_reservation
 from gateway.services.pricing_service import resolve_model_pricing
 from gateway.services.vector_stores import _workspace_reindexes
@@ -43,7 +43,17 @@ from .test_vector_store_ingestion import (
 from .test_vector_store_reindex_routes import _budget, _new_key
 from .test_vector_store_reindexing import _LARGE, _SMALL, embeddings  # noqa: F401
 from .test_vector_store_search import fake_db  # noqa: F401
-from .test_vector_store_workspace_reindex import _ALL, _add, _add_file, _counts, _estimate, _noted_lock_waits, _post
+from .test_vector_store_workspace_reindex import (
+    _ALL,
+    _add,
+    _add_file,
+    _counts,
+    _embedded,
+    _estimate,
+    _noted_lock_waits,
+    _post,
+    _refund_that_fails,
+)
 
 _ADA = "openai:text-embedding-ada-002"
 
@@ -260,8 +270,8 @@ def test_a_model_the_key_may_not_use_holds_back_its_own_runs_only(
         runs[_LARGE]: None,
         **dict.fromkeys((runs[_ADA], runs[_SMALL], finished), "model_not_allowed"),
     }
-    assert answer["data"][0]["reindex_id"] == runs[_LARGE]
-    assert all(entry["refusal"]["message"] for entry in answer["data"][1:])
+    assert answer["data"][-1]["reindex_id"] == runs[_LARGE]
+    assert all(entry["refusal"]["message"] for entry in answer["data"][:-1])
     assert _still_paused(test_db) == {runs[_ADA], runs[_SMALL], finished}
     # What this key could not resume is there for one that can.
     again = _resume(client, headers)
@@ -493,7 +503,10 @@ def test_a_run_whose_new_model_the_key_cannot_use_is_refused_for_that(
 
     monkeypatch.setattr(_workspace_reindexes, "resume_reindex", meanwhile)
     answer = _resume(client, headers)
-    assert (_counted(answer), _outcomes(answer)) == ((1, 1, 0), {first: None, second: "model_not_allowed"})
+    # Refused for good by the next call, which asks about them all anew.
+    assert (_counted(answer), _outcomes(answer)) == ((1, 0, 1), {first: None, second: "model_not_allowed"})
+    answer = _resume(client, headers)
+    assert (_counted(answer), _outcomes(answer)) == ((0, 1, 0), {second: "model_not_allowed"})
 
 
 def test_a_resume_that_asks_about_many_models_counts_one_request_against_the_rate_limit(
@@ -526,6 +539,82 @@ def test_a_resume_that_asks_about_many_models_counts_one_request_against_the_rat
     assert (_counted(answer), again) == ((2, 1, 0), [models[1]])
     # The refused one is still paused, so this asks again.
     _resume(client, headers, expected=429)
+
+
+def _grows_before_its_turn(
+    monkeypatch: pytest.MonkeyPatch, test_db: Session, run_id: str, *, text_bytes: int, embedded: str | None = None
+) -> None:
+    """That run's store gains a file once the other was resumed, and the other's work may be done by then."""
+    stores = {run.id: run.vector_store_id for run in test_db.query(VectorStoreReindex)}
+    test_db.rollback()
+    steps: list[int] = []
+    wait = VectorStoreRepository.limit_lock_waits
+
+    async def meanwhile(self: VectorStoreRepository, milliseconds: int) -> None:
+        steps.append(milliseconds)
+        if len(steps) == 2:
+            _add_file(test_db, stores[run_id], text_bytes=text_bytes)
+            if embedded is not None:
+                _embedded(test_db, stores[embedded], cost=600)
+        await wait(self, milliseconds)
+
+    monkeypatch.setattr(VectorStoreRepository, "limit_lock_waits", meanwhile)
+
+
+@pytest.mark.parametrize(("embedded", "limit", "fits"), [(True, 1000, True), (False, 1000, True), (False, 905, False)])
+def test_a_second_check_asks_for_what_the_runs_resumed_still_have_to_embed(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    embedded: bool,
+    limit: int,
+    fits: bool,
+) -> None:
+    _priced(client, master_key_header, _LARGE)
+    _budget(client, master_key_header, test_db, limit)
+    first, second = sorted(_paused(test_db, ready) for _ in range(2))
+    for run_id, tokens in ((first, 600), (second, 300)):
+        row = test_db.get(VectorStoreReindex, run_id)
+        assert row is not None
+        _add_file(test_db, row.vector_store_id, text_bytes=tokens * 4)
+    _grows_before_its_turn(monkeypatch, test_db, second, text_bytes=40, embedded=first if embedded else None)
+    answer = _resume(client, api_key_header)
+    # One refused at a second check is left: the next call asks anew.
+    assert _counted(answer) == ((2, 0, 0) if fits else (1, 0, 1))
+    assert _outcomes(answer)[second] == (None if fits else "budget_exceeded")
+
+
+def test_a_second_check_whose_hold_stays_leaves_its_run_for_the_next_call(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, second = sorted(_paused(test_db, ready, text_bytes=400) for _ in range(2))
+    _budget(client, master_key_header, test_db, token_limit=100_000)
+    _grows_before_its_turn(monkeypatch, test_db, second, text_bytes=40)
+    holds = _refund_that_fails(monkeypatch, nth=2)
+    answer = _resume(client, api_key_header)
+    assert len(holds) == 2
+    assert (_counted(answer), _outcomes(answer)) == ((1, 0, 1), {first: None, second: "check_unavailable"})
+    assert _counted(_resume(client, api_key_header)) == (1, 0, 0)
+
+
+def test_the_answer_lists_those_refused_before_those_resumed(
+    client: TestClient, master_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused = {_paused(test_db, ready, model=_ADA, visibility="workspace") for _ in range(2)}
+    for _ in range(3):
+        _paused(test_db, ready, visibility="workspace")
+    _key_id, headers = _new_key(client, master_key_header, allowed_models=[_LARGE])
+    monkeypatch.setattr(_workspace_reindexes, "_ANSWERED_AT_MOST", 2)
+    answer = _resume(client, headers)
+    assert (_counted(answer), _outcomes(answer)) == ((3, 2, 0), dict.fromkeys(refused, "model_not_allowed"))
 
 
 def test_runs_that_fail_do_not_keep_the_others_from_their_turn(
