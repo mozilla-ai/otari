@@ -97,8 +97,11 @@ belongs to another, non-enforcing organization still signs in to that one.
 
 Requiring sign-in is refused before anybody has signed in through the
 connection, since an organization cannot require a route nobody has proven
-works. It is also refused unless the request names one of the organization's
-own owners who keeps a non-SSO route, or explicitly waives that exception.
+works. Saving a different issuer, client ID or client secret starts that over:
+somebody has to sign in through the new settings before sign-in can be required,
+and sign-in that was already required stays required. It is also refused unless
+the request names one of the organization's own owners who keeps a non-SSO
+route, or explicitly waives that exception.
 
 A non-SSO route is checked rather than taken on trust: the named owner must
 hold a password, a passkey registered with this deployment, or a sign-in link
