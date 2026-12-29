@@ -1,8 +1,9 @@
 """Folds the model calls of a window's sessions into the quarters of an hour they began in."""
 
+import uuid
 from bisect import bisect_right
-from collections import defaultdict
-from collections.abc import Sequence
+from collections import Counter, defaultdict
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -14,10 +15,15 @@ from gateway.types.trace_activity import (
     ActivitySession,
     ActivitySessions,
     ActivityTask,
+    ActivityTool,
+    ActivityToolRuns,
+    ActivityToolSessions,
     ActivityWork,
     SessionTask,
     StoredCall,
+    StoredToolRun,
     TraceActivity,
+    TraceActivityTools,
 )
 from gateway.types.traces import TraceKey
 
@@ -150,6 +156,46 @@ class ActivityFold:
             return _NONE
         position = bisect_right(said, moment, key=lambda one: one.observed_at)
         return self._tasks.setdefault(said[max(0, position - 1)].task, len(self._tasks))
+
+
+class ToolFold:
+    """Counts the tool calls of a window by session and tool in each quarter of an hour."""
+
+    def __init__(self, refused: Collection[tuple[uuid.UUID, str, str]]) -> None:
+        self._refused = refused
+        self._sessions: dict[TraceKey, int] = {}
+        self._tools: dict[ActivityTool, int] = {}
+        self._runs: Counter[tuple[int, int, int]] = Counter()
+
+    def add(self, runs: Sequence[StoredToolRun]) -> None:
+        for run in runs:
+            if (run.workspace_id, run.trace_id, run.span_id) in self._refused:
+                continue
+            session = self._sessions.setdefault((run.workspace_id, run.trace_id), len(self._sessions))
+            tool = self._tools.setdefault(_tool(run), len(self._tools))
+            self._runs[(_millis(run.at) // ACTIVITY_QUARTER_MS, session, tool)] += 1
+
+    def result(self, start: datetime, end: datetime) -> TraceActivityTools:
+        sessions, runs = ActivityToolSessions(), ActivityToolRuns()
+        for workspace_id, trace_id in self._sessions:
+            sessions.id.append(trace_id)
+            sessions.workspace_id.append(workspace_id)
+        for (quarter, session, tool), count in sorted(self._runs.items()):
+            runs.session.append(session)
+            runs.at.append(quarter * ACTIVITY_QUARTER_MS)
+            runs.tool.append(tool)
+            runs.count.append(count)
+        return TraceActivityTools(
+            start=_millis(start), end=_millis(end), tools=tuple(self._tools), sessions=sessions, runs=runs
+        )
+
+
+def _tool(run: StoredToolRun) -> ActivityTool:
+    """A client names an MCP tool ``mcp__server__tool``; one the gateway ran has its server beside it."""
+    name = run.name or ""
+    parts = name.split("__")
+    is_named = name.startswith("mcp__") and len(parts) > 2
+    return ActivityTool(name, parts[1] if is_named else run.server)
 
 
 def _calls(session: ActivitySession, spans: Sequence[StoredCall]) -> list[_Call]:

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { HOUR, MINUTE, SECOND } from "./time"
-import { clocked, lasted } from "./words"
+import { clocked, clockedParts, clockedRound } from "./words"
 
 describe("clocked", () => {
   it.each([
@@ -15,14 +15,37 @@ describe("clocked", () => {
   })
 })
 
-describe("lasted", () => {
+describe("clockedRound", () => {
   it.each([
-    [20, "0.1s"],
-    [480, "0.5s"],
-    [9_900, "9.9s"],
-    [12_400, "12s"],
-    [3 * MINUTE, "3m"],
+    [HOUR, "1h"],
+    [30 * MINUTE, "30m"],
+    [HOUR + 10 * MINUTE, "1h 10m"],
+    [24 * HOUR, "24h"],
   ])("says %i ms as %s", (ms, said) => {
-    expect(lasted(ms)).toBe(said)
+    expect(clockedRound(ms)).toBe(said)
   })
+})
+
+describe("clockedParts", () => {
+  it.each([
+    [
+      6 * HOUR + 19.6 * MINUTE,
+      HOUR + 12.4 * MINUTE,
+      "6h 20m",
+      "1h 12m",
+      "5h 8m",
+    ],
+    [200.9 * HOUR, 120.95 * HOUR, "200h", "121h", "79h"],
+    [150 * HOUR, 1.5 * HOUR, "150h", "2h", "148h"],
+    [90 * SECOND, 35 * SECOND, "2m", "1m", "1m"],
+    [42 * SECOND, 12.4 * SECOND, "42s", "12s", "30s"],
+    [5 * MINUTE, 20 * SECOND, "5m", "<1m", "5m"],
+    [5 * MINUTE, 5 * MINUTE - SECOND, "5m", "5m", "<1m"],
+  ])(
+    "cuts %d ms at %d into two that add up",
+    (whole, cut, said, part, rest) => {
+      expect(clocked(whole)).toBe(said)
+      expect(clockedParts(whole, cut)).toEqual({ part, rest })
+    },
+  )
 })

@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test"
 import { API_ROOT } from "@/shared/api/client"
-import { testActivity } from "@/tests/traceActivity"
+import { testActivity, testTools } from "@/tests/traceActivity"
 import { gotoRoute, login, openNewActivity } from "./helpers"
 
 const DAY = 86_400_000
@@ -14,7 +14,10 @@ const today = () => {
   const session = (id: string, cost: number, at = now) => ({
     id,
     workspace: "research",
-    calls: [{ at, cost, model: "claude-opus-4-8", task: `acme/${id}@fix` }],
+    calls: [
+      { at, cost, model: "claude-opus-4-8", in: 2e6, task: `acme/${id}@fix` },
+      { at, model: "gpt-5.4", in: 4e5, task: `acme/${id}@fix` },
+    ],
   })
   return testActivity({
     start: now - 30 * DAY,
@@ -45,6 +48,12 @@ test.beforeEach(async ({ page }) => {
   const activity = today()
   await page.route(`**${API_ROOT}/**/traces/activity?**`, (route) =>
     route.fulfill({ json: activity }),
+  )
+  const tools = testTools([
+    { session: "dearest", workspace: "research", tool: "Bash", at: Date.now() },
+  ])
+  await page.route(`**${API_ROOT}/**/traces/activity/tools?**`, (route) =>
+    route.fulfill({ json: tools }),
   )
   await page.setViewportSize({ width: 1440, height: 1000 })
   await gotoRoute(page, "/?show=7d")
@@ -93,4 +102,23 @@ test("the day pointed at takes the room of Today beside it", async ({
   await expect(tokens).toContainText(/\w{3}, \w{3} \d/)
   await page.keyboard.press("Home")
   await expect(tokens).toContainText("Today")
+})
+
+test("a row says what was done, and its block the tokens of each model", async ({
+  page,
+}) => {
+  const row = page
+    .getByRole("region", { name: "Sessions" })
+    .getByRole("listitem")
+    .filter({ hasText: "dearest" })
+  await expect(row).toContainText("fix1 command")
+  // The pointer has to move before one it lands on: a tooltip is not opened after a key.
+  await row.hover()
+  await row.locator("svg").first().hover()
+  const card = page.getByRole("tooltip")
+  await expect(card).toHaveText("claude-opus-4-82.0Mgpt-5.4400K")
+  await row.locator("svg").first().click()
+  await expect(page).toHaveURL(
+    /\/traces\?peek=dearest&peek_workspace=research$/,
+  )
 })

@@ -9,6 +9,7 @@ import {
   picked,
   runningOf,
   sharesOf,
+  slowestOf,
   spentIn,
   whenSpent,
 } from "./ledger"
@@ -130,7 +131,7 @@ describe("the ledger", () => {
 })
 
 describe("a bin", () => {
-  it("counts the calls of every row, and how long the usual one took", () => {
+  it("counts the calls of every row, and how long each one took", () => {
     const activity = testActivity({
       sessions: [
         {
@@ -152,7 +153,56 @@ describe("a bin", () => {
     const { at } = runningOf(ledger, rows)
     const bin = binOf(ledger, rows, at, T0, T0 + HOUR)
     expect([bin.calls, bin.failed]).toEqual([4, 1])
-    expect([bin.typical, bin.slowest]).toEqual([9000, 10_000])
+    expect([...bin.took]).toEqual([20, 90, 100])
+  })
+
+  /** What the slowest tenth took, with these calls on each of the last days. */
+  const slowest = (days: number[][], failed: number[] = []) => {
+    const from = T0 - days.length * DAY
+    const ledger = ledgerOf(
+      testActivity({
+        start: from,
+        sessions: days.map((calls, day) => ({
+          id: `s${day}`,
+          calls: [
+            ...calls.map((ms) => ({ at: from + day * DAY, ms })),
+            ...failed.map((ms) => ({
+              at: from + day * DAY,
+              ms,
+              failed: true,
+            })),
+          ],
+        })),
+      }),
+    )
+    const rows = picked(ledger, NOBODY)
+    const { at } = runningOf(ledger, rows)
+    const bins = days.map((_, day) =>
+      binOf(ledger, rows, at, from + day * DAY, from + (day + 1) * DAY),
+    )
+    return slowestOf(binOf(ledger, rows, at, from, T0), bins)
+  }
+  const quick = (count: number) => Array.from({ length: count }, () => 1000)
+
+  it("takes the slowest tenth of the whole stretch, wherever its days have it", () => {
+    expect(slowest([quick(10), [...quick(8), 60_000, 30_000]])).toEqual({
+      whole: 90_000,
+      bins: [0, 90_000],
+    })
+  })
+
+  it("shares the tenth out among calls that took the same", () => {
+    expect(slowest([quick(10), quick(30)])).toEqual({
+      whole: 4000,
+      bins: [1000, 3000],
+    })
+  })
+
+  it("has none in fewer than ten calls, or in those that failed", () => {
+    expect(slowest([quick(9), []])).toEqual({ whole: 0, bins: [0, 0] })
+    expect(
+      slowest([quick(5)], [90_000, 90_000, 90_000, 90_000, 90_000]),
+    ).toEqual({ whole: 0, bins: [0] })
   })
 })
 
@@ -201,6 +251,28 @@ describe("a session's row", () => {
     ).toEqual([
       ["web", "", "Ship it"],
       ["api", "fix-login", "Tidy the docs"],
+    ])
+  })
+
+  it("counts its calls, and the tokens of each model", () => {
+    const at = T0
+    const calls = [
+      { at, model: "big", cost: 5, in: 200, out: 20 },
+      { at, model: "small", cost: 1, in: 900, out: 90 },
+      { at: at + MINUTE, model: "small", in: 0, out: 0, failed: true },
+    ]
+    const ledger = ledgerOf(testActivity({ sessions: [{ id: "a", calls }] }))
+    const [day] = sessionDays(ledger, picked(ledger, NOBODY), T0, T0 + HOUR)
+    const [row] = day.rows
+    expect([row.calls, row.failed, row.tokens]).toEqual([3, 1, 1210])
+    expect(
+      [...row.tokensByModel].map(([lane, tokens]) => [
+        ledger.models[lane].name,
+        tokens,
+      ]),
+    ).toEqual([
+      ["big", 220],
+      ["small", 990],
     ])
   })
 })
