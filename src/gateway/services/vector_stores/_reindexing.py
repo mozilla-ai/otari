@@ -913,7 +913,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
             database = await self._database_of(repos, store)
             region = store.collection_region or region_of(database)
             database = replace(database, region=region)
-            self._check_fits(store, current, database, model, dimension)
+            self._check_fits(store, current, database, model, dimension, _ways_out(run, wanted, model))
             first = not current.to_collection_attempted
             await repos.reindexes.change(current, {"to_collection_attempted": True})
             # Before the index is made: it stays if this run is cancelled, and the next one is to make the same.
@@ -932,9 +932,7 @@ class VectorStoreReindexing(VectorStoreIngestion):
             elif run.rolls_back is not None:
                 # Made with the store, by its first upload or by an earlier return.
                 refused += f" The old index may be for vectors of another size than {model} answers with now."
-                if wanted != model:
-                    refused += f" If {wanted} was pointed at another model since, point it back and go back again."
-                refused += " You can also re-index the store to the earlier model, or delete the old index."
+                refused += _ways_out(run, wanted, model)
             raise _CannotMove(VectorStoreReindexReason.VECTOR_DATABASE, refused) from None
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             failure = self._database_failure(exc)
@@ -985,19 +983,25 @@ class VectorStoreReindexing(VectorStoreIngestion):
 
     @staticmethod
     def _check_fits(
-        store: VectorStore, run: VectorStoreReindex, database: ResolvedDatabase, model: str, dimension: int
+        store: VectorStore,
+        run: VectorStoreReindex,
+        database: ResolvedDatabase,
+        model: str,
+        dimension: int,
+        ways_out: str,
     ) -> None:
         if run.to_dimension_requested and dimension != run.to_embedding_dimension:
             raise _CannotMove(
                 VectorStoreReindexReason.EMBEDDING_DIMENSION,
-                f"{run.to_embedding_model} answered with {dimension} dimensions, not {run.to_embedding_dimension}.",
+                f"{run.to_embedding_model} answered with {dimension} dimensions, not {run.to_embedding_dimension}."
+                + ways_out,
             )
         widest = AnyVector.get_provider_metadata(database.provider).max_dimension
         if dimension > widest:
             raise _CannotMove(
                 VectorStoreReindexReason.EMBEDDING_DIMENSION,
                 f"{run.to_embedding_model} answers with {dimension} dimensions; the store's database holds at most "
-                f"{widest}.",
+                f"{widest}." + ways_out,
             )
         if (model, dimension) == (store.embedding_target, store.embedding_dimension):
             raise _CannotMove(
@@ -1096,7 +1100,9 @@ class VectorStoreReindexing(VectorStoreIngestion):
         except IngestionRefusedError as exc:
             if exc.reason == VectorStoreReindexReason.EMBEDDING_DIMENSION:
                 raise _CannotMove(
-                    exc.reason, f"{run.to_embedding_model} does not take the embedding_dimension asked for."
+                    exc.reason,
+                    f"{run.to_embedding_model} does not take the embedding_dimension asked for."
+                    + _ways_out(run, run.to_embedding_model, model),
                 ) from None
             if exc.reason is None:
                 raise IngestionRefusedError(
@@ -1255,6 +1261,18 @@ class VectorStoreReindexing(VectorStoreIngestion):
             closely = now - run.completed_at < _CATCH_UP_CLOSELY_FOR
             every = _CATCH_UP_EVERY if closely else _CATCH_UP_LATER_EVERY
             return every if over else min(every, run.old_index_kept_until - now)
+
+
+def _ways_out(run: VectorStoreReindex, wanted: str, model: str) -> str:
+    """What to do about a return whose model and old index do not fit. Empty for any other run."""
+    if run.rolls_back is None:
+        return ""
+    if wanted == model:
+        return " Re-index the store to the earlier model instead, or delete the old index."
+    return (
+        f" If {wanted} was pointed at another model since, point it back and go back again. You can also re-index the "
+        "store to the earlier model, or delete the old index."
+    )
 
 
 async def _pin_old_index(repos: VectorStoreRepositories, run: VectorStoreReindex, model: str) -> bool:

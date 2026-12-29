@@ -1443,7 +1443,81 @@ def test_a_return_whose_index_has_another_size_says_what_to_do(
     assert (shown["status"], shown["error"]["code"]) == ("failed", "vector_database")
     message = shown["error"]["message"]
     assert "refused an index of 12 dimensions" in message
-    for told in (_OLD, "re-index the store to the earlier model", "delete the old index"):
+    for told in (_OLD, "Re-index the store to the earlier model", "delete the old index"):
         assert told in message
     # Its model is recorded, so where the name points changes nothing.
     assert "docs-embed" not in message
+
+
+@pytest.mark.parametrize("refused_by", ["Otari", "the provider"])
+def test_a_return_to_a_dimension_asked_for_fails_when_its_model_has_another(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    named: Callable[..., None],
+    ready: str,
+    embeddings: TwoModels,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+    refused_by: str,
+) -> None:
+    body = {"name": "asked", "embedding_model": "docs-embed", "embedding_dimension": _WIDE}
+    created = client.post(_STORES, json=body, headers=api_key_header)
+    assert created.status_code == 200, created.text
+    store_id = created.json()["id"]
+    first = _start(client, api_key_header, store_id, embedding_model=_SMALL)["id"]
+    _drive(client, worker, clock)
+    before = {field: getattr(_store_row(test_db, store_id), field) for field in _INDEX_FIELDS}
+
+    named("openai:text-embedding-ada-002")
+    if refused_by == "the provider":
+        embeddings.refuses_dimensions = True
+    back = _back(client, api_key_header, store_id, first)["id"]
+    _drive(client, worker, clock)
+    error = _get(client, api_key_header, store_id, back)["error"]
+    assert error["code"] == "embedding_dimension"
+    for told in (
+        "not 12." if refused_by == "Otari" else "does not take the embedding_dimension",
+        "If docs-embed was pointed at another model",
+        "re-index the store to the earlier model",
+        "delete the old index",
+    ):
+        assert told in error["message"]
+    assert {field: getattr(_store_row(test_db, store_id), field) for field in _INDEX_FIELDS} == before
+
+    named(_OLD)
+    embeddings.refuses_dimensions = False
+    again = _back(client, api_key_header, store_id, first)["id"]
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, store_id, again)["status"] == "completed"
+    assert _uses(test_db, store_id) == (1, "docs-embed")
+
+
+def test_a_return_to_the_model_in_use_under_another_name_is_refused(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    named: Callable[..., None],
+    ready: str,
+    embeddings: TwoModels,
+    worker: VectorStoreReindexing,
+    clock: Clock,
+    test_db: Session,
+) -> None:
+    named(_LARGE)
+    store_id = _aliased(client, api_key_header)
+    first = _start(client, api_key_header, store_id, embedding_model=_LARGE)["id"]
+    _drive(client, worker, clock)
+    embeddings.sent.clear()
+    detail = _back(client, api_key_header, store_id, first, expected=409)["detail"]
+    assert "already on that model" in detail
+    assert "docs-embed" in detail
+    assert _LARGE in detail
+    assert test_db.query(VectorStoreReindex).count() == 1
+    assert embeddings.sent == []
+
+    # Another model by now, so there is something to go back to.
+    named(_SMALL)
+    back = _back(client, api_key_header, store_id, first)["id"]
+    _drive(client, worker, clock)
+    assert _get(client, api_key_header, store_id, back)["status"] == "completed"
+    assert _store_row(test_db, store_id).embedding_target == _SMALL

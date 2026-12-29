@@ -112,6 +112,14 @@ class ReindexSupersededError(TenancyConflictError):
         super().__init__("The vector store has changed index since this re-index. Roll back its latest one first")
 
 
+class ReindexUndoesNothingError(TenancyConflictError):
+    def __init__(self, earlier: str, current: str) -> None:
+        super().__init__(
+            f"The vector store is already on that model: {earlier} reaches the same one as {current}. There is nothing "
+            "to go back to"
+        )
+
+
 class ReindexInProgressError(TenancyConflictError):
     def __init__(self, reindex_id: str, model: str) -> None:
         super().__init__(

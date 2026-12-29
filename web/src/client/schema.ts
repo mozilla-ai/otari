@@ -46082,7 +46082,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The re-index has not completed, its old index was deleted or its time is over, the store has changed index again since, another re-index is under way, or the store is being deleted. */
+            /** @description The re-index has not completed, its old index was deleted or its time is over, the store has changed index again since or already uses the earlier model, another re-index is under way, or the store is being deleted. */
             409: {
                 headers: {
                     [name: string]: unknown;

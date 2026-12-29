@@ -825,7 +825,7 @@ right.
 
 | `error.code` | What ended it |
 | --- | --- |
-| `embedding_dimension` | The new model does not make vectors of the dimension asked, or of one the database can hold |
+| `embedding_dimension` | The new model, or the earlier one when going back, does not make vectors of the dimension asked, or of one the database can hold |
 | `embedding_model` | The new model does not resolve on the deployment, or takes too little text at once for the store's passages |
 | `nothing_to_change` | The name reaches the model and dimension the store already uses |
 | `vector_database` | The database refuses an index of that dimension, or something other than Otari deleted the new index, or the one to go back to |
@@ -871,12 +871,15 @@ Follow it, resume it or cancel it like any other.
   With no such file, the store changes within seconds and nothing is billed. The
   one exception is a store that had no file before the change: its earlier index is
   made, or checked against the model, which embeds a few sample texts. A budget can
-  refuse that. If that index exists and is for vectors of another size than the model
-  answers with now, going back fails with `vector_database` and the store stays as
-  it is. Point the model's name back if it was pointed elsewhere, start a re-index to
-  the earlier model, or delete the old index. If going back is cancelled while that
-  index is being made, going back again uses the same model, whatever its name
-  reaches by then.
+  refuse that. If that index is for vectors of another size than the model answers
+  with now, going back fails and the store stays as it is. The code is
+  `embedding_dimension` when the store was created with an `embedding_dimension` of
+  its own, and `vector_database` otherwise. Point the model's name back if it was
+  pointed elsewhere, start a re-index to the earlier model, or delete the old index.
+- If going back is cancelled while it is making the earlier index, going back again
+  uses the same model, whatever its name reaches by then. An index made with the
+  store, because its dimension was known, is still empty and tied to no model, so
+  going back again uses whatever the name reaches then.
 - If the earlier index had files, and the earlier model has since begun to answer
   with vectors of another size, going back pauses with `embedding_dimension` when
   there are files to embed. With none it completes, as nothing is embedded, and
@@ -899,8 +902,10 @@ It needs the scopes a start needs, and a key that may use the earlier model.
 Otari answers 409 when the re-index has not completed, when its old index was
 deleted or its time is over, when another re-index is under way, when the store is
 being deleted, or when it has changed index again since: roll back the latest one
-first. It answers 400 when the earlier model no longer resolves, even with nothing
-to embed, since no search would work after the change.
+first. It also answers 409 when a store that had no file before the change already
+uses the earlier model, under another name. It answers 400 when the earlier model
+no longer resolves, even with nothing to embed, since no search would work after
+the change.
 
 ### Files
 

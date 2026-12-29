@@ -21,6 +21,7 @@ from gateway.exceptions.vector_stores_exceptions import (
     ReindexNotCompletedError,
     ReindexNotFoundError,
     ReindexNotPausedError,
+    ReindexUndoesNothingError,
     VectorStoreBeingRemovedError,
     VectorStoreFileNotFoundError,
 )
@@ -92,6 +93,17 @@ class ReachedModel:
     """The provider:model."""
     text_limit: int | None
     """The most tokens it takes in one text, None where that is not known."""
+
+
+def _undoes_nothing(store: VectorStore, run: VectorStoreReindex, reached: ReachedModel | None) -> bool:
+    """Whether the store would go back to the model it uses. A start only compares names, and before the first upload
+    nothing says what the earlier one reaches.
+    """
+    if old_index_is_made(run) or reached is None or reached.target != store.embedding_target:
+        return False
+    earlier = run.from_embedding_dimension if run.from_dimension_requested else None
+    current = store.embedding_dimension if store.embedding_dimension_requested else None
+    return earlier in (current, store.embedding_dimension)
 
 
 @dataclass(frozen=True)
@@ -356,17 +368,17 @@ class VectorStoreReindexes:
         while begun is None:
             admitted = work
             price = await (payments.admit if work.spends else payments.price)(work.model, text_bytes=work.text_bytes)
+            reached = await payments.reached(work.model)
             asked += 1
             with refusing_a_deleted_caller():
                 async with self._uow:
                     store, run = await self._locked(caller, store_id, reindex_id)
                     work = await self._left_to_go_back(store, run)
-                    if (
-                        work.exceeds(admitted)
-                        and asked < _ADMISSIONS
-                        and await rolling_back(self._repos, store, run, now=_now()) is None
-                    ):
-                        continue
+                    if await rolling_back(self._repos, store, run, now=_now()) is None:
+                        if work.exceeds(admitted) and asked < _ADMISSIONS:
+                            continue
+                        if _undoes_nothing(store, run, reached):
+                            raise ReindexUndoesNothingError(run.from_embedding_model, store.embedding_model)
                     begun = await roll_back_reindex(
                         self._repos, store, run, payer=_payer(caller), now=_now(), estimated_cost=price.cost_usd
                     )
