@@ -64,6 +64,12 @@ row in it:
 - **Deployment**: the deployment registry, shut until its heading is opened and
   open on one of its own pages. Collapsed, the heading is an icon.
 
+A search field leads the rail, focused by Cmd+K (Ctrl+K off a Mac) on any settings page. While something is
+typed, the results stand where the groups were: a page's name, and under it whatever on the page matched
+and its group. It finds only rows the caller has. A new settings page lists its headings and settings in its registry
+entry's `holds`, or the search knows it by name alone. Escape clears it. Collapsed, it is an icon that opens the
+rail.
+
 ## Section headings in the rail
 
 `NAV_SECTION_HEADING_CLASS`, which is the `text-overline` role.

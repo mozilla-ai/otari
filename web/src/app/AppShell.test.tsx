@@ -2355,3 +2355,143 @@ describe("the settings rail", () => {
     expect(screen.getByRole("button", { name: /^Account:/ })).toHaveFocus()
   })
 })
+
+describe("AppShell settings search", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    window.localStorage.clear()
+  })
+
+  const field = () =>
+    screen.findByRole("combobox", { name: "Search all settings" })
+  const groups = () =>
+    screen.queryByRole("navigation", { name: "Sidebar" }) !== null
+
+  it("takes Ctrl+K on a settings page, and Enter opens the first result", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), { url: "/settings" })
+    await screen.findByRole("link", { name: "Members & roles" })
+
+    await user.keyboard("{Control>}k{/Control}")
+    expect(await field()).toHaveFocus()
+
+    await user.keyboard("memb")
+    expect(groups()).toBe(false)
+    expect(
+      screen.getByRole("option", { name: /^Members & roles/ }),
+    ).toHaveAttribute("aria-selected", "true")
+
+    await user.keyboard("{Enter}")
+    expect(await screen.findByText("MEMBERS PAGE")).toBeInTheDocument()
+    expect(await field()).toHaveValue("")
+    expect(groups()).toBe(true)
+    expect(screen.getByRole("main")).toHaveFocus()
+  })
+
+  it("reaches a page of the shut Deployment group, by click", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), { url: "/organization/members" })
+    await screen.findByRole("button", { name: "Deployment" })
+
+    await user.type(await field(), "blocked emails")
+    const result = screen.getByRole("option", { name: /^Accounts/ })
+    expect(result).toHaveAttribute("href", "/admin/accounts")
+  })
+
+  it("moves the choice with the arrows, around the ends", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), { url: "/settings" })
+    await screen.findByRole("link", { name: "Members & roles" })
+
+    await user.type(await field(), "web search")
+    const options = screen.getAllByRole("option")
+    expect(options.length).toBeGreaterThan(1)
+
+    await user.keyboard("{ArrowUp}")
+    const last = screen.getAllByRole("option").at(-1)
+    expect(last).toHaveAttribute("aria-selected", "true")
+    expect(await field()).toHaveAttribute("aria-activedescendant", last?.id)
+
+    await user.keyboard("{ArrowDown}")
+    expect(screen.getAllByRole("option")[0]).toHaveAttribute(
+      "aria-selected",
+      "true",
+    )
+  })
+
+  it("finds no operator page for someone who operates nothing", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), {
+      url: "/organization/members",
+      operator: false,
+    })
+    await screen.findByRole("link", { name: "Members & roles" })
+
+    await user.type(await field(), "hosted")
+    expect(screen.queryByRole("option")).toBeNull()
+    expect(screen.getByText("No settings found")).toBeInTheDocument()
+
+    await user.keyboard("{Escape}")
+    expect(await field()).toHaveValue("")
+    expect(groups()).toBe(true)
+  })
+
+  it("leaves Ctrl+K alone inside a dialog", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), {
+      url: "/settings",
+      page: (
+        <div role="dialog" aria-label="Edit">
+          <input aria-label="Inside" />
+        </div>
+      ),
+    })
+    await field()
+    await user.click(screen.getByRole("textbox", { name: "Inside" }))
+    await user.keyboard("{Control>}k{/Control}")
+    expect(screen.getByRole("textbox", { name: "Inside" })).toHaveFocus()
+  })
+
+  it("is not on the workspace rail", async () => {
+    mockMatchMedia(false)
+    await renderShell()
+    await screen.findByRole("link", { name: "API keys" })
+    expect(
+      screen.queryByRole("combobox", { name: "Search all settings" }),
+    ).toBeNull()
+  })
+
+  it("opens a collapsed rail from its icon and takes focus", async () => {
+    window.localStorage.setItem("otari.dashboard.sidebarCollapsed", "1")
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), { url: "/settings" })
+
+    await user.click(
+      await screen.findByRole("button", { name: "Search all settings" }),
+    )
+    expect(await field()).toHaveFocus()
+  })
+
+  it("on a phone clears on Escape before the drawer closes a level", async () => {
+    mockMatchMedia(true)
+    const user = userEvent.setup()
+    await renderShell()
+    await user.click(screen.getByRole("button", { name: "Open navigation" }))
+    await screen.findByRole("link", { name: "API keys" })
+    await openSettingsLevel(user)
+
+    await user.type(await field(), "memb")
+    await user.keyboard("{Escape}")
+    expect(await field()).toHaveValue("")
+
+    await user.keyboard("{Escape}")
+    expect(await screen.findByRole("link", { name: "API keys" })).toBeVisible()
+  })
+})
