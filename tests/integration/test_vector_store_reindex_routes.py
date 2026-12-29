@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Any, cast
 
 import pytest
-from any_llm.exceptions import InvalidRequestError
+from any_llm.exceptions import ContextLengthExceededError, InvalidRequestError
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
@@ -998,6 +998,40 @@ def test_a_key_with_no_user_is_answered_as_a_search_answers_it(
     for ask in (_start, _estimate):
         assert ask(client, nobody, ready, expected=search.status_code) == search.json()
     assert test_db.query(VectorStoreReindex).count() == 0
+
+
+def test_a_file_with_a_passage_too_long_for_the_new_model_fails_as_an_upload_does(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    embeddings: TwoModels,
+    ready: str,
+    filled: tuple[str, str],
+    worker: VectorStoreReindexing,
+    clock: Clock,
+) -> None:
+    long = _attach(client, api_key_header, ready, content=b"zzzz " * 20)
+    _work(client, worker)
+
+    def too_long(*models: str) -> None:
+        embeddings.fails = lambda model, texts: (
+            ContextLengthExceededError("too long", provider_name="openai")
+            if model in models and any("z" in text for text in texts)
+            else None
+        )
+
+    too_long(_LARGE)
+    run_id = _start(client, api_key_header, ready)["id"]
+    _drive(client, worker, clock)
+    path = f"{_runs(ready)}/{run_id}/files"
+    [failed] = client.get(path, params={"filter": "failed"}, headers=api_key_header).json()["data"]
+    assert failed["id"] == long
+    _act(client, api_key_header, ready, run_id, "cancel")
+    too_long(_SMALL)
+    upload = _attach(client, api_key_header, ready, content=b"zzzz " * 20)
+    _work(client, worker)
+    refused = _file(client, api_key_header, ready, upload)["last_error"]
+    assert failed["last_error"] == refused
+    assert refused["code"] == "invalid_file"
 
 
 def test_the_old_index_stays_while_another_re_index_can_still_need_it(
