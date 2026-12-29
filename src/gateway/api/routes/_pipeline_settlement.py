@@ -808,6 +808,9 @@ async def _log_failure_and_refund(
             api_key_id=ctx.api_key_id,
             model=model,
             provider=provider,
+            # The instance is a name the operator chose; tool prices and a stated cost key on the implementation.
+            provider_type=(ctx.serving[3] if ctx.serving is not None else ctx.served_provider_type)
+            or ctx.config.provider_instance_type(provider_key(provider)),
             endpoint=adapter.endpoint,
             user_id=ctx.user_id,
             usage_override=usage,
@@ -2004,6 +2007,9 @@ async def log_exhausted_plan(
         api_key_id=ctx.api_key_id,
         model=last.model,
         provider=last.instance,
+        provider_type=last.provider.value,
+        # A candidate refused before it was sent is not an attempt on its provider.
+        upstream_attempt=ctx.serving is not None and ctx.serving[:2] == (last.instance, last.model),
         endpoint=adapter.endpoint,
         user_id=ctx.user_id,
         usage_override=answered,
@@ -2129,6 +2135,7 @@ async def _log_absorbed_row(
             latency_ms=_elapsed_ms(ctx.started_at),
             dispatch_ms=_dispatch_ms(ctx) if dispatched else None,
             counts_toward_budget=False,
+            upstream_attempt=dispatched,
             attribution=_attribution_for(ctx, attempt, absorbed=True),
             workspace_id=ctx.workspace_id,
             tags=ctx.tags,
