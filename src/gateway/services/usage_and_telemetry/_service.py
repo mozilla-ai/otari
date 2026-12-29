@@ -259,6 +259,7 @@ class UsageService:
         filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids)
         by_repo: dict[str, list[ReceiptRow]] = {}
         limits: dict[tuple[str, str], Decimal] = {}
+        spent: dict[tuple[str, str], Decimal] = {}
         async with self._uow:
             rows = await self._task_contexts.receipts(filters, scope, skip=skip, limit=limit + 1)
             if budget_user_id is not None and budget_window is not None and rows:
@@ -266,9 +267,21 @@ class UsageService:
                 own = replace(filters, start_date=now - budget_window, end_date=now, user_id=[budget_user_id])
                 for row in await self._task_contexts.receipts(own, scope, limit=_HISTORY_MAX_TASKS):
                     by_repo.setdefault(row.repo, []).append(row)
+                # The capped history can leave out a cheap listed branch.
+                spent = await self._task_contexts.receipt_costs(
+                    own, scope, branches=[(row.repo, row.branch) for row in rows[:limit]]
+                )
                 limits = await self._task_budgets.limits_of(scope.workspaces, budget_user_id)
         # A branch is the user's to budget when they spent on it or already set its budget.
-        theirs = {(row.repo, row.branch) for repo_rows in by_repo.values() for row in repo_rows} | set(limits)
+        theirs = set(spent) | set(limits)
+
+        def budget_of(repo: str, branch: str) -> TaskBudget | None:
+            if (repo, branch) not in theirs:
+                return None
+            budget = _task_budget(by_repo.get(repo, ()), branch, limits.get((repo, branch)))
+            own_spend = float(quantize_cost(spent.get((repo, branch), Decimal(0))))
+            return budget.model_copy(update={"spent_usd": own_spend})
+
         return ReceiptList(
             items=[
                 Receipt(
@@ -280,9 +293,7 @@ class UsageService:
                     sessions=row.sessions,
                     first_activity=utc_iso(row.first_activity),
                     last_activity=utc_iso(row.last_activity),
-                    budget=_task_budget(by_repo.get(row.repo, ()), row.branch, limits.get((row.repo, row.branch)))
-                    if (row.repo, row.branch) in theirs
-                    else None,
+                    budget=budget_of(row.repo, row.branch),
                 )
                 for row in rows[:limit]
             ],
