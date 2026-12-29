@@ -59,7 +59,7 @@ spend of all its end users together, give the key its own spend ceiling (see
 
 Through the API, a service key is created with `is_service_key`,
 `end_user_budget_ids`, `end_user_budget_id` and `max_end_users`; see the
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/afa0bacd82346d718592555a5e4a0cca2246d584/docs/public/openapi.json).
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/859318bfa193479c5db335b6c1e4c3e22be3be2c/docs/public/openapi.json).
 
 A service key created without naming scopes can make model calls for its end
 users but cannot manage them: the routes in [Manage end users](#4-manage-end-users) need

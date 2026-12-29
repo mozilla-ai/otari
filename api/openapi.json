@@ -44800,7 +44800,7 @@
     },
     "/api/v1/auth/sso/callback": {
       "post": {
-        "description": "Exchange an authorization code and set the HttpOnly session cookie.\n\nThe session is bound to the identity the organization's connection resolves to. A refusal is\ncounted as a failed sign-in, and a sign-in that creates the account, or is the first way in to\none, is reported to ``GrowthSignalPort`` once it has committed.\n\n**Maintenance mode freezes this.** A frozen deployment makes no outbound call and spends\nnobody's authorization code.",
+        "description": "Exchange an authorization code and set the HttpOnly session cookie.\n\nThe session is bound to the identity the organization's connection resolves to. A refusal is\ncounted as a failed sign-in. A successful sign-in is reported to ``GrowthSignalPort`` once it has\ncommitted, and so is one that creates the account or is the first way in to one.\n\n**Maintenance mode freezes this.** A frozen deployment makes no outbound call and spends\nnobody's authorization code.",
         "operationId": "auth-callback_sso",
         "requestBody": {
           "content": {
