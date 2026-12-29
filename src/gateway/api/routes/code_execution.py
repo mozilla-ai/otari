@@ -301,7 +301,13 @@ async def execute_code(
         try:
             # A caller answered with an error gets no result, so only a cancelled run is charged.
             if backend is not None and backend.ran and isinstance(failure, asyncio.CancelledError):
-                await charge_run()
+                try:
+                    await charge_run()
+                except BaseException:
+                    await uow.abandon()
+                    assert reservation is not None
+                    await refund_reservation(db, reservation)
+                    raise
             elif reservation is not None:
                 try:
                     if isinstance(failure, SandboxNotReachableError):
@@ -315,6 +321,10 @@ async def execute_code(
                         )
                 finally:
                     await refund_reservation(db, reservation)
+        except BaseException:
+            # A failed statement leaves the session unusable for the claim's release.
+            await uow.abandon()
+            raise
         finally:
             if isinstance(failure, SandboxSessionGoneError) and claimed is not None and containers is not None:
                 try:

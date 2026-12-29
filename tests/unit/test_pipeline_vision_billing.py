@@ -198,7 +198,7 @@ async def _resolve(
         raw_request=request,
         response=Response(),
         db=cast(AsyncSession, object() if db is None else db),
-        uow=cast(UnitOfWork, object() if uow is None else uow),
+        uow=cast(UnitOfWork, AsyncMock() if uow is None else uow),
         config=config,
         log_writer=cast(Any, object() if log_writer is None else log_writer),
         model="openai:gpt-4",

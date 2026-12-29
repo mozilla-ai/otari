@@ -2648,6 +2648,7 @@ async def resolve_request_context(
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             raise
         except asyncio.CancelledError:
+            await uow.abandon()
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             raise
         except TenancyError as exc:
@@ -2690,6 +2691,7 @@ async def resolve_request_context(
             )
             raise _country_refusal(adapter, detail, code=exc.error_code) from exc
         except Exception as exc:
+            await uow.abandon()
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             logger.error("Request setup failed after reservation: %s", exc)
             raise adapter.error(

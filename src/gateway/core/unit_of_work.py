@@ -8,7 +8,7 @@ from typing import Self
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.database import (
-    DATABASE_ERRORS,
+    DATABASE_IO_ERRORS,
     create_log_session,
     create_session,
     describe_database_error,
@@ -98,7 +98,7 @@ class UnitOfWork:
     async def _roll_back(self) -> None:
         try:
             await self._session.rollback()
-        except DATABASE_ERRORS as exc:
+        except DATABASE_IO_ERRORS as exc:
             logger.warning("Could not roll back a unit of work: %s", describe_database_error(exc))
 
     async def release(self) -> bool:

@@ -5,6 +5,7 @@ because every workspace member can read it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 import uuid
@@ -51,7 +52,7 @@ from gateway.api.routes._pipeline import (
     throttle_early_rejection,
 )
 from gateway.core.config import END_USER_BUDGET_HEADER, REQUEST_ID_HEADER, GatewayConfig
-from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
+from gateway.core.database import DATABASE_ERRORS, DATABASE_IO_ERRORS, describe_database_error, release_session
 from gateway.core.error_codes import (
     INSUFFICIENT_FUNDS,
     INVALID_MODEL,
@@ -1965,31 +1966,40 @@ async def run_decision(
     call_key = str(uuid.uuid4())
     given_back = False
 
-    async def undo() -> None:
+    async def undo(*, keep_writes: bool = False) -> None:
         """The port commits nothing, so the session is rolled back first and the release lands in
-        the refund's commit; one already released lands nothing.
+        the refund's commit; one already released lands nothing. ``keep_writes`` commits what the
+        port wrote with the refund instead. A failure is logged, never raised, so the caller gets
+        what ended the request.
         """
         nonlocal given_back
         if given_back or reservation is None:
             return
         given_back = True
-        await db.rollback()
         try:
-            if funding is not None and funding.hold > 0:
-                try:
-                    await billing.release_hold(
-                        organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key
-                    )
-                except BaseException:
-                    logger.exception(
-                        "The hold of %s on organization %s is still claimed; release it by hand",
-                        funding.hold,
-                        funding.organization_id,
-                    )
+            if not keep_writes:
+                with contextlib.suppress(*DATABASE_IO_ERRORS):
                     await db.rollback()
-                    raise
-        finally:
-            await refund_reservation(db, reservation)
+            try:
+                if funding is not None and funding.hold > 0:
+                    try:
+                        await billing.release_hold(
+                            organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key
+                        )
+                    except BaseException:
+                        logger.exception(
+                            "The hold of %s on organization %s is still claimed; release it by hand",
+                            funding.hold,
+                            funding.organization_id,
+                        )
+                        await db.rollback()
+                        raise
+            finally:
+                await refund_reservation(db, reservation)
+        except Exception as exc:
+            logger.error(
+                "Could not give back a decision's holds: request_id=%s: %s", request_id, describe_port_error(exc)
+            )
 
     def usage_row(**outcome: Any) -> UsageLog:
         return UsageLog(
@@ -2090,7 +2100,7 @@ async def run_decision(
                     await billing.hold(organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key)
             except InsufficientFundsError as exc:
                 funding = None
-                await _finish_or_cancel(undo())
+                await _finish_or_cancel(undo(keep_writes=True))
                 await log_rejection(
                     exc.public_message,
                     row_model=model,
@@ -2121,7 +2131,7 @@ async def run_decision(
                     await billing.hold(organization_id=organization_id, amount=funding.hold, hold_id=call_key)
             except InsufficientFundsError as exc:
                 funding = None
-                await _finish_or_cancel(undo())
+                await _finish_or_cancel(undo(keep_writes=True))
                 await log_rejection(
                     exc.public_message,
                     row_model=model,
@@ -2143,18 +2153,6 @@ async def run_decision(
             logger.error(
                 "Could not commit a decision's hold: organization=%s request_id=%s", funding.organization_id, request_id
             )
-            try:
-                await billing.release_hold(
-                    organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key
-                )
-            except Exception as exc:
-                logger.error(
-                    "Could not end a decision's hold of %s on organization %s; it stays claimed until it lapses: %s",
-                    funding.hold,
-                    funding.organization_id,
-                    describe_port_error(exc),
-                )
-            funding = None
             await _finish_or_cancel(undo())
             await log_rejection(
                 FUNDS_CHECK_UNAVAILABLE_DETAIL, row_model=model, row_provider=provider_name, status_code=503
@@ -2186,13 +2184,7 @@ async def run_decision(
             logger.error("Decision failed for %s:%s: %s", provider_name, model, exc)
             raise exc.response from exc
     except BaseException:
-        try:
-            await _finish_or_cancel(undo())
-        except Exception as cleanup:
-            # What ended the request is raised, not the failure to clean up after it.
-            logger.error(
-                "Could not give back a decision's holds: request_id=%s: %s", request_id, describe_port_error(cleanup)
-            )
+        await _finish_or_cancel(undo())
         raise
 
     # Set once the writer has the row, so settling again never publishes a second priced one.

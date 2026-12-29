@@ -639,8 +639,12 @@ async def _give_back_setup(
         # A failed or cancelled statement leaves the session unusable for the release.
         await ctx.uow.abandon()
     try:
-        with contextlib.suppress(*(DATABASE_IO_ERRORS if broken_off else ())):
-            await release_reservation(ctx)
+        await release_reservation(ctx)
+    except DATABASE_IO_ERRORS:
+        # A failed refund leaves the session unusable for the claim's release.
+        await ctx.uow.abandon()
+        if not broken_off:
+            raise
     finally:
         await _release_unused_claims(
             _ToolRefusal(HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE), admitted=claim.code)
