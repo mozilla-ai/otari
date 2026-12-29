@@ -222,9 +222,10 @@ async def create_workspace_reindex(
     or another.
 
     Calling again starts only what is left, so it is safe to repeat. With very many stores one call can end before all
-    are started: ``store_counts.to_move`` is then above zero, and the same call carries on. Stop when a call starts
-    none: ``refusals`` says why for each store that could not be started. The answer has the first ``limit`` stores,
-    newest first; ``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.
+    are started: ``store_counts.to_move`` is then above zero, and the same call carries on. ``refusals`` says
+    why for each store that could not be started: stop when a call starts none for a reason other than ``store_busy``
+    or ``store_changed``, which pass. The answer has the first ``limit`` stores, newest first;
+    ``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.
     """
     return await reindexes.start(_paying_caller(api_key, request, config), body, payments, limit=limit)
 
@@ -296,7 +297,7 @@ async def resume_workspace_reindexes(
     that has no price where one is required, stays paused with the reason in ``data``, and the others go on.
 
     Calling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end
-    before all are resumed: ``left`` is then above zero, and the same call carries on. Stop when a call resumes none.
+    before all are resumed: ``left`` is then above zero, and the same call carries on.
     """
     return await reindexes.resume(
         _paying_caller(api_key, request, config), body or VectorStoreReindexResumeRequest(), payments

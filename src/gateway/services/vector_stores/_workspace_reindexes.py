@@ -4,7 +4,9 @@ Nothing records the move as a whole. How far it is, and what a second call still
 and their runs, so a call that stops part way leaves nothing to repair.
 """
 
+import itertools
 import time
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -72,12 +74,27 @@ _STARTING_SECONDS = 20.0
 _RESUMED_AT_ONCE = 500
 # A store that another change holds is left for the next call.
 _LOCK_WAIT_MS = 1000
+# Once this many made the call wait, the others get only a moment, so that they do not use up its time.
+_WAITED_FOR = 3
+_BRIEF_LOCK_WAIT_MS = 50
 _LOCK_NOT_AVAILABLE = "55P03"
 _BUSY = ModelRefusal("store_busy", "Something else is changing this store. Make the same call again.")
-_NOT_WRITTEN = ModelRefusal("server_error", "The database refused the change. Make the same call again.")
+_GREW = ModelRefusal("store_changed", "Text was added to this store after it was priced. Make the same call again.")
+_NOT_WRITTEN = ModelRefusal(
+    "server_error", "The database refused the change. If it does so again, the gateway's log says more."
+)
 _NOTHING = MissingFiles(0, 0, 0)
 
 _Standings = dict[StoreMove, dict[VectorStoreVisibility, int]]
+
+
+class _StoreGrewError(Exception):
+    """A store has more text than the budgets were asked for."""
+
+
+def _lock_wait(refusals: Iterable[ModelRefusal]) -> int:
+    waited = sum(why is _BUSY for why in refusals)
+    return _LOCK_WAIT_MS if waited < _WAITED_FOR else _BRIEF_LOCK_WAIT_MS
 
 
 class WorkspaceReindexes:
@@ -203,7 +220,7 @@ class WorkspaceReindexes:
             if nth and time.monotonic() >= ends:
                 break
             try:
-                await self._resume_one(caller, run.store_id, run.id, request)
+                await self._resume_one(caller, run.store_id, run.id, request, lock_wait=_lock_wait(failed.values()))
             except (ReindexNotPausedError, VectorStoreBeingRemovedError, VectorStoreNotFoundError):
                 # Somebody else resumed or cancelled it, or deleted its store, since it was listed.
                 continue
@@ -214,11 +231,17 @@ class WorkspaceReindexes:
         return resumed, failed
 
     async def _resume_one(
-        self, caller: StoreCaller, store_id: str, run_id: str, request: VectorStoreReindexResumeRequest
+        self,
+        caller: StoreCaller,
+        store_id: str,
+        run_id: str,
+        request: VectorStoreReindexResumeRequest,
+        *,
+        lock_wait: int,
     ) -> None:
         with refusing_a_deleted_caller():
             async with self._uow:
-                await self._repos.stores.limit_lock_waits(_LOCK_WAIT_MS)
+                await self._repos.stores.limit_lock_waits(lock_wait)
                 _refuse_removed(await reached_store(self._repos, caller, store_id, lock=True))
                 run = await self._repos.reindexes.locked(run_id)
                 if run is None:
@@ -246,19 +269,23 @@ class WorkspaceReindexes:
         """
         whole = sum(texts.values())
         started: list[str] = []
-        refusals: list[WorkspaceReindexRefusal] = []
+        failed: dict[str, ModelRefusal] = {}
         for nth, (store_id, text_bytes) in enumerate(texts.items()):
             if nth and time.monotonic() >= ends:
                 break
             try:
                 cost = _share(price, text_bytes, whole)
-                if await self._start_one(caller, store_id, request, text_bytes=text_bytes, cost=cost):
+                wait = _lock_wait(failed.values())
+                if await self._start_one(caller, store_id, request, text_bytes=text_bytes, cost=cost, lock_wait=wait):
                     started.append(store_id)
+            except _StoreGrewError:
+                failed[store_id] = _GREW
             except DATABASE_ERRORS as exc:
-                if len(refusals) < _ANSWERED_AT_MOST:
-                    refusal = _refusal(_failure(store_id, exc))
-                    refusals.append(WorkspaceReindexRefusal(vector_store_id=store_id, refusal=refusal))
-        return started, refusals
+                failed[store_id] = _failure(store_id, exc)
+        return started, [
+            WorkspaceReindexRefusal(vector_store_id=store_id, refusal=_refusal(why))
+            for store_id, why in itertools.islice(failed.items(), _ANSWERED_AT_MOST)
+        ]
 
     async def _start_one(
         self,
@@ -268,21 +295,21 @@ class WorkspaceReindexes:
         *,
         text_bytes: int,
         cost: Decimal | None,
+        lock_wait: int,
     ) -> bool:
         """False when the store changed since it was listed. The answer says how it stands now."""
         model, dimension = request.embedding_model, request.embedding_dimension
         try:
             with refusing_a_deleted_caller():
                 async with self._uow:
-                    await self._repos.stores.limit_lock_waits(_LOCK_WAIT_MS)
+                    await self._repos.stores.limit_lock_waits(lock_wait)
                     store = await reached_store(self._repos, caller, store_id, lock=True)
                     _refuse_removed(store)
                     if await already_moving(self._repos, store, model=model, dimension=dimension) is not None:
                         return False
                     size = (await self._repos.files.searchable_sizes([store_id])).get(store_id, _NOTHING)
                     if size.text_bytes > text_bytes:
-                        # More than the budgets were asked for.
-                        return False
+                        raise _StoreGrewError
                     await start_reindex(
                         self._repos,
                         store,

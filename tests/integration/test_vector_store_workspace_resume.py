@@ -39,7 +39,7 @@ from .test_vector_store_ingestion import (
 from .test_vector_store_reindex_routes import _budget, _new_key
 from .test_vector_store_reindexing import _LARGE, _SMALL, embeddings  # noqa: F401
 from .test_vector_store_search import fake_db  # noqa: F401
-from .test_vector_store_workspace_reindex import _ALL, _add
+from .test_vector_store_workspace_reindex import _ALL, _add, _noted_lock_waits
 
 _ADA = "openai:text-embedding-ada-002"
 
@@ -399,6 +399,18 @@ def test_a_store_held_by_another_change_is_left_for_the_next_call(
     test_db.rollback()
     assert (_counted(answer), _outcomes(answer)) == ((1, 0, 1), {free: None, held: "store_busy"})
     assert _outcomes(_resume(client, api_key_header)) == {held: None}
+
+
+def test_many_busy_stores_do_not_use_up_the_call(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    *busy, free = sorted(_paused(test_db, ready) for _ in range(6))
+    waits = _noted_lock_waits(monkeypatch)
+    test_db.execute(select(VectorStoreReindex.id).where(VectorStoreReindex.id.in_(busy)).with_for_update())
+    answer = _resume(client, api_key_header)
+    test_db.rollback()
+    assert (_counted(answer), _outcomes(answer)[free]) == ((1, 0, 5), None)
+    assert waits == [100, 100, 100, 50, 50, 50]
 
 
 @pytest.mark.parametrize("cancelled", [False, True])

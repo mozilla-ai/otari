@@ -28,6 +28,7 @@ from gateway.repositories.vector_stores import (
     StoreAudience,
     StoreMove,
     VectorStoreRepositories,
+    VectorStoreRepository,
     WorkspaceMove,
 )
 from gateway.services.vector_stores import VectorStoreReindexing, _workspace_reindexes, start_reindex
@@ -115,6 +116,19 @@ def _add_file(test_db: Session, store_id: str, *, text_bytes: int) -> None:
         )
     )
     test_db.commit()
+
+
+def _noted_lock_waits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    waits: list[int] = []
+    limit = VectorStoreRepository.limit_lock_waits
+
+    async def noted(self: VectorStoreRepository, milliseconds: int) -> None:
+        waits.append(milliseconds)
+        await limit(self, milliseconds)
+
+    monkeypatch.setattr(_workspace_reindexes, "_LOCK_WAIT_MS", 100)
+    monkeypatch.setattr(VectorStoreRepository, "limit_lock_waits", noted)
+    return waits
 
 
 def _counts(**counts: int) -> dict[str, int]:
@@ -378,7 +392,10 @@ def test_a_store_added_or_filled_after_the_budget_check_waits_for_the_next_call(
 
     monkeypatch.setattr(_workspace_reindexes, "start_reindex", meanwhile)
     started = _post(client, api_key_header)
-    assert (started["started"], started["refusals"]) == (2, [])
+    assert started["started"] == 2
+    assert [(entry["vector_store_id"], entry["refusal"]["code"]) for entry in started["refusals"]] == [
+        (stores[2], "store_changed")
+    ]
     assert (started["store_counts"], _moving(test_db)) == (_counts(to_move=2, moving=2), set(stores[:2]))
     assert (_post(client, api_key_header)["started"], _moving(test_db)) == (2, {*stores, *late})
 
@@ -397,6 +414,18 @@ def test_a_store_held_by_another_change_is_passed_over(
     ]
     assert _moving(test_db) == {other}
     assert _post(client, api_key_header)["started"] == 1
+
+
+def test_many_busy_stores_do_not_use_up_the_call(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    *busy, free = sorted({ready, *(_add(test_db, ready) for _ in range(5))})
+    waits = _noted_lock_waits(monkeypatch)
+    test_db.execute(select(VectorStore.id).where(VectorStore.id.in_(busy)).with_for_update())
+    started = _post(client, api_key_header)
+    test_db.rollback()
+    assert (started["started"], len(started["refusals"]), _moving(test_db)) == (1, 5, {free})
+    assert waits == [100, 100, 100, 50, 50, 50]
 
 
 def test_a_model_the_key_cannot_call_is_refused_though_nothing_is_left_to_move(

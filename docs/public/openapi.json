@@ -27108,7 +27108,7 @@
         "type": "object"
       },
       "ReindexRefusal": {
-        "description": "Why a store is left as it was. ``store_busy`` passes: something else was changing the store.",
+        "description": "Why a store is left as it was. ``store_busy`` (something else was changing it) and ``store_changed`` (text was\nadded to it after it was priced) pass: the same call can work later.",
         "properties": {
           "code": {
             "title": "Code",
@@ -41052,7 +41052,7 @@
         "type": "object"
       },
       "WorkspaceReindexResume": {
-        "description": "What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. One that\nresumes none has nothing more to try until what ``data`` says is put right.",
+        "description": "What a resume of every paused re-index did. With ``left`` above zero, the same call resumes those. After one\nthat resumed none, wait a moment first: those are busy.",
         "properties": {
           "data": {
             "description": "Those resumed, then those refused or busy, 500 at most. The counts are of them all.",
@@ -41129,7 +41129,7 @@
         "type": "object"
       },
       "WorkspaceReindexStart": {
-        "description": "What a start of the whole workspace did. ``store_counts`` and ``data`` are as the stores stand after it. With\n``to_move`` above zero, some are left: the same call starts those. One that starts none has nothing more to try\nuntil what ``refusals`` says is put right.",
+        "description": "What a start of the whole workspace did. ``store_counts`` and ``data`` are as the stores stand after it. With\n``to_move`` above zero, some are left: the same call starts those, unless it started none and ``refusals`` has a\nreason that does not pass.",
         "properties": {
           "data": {
             "items": {
@@ -74695,7 +74695,7 @@
         ]
       },
       "post": {
-        "description": "Move every vector store the key reaches to another embedding model: the workspace's shared ones, and its user's\nprivate ones.\n\nStarts one re-index per store, as ``POST /vector_stores/{id}/reindexes`` does, all paid by this key. The start is\nrefused, and nothing begins, when the stores left to move do not fit the dollar and token limits that apply to the\nkey together. A store already on the model is left as it is, and so is one already being re-indexed, to this model\nor another.\n\nCalling again starts only what is left, so it is safe to repeat. With very many stores one call can end before all\nare started: ``store_counts.to_move`` is then above zero, and the same call carries on. Stop when a call starts\nnone: ``refusals`` says why for each store that could not be started. The answer has the first ``limit`` stores,\nnewest first; ``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.",
+        "description": "Move every vector store the key reaches to another embedding model: the workspace's shared ones, and its user's\nprivate ones.\n\nStarts one re-index per store, as ``POST /vector_stores/{id}/reindexes`` does, all paid by this key. The start is\nrefused, and nothing begins, when the stores left to move do not fit the dollar and token limits that apply to the\nkey together. A store already on the model is left as it is, and so is one already being re-indexed, to this model\nor another.\n\nCalling again starts only what is left, so it is safe to repeat. With very many stores one call can end before all\nare started: ``store_counts.to_move`` is then above zero, and the same call carries on. ``refusals`` says\nwhy for each store that could not be started: stop when a call starts none for a reason other than ``store_busy``\nor ``store_changed``, which pass. The answer has the first ``limit`` stores, newest first;\n``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.",
         "operationId": "vector-stores-create_workspace_reindex",
         "parameters": [
           {
@@ -74933,7 +74933,7 @@
     },
     "/api/v1/vector_stores/reindexes/resume": {
       "post": {
-        "description": "Carry on with every paused re-index of the stores the key reaches, whatever model each moves to.\n\nEach is resumed as ``POST /vector_stores/{id}/reindexes/{reindex_id}/resume`` does, with the same options for all,\nand this key pays from here on. The call is refused, and nothing resumes, when what they still have to embed does\nnot fit the dollar and token limits that apply to the key together. A re-index to a model the key may not use, or\nthat has no price where one is required, stays paused with the reason in ``data``, and the others go on.\n\nCalling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end\nbefore all are resumed: ``left`` is then above zero, and the same call carries on. Stop when a call resumes none.",
+        "description": "Carry on with every paused re-index of the stores the key reaches, whatever model each moves to.\n\nEach is resumed as ``POST /vector_stores/{id}/reindexes/{reindex_id}/resume`` does, with the same options for all,\nand this key pays from here on. The call is refused, and nothing resumes, when what they still have to embed does\nnot fit the dollar and token limits that apply to the key together. A re-index to a model the key may not use, or\nthat has no price where one is required, stays paused with the reason in ``data``, and the others go on.\n\nCalling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end\nbefore all are resumed: ``left`` is then above zero, and the same call carries on.",
         "operationId": "vector-stores-resume_workspace_reindexes",
         "requestBody": {
           "content": {
