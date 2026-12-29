@@ -537,6 +537,9 @@ class GatewayConfig(
         # An empty OTARI_<FIELD> is unset; otherwise a blank OTARI_MASTER_KEY would let an empty
         # bearer token satisfy is_valid_master_key.
         env_ignore_empty=True,
+        # The root model's setting governs printed errors, and a rule across fields quotes a whole
+        # entry, unmasked secrets included.
+        hide_input_in_errors=True,
     )
     host: Annotated[str, Shown(SettingsGroup.SERVER)] = Field(
         default="0.0.0.0", description="Host to bind the server to"
