@@ -6,7 +6,7 @@ import {
 } from "@/shared/helpers/format"
 import { useDrawn } from "./arrival"
 import { Figure } from "./Figure"
-import { allTokens, type Bin, newTokens } from "./ledger"
+import { allTokens, type Bin, newTokens, type Slowest } from "./ledger"
 import {
   barsOf,
   Dot,
@@ -22,7 +22,7 @@ import {
 import {
   barOf,
   barWidth,
-  gridOf,
+  clockUnder,
   heightAt,
   type Point,
   roundOver,
@@ -30,7 +30,7 @@ import {
 } from "./paths"
 import { axisOf, binName, type Period, placeOf } from "./period"
 import { useSize } from "./useSize"
-import { clocked, lasted } from "./words"
+import { clocked, clockedRest, clockedRound } from "./words"
 
 const HEIGHT = 88
 /** How near the day pointed at comes to another word before that one makes way. */
@@ -164,7 +164,7 @@ export function SmallChartsLoading({
         {...props}
         names={[
           ["Model time"],
-          ["Typical call", "bg-chart-cat-1"],
+          ["Most calls", "bg-chart-cat-1"],
           ["Slowest 10%", "bg-chart-cat-other"],
         ]}
       />
@@ -241,23 +241,24 @@ export function TokensChart(props: SmallProps) {
   )
 }
 
-export function TimeChart(props: SmallProps) {
+export function TimeChart({
+  slowest,
+  ...props
+}: SmallProps & { slowest: Slowest }) {
   const { bins } = props
   const id = useId()
   const { ref, x, bar, name, width, column, plot } = useSmall(props)
   const read = readingOf(props)
-  const most = Math.max(1000, ...bins.map((one) => one.slowest ?? 0)) * 1.12
+  const slow = slowest.bins[props.pointing.bin] ?? slowest.whole
+  const most = Math.max(1000, ...bins.map((one) => one.time)) * 1.12
   const y = (value: number) => HEIGHT - (value / most) * HEIGHT
-  const grid = props.whole.calls
-    ? gridOf(most / 1000)
-        .slice(-1)
-        .map((seconds) => seconds * 1000)
-    : []
-  // Broken where nothing ran, since no call is not a fast one.
+  const grid = props.whole.calls ? [clockUnder(most)] : []
+  // Broken where nothing ran.
   const runs = bins.reduce<Point[][]>(
     (all, one, i) => {
-      if (one.typical === null) all.push([])
-      else all[all.length - 1].push([x(i), y(one.typical)])
+      if (one.calls)
+        all[all.length - 1].push([x(i), y(one.time - slowest.bins[i])])
+      else all.push([])
       return all
     },
     [[]],
@@ -271,20 +272,20 @@ export function TimeChart(props: SmallProps) {
       <div className={FIGURES}>
         <Figure name="Model time" value={clocked(read.time)} />
         <Figure
-          name="Typical call"
+          name="Most calls"
           swatch="bg-chart-cat-1"
-          value={read.typical === null ? "None" : lasted(read.typical)}
+          value={read.time > slow ? clockedRest(read.time, slow) : "None"}
         />
         <Figure
           name="Slowest 10%"
           swatch="bg-chart-cat-other"
-          value={read.slowest === null ? "None" : `${lasted(read.slowest)}+`}
+          value={slow ? clocked(slow) : "None"}
         />
       </div>
       <div ref={ref}>
         <Plot
           label="Model time"
-          said={`${name} ${clocked(read.time)}`}
+          said={`${name} ${clocked(read.time)}, ${clocked(slow)} of it the slowest calls`}
           {...plot}
         >
           <defs>
@@ -308,16 +309,17 @@ export function TimeChart(props: SmallProps) {
           <Uncovered id={`${id}line`} drawn={drawn.front} to={width}>
             <path
               d={bins
-                .map(({ typical, slowest }, i) =>
-                  typical === null || slowest === null
-                    ? ""
-                    : barOf(
+                .map(({ time }, i) => {
+                  const slow = slowest.bins[i]
+                  return slow
+                    ? barOf(
                         x(i),
                         Math.min(2, bar),
-                        y(typical),
-                        y(typical) - y(slowest),
-                      ),
-                )
+                        y(time - slow),
+                        y(time - slow) - y(time),
+                      )
+                    : ""
+                })
                 .join("")}
               className="fill-chart-cat-other opacity-60"
             />
@@ -359,7 +361,7 @@ export function TimeChart(props: SmallProps) {
             />
           ) : null}
           <g data-arrives>
-            <GridWords lines={grid} y={y} say={clocked} />
+            <GridWords lines={grid} y={y} say={clockedRound} />
           </g>
         </Plot>
       </div>

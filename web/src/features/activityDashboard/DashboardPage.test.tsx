@@ -228,6 +228,37 @@ describe("DashboardPage", () => {
     expect(failed).toHaveTextContent("Out of1Share100")
   })
 
+  it("adds up most calls and the slowest to the model time, of a day too", async () => {
+    const at = Date.now() - 1000
+    const minutes = (...all: number[]) => all.map((one) => one * 60_000)
+    api({
+      answers: [
+        testActivity({
+          sessions: [
+            {
+              id: "now",
+              calls: minutes(1, 1, 1, 1, 1, 1, 1, 1, 20).map((ms) => ({
+                at,
+                ms,
+              })),
+            },
+            { id: "then", calls: [{ at: at - DAY, ms: 120_000 }] },
+          ],
+        }),
+      ],
+    })
+    show()
+    await chart()
+    await userEvent.click(screen.getByText("7 days"))
+    const time = screen.getByRole("region", { name: "Model time" })
+    const line = await chart()
+    expect(time).toHaveTextContent("Model time30mMost calls10mSlowest 10%20m")
+    line.focus()
+    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}{Enter}")
+    act(() => line.blur())
+    expect(time).toHaveTextContent("Model time2mMost calls2mSlowest 10%None")
+  })
+
   it("goes through the sessions of a day by key, dearest first", async () => {
     const at = Date.now() - 1000
     api({
