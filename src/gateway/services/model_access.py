@@ -820,11 +820,10 @@ def org_model_refusal(
     enabled = offer.offered.get(model)
     if enabled is None:
         # A build the workspace restriction leaves out is never named: sending it would be refused.
-        builds = tuple(
-            build
-            for build in dated_builds(model, offer.offered)
-            if offer.restricted is None or build in offer.restricted
-        )
+        every_build = dated_builds(model, offer.offered)
+        builds = tuple(build for build in every_build if offer.restricted is None or build in offer.restricted)
+        if every_build and not builds:
+            return not_allowed
 
         def _qualified(names: tuple[str, ...]) -> tuple[str, ...]:
             return () if through_alias else tuple(f"{provider}:{name}" for name in names)

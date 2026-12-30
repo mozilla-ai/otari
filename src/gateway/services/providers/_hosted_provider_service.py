@@ -99,7 +99,7 @@ from gateway.services.provider_kwargs import configured_instances
 from gateway.services.providers._configured_provider_import import plan_import
 from gateway.services.providers._deployment_provider_move import PlannedMove, plan_move
 from gateway.services.providers._hosted_catalog_sweep import (
-    REMOVED_MID_SWEEP,
+    CONNECTION_CHANGED,
     UNDECRYPTABLE,
     HostedCatalogSweep,
     LiveByoPairs,
@@ -409,6 +409,9 @@ class HostedProviderService:
         async with self.uow:
             row, source = await self._stored_or_raise(provider)
             name = row.name
+            # First, as a refresh takes it before the model rows; the other order deadlocks.
+            if not await self.providers.lock(row.id):
+                raise HostedProviderNotFoundError(name)
             if not source.shadows_config:
                 await self.models.delete_for_provider(name)
                 await self.vendors.delete_for_provider(name)
@@ -646,7 +649,7 @@ class HostedProviderService:
         defaults = {} if priced else await self.offers.defaults_for(provider, [name], implementation=implementation)
 
         async with self.uow:
-            await self._provider_or_raise(provider)
+            source = await self._reread_or_raise(provider)
             if priced:
                 try:
                     [model] = await self.models.create_many(provider, [name])
@@ -781,7 +784,7 @@ class HostedProviderService:
                 or current_credential is None
                 or current_credential.connection != credential.connection
             ):
-                return HostedModelsRefreshPublic(added=[], repriced=[], count=len(offered), error=REMOVED_MID_SWEEP)
+                return HostedModelsRefreshPublic(added=[], repriced=[], count=len(offered), error=CONNECTION_CHANGED)
             held = await self.models.names_for_provider(provider)
             added = [model for model in added if model not in held]
             delisted = (

@@ -25,6 +25,10 @@ LiveByoPairs = Callable[[Collection[str]], Awaitable[set[tuple[uuid.UUID, str]]]
 UNDECRYPTABLE = (
     "The stored key cannot be decrypted. Was OTARI_SECRET_KEY rotated? Re-enter the credential, then try again."
 )
+CONNECTION_CHANGED = (
+    "The provider was replaced or its connection changed while its models were being listed, so nothing was offered on "
+    "it. Refresh it again."
+)
 REMOVED_MID_SWEEP = (
     "The provider was removed, switched off or replaced while the sweep ran, so nothing was offered on it."
 )
@@ -93,6 +97,8 @@ class HostedCatalogSweep:
         async with self.uow:
             # Read again rather than carried across: a provider removed while the dials ran must not
             # get rows with nothing to own them.
+            if apply:
+                await self.sources.providers.lock_all()
             sources = await self.sources.all(fresh=True)
             defined = {source.name for source in sources}
             # A roster outlives what defined its provider and serves nothing; an apply removes it
@@ -124,10 +130,11 @@ class HostedCatalogSweep:
                 ):
                     answer.added = []
                     answer.error = REMOVED_MID_SWEEP
-                elif apply:
+                    continue
+                held = await self.models.names_for_provider(answer.provider)
+                answer.added = [model for model in answer.added if model not in held]
+                if apply:
                     serves_unlisted = current.serves_unlisted_models
-                    held = await self.models.names_for_provider(answer.provider)
-                    answer.added = [model for model in answer.added if model not in held]
                     # A listing dialed before the provider was set to serve unlisted models, or on a
                     # connection it has left, must not count as a miss.
                     if listed is not None and answer.provider not in unlisted:

@@ -131,6 +131,15 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
         locked = await self.db.execute(select(HostedProvider.id).where(HostedProvider.id == row_id).with_for_update())
         return locked.scalar_one_or_none() is not None
 
+    async def lock_all(self) -> None:
+        """In one order, so two callers cannot each hold a provider the other waits for."""
+        if dialect_name(self.db) == "sqlite":
+            await self.db.execute(
+                update(HostedProvider).values(id=HostedProvider.id).execution_options(synchronize_session=False)
+            )
+            return
+        await self.db.execute(select(HostedProvider.id).order_by(HostedProvider.id).with_for_update())
+
     async def lock_and_reload(self, row: HostedProvider) -> bool:
         if not await self.lock(row.id):
             return False

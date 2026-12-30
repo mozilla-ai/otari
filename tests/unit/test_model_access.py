@@ -631,8 +631,8 @@ def test_an_undated_name_with_every_dated_build_off_is_not_serving_and_names_the
     [
         (True, "claude-x-20250601", MODEL_NOT_FOUND, ["20250601"]),
         (False, "claude-x-20250601", MODEL_NOT_SERVING, ["20250601"]),
-        (True, "claude-y", MODEL_NOT_FOUND, []),
-        (False, "claude-y", MODEL_NOT_FOUND, []),
+        (True, "claude-y", MODEL_NOT_ALLOWED, []),
+        (False, "claude-y", MODEL_NOT_ALLOWED, []),
     ],
 )
 def test_an_undated_name_names_only_dated_builds_the_workspace_may_use(

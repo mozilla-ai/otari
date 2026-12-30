@@ -5,10 +5,12 @@ sweep and the runtime resolve. Model discovery and the community price dataset
 are stubbed; a case that dialed for real would be testing the network.
 """
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from any_llm import LLMProvider
@@ -1124,9 +1126,121 @@ async def test_a_refresh_dialed_on_the_old_connection_repoints_nothing(
     outcome = await service.refresh_models("openai")
 
     assert outcome.added == []
-    assert outcome.error is not None
+    assert outcome.error is not None and "connection changed" in outcome.error
     assert await _offered(async_db, "openai") == {}
     assert await _versions(async_db, "openai:gpt-5") == []
+
+
+async def _beside[T](change: Callable[[], Awaitable[T]], running: list[asyncio.Task[T]]) -> None:
+    """Start ``change`` and leave it time to finish, or to reach the lock that holds it."""
+    running.append(asyncio.ensure_future(change()))
+    await asyncio.wait(running, timeout=1)
+
+
+async def test_a_delete_waits_for_the_refresh_it_meets(
+    async_db: AsyncSession, postgres_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10")})
+    service = _service(async_db)
+    await _provider(service, monkeypatch, "gpt-4o")
+    record_listing = service.offers.record_listing
+    deleting: list[asyncio.Task[None]] = []
+
+    async def _delete(other: HostedProviderService) -> None:
+        await other.delete_provider("openai")
+
+    async def _delete_beside_then_record(*args: Any, **kwargs: Any) -> Any:
+        await _beside(lambda: _elsewhere(postgres_url, _delete), deleting)
+        return await record_listing(*args, **kwargs)
+
+    monkeypatch.setattr(service.offers, "record_listing", _delete_beside_then_record)
+
+    outcome = await service.refresh_models("openai")
+    await asyncio.gather(*deleting)
+
+    assert outcome.error is None
+    assert await _offered(async_db, "openai") == {}
+    assert not (await service.list_providers()).data
+
+
+async def test_a_refresh_waits_for_a_model_being_added(
+    async_db: AsyncSession, postgres_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10"), "gpt-5": ("3", "12")})
+    service = _service(async_db)
+    await _provider(service, monkeypatch, "gpt-4o")
+    _discovery(monkeypatch, "gpt-4o", "gpt-5")
+    offer = service.offers.offer
+    refreshing: list[asyncio.Task[None]] = []
+    added: list[list[str]] = []
+
+    async def _refresh(other: HostedProviderService) -> None:
+        added.append((await other.refresh_models("openai")).added)
+
+    async def _offer_then_refresh_beside(*args: Any, **kwargs: Any) -> Any:
+        offered = await offer(*args, **kwargs)
+        await _beside(lambda: _elsewhere(postgres_url, _refresh), refreshing)
+        return offered
+
+    monkeypatch.setattr(service.offers, "offer", _offer_then_refresh_beside)
+
+    await service.add_model("openai", HostedModelCreateRequest(model="gpt-5"))
+    await asyncio.gather(*refreshing)
+
+    assert added == [[]]
+    assert await _offered(async_db, "openai") == {"gpt-4o": True, "gpt-5": True}
+
+
+async def test_a_refresh_waits_for_the_sweep_offering_the_same_model(
+    async_db: AsyncSession, postgres_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10"), "gpt-5": ("3", "12")})
+    service = _service(async_db)
+    await _provider(service, monkeypatch, "gpt-4o")
+    _discovery(monkeypatch, "gpt-4o", "gpt-5")
+    record_listing = service.offers.record_listing
+    refreshing: list[asyncio.Task[None]] = []
+    added: list[list[str]] = []
+
+    async def _refresh(other: HostedProviderService) -> None:
+        added.append((await other.refresh_models("openai")).added)
+
+    async def _refresh_beside_then_record(*args: Any, **kwargs: Any) -> Any:
+        await _beside(lambda: _elsewhere(postgres_url, _refresh), refreshing)
+        return await record_listing(*args, **kwargs)
+
+    monkeypatch.setattr(service.offers, "record_listing", _refresh_beside_then_record)
+
+    applied = await service.refresh_catalog(apply=True)
+    await asyncio.gather(*refreshing)
+
+    assert applied.providers[0].added == ["gpt-5"]
+    assert added == [[]]
+    assert await _offered(async_db, "openai") == {"gpt-4o": True, "gpt-5": True}
+
+
+async def test_a_stored_provider_deleted_before_its_lock_leaves_the_configured_one(
+    async_db: AsyncSession, postgres_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(async_db)
+    await _provider(service, monkeypatch, "gpt-4o")
+    service.sources.config = GatewayConfig(hosted_providers={"openai": {"api_key": KEY}})
+    lock = service.sources.providers.lock
+
+    async def _delete(other: HostedProviderService) -> None:
+        await other.delete_provider("openai")
+
+    async def _delete_then_lock(row_id: uuid.UUID) -> bool:
+        await _elsewhere(postgres_url, _delete)
+        return await lock(row_id)
+
+    monkeypatch.setattr(service.sources.providers, "lock", _delete_then_lock)
+
+    async with service.uow:
+        source = await service.sources.reread("openai")
+
+    assert source is not None
+    assert source.row is None
 
 
 async def test_a_refresh_applies_when_another_request_only_moved_its_data_location(
@@ -1725,8 +1839,9 @@ async def test_a_sweep_offers_nothing_on_a_provider_repointed_by_another_request
     assert await _offered(async_db, "anthropic") == {"claude": False, "gpt-5": True}
 
 
+@pytest.mark.parametrize("apply", [False, True])
 async def test_a_sweep_leaves_out_a_model_another_request_offered_while_it_dialed(
-    async_db: AsyncSession, postgres_url: str, monkeypatch: pytest.MonkeyPatch
+    async_db: AsyncSession, postgres_url: str, monkeypatch: pytest.MonkeyPatch, apply: bool
 ) -> None:
     _defaults(monkeypatch, {"gpt-4o": ("2.5", "10"), "gpt-4o-mini": ("1", "2"), "gpt-5": ("3", "12")})
     service = _service(async_db)
@@ -1743,10 +1858,11 @@ async def test_a_sweep_leaves_out_a_model_another_request_offered_while_it_diale
         )
 
     monkeypatch.setattr(DIAL, _add_then_answer)
-    applied = await service.refresh_catalog(apply=True)
+    answer = await service.refresh_catalog(apply=apply)
 
-    assert applied.providers[0].added == ["gpt-5"]
-    assert await _offered(async_db, "openai") == {"gpt-4o": True, "gpt-4o-mini": True, "gpt-5": True}
+    assert answer.providers[0].added == ["gpt-5"]
+    newly = {"gpt-5": True} if apply else {}
+    assert await _offered(async_db, "openai") == {"gpt-4o": True, "gpt-4o-mini": True, **newly}
 
 
 async def test_a_sweep_keeps_the_error_of_a_provider_whose_stored_key_cannot_be_read(

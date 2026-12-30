@@ -140,6 +140,12 @@ class OrgProviderKeyRepository(
         )
         return locked.scalar_one_or_none() is not None
 
+    async def lock_and_reload(self, key: OrgProviderKey) -> bool:
+        if not await self.lock(key.id):
+            return False
+        await self.db.refresh(key)
+        return True
+
     async def get_by_org_provider_name(
         self,
         *,

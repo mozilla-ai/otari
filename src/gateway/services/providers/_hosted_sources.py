@@ -266,9 +266,7 @@ class HostedSources:
         name = lookup_name(name)
         entries = self.entries()
         row = await self.providers.get_by_name(name)
-        if row is not None:
-            if not await self.providers.lock_and_reload(row):
-                return None
+        if row is not None and await self.providers.lock_and_reload(row):
             regions = await self.regions.list_for_provider(row.id, fresh=True)
             return HostedSource(row=row, shadows_config=name in entries, regions=tuple(regions))
         entry = entries.get(name)

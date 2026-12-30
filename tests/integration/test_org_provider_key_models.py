@@ -57,6 +57,8 @@ from gateway.repositories.tenancy import (
 from gateway.schemas.providers import (
     EndpointAuthRequest,
     OrgProviderKeyCreateRequest,
+    OrgProviderKeyUpdateRequest,
+    OrgProviderModelsRefreshPublic,
 )
 from gateway.services.model_discovery_service import ProviderDiscovery
 from gateway.services.organization_pricing_service import (
@@ -1489,3 +1491,40 @@ async def test_two_refreshes_at_once_both_count_what_the_key_offers(
 
     assert faster == [1]
     assert slower == len(await _offered(async_db, key_id)) == 2
+
+
+@pytest.mark.parametrize("api_base", ["https://1.1.1.1/v1", "https://8.8.8.8/v1"], ids=["address", "credential"])
+async def test_a_refresh_dialed_before_the_key_moved_offers_nothing(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, api_base: str
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    created = await OrgProviderKeyService(async_db).create_key_for_user(
+        user=owner,
+        request=OrgProviderKeyCreateRequest(
+            provider="openai", name="primary", api_key="sk-live-1234", api_base="https://8.8.8.8/v1"
+        ),
+    )
+    key_id = created.id
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10")})
+
+    async def _move(service: OrgProviderModelService, user: User) -> None:
+        await service.provider_keys.update_key_for_user(
+            user=user,
+            key_id=key_id,
+            request=OrgProviderKeyUpdateRequest(api_base=api_base, api_key="sk-live-moved-4321"),
+        )
+
+    async def _refresh(service: OrgProviderModelService, user: User) -> OrgProviderModelsRefreshPublic:
+        async def _dial(*_args: object, **_kwargs: object) -> ProviderDiscovery:
+            await _in_another_session(async_db, owner, _move)
+            return _listing("gpt-4o")
+
+        monkeypatch.setattr(service, "_dial", _dial)
+        return await service.refresh_models(user=user, key_id=key_id)
+
+    outcome = await _in_another_session(async_db, owner, _refresh)
+
+    assert outcome.added == []
+    assert outcome.error is not None and "changed while" in outcome.error
+    assert await _offered(async_db, key_id) == {}
