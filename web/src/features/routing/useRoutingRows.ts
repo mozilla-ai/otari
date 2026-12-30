@@ -49,6 +49,8 @@ export function useRoutingRows() {
     // Until the context settles neither list has been asked, and an empty
     // table would read as "no policies" rather than "not yet".
     isLoading: !isContextSettled || policies.isLoading || aliases.isLoading,
+    /** Both lists have been read, so a name missing from `rows` is free. */
+    isRead: policies.data !== undefined && aliases.data !== undefined,
     // A row missing from a list being refetched may be one just renamed into it.
     isFetching: policies.isFetching || aliases.isFetching,
     error: policies.error ?? aliases.error,

@@ -577,7 +577,12 @@ function SecretKeyRow() {
             Re-encrypt the stored provider keys, then keep the old key in{" "}
             <code>OTARI_SECRET_KEY</code> while anything written under it
             remains.{" "}
-            <DocsLink href={docsSourceHref("configuration.md")}>
+            <DocsLink
+              href={docsSourceHref(
+                "configuration.md",
+                "runtime-provider-management",
+              )}
+            >
               How to rotate the key
             </DocsLink>
           </p>

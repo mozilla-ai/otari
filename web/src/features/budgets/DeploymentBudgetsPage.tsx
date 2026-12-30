@@ -785,18 +785,18 @@ export function DeploymentBudgetsPage() {
    * Both directions, because this is now the only place a budget is attached to
    * a person: deselecting someone on the edit form has to detach them, which an
    * assign-only pass would silently ignore while the form reported success.
-   * Returns whether everything landed, so the caller decides what to close.
+   * Returns the people it could not update, so the caller decides what to close.
    */
   const assignUsers = async (
     budgetId: string,
     userIds: string[],
     previousUserIds: string[] = [],
-  ): Promise<boolean> => {
+  ): Promise<string[]> => {
     const added = userIds.filter((id) => !previousUserIds.includes(id))
     const removed = previousUserIds.filter((id) => !userIds.includes(id))
     if (added.length === 0 && removed.length === 0) {
       setPendingAssignments(undefined)
-      return true
+      return []
     }
     setAssigningUsers(true)
     setAssignmentError(undefined)
@@ -826,11 +826,11 @@ export function DeploymentBudgetsPage() {
           `The budget was saved, but these people were not updated: ${failedUserIds.join(", ")}. Retry to try again.`,
         ),
       )
-      return false
+      return failedUserIds
     }
 
     setPendingAssignments(undefined)
-    return true
+    return []
   }
 
   return (
@@ -1027,17 +1027,18 @@ function EditBudgetDialog({
     budgetId: string,
     userIds: string[],
     previousUserIds?: string[],
-  ) => Promise<boolean>
+  ) => Promise<string[]>
   onAssignmentReset: () => void
   assignmentError: Error | undefined
   assigningUsers: boolean
   onClose: () => void
 }) {
   const updateBudget = useUpdateBudget()
-  // As the form found them: a roster landing while it is open would list people
-  // the form never showed, and saving would detach them all.
+  // As the form found them, then as its own saves left them: a roster landing
+  // while it is open would list people it never showed, and saving would detach
+  // them all.
   const [hadRoster] = useState(rosterReady)
-  const [held] = useState(() =>
+  const [held, setHeld] = useState(() =>
     users
       .filter((user) => user.budget_id === row.budget_id)
       .map((user) => user.user_id),
@@ -1078,7 +1079,19 @@ function EditBudgetDialog({
                 onClose()
                 return
               }
-              if (await assignUsers(row.budget_id, userIds, held)) onClose()
+              const failed = await assignUsers(row.budget_id, userIds, held)
+              if (failed.length === 0) {
+                onClose()
+                return
+              }
+              setHeld([
+                ...userIds.filter(
+                  (id) => held.includes(id) || !failed.includes(id),
+                ),
+                ...held.filter(
+                  (id) => !userIds.includes(id) && failed.includes(id),
+                ),
+              ])
             },
           },
         )
@@ -1115,7 +1128,7 @@ function CreateBudgetDialog({
     budgetId: string,
     userIds: string[],
     previousUserIds?: string[],
-  ) => Promise<boolean>
+  ) => Promise<string[]>
   onAssignmentReset: () => void
   assignmentError: Error | undefined
   assigningUsers: boolean
@@ -1154,9 +1167,12 @@ function CreateBudgetDialog({
       // Awaited, because the retry's success is what closes the form. Left
       // open, the label reverts to "Create budget" the moment the assignments
       // land and the next press creates a second budget.
-      if (await assignUsers(pendingAssignments.budgetId, userIds, held)) {
-        onClose()
-      }
+      const failed = await assignUsers(
+        pendingAssignments.budgetId,
+        userIds,
+        held,
+      )
+      if (failed.length === 0) onClose()
       return
     }
 
@@ -1165,7 +1181,7 @@ function CreateBudgetDialog({
       onSuccess: async (budget: Budget) => {
         if (
           userIds.length > 0 &&
-          !(await assignUsers(budget.budget_id, userIds))
+          (await assignUsers(budget.budget_id, userIds)).length > 0
         ) {
           return
         }

@@ -107,6 +107,7 @@ async function renderDialog(startAt?: Intent) {
           startAt={startAt}
           isDeploymentWide
           workspaceId={null}
+          existing={[]}
           onClose={onClose}
         />
       </QueryClientProvider>

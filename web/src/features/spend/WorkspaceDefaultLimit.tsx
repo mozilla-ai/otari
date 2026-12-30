@@ -108,8 +108,6 @@ export function WorkspaceDefaultLimit({
           id: current.budget_id,
           body: { max_budget: amount },
         })
-        // The default's own read is keyed by this workspace, so it does not follow the budget.
-        await defaults.refetch()
       } else {
         const budget = await createBudget.mutateAsync({
           name: `Each person added to ${workspace}, monthly`,

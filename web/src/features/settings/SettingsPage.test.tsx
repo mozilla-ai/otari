@@ -573,12 +573,13 @@ describe("SettingsPage", () => {
       screen.getAllByRole("link", { name: /rotate the key/i })[0],
     ).toHaveAttribute(
       "href",
-      "https://github.com/mozilla-ai/otari/blob/main/docs/configuration.md",
+      "https://github.com/mozilla-ai/otari/blob/main/docs/configuration.md#runtime-provider-management",
     )
   })
 
   it("shows unreadable provider key recovery guidance in the Credential security category", async () => {
     mockApi(SETTINGS, [storedProvider("openai", false)])
+
     renderWithClient(<SettingsPage />)
 
     expect(

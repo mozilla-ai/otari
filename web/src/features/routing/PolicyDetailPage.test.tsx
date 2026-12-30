@@ -758,6 +758,34 @@ describe("PolicyDetailPage read-only", () => {
     expect(tierDowns.queryByText("None")).toBeNull()
   })
 
+  it("lists the tier-downs it can word and says there are others", async () => {
+    mockApi([
+      policy("mixed", {
+        select: [
+          {
+            when: { budget_used_pct: { gte: 90 } },
+            target: "openai:gpt-5-nano",
+          },
+          {
+            when: { budget_used_pct: { gte: 50 }, user_id: "alice" },
+            target: "openai:gpt-5",
+          },
+          { default: "openai:gpt-5-mini" },
+        ],
+      }),
+    ])
+    renderPolicy("mixed")
+
+    const tierDowns = await section("Budget tier-down")
+    expect(tierDowns.getByText(/From 90% of budget/)).toBeInTheDocument()
+    expect(tierDowns.queryByText(/From 50% of budget/)).toBeNull()
+    expect(
+      tierDowns.getByText(
+        "Also set by a condition this page cannot show. See Stored spec below.",
+      ),
+    ).toBeInTheDocument()
+  })
+
   it("shows a policy it cannot edit without loss, with its spec in full", async () => {
     mockApi([
       policy("api-authored", {

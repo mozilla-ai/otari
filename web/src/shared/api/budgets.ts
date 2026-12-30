@@ -71,6 +71,7 @@ export function useCreateBudget() {
 
 export function useUpdateBudget() {
   const queryClient = useQueryClient()
+  const refreshCeilings = useRefreshSpendCeilings()
   return useMutation({
     mutationFn: ({ id, body }: { id: string; body: UpdateBudgetRequest }) =>
       apiFetch<Budget>(`/budgets/${encodeURIComponent(id)}`, {
@@ -79,10 +80,8 @@ export function useUpdateBudget() {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [BUDGETS] })
-      // A ceiling carries its budget's figures, so a key's own cap would
-      // otherwise keep the old limit until it went stale.
-      void queryClient.invalidateQueries({ queryKey: [SCOPED_BUDGETS] })
-      invalidateOrganizationSpend(queryClient)
+      // A ceiling carries its budget's figures.
+      refreshCeilings()
     },
   })
 }

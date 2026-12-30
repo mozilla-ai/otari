@@ -383,6 +383,59 @@ describe("Creating a routing policy", () => {
     expect(policyWrites(calls)).toHaveLength(0)
   })
 
+  it("still refuses a person's own policy after a part-written save under another name", async () => {
+    const { calls } = mockApi(
+      [policy("smart", CHAIN, { user_id: "u-bob" })],
+      null,
+      [],
+      { members: MEMBERS, refuseFirstWriteFor: ["u-carol"] },
+    )
+    const user = userEvent.setup()
+    renderPage(<RoutingPage />)
+
+    await startCreate(user)
+    await fillFallback(user, "cheap")
+    await pickUsers(user, ["bob", "carol"])
+    await submitDialog(user)
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+
+    const name = screen.getByRole("textbox", { name: /^name$/i })
+    await user.clear(name)
+    await user.type(name, "smart")
+    expect(
+      dialog().getByText("A policy with this name already exists."),
+    ).toBeVisible()
+    await submitDialog(user)
+    expect(policyWrites(calls).map((write) => write.name)).toEqual([
+      "cheap",
+      "cheap",
+    ])
+  })
+
+  it("will not create over a policy list it could not read", async () => {
+    const { calls } = mockApi([policy("fast", CHAIN)])
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+      String(input).includes(`${API_ROOT}/routing/policies`) &&
+      (init?.method ?? "GET") === "GET"
+        ? Response.json({ detail: "List unavailable" }, { status: 503 })
+        : answer(input, init),
+    )
+    const user = userEvent.setup()
+    renderPage(<RoutingPage />)
+    await screen.findByText(/List unavailable/)
+
+    await startCreate(user)
+    await fillFallback(user, "fast")
+
+    expect(dialog().getByText(/List unavailable/)).toBeVisible()
+    expect(
+      dialog().getByRole("button", { name: "Create policy" }),
+    ).toBeDisabled()
+    await submitDialog(user)
+    expect(policyWrites(calls)).toHaveLength(0)
+  })
+
   it("lets one person have their own policy under a name every caller uses", async () => {
     const { calls } = mockApi([policy("fast", CHAIN)], null, [], {
       members: MEMBERS,

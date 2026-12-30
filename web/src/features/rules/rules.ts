@@ -500,12 +500,22 @@ export function buildRules(sources: RuleSources): Rule[] {
         : []
     })
     const people = peopleOf(placed, undefined)
+    // With nobody left under it, a default still reaches whoever is added next.
+    const givenIn =
+      placed.length === 0
+        ? (defaultFor(sources.defaults, budgetId, teamName)?.workspaces ?? [])
+        : []
     const scope: RuleScope = {
       kind: "each",
-      teams: uniqueTeams(placed),
+      teams:
+        givenIn.length > 0
+          ? givenIn.map((one) => one.team)
+          : uniqueTeams(placed),
       count: people.length,
       includesYou: people.some((one) => one.isYou),
-      isDefault: isDefaultWherePlaced(sources.defaults, budgetId, placed),
+      isDefault:
+        givenIn.length > 0 ||
+        isDefaultWherePlaced(sources.defaults, budgetId, placed),
     }
     const highest = people.reduce<{ spent: number; max: number } | undefined>(
       (top, one) =>

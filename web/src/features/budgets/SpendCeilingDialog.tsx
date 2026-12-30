@@ -156,9 +156,8 @@ export function SpendCeilingDialog({
     })),
   ]
 
-  // The organization's own list, not the options: the foreign budget is carried
-  // there to be read, never to be saved, so having it to show is not having one
-  // to move to.
+  // The organization's own list, not the options, which also carry a foreign
+  // budget to be read but never saved.
   const noBudgets = budgets.length === 0
   // Labelling the deployment-level option is what makes the current selection
   // readable; this is what stops it being *saved* unchanged. The endpoint

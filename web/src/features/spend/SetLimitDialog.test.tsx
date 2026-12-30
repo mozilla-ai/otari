@@ -99,14 +99,17 @@ describe("SetLimitDialog on a period the form cannot name", () => {
     ).toBeVisible()
   })
 
-  it("words a short period exactly rather than rounding it", async () => {
-    // Half an hour is not "every 1 hours", and ninety minutes is not two.
-    const halfHour = limitOn({ ...TEN_DAYS, budget_duration_sec: 1_800 })
+  it.each([
+    [1_800, "30 minutes"],
+    [5_400, "90 minutes"],
+    [60, "minute"],
+  ])("words a period of %i seconds exactly", async (seconds, words) => {
     mockApi()
-    await renderDialog(halfHour)
+    await renderDialog(limitOn({ ...TEN_DAYS, budget_duration_sec: seconds }))
     expect(
       within(await screen.findByRole("dialog")).getByText(
-        /It resets every 30 minutes now/,
+        `It resets every ${words} now, which is not one of these.`,
+        { exact: false },
       ),
     ).toBeVisible()
   })

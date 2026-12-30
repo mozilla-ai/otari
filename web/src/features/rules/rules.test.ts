@@ -166,6 +166,21 @@ describe("buildRules, as an owner or admin reads it", () => {
     ],
   })
 
+  it("still says who a default reaches once everyone under it has left", () => {
+    const [rule] = buildRules({
+      ...perPerson,
+      members: [],
+      defaults: [policy("ws-platform", "each", { max_budget: 40 })],
+    })
+    expect(rule?.scope).toMatchObject({
+      teams: ["Platform"],
+      count: 0,
+      isDefault: true,
+    })
+    const [picked] = buildRules({ ...perPerson, members: [] })
+    expect(picked?.scope).toMatchObject({ teams: [], isDefault: false })
+  })
+
   it("makes one per-person rule of a budget's ceilings, counting only the people still here", () => {
     const [rule] = buildRules(perPerson)
     expect(rule).toMatchObject({
@@ -795,9 +810,10 @@ describe("what each role may do and see", () => {
           teamDefault: {
             ...dataDefault,
             workspaces: [
-              { workspaceId: "ws-data", team: "Data", policyId: "p" },
               { workspaceId: "ws-platform", team: "Platform", policyId: "q" },
+              { workspaceId: "ws-data", team: "Data", policyId: "p" },
             ],
+            workspaceId: "ws-platform",
           },
         },
         teamAdmin,

@@ -86,6 +86,7 @@ const meta = {
     isOpen: true,
     // The operator's surface, which is what the user-scope picker needs.
     isDeploymentWide: true,
+    existing: [],
     workspaceId: null,
     onClose: () => {},
   },

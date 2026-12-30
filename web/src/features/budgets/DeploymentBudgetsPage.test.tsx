@@ -909,6 +909,57 @@ describe("DeploymentBudgetsPage", () => {
     expect(patches).toEqual([`${API_ROOT}/budgets/${held.budget_id}`])
   })
 
+  it("puts back a person an earlier, part-failed save took off the budget", async () => {
+    const held = budget()
+    const fetchMock = mockApi({
+      budgets: [held],
+      users: [
+        { ...testUser("alice"), budget_id: held.budget_id },
+        testUser("carol"),
+      ],
+      failedUserUpdates: ["carol"],
+    })
+    const user = userEvent.setup()
+    renderPage(<DeploymentBudgetsPage />)
+    const toggle = async (name: string) => {
+      const box = screen.getByLabelText("Assign to people (optional)")
+      await user.clear(box)
+      await user.type(box, name)
+      await user.click(
+        await screen.findByRole("option", { name: new RegExp(name) }),
+      )
+    }
+    const userWrites = () =>
+      fetchMock.mock.calls
+        .filter(
+          ([url, init]) =>
+            init?.method === "PATCH" &&
+            String(url).includes(`${API_ROOT}/users/`),
+        )
+        .map(([url, init]) => [
+          String(url).split("/").pop(),
+          JSON.parse(String(init?.body)).budget_id,
+        ])
+
+    const row = (await screen.findByText("11111111")).closest("tr")!
+    await pressRowAction(user, "Edit…", row)
+    await screen.findByLabelText("Assign to people (optional)")
+    await toggle("alice")
+    await toggle("carol")
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    await screen.findByText(/these people were not updated: carol/)
+    expect(userWrites()).toEqual([
+      ["carol", held.budget_id],
+      ["alice", null],
+    ])
+
+    await toggle("carol")
+    await toggle("alice")
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(userWrites().slice(2)).toEqual([["alice", held.budget_id]])
+  })
+
   it("edits the token and request caps a budget holds", async () => {
     const fetchMock = mockApi({
       budgets: [budget({ token_limit: 5000, request_limit: 10 })],
