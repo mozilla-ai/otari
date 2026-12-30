@@ -92,7 +92,7 @@ from gateway.services.mcp_loop import (
     inject_purpose_hints,
     mcp_tool_loop,
     mcp_tool_loop_stream,
-    prompt_chars,
+    prompt_chars_async,
     reports_tool_activity,
 )
 from gateway.services.pricing import PriceFacts
@@ -554,8 +554,8 @@ async def run_chat_completion(
 
     sandbox_inputs: list[StagedFile] = []
 
-    def _prompt_chars() -> int:
-        return prompt_chars(request.messages) + billed_input_chars(request, _BILLED_INPUT_FIELDS)
+    async def _prompt_chars() -> int:
+        return await prompt_chars_async(request.messages) + billed_input_chars(request, _BILLED_INPUT_FIELDS)
 
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
         request.messages, stats = await normalize_request_messages(
@@ -585,7 +585,7 @@ async def run_chat_completion(
             ),
         )
         sandbox_inputs.extend(stats.sandbox_inputs)
-        return _prompt_chars(), stats.vision_usage()
+        return await _prompt_chars(), stats.vision_usage()
 
     output_cap = _effective_output_cap(request.max_tokens, request.max_completion_tokens)
 
@@ -615,7 +615,7 @@ async def run_chat_completion(
             user_id_from_request=request.user,
             safety_identifier=request.safety_identifier,
             price_facts=PriceFacts(service_tier=request.service_tier),
-            estimate_prompt_chars=_prompt_chars(),
+            estimate_prompt_chars=_prompt_chars,
             estimate_max_output_tokens=output_cap,
             estimate_choices=max(request.n or 1, 1),
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,

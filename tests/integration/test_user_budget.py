@@ -557,6 +557,149 @@ def test_an_inline_image_is_held_at_an_allowance_not_its_encoded_length(
     assert Decimal(match.group(1)) < Decimal("0.01")
 
 
+def _scanned_pdf_base64(pages: int = 2, padding_bytes: int = 300_000) -> str:
+    import base64
+
+    page_ids = [3 + i for i in range(pages)]
+    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    blob = b"\x00" * padding_bytes
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {pages} >>".encode("ascii"),
+    ]
+    objects.extend(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>" for _ in page_ids)
+    objects.append(f"<< /Length {len(blob)} >>\nstream\n".encode("ascii") + blob + b"\nendstream")
+
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = [0]
+    for idx, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out.extend(f"{idx} 0 obj\n".encode("ascii") + body + b"\nendobj\n")
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+    return base64.b64encode(bytes(out)).decode("ascii")
+
+
+_PDF_BASE64 = _scanned_pdf_base64(pages=2, padding_bytes=300_000)
+
+
+@pytest.mark.parametrize(
+    ("path", "model_key", "body"),
+    [
+        (
+            "messages",
+            "anthropic:claude-3-5-sonnet",
+            {
+                "max_tokens": 64,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "document",
+                                "source": {"type": "base64", "media_type": "application/pdf", "data": _PDF_BASE64},
+                            },
+                            {"type": "text", "text": "hi"},
+                        ],
+                    }
+                ],
+            },
+        ),
+        (
+            "chat/completions",
+            "openai:gpt-4o",
+            {
+                "max_tokens": 64,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "file",
+                                "file": {
+                                    "filename": "scan.pdf",
+                                    "file_data": f"data:application/pdf;base64,{_PDF_BASE64}",
+                                },
+                            },
+                            {"type": "text", "text": "hi"},
+                        ],
+                    }
+                ],
+            },
+        ),
+        (
+            "responses",
+            "openai:gpt-4o",
+            {
+                "max_output_tokens": 64,
+                "input": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "input_file",
+                                "filename": "scan.pdf",
+                                "file_data": f"data:application/pdf;base64,{_PDF_BASE64}",
+                            },
+                            {"type": "input_text", "text": "hi"},
+                        ],
+                    }
+                ],
+            },
+        ),
+    ],
+)
+def test_an_inline_pdf_is_held_by_pages_not_its_encoded_length(
+    client: TestClient, master_key_header: dict[str, str], path: str, model_key: str, body: dict[str, Any]
+) -> None:
+    """A 400,000 character scanned 2-page PDF would hold ~$0.30 at four chars a token, where 2 pages hold ~$0.01."""
+    user_id = f"inline-pdf-{path.replace('/', '-')}"
+    _too_large_setup(client, master_key_header, user_id, model_key, (3.0, 15.0))
+    identity = {"metadata": {"user_id": user_id}} if path == "messages" else {"user": user_id}
+
+    response = client.post(
+        f"{API_ROOT}/{path}", json={"model": model_key, **body, **identity}, headers=master_key_header
+    )
+
+    assert response.status_code == 403
+    payload = response.json()
+    detail = payload["error"]["message"] if path == "messages" else payload["detail"]
+    match = re.search(r"estimated cost of \$([0-9]+(?:\.[0-9]+)?)", detail)
+    assert match is not None
+    assert Decimal(match.group(1)) < Decimal("0.02")
+
+
+def test_unauthenticated_request_does_not_parse_inline_pdf(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _must_not_run(_data: bytes, **_kwargs: Any) -> tuple[int, int] | None:
+        raise AssertionError("PDF parser should not run before authentication")
+
+    monkeypatch.setattr("gateway.services._tool_loop.pdf_page_and_text_chars", _must_not_run)
+
+    response = client.post(
+        f"{API_ROOT}/messages",
+        json={
+            "model": "anthropic:claude-3-5-sonnet",
+            "max_tokens": 64,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "document",
+                            "source": {"type": "base64", "media_type": "application/pdf", "data": _PDF_BASE64},
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+
+    assert response.status_code == 401
+
+
 def test_user_exceeded_budget_allowed_on_free_model(
     client: TestClient,
     master_key_header: dict[str, str],

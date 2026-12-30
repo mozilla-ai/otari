@@ -89,7 +89,7 @@ from gateway.services.inference import (
     with_upstream_user,
 )
 from gateway.services.log_writer import LogWriter
-from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend, prompt_chars
+from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend, prompt_chars_async
 from gateway.services.mcp_loop_responses import (
     MAX_TOOL_ITERATIONS_CAP,
     responses_tool_loop,
@@ -505,8 +505,8 @@ async def create_response(
     sandbox_inputs: list[StagedFile] = []
     interpreter_inputs: list[StagedFile] = []
 
-    def _prompt_chars() -> int:
-        return prompt_chars(request_body.input) + billed_input_chars(request_body, _BILLED_INPUT_FIELDS)
+    async def _prompt_chars() -> int:
+        return await prompt_chars_async(request_body.input) + billed_input_chars(request_body, _BILLED_INPUT_FIELDS)
 
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
         interpreter_inputs.extend(
@@ -539,7 +539,7 @@ async def create_response(
             ),
         )
         sandbox_inputs.extend(stats.sandbox_inputs)
-        return _prompt_chars(), stats.vision_usage()
+        return await _prompt_chars(), stats.vision_usage()
 
     declared = DeclaredTools(
         guardrails=request_body.guardrails,
@@ -568,7 +568,7 @@ async def create_response(
             user_id_from_request=request_body.user,
             safety_identifier=request_body.safety_identifier,
             price_facts=PriceFacts(service_tier=request_body.service_tier),
-            estimate_prompt_chars=_prompt_chars(),
+            estimate_prompt_chars=_prompt_chars,
             estimate_max_output_tokens=max_output_tokens,
             estimate_stored_context=any(getattr(request_body, name, None) for name in _STORED_INPUT_FIELDS),
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,

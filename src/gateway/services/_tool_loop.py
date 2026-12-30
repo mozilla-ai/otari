@@ -4,6 +4,9 @@ its own format module, so tests monkeypatch them there.
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import binascii
 import copy
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
@@ -13,6 +16,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, cast
 
 from gateway.log_config import logger
+from gateway.services.file_extractors import pdf_page_and_text_chars
 
 if TYPE_CHECKING:
     from gateway.services.tools import ToolUseBudget
@@ -346,18 +350,29 @@ def spent_tools_note(spent: frozenset[str]) -> str:
     return f"These tools have reached their limit for this request and are no longer available: {names}."
 
 
-# Counts about the tokens an image costs, not its encoded length; audio bills by duration, so a
-# request counts it at that length.
+# Counts about the tokens an image (or a PDF page's rendered image) costs, not its encoded length;
+# audio bills by duration, so a request counts it at that length.
 _INLINE_MEDIA_CHARS = 6_000
 
-_ESTIMATE_MEDIA_KINDS = ("image",)
-_ROUND_MEDIA_KINDS = ("image", "audio")
+_ESTIMATE_MEDIA_KINDS = ("image", "pdf")
+_ROUND_MEDIA_KINDS = ("image", "audio", "pdf")
+
+
+def _is_pdf_data_url(url: Any) -> bool:
+    if not isinstance(url, str):
+        return False
+    header, sep, _ = url.partition(",")
+    if not sep:
+        return False
+    header_lower = header.lower()
+    if not header_lower.startswith("data:"):
+        return False
+    params = [part.strip() for part in header_lower[5:].split(";")]
+    return bool(params) and params[0] == "application/pdf" and "base64" in params[1:]
 
 
 def _inline_media_kind(part: dict[str, Any]) -> str | None:
-    """A PDF bills by pages, so it is not inline media; a base64 source with a non-image media type
-    keeps its encoded length.
-    """
+    """A base64 source with a media type outside image/* or application/pdf keeps its encoded length."""
     kind = part.get("type")
     if not isinstance(kind, str):
         return None
@@ -376,18 +391,71 @@ def _inline_media_kind(part: dict[str, Any]) -> str | None:
         if isinstance(url, dict):
             url = url.get("url")
         return "image" if isinstance(url, str) and url.startswith("data:image/") else None
+    if kind == "document":
+        source = part.get("source")
+        if isinstance(source, dict) and source.get("type") == "base64":
+            media_type = source.get("media_type")
+            if (
+                isinstance(media_type, str)
+                and media_type.split(";", 1)[0].strip().lower() == "application/pdf"
+                and isinstance(source.get("data"), str)
+            ):
+                return "pdf"
+        return None
+    if kind == "file":
+        file_obj = part.get("file")
+        if isinstance(file_obj, dict) and _is_pdf_data_url(file_obj.get("file_data")):
+            return "pdf"
+        return None
+    if kind == "input_file":
+        return "pdf" if _is_pdf_data_url(part.get("file_data")) else None
     return None
 
 
+def _pdf_base64_payload(part: dict[str, Any]) -> str | None:
+    kind = part.get("type")
+    if kind == "document":
+        source = part.get("source")
+        data = source.get("data") if isinstance(source, dict) else None
+        return data if isinstance(data, str) else None
+    if kind == "file":
+        file_obj = part.get("file")
+        file_data = file_obj.get("file_data") if isinstance(file_obj, dict) else None
+    elif kind == "input_file":
+        file_data = part.get("file_data")
+    else:
+        return None
+    if not isinstance(file_data, str):
+        return None
+    _, sep, payload = file_data.partition(",")
+    return payload if sep else None
+
+
+def _inline_pdf_chars(part: dict[str, Any]) -> int | None:
+    """Pages bill as their rendered image plus their extracted text; unreadable PDFs fail closed."""
+    payload = _pdf_base64_payload(part)
+    if payload is None:
+        return None
+    try:
+        raw = base64.b64decode(payload, validate=False)
+    except (binascii.Error, ValueError):
+        return None
+    sized = pdf_page_and_text_chars(raw)
+    if sized is None:
+        return None
+    pages, text_chars = sized
+    return pages * _INLINE_MEDIA_CHARS + text_chars
+
+
 def _request_chars(kwargs: dict[str, Any], transcript_key: str) -> int:
-    """Media in content-block positions counts flat: its encoded length would grow the hold by
-    hundreds of thousands of tokens each round.
+    """Media in content-block positions counts at its allowance: its encoded length would grow the
+    hold by hundreds of thousands of tokens each round.
     """
     transcript = kwargs.get(transcript_key)
-    stripped, media = _without_transcript_media(transcript, kinds=_ROUND_MEDIA_KINDS)
-    if not media:
+    stripped, allowance = _without_transcript_media(transcript, kinds=_ROUND_MEDIA_KINDS)
+    if not allowance:
         return len(str(kwargs))
-    return len(str({**kwargs, transcript_key: stripped})) + media * _INLINE_MEDIA_CHARS
+    return len(str({**kwargs, transcript_key: stripped})) + allowance
 
 
 def _data_url_header(url: Any) -> Any:
@@ -402,12 +470,19 @@ def _data_url_header(url: Any) -> Any:
 
 def _without_media_payload(part: dict[str, Any]) -> dict[str, Any]:
     kept = dict(part)
-    if part.get("type") == "input_audio":
+    kind = part.get("type")
+    if kind == "input_audio":
         audio = part.get("input_audio")
         if isinstance(audio, dict):
             kept["input_audio"] = {**audio, "data": None}
-    elif part.get("type") == "image":
+    elif kind in {"image", "document"}:
         kept["source"] = {**part["source"], "data": None}
+    elif kind == "file":
+        file_obj = part.get("file")
+        if isinstance(file_obj, dict):
+            kept["file"] = {**file_obj, "file_data": _data_url_header(file_obj.get("file_data"))}
+    elif kind == "input_file":
+        kept["file_data"] = _data_url_header(part.get("file_data"))
     else:
         # Chat Completions nests the URL in an object; Responses gives it as a string.
         url = part.get("image_url")
@@ -423,57 +498,98 @@ def _without_media_parts(parts: Any, *, kinds: tuple[str, ...], in_tool_result: 
     if not isinstance(parts, list):
         return parts, 0
     kept: list[Any] = []
-    count = 0
+    allowance = 0
     for part in parts:
         if isinstance(part, dict):
-            if _inline_media_kind(part) in kinds:
-                part = _without_media_payload(part)
-                count += 1
+            media_kind = _inline_media_kind(part)
+            if media_kind in kinds:
+                if media_kind == "pdf":
+                    pdf_chars = _inline_pdf_chars(part)
+                    if pdf_chars is not None:
+                        part = _without_media_payload(part)
+                        allowance += pdf_chars
+                else:
+                    part = _without_media_payload(part)
+                    allowance += _INLINE_MEDIA_CHARS
             elif not in_tool_result and part.get("type") == "tool_result":
                 inner, found = _without_media_parts(part.get("content"), kinds=kinds, in_tool_result=True)
                 if found:
                     part = {**part, "content": inner}
-                    count += found
+                    allowance += found
         kept.append(part)
-    return kept, count
+    return kept, allowance
 
 
 def _without_item_media(item: Any, *, kinds: tuple[str, ...]) -> tuple[Any, int]:
     if not isinstance(item, dict):
         return item, 0
-    count = 0
+    allowance = 0
     keys = ("content", "output") if item.get("type") == "function_call_output" else ("content",)
     for key in keys:
         stripped, found = _without_media_parts(item.get(key), kinds=kinds)
         if found:
             item = {**item, key: stripped}
-            count += found
-    return item, count
+            allowance += found
+    return item, allowance
 
 
 def _without_transcript_media(value: Any, *, kinds: tuple[str, ...]) -> tuple[Any, int]:
-    """Only content-block positions are emptied; image-shaped dicts elsewhere, such as a
+    """Only content-block positions are emptied; media-shaped dicts elsewhere, such as a
     ``tool_use`` input, are caller data that keeps its length.
     """
     if not isinstance(value, list):
         return value, 0
     items: list[Any] = []
-    count = 0
+    allowance = 0
     for item in value:
         kept, found = _without_item_media(item, kinds=kinds)
         items.append(kept)
-        count += found
-    return items, count
+        allowance += found
+    return items, allowance
+
+
+def _parts_have_inline_pdf(parts: Any, *, in_tool_result: bool = False) -> bool:
+    if not isinstance(parts, list):
+        return False
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        if _inline_media_kind(part) == "pdf":
+            return True
+        if not in_tool_result and part.get("type") == "tool_result":
+            if _parts_have_inline_pdf(part.get("content"), in_tool_result=True):
+                return True
+    return False
+
+
+def _has_inline_pdf(value: Any) -> bool:
+    if not isinstance(value, list):
+        return False
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        keys = ("content", "output") if item.get("type") == "function_call_output" else ("content",)
+        for key in keys:
+            if _parts_have_inline_pdf(item.get(key)):
+                return True
+    return False
 
 
 def prompt_chars(value: Any) -> int:
     """Audio counts at its length: it bills by duration, which its encoded size follows, so a flat
     allowance would hold far less than it costs.
     """
-    stripped, images = _without_transcript_media(value, kinds=_ESTIMATE_MEDIA_KINDS)
-    if not images:
+    stripped, allowance = _without_transcript_media(value, kinds=_ESTIMATE_MEDIA_KINDS)
+    if not allowance:
         return len(str(value))
-    return len(str(stripped)) + images * _INLINE_MEDIA_CHARS
+    return len(str(stripped)) + allowance
+
+
+async def prompt_chars_async(value: Any) -> int:
+    """Offload inline PDF inspection to a worker thread so PDF parsing does not block the event loop."""
+    if _has_inline_pdf(value):
+        return await asyncio.to_thread(prompt_chars, value)
+    return prompt_chars(value)
 
 
 async def _round_fits(
@@ -483,7 +599,14 @@ async def _round_fits(
     output_tokens: int | None,
     transcript_key: str,
 ) -> bool:
-    return gate is None or iteration == 1 or await gate.admit(_request_chars(kwargs, transcript_key), output_tokens)
+    if gate is None or iteration == 1:
+        return True
+    chars = (
+        await asyncio.to_thread(_request_chars, kwargs, transcript_key)
+        if _has_inline_pdf(kwargs.get(transcript_key))
+        else _request_chars(kwargs, transcript_key)
+    )
+    return await gate.admit(chars, output_tokens)
 
 
 def _written(before: int, after: int) -> int | None:

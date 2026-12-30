@@ -39,6 +39,7 @@ from gateway.services._tool_loop import (
     log_tool_failure,
     parse_tool_arguments,
     prompt_chars,
+    prompt_chars_async,
     run_tool_loop,
     run_tool_loop_stream,
     tool_failure_detail,
@@ -82,6 +83,7 @@ __all__ = [
     "mcp_tool_loop",
     "mcp_tool_loop_stream",
     "prompt_chars",
+    "prompt_chars_async",
     "reports_tool_activity",
 ]
 

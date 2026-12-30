@@ -110,7 +110,7 @@ from gateway.services.inference import (
     with_upstream_user,
 )
 from gateway.services.log_writer import LogWriter
-from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend, prompt_chars
+from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend, prompt_chars_async
 from gateway.services.mcp_loop_messages import (
     MAX_TOOL_ITERATIONS_CAP,
     MCP_ACTIVITY_ID_PREFIX,
@@ -912,8 +912,8 @@ async def create_message(
     sandbox_inputs: list[StagedFile] = []
     container_inputs: list[StagedFile] = []
 
-    def _prompt_chars() -> int:
-        return prompt_chars(request.messages) + billed_input_chars(request, _BILLED_INPUT_FIELDS)
+    async def _prompt_chars() -> int:
+        return await prompt_chars_async(request.messages) + billed_input_chars(request, _BILLED_INPUT_FIELDS)
 
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
         code_execution_header = raw_request.headers.get(CODE_EXECUTION_HEADER)
@@ -953,7 +953,7 @@ async def create_message(
         )
         container_inputs.extend(stats.container_inputs)
         sandbox_inputs.extend(stats.sandbox_inputs)
-        return _prompt_chars(), stats.vision_usage()
+        return await _prompt_chars(), stats.vision_usage()
 
     declared = DeclaredTools(
         guardrails=request.guardrails,
@@ -981,7 +981,7 @@ async def create_message(
             log_writer=log_writer,
             model=request.model,
             user_id_from_request=str(user_from_metadata) if user_from_metadata else None,
-            estimate_prompt_chars=_prompt_chars(),
+            estimate_prompt_chars=_prompt_chars,
             estimate_max_output_tokens=request.max_tokens,
             estimate_cache_write_ttl=_requested_cache_write_ttl(
                 request.cache_control,
@@ -1140,8 +1140,8 @@ async def create_message(
 _CHARS_PER_TOKEN = 4
 
 
-def _estimate_input_tokens(request: CountTokensRequest) -> int:
-    chars = prompt_chars(request.messages)
+async def _estimate_input_tokens(request: CountTokensRequest) -> int:
+    chars = await prompt_chars_async(request.messages)
     if request.system:
         chars += len(str(request.system))
     if request.tools:
@@ -1167,4 +1167,4 @@ async def count_message_tokens(
     """
     await verify_api_key_or_master_key(raw_request, db, config)
 
-    return CountTokensResponse(input_tokens=_estimate_input_tokens(request))
+    return CountTokensResponse(input_tokens=await _estimate_input_tokens(request))

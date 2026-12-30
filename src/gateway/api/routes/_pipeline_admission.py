@@ -1876,7 +1876,7 @@ async def resolve_request_context(
     log_writer: LogWriter,
     model: str,
     user_id_from_request: str | None,
-    estimate_prompt_chars: int,
+    estimate_prompt_chars: int | Callable[[], Awaitable[int]],
     streaming: bool = False,
     estimate_max_output_tokens: int | None,
     estimate_choices: int = 1,
@@ -2026,6 +2026,9 @@ async def resolve_request_context(
         api_key=api_key,
         session_user_id=session_principal.user_id if session_principal is not None else None,
     )
+    # Deferred past authentication and rate limiting so unauthenticated callers cannot trigger
+    # inline PDF parsing before key verification.
+    resolved_prompt_chars = await estimate_prompt_chars() if callable(estimate_prompt_chars) else estimate_prompt_chars
     # Before anything is priced, planned or reserved, because the terms replace the model all of it keys on.
     offer = await offered_terms(
         billing=billing,
@@ -2034,7 +2037,7 @@ async def resolve_request_context(
         user_id=user_id,
         api_key_id=api_key_id,
         model=model,
-        prompt_chars=estimate_prompt_chars,
+        prompt_chars=resolved_prompt_chars,
         config=config,
         workspace_id=workspace_id,
         key_allowlist=key_allowlist,
@@ -2072,7 +2075,7 @@ async def resolve_request_context(
             [(candidate.instance, candidate.model) for candidate in plan.attempts],
             partial(
                 estimate_cost,
-                prompt_chars=estimate_prompt_chars,
+                prompt_chars=resolved_prompt_chars,
                 max_output_tokens=estimate_max_output_tokens,
                 default_output_tokens=config.budget_estimate_default_output_tokens,
                 cache_write_ttl=estimate_cache_write_ttl,
@@ -2284,7 +2287,7 @@ async def resolve_request_context(
     gate_pricing = gate_resolved.pricing if gate_resolved is not None else None
     estimate_inputs = _with_candidate_limits(
         EstimateInputs(
-            prompt_chars=estimate_prompt_chars,
+            prompt_chars=resolved_prompt_chars,
             max_output_tokens=estimate_max_output_tokens,
             default_output_tokens=config.budget_estimate_default_output_tokens,
             cache_write_ttl=estimate_cache_write_ttl,

@@ -538,6 +538,57 @@ def test_count_tokens_counts_an_inline_image_at_an_allowance(
     assert response.json()["input_tokens"] < 2_500
 
 
+def test_count_tokens_counts_an_inline_pdf_by_pages(
+    client: TestClient,
+    master_key_header: dict[str, str],
+) -> None:
+    """A 400,000 character scanned 2-page PDF counts by its pages (~3,000 tokens), not its base64 length."""
+    import base64
+
+    blob = b"\x00" * 300_000
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+        f"<< /Length {len(blob)} >>\nstream\n".encode("ascii") + blob + b"\nendstream",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = [0]
+    for idx, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out.extend(f"{idx} 0 obj\n".encode("ascii") + body + b"\nendobj\n")
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+    pdf_b64 = base64.b64encode(bytes(out)).decode("ascii")
+
+    response = client.post(
+        f"{API_ROOT}/messages/count_tokens",
+        json={
+            "model": "anthropic:claude-3-5-sonnet",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "document",
+                            "source": {"type": "base64", "media_type": "application/pdf", "data": pdf_b64},
+                        },
+                        {"type": "text", "text": "hi"},
+                    ],
+                }
+            ],
+        },
+        headers=master_key_header,
+    )
+
+    assert response.status_code == 200
+    assert 3_000 <= response.json()["input_tokens"] < 4_000
+
+
 def test_count_tokens_accepts_a_union_typed_tool_schema(
     client: TestClient,
     master_key_header: dict[str, str],

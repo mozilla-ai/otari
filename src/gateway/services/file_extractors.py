@@ -15,6 +15,7 @@ import re
 import sys
 import threading
 import zipfile
+import zlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -930,3 +931,293 @@ def _ocr_sync(image_data: bytes) -> str:
 
 async def ocr_image(image_data: bytes) -> str:
     return await asyncio.to_thread(_ocr_sync, image_data)
+
+
+_MAX_PDF_ESTIMATE_PAGES = 600
+_MAX_PDF_OBJSTM_BYTES = 16 * 1024 * 1024
+_MAX_PDF_TREE_DEPTH = 64
+
+_PDF_NAME_ESCAPE_RE = re.compile(rb"#([0-9A-Fa-f]{2})")
+_PDF_COMMENT_RE = re.compile(rb"%[^\r\n]*")
+_PDF_OBJ_HEADER_RE = re.compile(rb"(?:^|[\r\n\s])(\d+)\s+\d+\s+obj(?=[\r\n\s<\[/\(\%])")
+_PDF_LENGTH_RE = re.compile(rb"/Length\s+(\d+)(?!\s+\d+\s+R)")
+_PDF_ROOT_RE = re.compile(rb"/Root\s+(\d+)\s+\d+\s+R")
+_PDF_PAGES_REF_RE = re.compile(rb"/Pages\s+(\d+)\s+\d+\s+R")
+_PDF_TYPE_PAGES_RE = re.compile(rb"/Type\s*/Pages(?![A-Za-z0-9_])")
+_PDF_TYPE_PAGE_RE = re.compile(rb"/Type\s*/Page(?![A-Za-z0-9_])")
+_PDF_TYPE_OBJSTM_RE = re.compile(rb"/Type\s*/ObjStm(?![A-Za-z0-9_])")
+_PDF_KIDS_INLINE_RE = re.compile(rb"/Kids\s*\[")
+_PDF_KIDS_REF_RE = re.compile(rb"/Kids\s+(\d+)\s+\d+\s+R")
+_PDF_REF_RE = re.compile(rb"(\d+)\s+\d+\s+R")
+_PDF_OBJSTM_N_RE = re.compile(rb"/N\s+(\d+)")
+_PDF_OBJSTM_FIRST_RE = re.compile(rb"/First\s+(\d+)")
+_PDF_FILTER_RE = re.compile(rb"/Filter\s*(\[[^\]]*\]|/[A-Za-z0-9_#]+)")
+_PDF_DECODE_PARMS_RE = re.compile(rb"/DecodeParms(?![A-Za-z0-9_])")
+
+
+def _clean_pdf_dict(raw: bytes) -> bytes:
+    without_comments = _PDF_COMMENT_RE.sub(b"", raw)
+    return _PDF_NAME_ESCAPE_RE.sub(lambda m: bytes([int(m.group(1), 16)]), without_comments)
+
+
+def _unpack_objstm(
+    dict_bytes: bytes,
+    stream_bytes: bytes,
+    objects: dict[int, bytes],
+    remaining_budget: int,
+) -> int | None:
+    cleaned = _clean_pdf_dict(dict_bytes)
+    if _PDF_DECODE_PARMS_RE.search(cleaned):
+        return None
+    filter_match = _PDF_FILTER_RE.search(cleaned)
+    if filter_match is not None:
+        names = re.findall(rb"/[A-Za-z0-9_]+", filter_match.group(1))
+        if names != [b"/FlateDecode"]:
+            return None
+        decompressor = zlib.decompressobj()
+        try:
+            unpacked = decompressor.decompress(stream_bytes, remaining_budget + 1)
+            unpacked += decompressor.flush()
+        except zlib.error:
+            return None
+    else:
+        unpacked = stream_bytes
+
+    if len(unpacked) > remaining_budget:
+        return None
+    n_match = _PDF_OBJSTM_N_RE.search(cleaned)
+    first_match = _PDF_OBJSTM_FIRST_RE.search(cleaned)
+    if n_match is None or first_match is None:
+        return None
+    count = int(n_match.group(1))
+    first = int(first_match.group(1))
+    if count < 0 or first < 0 or first > len(unpacked):
+        return None
+    header_tokens = unpacked[:first].split()
+    if len(header_tokens) < count * 2:
+        return None
+    pairs: list[tuple[int, int]] = []
+    try:
+        for i in range(count):
+            obj_num = int(header_tokens[2 * i])
+            offset = int(header_tokens[2 * i + 1])
+            pairs.append((obj_num, offset))
+    except ValueError:
+        return None
+    for idx, (obj_num, offset) in enumerate(pairs):
+        start = first + offset
+        end = first + pairs[idx + 1][1] if idx + 1 < len(pairs) else len(unpacked)
+        if start < first or end < start or end > len(unpacked):
+            return None
+        objects[obj_num] = unpacked[start:end]
+    return remaining_budget - len(unpacked)
+
+
+def _collect_pdf_objects(data: bytes) -> tuple[dict[int, bytes], int] | None:
+    """Index indirect objects and resolve the active /Root reference without trusting /Count."""
+    objects: dict[int, bytes] = {}
+    root_num: int | None = None
+    remaining_budget = _MAX_PDF_OBJSTM_BYTES
+    pos = 0
+    length = len(data)
+
+    while pos < length:
+        match = _PDF_OBJ_HEADER_RE.search(data, pos)
+        if match is None:
+            for root_match in _PDF_ROOT_RE.finditer(_clean_pdf_dict(data[pos:])):
+                root_num = int(root_match.group(1))
+            break
+        # Check non-stream trailer bytes between the previous object and this one for /Root.
+        if match.start() > pos:
+            for root_match in _PDF_ROOT_RE.finditer(_clean_pdf_dict(data[pos : match.start()])):
+                root_num = int(root_match.group(1))
+        obj_num = int(match.group(1))
+        body_start = match.end()
+        endobj_pos = data.find(b"endobj", body_start)
+        if endobj_pos == -1:
+            return None
+
+        stream_pos = data.find(b"stream", body_start, endobj_pos)
+        is_stream = False
+        stream_data_start = -1
+        if stream_pos != -1 and data[body_start:stream_pos].rstrip(b" \t\r\n").endswith(b">>"):
+            after = stream_pos + 6
+            if data[after : after + 2] == b"\r\n":
+                is_stream = True
+                stream_data_start = after + 2
+            elif data[after : after + 1] in (b"\n", b"\r"):
+                is_stream = True
+                stream_data_start = after + 1
+
+        if is_stream:
+            dict_bytes = data[body_start:stream_pos]
+            cleaned_dict = _clean_pdf_dict(dict_bytes)
+            for root_match in _PDF_ROOT_RE.finditer(cleaned_dict):
+                root_num = int(root_match.group(1))
+
+            stream_end = -1
+            len_match = _PDF_LENGTH_RE.search(cleaned_dict)
+            if len_match is not None:
+                declared_len = int(len_match.group(1))
+                candidate = stream_data_start + declared_len
+                if candidate <= length and data[candidate : candidate + 32].lstrip(b" \t\r\n").startswith(b"endstream"):
+                    stream_end = candidate
+            if stream_end == -1:
+                stream_end = data.find(b"endstream", stream_data_start)
+                if stream_end == -1:
+                    return None
+
+            after_endstream = data.find(b"endstream", stream_end)
+            if after_endstream == -1:
+                return None
+            next_endobj = data.find(b"endobj", after_endstream + 9)
+            if next_endobj == -1:
+                return None
+
+            objects[obj_num] = dict_bytes
+            if _PDF_TYPE_OBJSTM_RE.search(cleaned_dict):
+                updated_budget = _unpack_objstm(
+                    dict_bytes,
+                    data[stream_data_start:stream_end],
+                    objects,
+                    remaining_budget,
+                )
+                if updated_budget is None:
+                    return None
+                remaining_budget = updated_budget
+            pos = next_endobj + 6
+        else:
+            objects[obj_num] = data[body_start:endobj_pos]
+            pos = endobj_pos + 6
+
+    if root_num is None:
+        return None
+    return objects, root_num
+
+
+def _extract_array_bytes(raw: bytes, open_bracket_pos: int) -> bytes | None:
+    depth = 0
+    for i in range(open_bracket_pos, len(raw)):
+        ch = raw[i]
+        if ch == 91:  # '['
+            depth += 1
+        elif ch == 93:  # ']'
+            depth -= 1
+            if depth == 0:
+                return raw[open_bracket_pos + 1 : i]
+    return None
+
+
+def _walk_pdf_page_tree(objects: dict[int, bytes], root_num: int, max_pages: int) -> int | None:
+    catalog_raw = objects.get(root_num)
+    if catalog_raw is None:
+        return None
+    pages_match = _PDF_PAGES_REF_RE.search(_clean_pdf_dict(catalog_raw))
+    if pages_match is None:
+        return None
+    root_pages = int(pages_match.group(1))
+    visited: set[int] = set()
+    page_count = 0
+
+    def _walk(node_num: int, depth: int) -> bool:
+        nonlocal page_count
+        if depth > _MAX_PDF_TREE_DEPTH or node_num in visited:
+            return False
+        visited.add(node_num)
+        raw = objects.get(node_num)
+        if raw is None:
+            return False
+        cleaned = _clean_pdf_dict(raw)
+        if not _PDF_TYPE_PAGES_RE.search(cleaned):
+            return False
+        inline_match = _PDF_KIDS_INLINE_RE.search(cleaned)
+        if inline_match is not None:
+            kids_bytes = _extract_array_bytes(cleaned, inline_match.end() - 1)
+        else:
+            ref_match = _PDF_KIDS_REF_RE.search(cleaned)
+            if ref_match is None:
+                return False
+            kids_raw = objects.get(int(ref_match.group(1)))
+            if kids_raw is None:
+                return False
+            kids_cleaned = _clean_pdf_dict(kids_raw)
+            bracket = kids_cleaned.find(b"[")
+            kids_bytes = _extract_array_bytes(kids_cleaned, bracket) if bracket != -1 else None
+        if kids_bytes is None:
+            return False
+
+        for ref in _PDF_REF_RE.finditer(kids_bytes):
+            child_num = int(ref.group(1))
+            child_raw = objects.get(child_num)
+            if child_raw is None:
+                return False
+            child_cleaned = _clean_pdf_dict(child_raw)
+            if _PDF_TYPE_PAGES_RE.search(child_cleaned):
+                if not _walk(child_num, depth + 1):
+                    return False
+            elif _PDF_TYPE_PAGE_RE.search(child_cleaned):
+                page_count += 1
+                if page_count > max_pages:
+                    return False
+            else:
+                return False
+        return True
+
+    if not _walk(root_pages, 0) or page_count <= 0:
+        return None
+    return page_count
+
+
+def pdf_page_and_text_chars(data: bytes, *, max_pages: int = _MAX_PDF_ESTIMATE_PAGES) -> tuple[int, int] | None:
+    """Return ``(page_count, text_chars)`` for an unencrypted PDF, or ``None`` to fail closed.
+
+    Walks ``/Pages`` ``/Kids`` independently of ``/Count`` because PDFium trusts ``/Count`` and
+    would under-count a PDF whose ``/Count`` is smaller than its page tree.
+    """
+    if not data or b"%PDF-" not in data[:1024]:
+        return None
+    parsed = _collect_pdf_objects(data)
+    if parsed is None:
+        return None
+    objects, root_num = parsed
+    walked_pages = _walk_pdf_page_tree(objects, root_num, max_pages)
+    if walked_pages is None:
+        return None
+
+    try:
+        import pypdfium2 as pdfium
+        import pypdfium2.raw as pdfium_c
+    except ImportError:
+        return None
+
+    with _PDFIUM_LOCK:
+        try:
+            pdf = pdfium.PdfDocument(data)
+        except Exception:
+            return None
+        try:
+            if pdfium_c.FPDF_GetSecurityHandlerRevision(pdf.raw) != -1:
+                return None
+            pdfium_pages = len(pdf)
+            if pdfium_pages != walked_pages:
+                return None
+            text_chars = 0
+            for index in range(pdfium_pages):
+                page = pdf[index]
+                try:
+                    text_page = page.get_textpage()
+                    try:
+                        count = text_page.count_chars()
+                        if count < 0:
+                            return None
+                        text_chars += count
+                    finally:
+                        text_page.close()
+                finally:
+                    page.close()
+        except Exception:
+            return None
+        finally:
+            pdf.close()
+
+    return pdfium_pages, text_chars

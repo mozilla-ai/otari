@@ -1497,3 +1497,122 @@ def test_xlsx_a_cell_clipped_by_the_workbook_budget_names_the_workbook(monkeypat
     rows = '<row><c r="A1" t="inlineStr"><is><t>abcdefgh</t></is></c></row><row><c r="A2"><v>12345678</v></c></row>'
 
     assert _cut_noted(lambda: file_extractors._extract_sync(_xlsx(rows), ".xlsx")) == "workbook"
+
+
+def _minimal_text_pdf(pages_text: list[str]) -> bytes:
+    """Build a valid uncompressed PDF with one Helvetica text stream per page."""
+    objects: list[bytes] = []
+    # 1: Catalog, 2: Pages, 3: Font, then (page, content) pairs.
+    page_ids = [4 + 2 * i for i in range(len(pages_text))]
+    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    objects.append(b"<< /Type /Catalog /Pages 2 0 R >>")
+    objects.append(f"<< /Type /Pages /Kids [{kids}] /Count {len(pages_text)} >>".encode("ascii"))
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    for i, text in enumerate(pages_text):
+        content_id = 5 + 2 * i
+        escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        stream = f"BT /F1 12 Tf 10 700 Td ({escaped}) Tj ET".encode("latin-1")
+        objects.append(
+            (
+                f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>"
+            ).encode("ascii")
+        )
+        objects.append(f"<< /Length {len(stream)} >>\nstream\n".encode("ascii") + stream + b"\nendstream")
+
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = [0]
+    for idx, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out.extend(f"{idx} 0 obj\n".encode("ascii") + body + b"\nendobj\n")
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+    return bytes(out)
+
+
+def _objstm_pdf(num_pages: int) -> bytes:
+    """Build a valid PDF 1.5 whose /Page dictionaries live inside a FlateDecode /ObjStm."""
+    import zlib
+
+    page_ids = [3 + i for i in range(num_pages)]
+    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    # Put Catalog (1), Pages (2), and all Page objects inside ObjStm (object 100).
+    embedded: list[tuple[int, bytes]] = [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, f"<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>".encode("ascii")),
+    ]
+    embedded.extend((pid, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>") for pid in page_ids)
+
+    body_parts: list[bytes] = []
+    header_parts: list[bytes] = []
+    offset = 0
+    for obj_num, obj_body in embedded:
+        header_parts.append(f"{obj_num} {offset}".encode("ascii"))
+        body_parts.append(obj_body + b"\n")
+        offset += len(obj_body) + 1
+    header = b" ".join(header_parts) + b"\n"
+    compressed = zlib.compress(header + b"".join(body_parts))
+
+    objstm_num = 100
+    xref_num = 101
+    out = bytearray(b"%PDF-1.5\n")
+    objstm_off = len(out)
+    objstm_dict = (
+        f"{objstm_num} 0 obj\n<< /Type /ObjStm /N {len(embedded)} /First {len(header)} "
+        f"/Filter /FlateDecode /Length {len(compressed)} >>\nstream\n"
+    ).encode("ascii")
+    out.extend(objstm_dict + compressed + b"\nendstream\nendobj\n")
+    xref_off = len(out)
+    # Build an uncompressed XRef stream with W = [1, 4, 2] covering 0..xref_num.
+    entries = bytearray()
+    entries.extend(b"\x00\x00\x00\x00\x00\xff\xff")  # obj 0: free
+    embedded_index = {obj_num: idx for idx, (obj_num, _) in enumerate(embedded)}
+    for n in range(1, xref_num + 1):
+        if n in embedded_index:
+            entries.extend(bytes([2]) + objstm_num.to_bytes(4, "big") + embedded_index[n].to_bytes(2, "big"))
+        elif n == objstm_num:
+            entries.extend(bytes([1]) + objstm_off.to_bytes(4, "big") + (0).to_bytes(2, "big"))
+        elif n == xref_num:
+            entries.extend(bytes([1]) + xref_off.to_bytes(4, "big") + (0).to_bytes(2, "big"))
+        else:
+            entries.extend(b"\x00\x00\x00\x00\x00\x00\x00")
+    xref_dict = (
+        f"{xref_num} 0 obj\n<< /Type /XRef /Size {xref_num + 1} /W [1 4 2] "
+        f"/Root 1 0 R /Length {len(entries)} >>\nstream\n"
+    ).encode("ascii")
+    out.extend(xref_dict + bytes(entries) + b"\nendstream\nendobj\n")
+    out.extend(f"startxref\n{xref_off}\n%%EOF\n".encode("ascii"))
+    return bytes(out)
+
+
+def test_pdf_page_and_text_chars_counts_pages_and_extracted_text() -> None:
+    pdf = _minimal_text_pdf(["Hello world", "Second page text"])
+
+    result = file_extractors.pdf_page_and_text_chars(pdf)
+
+    assert result is not None
+    pages, text_chars = result
+    assert pages == 2
+    assert text_chars >= len("Hello world") + len("Second page text")
+
+
+def test_pdf_page_and_text_chars_handles_flatedecode_objstm() -> None:
+    pdf = _objstm_pdf(4)
+
+    assert file_extractors.pdf_page_and_text_chars(pdf) == (4, 0)
+
+
+def test_pdf_page_and_text_chars_rejects_lying_count() -> None:
+    pdf = _minimal_text_pdf(["p1", "p2", "p3", "p4", "p5"]).replace(b"/Count 5", b"/Count 1")
+
+    assert file_extractors.pdf_page_and_text_chars(pdf) is None
+
+
+def test_pdf_page_and_text_chars_rejects_over_page_limit_and_garbage() -> None:
+    pdf = _minimal_text_pdf(["a", "b", "c"])
+
+    assert file_extractors.pdf_page_and_text_chars(pdf, max_pages=2) is None
+    assert file_extractors.pdf_page_and_text_chars(b"not a pdf") is None

@@ -50,6 +50,7 @@ from gateway.services._tool_loop import (
     _without_withheld,
     parse_tool_arguments,
     prompt_chars,
+    prompt_chars_async,
     spent_tools_note,
 )
 from gateway.services.inference import EmptyCompletionError
@@ -2089,6 +2090,157 @@ def test_a_later_round_counts_a_tool_schema_in_full() -> None:
     kwargs: dict[str, Any] = {"messages": [{"role": "user", "content": "hi"}], "tools": tools}
 
     assert _request_chars(kwargs, "messages") == len(str(kwargs)) > len(_BASE64)
+
+
+def _scanned_pdf_base64(pages: int = 2, padding_bytes: int = 300_000) -> str:
+    """Build a valid multi-page PDF with an opaque binary stream to mimic a scanned document."""
+    import base64
+
+    page_ids = [3 + i for i in range(pages)]
+    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    blob = b"\x00" * padding_bytes
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {pages} >>".encode("ascii"),
+    ]
+    objects.extend(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>" for _ in page_ids)
+    objects.append(f"<< /Length {len(blob)} >>\nstream\n".encode("ascii") + blob + b"\nendstream")
+
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = [0]
+    for idx, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out.extend(f"{idx} 0 obj\n".encode("ascii") + body + b"\nendobj\n")
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+    return base64.b64encode(bytes(out)).decode("ascii")
+
+
+def _dense_text_pdf_base64(text: str) -> str:
+    """Build a valid 1-page PDF containing dense extractable text."""
+    import base64
+
+    escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    # Split into lines so PDFium parses all text cleanly without hitting string length limits.
+    chunks = [escaped[i : i + 200] for i in range(0, len(escaped), 200)]
+    ops = "\n".join(f"({chunk}) Tj T*" for chunk in chunks)
+    stream = f"BT /F1 10 Tf 10 780 Td 12 TL\n{ops}\nET".encode("latin-1")
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>"
+        ),
+        f"<< /Length {len(stream)} >>\nstream\n".encode("ascii") + stream + b"\nendstream",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = [0]
+    for idx, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out.extend(f"{idx} 0 obj\n".encode("ascii") + body + b"\nendobj\n")
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+    return base64.b64encode(bytes(out)).decode("ascii")
+
+
+_SCANNED_PDF_B64 = _scanned_pdf_base64(pages=2, padding_bytes=300_000)
+_INLINE_PDF_PARTS = [
+    {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": _SCANNED_PDF_B64}},
+    {"type": "file", "file": {"filename": "scan.pdf", "file_data": f"data:application/pdf;base64,{_SCANNED_PDF_B64}"}},
+    {"type": "input_file", "filename": "scan.pdf", "file_data": f"data:application/pdf;base64,{_SCANNED_PDF_B64}"},
+]
+
+
+@pytest.mark.parametrize("part", _INLINE_PDF_PARTS)
+def test_prompt_chars_counts_a_scanned_pdf_by_pages_not_encoded_length(part: dict[str, Any]) -> None:
+    messages = [{"role": "user", "content": [part, {"type": "text", "text": "hi"}]}]
+
+    counted = prompt_chars(messages)
+
+    assert 2 * 6_000 <= counted < 2 * 6_000 + 2_000 < len(_SCANNED_PDF_B64)
+
+
+def test_prompt_chars_counts_a_dense_text_pdf_by_pages_plus_extracted_text() -> None:
+    dense_text = "word " * 8_000
+    pdf_b64 = _dense_text_pdf_base64(dense_text)
+    part = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": pdf_b64}}
+
+    counted = prompt_chars([{"role": "user", "content": [part]}])
+
+    assert counted >= 6_000 + len(dense_text.strip())
+
+
+def test_prompt_chars_keeps_encoded_length_when_pdf_count_lies() -> None:
+    import base64
+
+    honest = base64.b64decode(_scanned_pdf_base64(pages=5, padding_bytes=100_000))
+    lying_b64 = base64.b64encode(honest.replace(b"/Count 5", b"/Count 1")).decode("ascii")
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": lying_b64}}
+            ],
+        }
+    ]
+
+    assert prompt_chars(messages) == len(str(messages)) > 100_000
+
+
+def test_prompt_chars_finds_a_pdf_inside_tool_result_and_function_call_output() -> None:
+    tool_result_messages = [
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [_INLINE_PDF_PARTS[0]]}],
+        }
+    ]
+    responses_output = [{"type": "function_call_output", "call_id": "c1", "output": [_INLINE_PDF_PARTS[2]]}]
+
+    assert 2 * 6_000 <= prompt_chars(tool_result_messages) < 2 * 6_000 + 2_000
+    assert 2 * 6_000 <= prompt_chars(responses_output) < 2 * 6_000 + 2_000
+
+
+@pytest.mark.parametrize("part", _INLINE_PDF_PARTS)
+def test_a_pdf_shaped_tool_use_input_keeps_its_length(part: dict[str, Any]) -> None:
+    messages = [{"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "f", "input": part}]}]
+
+    assert prompt_chars(messages) == len(str(messages)) > len(_SCANNED_PDF_B64)
+
+
+@pytest.mark.parametrize("part", _INLINE_PDF_PARTS)
+def test_a_later_round_counts_a_valid_pdf_by_pages(part: dict[str, Any]) -> None:
+    kwargs: dict[str, Any] = {"messages": [{"role": "user", "content": [part]}]}
+
+    counted = _request_chars(kwargs, "messages")
+
+    assert 2 * 6_000 <= counted < 2 * 6_000 + 2_000 < len(_SCANNED_PDF_B64)
+
+
+@pytest.mark.asyncio
+async def test_prompt_chars_async_offloads_inline_pdf_to_worker_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    called_in_thread = False
+    real_to_thread = asyncio.to_thread
+
+    async def spy_to_thread(func: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal called_in_thread
+        called_in_thread = True
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr("gateway.services._tool_loop.asyncio.to_thread", spy_to_thread)
+    messages = [{"role": "user", "content": [_INLINE_PDF_PARTS[0]]}]
+
+    counted = await prompt_chars_async(messages)
+
+    assert called_in_thread is True
+    assert counted == prompt_chars(messages)
 
 
 @pytest.mark.asyncio
