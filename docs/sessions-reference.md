@@ -21,7 +21,7 @@ Otari never guesses from content.
 | opencode's own session id | `x-opencode-session-id`, sent on every request | `harness` |
 | Amp's own thread id | `x-amp-thread-id`, sent on every request | `harness` |
 | goose's own session id | `agent-session-id`, sent on every request | `harness` |
-| DeepSeek Harness's own session id | `x-deepseek-harness-session-id`, sent on every request of its DeepSeek provider | `harness` |
+| DeepSeek Harness's own session id | `x-deepseek-harness-session-id`, sent by its DeepSeek provider, or `session-id` on the Responses API when `User-Agent` starts with `deepseek-harness/` | `harness` |
 | Codex's own session id | `thread-id`, or `session-id` without one, when `originator` or `User-Agent` starts with `codex` | `harness` |
 | Kilo Code's own session id | `x-session-id`, when `User-Agent` starts with `Kilo-Code/` or `kilo/` | `harness` |
 | Crush's own session id | `x-session-id`, when `User-Agent` starts with `Charm-Crush/` | `harness` |

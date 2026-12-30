@@ -53,6 +53,10 @@ _ROO_CODE = {
 _MISTRAL_VIBE = {"user-agent": "Mistral-Vibe/2.14.0", "x-affinity": "a8f3c2d1-5e6b-4c7d"}
 _OPENCLAW = {"user-agent": "openclaw/2026.11.3", "session_id": "7d2e9b10", "x-session-affinity": "7d2e9b10"}
 _OH_MY_PI = {"user-agent": "omp/19.4.3", "x-session-id": "019a7c1e-3b2d"}
+_DEEPSEEK_HARNESS = {
+    "user-agent": "deepseek-harness/0.3.0-rc.4 (+https://github.com/deepseek-ai/deepseek-harness) dsh-profile/headless",
+    "session-id": "session-2c289a6b",
+}
 _MARKED = {
     "kilo-code": (_KILO_CODE, "x-session-id"),
     "crush": (_CRUSH, "x-session-id"),
@@ -61,6 +65,7 @@ _MARKED = {
     "mistral-vibe": (_MISTRAL_VIBE, "x-affinity"),
     "openclaw": (_OPENCLAW, "session_id"),
     "oh-my-pi": (_OH_MY_PI, "x-session-id"),
+    "deepseek-harness": (_DEEPSEEK_HARNESS, "session-id"),
 }
 
 

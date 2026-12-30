@@ -20,7 +20,7 @@ releases.
        providers:
          otari:
            apiKeyEnv: OTARI_API_KEY
-           api: openai-completions
+           api: openai-responses
            baseURL: https://api.otari.ai/api/v1
            models:
              - id: deepseek/deepseek-v4.1-flash
@@ -103,10 +103,12 @@ reach local and private-network addresses.
 
 ## Sessions
 
-dsh sends no session id on the provider this guide sets up, so each of its
-requests is a [session](sessions.md) of its own. The provider's `headers`
-setting can send `Otari-Conversation-Id`, but only a fixed value, which groups
-every run into one session until you change it.
+With `api: openai-responses`, dsh sends a `session-id` header so Otari groups
+requests from the same [session](sessions.md).
+
+If your `cordis.patch.yml` uses `api: openai-completions`, change it to
+`api: openai-responses` and restart dsh. With `openai-completions`, dsh sends
+no session id, so each request starts a separate session.
 
 ## See also
 
