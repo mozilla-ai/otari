@@ -345,14 +345,22 @@ A model's own search tool, such as Anthropic's `web_search_<date>` forwarded to
 an Anthropic model on `/v1/messages`, `web_search` forwarded to an OpenAI
 model on `/v1/responses`, or `google_search` forwarded to a Gemini model on
 `/v1/chat/completions`, is run and billed by the provider, per search. Otari
-reads the count the provider reports (Anthropic's
-`usage.server_tool_use.web_search_requests`, OpenAI's
-`usage.tool_usage.web_search.num_requests`, or else one per `web_search_call`
-item the response lists, and Gemini's grounding queries) and adds those searches
-to the row as `web_search` calls labeled `<provider>:web_search`, so the row and
-the budget carry what the provider will charge. Gemini 2.5 and earlier bill a
-grounded prompt once however many queries it ran, so a call there counts as one
-search; Gemini 3 bills each query. They are priced at, in order:
+reads the count from Anthropic's `usage.server_tool_use.web_search_requests`
+or Gemini's grounding queries. For OpenAI, Otari checks
+`usage.tool_usage.web_search.num_requests` first, then the top-level
+`tool_usage.web_search.num_requests` (beside `usage`). If neither contains a
+valid count, Otari counts `web_search_call` items with a `search` action or no
+action type. It skips `open_page` and `find_in_page` actions and items with IDs
+starting with `otari_ws_`, which represent searches Otari runs and bills
+separately. Otari adds the provider's searches to the row as `web_search` calls
+labeled `<provider>:web_search`, so the row and the budget carry what the
+provider will charge. Gemini 2.5 and earlier bill a grounded prompt once
+however many queries it ran, so a call there counts as one search; Gemini 3
+bills each query. A search on a model served through the
+[Tinfoil relay](private-inference-reference.md#holds-and-settlement) is billed once per request that
+searched, as `tinfoil:web_search`, whose list price is $0.05. Where nothing below prices it, that
+request is charged at least what Tinfoil reports. A model with no rate is charged what Tinfoil reports,
+search included, and its row carries no search. They are priced at, in order:
 
 1. the operator's `<provider>:web_search` row, such as `openai:web_search`;
 2. the `web_search` price the model's own rate carries, per 1,000 searches,

@@ -18,10 +18,50 @@ Otari publishes `mzdotai/otari` on Docker Hub. For local setup, use the
 - Configure explicit pricing, or turn on default pricing deliberately.
 - Terminate TLS in front of the gateway.
 - Restrict database and management access.
+- Where outbound traffic is filtered, allow the gateway and every worker to
+  reach the [vector databases](https://docs.otari.ai/reference/gateway/vector-stores#supported-databases) workspaces
+  connect. For PostgreSQL that is 5432, 6543 for a pooler, or whichever port the
+  customer's database uses, over TCP and not through an HTTP proxy.
 - Monitor `/api/v1/health/readiness` and, with `enable_metrics` (see
   [Common settings](configuration.md#common-settings)), `/metrics`.
 - Pin an image version, [verify it](#verify-the-image), and test migrations
   before upgrading.
+
+### Gate pods on migrations
+
+`otari serve --no-auto-migrate` checks the database schema on startup and exits
+non-zero if the image's migrations have not been applied yet. To hold a pod in
+`Init` while a separate migrations Job finishes, run `otari migrate --check` in
+an init container:
+
+```yaml
+initContainers:
+  - name: wait-for-migrations
+    image: mzdotai/otari:<tag>
+    command: ["otari", "migrate", "--check", "--timeout", "300"]
+    env:
+      - name: OTARI_DATABASE_URL
+        valueFrom:
+          secretKeyRef:
+            name: otari-database
+            key: url
+```
+
+An init container inherits neither the application container's environment nor
+its config mounts, so give it the same database the Job migrates (the `env`
+above, or the mounted config file with `--config`). With nothing set, the image
+falls back to its bundled SQLite database and the check never passes.
+
+`otari migrate --check` exits 0 once the database is at or past the revision
+the image ships, and 1 otherwise. `--timeout` bounds how long it polls in
+seconds (`OTARI_MIGRATION_CHECK_TIMEOUT_S`, default 0 for a single check);
+`--interval` sets the gap between attempts (`OTARI_MIGRATION_CHECK_INTERVAL_S`,
+default 5). Set Kubernetes `activeDeadlineSeconds` if you need a hard deadline
+around a hung connection. A database stamped with revisions this image does not
+ship is treated as ahead so pods can still start against a newer release's
+schema during rolling deploys or rollbacks. The database user used by the check
+(and by `otari serve --no-auto-migrate`) only needs `SELECT` on
+`alembic_version`, not DDL privileges.
 
 ### Behind a reverse proxy
 
@@ -280,6 +320,9 @@ These `/metrics` series count the whole deployment, not one process:
 | `gateway_vector_store_ingestion_waiting` | Files a worker could start on now, including those whose worker died and whose lease has run out |
 | `gateway_vector_store_ingestion_running` | Files being ingested, including those of a killed worker until their lease runs out (5 minutes by default) |
 | `gateway_vector_store_ingestion_oldest_waiting_seconds` | How long the file waiting longest has been ready |
+| `gateway_vector_store_reindex_waiting` | Files of re-indexes a worker could start on now |
+| `gateway_vector_store_reindex_running` | Files being brought to another index of their store |
+| `gateway_vector_store_reindex_oldest_waiting_seconds` | How long the file of a re-index waiting longest has been ready |
 | `gateway_vector_store_removals_waiting` | Removals due now |
 | `gateway_vector_store_removals_oldest_waiting_seconds` | How long the removal waiting longest has been due |
 
@@ -545,6 +588,32 @@ record without `file_id` names whole collections, which you drop; a record with
 `ingestion_id` match the record's file and generations, and keep the
 collections, which hold other files.
 
+### Upgrading to PostgreSQL vector databases
+
+Rolling upgrades stay supported, and nothing changes for a Qdrant connection.
+Do not turn on `vector_store_workspace_postgres_enabled`, and do not configure
+PostgreSQL as the deployment's database, until every instance and worker runs the new version: an older one
+cannot reach it, so a file it picks up fails, and a connection it deletes keeps
+no CA certificate for the removals still waiting, which are then given up after
+a day and listed with the forgotten stores.
+
+The upgrade adds a nullable `ca_certificate` column to
+`vector_database_connections` and `vector_store_removal_databases`. Downgrading
+below its revision (`a9c1e3f5b7d2`) drops both, and the certificates in them.
+Before going back to an older version:
+
+1. Delete the stores on PostgreSQL and wait for their removals.
+2. Delete the workspace connections to PostgreSQL.
+3. If PostgreSQL is the deployment's vector database, unset
+   `vector_store_database_provider`, `vector_store_database_url` and
+   `vector_store_database_api_key` for every instance and worker, or set them to
+   a Qdrant database. An older version refuses a `postgresql://` URL and does
+   not start.
+4. Save what the [forgotten stores](https://docs.otari.ai/reference/gateway/vector-stores#forgetting-a-store-whose-database-is-gone)
+   list shows for the reason `database_not_allowed`, then run the schema
+   downgrade, which records those as `unreachable`. An older version on the newer
+   schema cannot list forgotten stores while one still has that reason.
+
 ### Downgrading below retried vector store removals
 
 Downgrading below `f2b6d8a4c0e1`, the revision that retries removals in the
@@ -666,9 +735,102 @@ for each file, in this order:
 5. Attach the file again if you still need it, with the attributes and chunking
    you saved. This embeds, and bills, the whole file once more.
 
-With Qdrant, step 4 finds something only for a failed file, or for a removal
+With Qdrant, PostgreSQL or Pinecone, step 4 finds something only for a failed file, or for a removal
 given up after a day of failures. A database that could delete only by recorded
 id would need it for completed files too; Otari supports none today.
+
+## Upgrading to vector store files recorded per index
+
+Rolling upgrades stay supported, and nothing needs stopping. The new version adds
+a table, `vector_store_file_publications`, and fills it from the files that are
+already searchable. The columns an older instance reads and writes stay as they
+are, and a new one keeps writing them and reads them first, so files ingested by
+either version are searchable through both while the two run together.
+
+Older instances keep working while they stay up, but once the migration has run
+they cannot be restarted: an older `otari worker`, and an older gateway with
+automatic migrations, refuse a database revision they do not know. So upgrade in
+this order: run the migration, with `otari migrate` or by starting an API instance
+of the new version with automatic migrations; start the new workers, which never
+migrate by themselves; then stop the old instances.
+
+While the table is being filled, PostgreSQL holds back writes to
+`vector_store_files`: attaching or removing a file waits, and so does a worker
+finishing one. Searches do not wait. With a million files that took about ten
+seconds on a laptop, and under one second with a hundred thousand.
+
+Downgrading drops the table and loses nothing: every file's own row still says
+what is searchable. Stop every instance of the new version first, since it reads
+and writes that table.
+
+## Upgrading to Pinecone as a vector database
+
+Rolling upgrades stay supported, and nothing changes for a Qdrant connection.
+Do not connect Pinecone, for a workspace or as the deployment's database, until
+every instance and worker runs the new version. An older one cannot reach it: a
+file it picks up fails, and it cannot delete what a removed store left.
+
+The upgrade adds nullable columns to `vector_database_connections`,
+`vector_stores` and `vector_store_leftovers`. Downgrading below its revision
+(`c7e2a9d4f1b6`) drops them, and with them where each store's data is made and
+which removals still need care. Before going back to an older version:
+
+1. Delete the stores on Pinecone, of workspaces and of the deployment, and wait
+   for their removals. They are over, finished or given up, once this returns 0:
+
+   ```sql
+   SELECT count(*) FROM vector_store_leftovers WHERE provider = 'pinecone';
+   ```
+
+2. Delete the workspace connections to Pinecone.
+3. If Pinecone is the deployment's vector database, unset
+   `vector_store_database_provider`, `vector_store_database_api_key`,
+   `vector_store_database_name` and `vector_store_database_region` for every
+   instance and worker, or set them for a Qdrant database. An older version
+   refuses the provider and does not start.
+4. Stop the new version, run the schema downgrade with it
+   (`uv run alembic downgrade a8c3e5f7b1d4`), then start the older one. This
+   goes below the [PostgreSQL revision](#upgrading-to-postgresql-vector-databases)
+   too, so do its steps first if you use PostgreSQL.
+
+Otari never deletes a Pinecone index. Delete the empty ones, named `otari-...`,
+in Pinecone's console. If an older version already ran with Pinecone stores, go
+back to the new one: it carries on with the removals not yet given up.
+
+## Upgrading to vector store re-indexes
+
+Rolling upgrades stay supported, and nothing needs stopping. The new version
+adds a table, `vector_store_reindexes`, and columns an older instance does not
+read. No store is re-indexed by the upgrade itself.
+
+As with the version before, older instances cannot be restarted once the
+migration has run: migrate, start the new workers, then stop the old instances.
+
+Start no re-index, and roll none back, until every instance and worker runs the new version. An older
+worker does not know a store can change its index: a file it is ingesting when
+the store moves ends in the old index and is not searchable until a new worker
+brings it over, which is about a minute later. An older instance also does not
+delete an old index that is being kept when it deletes the store.
+
+Downgrading below `ea33948b600a` is refused while a re-index is running or paused,
+or while an old index is still kept, since the earlier version would neither
+finish the one nor delete the other. First
+[cancel what runs and delete the kept indexes](https://docs.otari.ai/reference/gateway/vector-stores#re-indexing-to-another-model),
+or let those expire (`vector_store_reindex_kept_index_days`).
+
+The same holds below `b6e1d4f8a2c7` for a store that is
+[going back](https://docs.otari.ai/reference/gateway/vector-stores#re-indexing-to-another-model) to an earlier index,
+or that still keeps the one it went back from.
+
+A downgrade also forgets how much text a store's new model takes at once
+(`vector_stores.embedding_text_limit`). A model that ignores the end of a long
+text without saying so then gets whole passages from the earlier version, and
+the end of each is not searchable. Upgrading again does not bring the limit back,
+so this holds for later uploads too. Before you downgrade, note the stores where
+that column is set. Upload to them with a smaller `max_chunk_size_tokens` from
+then on, and remove and attach again the files that were attached without it. Or,
+once you have upgraded again, re-index them to another model: that measures its
+limit.
 
 ## The country file
 

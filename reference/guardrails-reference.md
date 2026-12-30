@@ -386,8 +386,9 @@ guardrail still waits for the vendor's verdict on every check.
 - **A write rebuilds the definition** on the worker that served it, and the
   response reports the outcome. Other workers pick up changes within about
   thirty seconds.
-- **A failed build is not retried** until the definition changes, since retrying
-  a wrong credential cannot help. A build that only timed out is retried.
+- **A failed build is retried** after five minutes, and one that timed out or
+  could not resolve its host after about thirty seconds. A definition that breaks
+  one of the gateway's own rules waits until it changes.
 - **Errors never expose credentials.** The log names the guardrail, the
   definition's id and the error type only.
 - **A missing vendor SDK fails the build.** A definition can save and then fail
