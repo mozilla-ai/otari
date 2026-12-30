@@ -297,6 +297,28 @@ def test_the_address_decides_nothing_about_how_long_the_answer_takes(
         assert len(checks) == 2
 
 
+def test_resending_a_link_for_an_unverified_signup_pays_the_same_price_as_an_unknown_address(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both mail, so only the password check before the send can tell the address apart."""
+    checks: list[str] = []
+
+    async def record_the_check(password: str) -> bool:
+        checks.append(password)
+        return False
+
+    with _client(tmp_path) as client:
+        _seed_member(client, tmp_path, email="ada@example.com")
+        signup = client.post(f"{API_ROOT}/auth/signup", json={"email": "ada@example.com", "password": PASSWORD})
+        assert signup.status_code == 200, signup.text
+        monkeypatch.setattr(user_service, "verify_absent_password_async", record_the_check)
+
+        sent = len(recorded_mail.sent)
+        assert client.post(f"{API_ROOT}/auth/resend-verification", json={"email": "ada@example.com"}).status_code == 200
+        assert len(recorded_mail.sent) == sent + 1
+        assert len(checks) == 1
+
+
 def test_request_reset_for_a_deactivated_identity_sends_nothing(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:

@@ -15,6 +15,7 @@ from gateway.exceptions.providers_exceptions import (
     HostedProviderLastRegionError,
     HostedProviderNotFoundError,
     HostedProviderRegionAlreadyExistsError,
+    HostedProviderRegionClientArgsRequiredError,
     HostedProviderRegionKeyRequiredError,
     HostedProviderRegionNotFoundError,
     HostedProviderUnsafeApiBaseError,
@@ -125,7 +126,7 @@ def _holds_secret_extras(region: HostedProviderRegion) -> bool:
 def ensure_regions_follow(row: HostedProvider, regions: Sequence[HostedProviderRegion], *, moved: bool) -> None:
     for region in regions:
         if moved and region.api_base is None and _holds_secret_extras(region):
-            raise HostedProviderRegionKeyRequiredError(region.slug)
+            raise HostedProviderRegionClientArgsRequiredError(region.slug)
         if region.encrypted_api_key is not None:
             if moved and region.api_base is None:
                 raise HostedProviderRegionKeyRequiredError(region.slug)
@@ -250,7 +251,7 @@ class HostedProviderRegions:
                     raise HostedProviderClientArgsUnreadableError
                 if stored_secrets_survive(stored, request.client_args, sent=sent_args):
                     # As the region's key would, its extras would reach an endpoint they are not meant for.
-                    raise HostedProviderKeyRequiredError
+                    raise HostedProviderRegionClientArgsRequiredError(region.slug)
             if sent_args:
                 region.encrypted_client_args = encrypt_client_args(restore_redacted_values(request.client_args, stored))
             if "data_location" in fields:

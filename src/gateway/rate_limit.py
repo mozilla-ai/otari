@@ -111,6 +111,14 @@ class SlidingWindowLog:
         window.total += cost - window.costs[handle]
         window.costs[handle] = cost
 
+    def drop(self, key: str, handle: str) -> None:
+        """Take an admitted entry out of its window, so it no longer sets the reset; a no-op once it has left."""
+        window = self._requests.get(key)
+        if window is None or handle not in window.costs:
+            return
+        window.entries = deque(entry for entry in window.entries if entry[1] != handle)
+        window.total -= window.costs.pop(handle)
+
     def _cleanup(self, cutoff: float) -> None:
         """Remove entries for keys with no recent requests."""
         stale = [key for key, w in self._requests.items() if not w.entries or w.entries[-1][0] <= cutoff]
@@ -165,7 +173,7 @@ class RateLimiter:
 
     def refund(self, key: str, handle: str) -> None:
         """Make a reserved attempt count for nothing, for one that came to nothing."""
-        self._log.settle(key, handle, 0)
+        self._log.drop(key, handle)
 
 
 class UserRateLimiter:

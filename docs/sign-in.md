@@ -235,6 +235,8 @@ can sign up with an address they do not hold:
   spending the link; an unknown, expired or spent link gets a different
   message that says nothing about the password.
 - Wrong passwords are throttled per client address; a right one is never held
+  back. An attempt counts while it is being answered, so a burst of attempts
+  from one address cannot all pass together, and one that succeeds is given
   back.
 - Signing up again before verifying changes nothing: the first password is the
   one the link takes. An owner who never signed up, or forgot that password,

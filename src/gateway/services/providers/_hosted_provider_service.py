@@ -23,6 +23,7 @@ from gateway.exceptions.providers_exceptions import (
     HostedModelNotFoundError,
     HostedProviderAlreadyExistsError,
     HostedProviderApiKeyMissingError,
+    HostedProviderClientArgsRequiredError,
     HostedProviderClientArgsUnreadableError,
     HostedProviderKeyRequiredError,
     HostedProviderNotFoundError,
@@ -39,7 +40,12 @@ from gateway.models.providers import (
     HostedProvider,
     HostedProviderModel,
 )
-from gateway.models.secret_fields import carries_redaction, restore_redacted_values, stored_secrets_survive
+from gateway.models.secret_fields import (
+    carries_redaction,
+    restore_redacted_values,
+    stored_secrets_survive,
+    without_secrets,
+)
 from gateway.repositories.providers import (
     HostedModelConflict,
     HostedProviderConflict,
@@ -293,6 +299,7 @@ class HostedProviderService:
         async with self.uow:
             row, source = await self._stored_or_raise(provider)
             moved = False
+            new_origin = None
             if request.api_base is not None:
                 if api_base is not None:
                     api_base = unmask_api_base(api_base, row.api_base)
@@ -304,7 +311,7 @@ class HostedProviderService:
             if sent_args and stored_args is None and carries_redaction(request.client_args):
                 # Taken literally, the mask would be stored as the value.
                 raise HostedProviderClientArgsUnreadableError
-            if moved and unreadable_args and not sent_args:
+            if moved and new_origin is not None and unreadable_args and not sent_args:
                 raise HostedProviderClientArgsUnreadableError
             if request.api_base is not None:
                 if (
@@ -324,9 +331,13 @@ class HostedProviderService:
             elif removes_key:
                 row.encrypted_api_key = None
                 row.api_key_last4 = None
-            if moved and stored_secrets_survive(stored_args, request.client_args, sent=sent_args):
+            if (
+                moved
+                and new_origin is not None
+                and stored_secrets_survive(stored_args, request.client_args, sent=sent_args)
+            ):
                 # As the stored key would, the stored extras would reach the new endpoint unasked.
-                raise HostedProviderKeyRequiredError
+                raise HostedProviderClientArgsRequiredError
             if row.encrypted_api_key is None and not hosted_key_optional(row.provider, row.api_base):
                 raise HostedProviderApiKeyMissingError(row.provider)
             if sent_args:
@@ -810,10 +821,9 @@ class HostedProviderService:
             stored_args = stored_credential.client_args if stored_credential is not None else None
             if "client_args" not in request.model_fields_set:
                 # Stored extras that hold a secret are meant for the stored endpoint alone.
-                secret_follows = elsewhere and stored_secrets_survive(stored_args, None, sent=False)
-                client_args = None if secret_follows else stored_args
+                client_args = without_secrets(stored_args) if elsewhere else stored_args
             elif elsewhere and carries_redaction(client_args):
-                raise HostedProviderClientArgsUnreadableError
+                raise HostedProviderClientArgsRequiredError
             elif stored_args is None and carries_redaction(client_args):
                 raise HostedProviderClientArgsUnreadableError
             else:

@@ -292,6 +292,16 @@ class HostedProviderKeyRequiredError(TenancyValidationError):
         super().__init__("Pointing a hosted provider at another origin requires entering its key again")
 
 
+class HostedProviderClientArgsRequiredError(TenancyValidationError):
+    """The client arguments, not the key, are what a move would carry to the new origin."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Pointing a hosted provider at another origin requires entering the secret values in its client "
+            "arguments again"
+        )
+
+
 class HostedProviderNotFoundError(TenancyNotFoundError):
     def __init__(self, provider: str) -> None:
         super().__init__(f"Hosted provider '{provider}' not found")
@@ -321,6 +331,16 @@ class HostedProviderRegionKeyRequiredError(TenancyValidationError):
         super().__init__(
             f"Region '{slug}' would be sent a key for an endpoint it was not entered for; give the region its own "
             "endpoint and key before moving the provider's endpoint"
+        )
+
+
+class HostedProviderRegionClientArgsRequiredError(TenancyValidationError):
+    """A region's client arguments, not its key, are what a move would carry to the new endpoint."""
+
+    def __init__(self, slug: str) -> None:
+        super().__init__(
+            f"Region '{slug}' would be sent secret client arguments for an endpoint it was not entered for; "
+            "enter the secret values in the region's client arguments again"
         )
 
 
@@ -395,8 +415,10 @@ __all__ = [
     "HostedProviderRegionAlreadyExistsError",
     "HostedProviderRegionNotFoundError",
     "HostedProviderClientArgsUnreadableError",
+    "HostedProviderClientArgsRequiredError",
     "HostedProviderInvalidNameError",
     "HostedProviderKeyRequiredError",
+    "HostedProviderRegionClientArgsRequiredError",
     "HostedProviderUnknownOrganizationError",
     "HostedProviderUnknownProviderError",
     "HostedProviderUnsafeApiBaseError",

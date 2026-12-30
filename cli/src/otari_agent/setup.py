@@ -2289,12 +2289,10 @@ def logout(url: str | None) -> None:
             click.echo(ui.dim(f"  Removed from {store.where}"))
     elif saved:
         keys_dir = _state_dir() / "keys"
-        earlier = [key.stem for key in keys_dir.glob("*.key")] if keys_dir.is_dir() else []
+        earlier = sorted(keys_dir.glob("*.key")) if keys_dir.is_dir() else []
         click.echo(ui.warn(f"No key was saved for {base}, so none was revoked."))
-        for host in earlier:
-            click.echo(
-                ui.dim(f"  A key is still saved for https://{host}. Revoke it at ") + ui.link(f"https://{host}/keys")
-            )
+        for path in earlier:
+            click.echo(ui.dim(f"  A key for another address is still saved in {_tilde(path) if _tty() else path}."))
     skill_records = _read_manifest().get("skills") or []
     candidates = [Path(name) for name in _read_manifest().get("files", [])] + [
         _manifest_path(),

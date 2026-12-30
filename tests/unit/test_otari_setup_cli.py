@@ -440,13 +440,32 @@ def test_logout_uses_the_saved_setup_address_over_the_environment(
 def test_logout_warns_when_no_key_is_saved_for_the_setup_address(home: Path, revoking: type[_RevokeClient]) -> None:
     otari_setup._write_manifest(URL, [], "vendor/model")  # noqa: SLF001
     KeyStore("https://earlier.otari.example").save(KEY)
+    [earlier] = (home / ".config" / "otari" / "keys").glob("*.key")
 
     result = CliRunner().invoke(cli, ["logout"])
 
     assert result.exit_code == 0, result.output
     assert revoking.revoked == []
     assert f"No key was saved for {URL}" in result.output
-    assert "https://earlier.otari.example/keys" in result.output
+    assert f"A key for another address is still saved in {earlier}." in result.output
+    assert "https://earlier.otari.example/keys" not in result.output
+
+
+def test_logout_names_a_key_left_for_another_address_by_its_file(home: Path) -> None:
+    """The name under keys/ is not an address: ":" became "_" and the scheme is gone."""
+    otari_setup._write_manifest(URL, [], "vendor/model")  # noqa: SLF001
+    keys = home / ".config" / "otari" / "keys"
+    keys.mkdir(parents=True)
+    stray = keys / "localhost_8000.key"
+    stray.write_text(KEY, encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    assert f"A key for another address is still saved in {stray}." in result.output
+    assert "https://localhost_8000" not in result.output
+    assert "localhost_8000/keys" not in result.output
+    assert KEY not in result.output
 
 
 class _BudgetClient:

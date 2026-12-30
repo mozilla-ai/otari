@@ -29,6 +29,17 @@ def test_rate_limiter_returns_rate_limit_info() -> None:
     assert info2.remaining == 3
 
 
+def test_rate_limiter_reset_is_wall_clock() -> None:
+    limiter = RateLimiter(rpm=5)
+
+    with patch("gateway.rate_limit.time") as mock_time:
+        mock_time.monotonic.return_value = 1000.0
+        mock_time.time.return_value = 1700000000.0
+        info = limiter.check("user-1")
+
+    assert info.reset == pytest.approx(1700000060.0, abs=1.0)
+
+
 def test_a_reserved_attempt_counts_at_once_and_a_refund_gives_it_back() -> None:
     limiter = RateLimiter(rpm=2)
     first = limiter.reserve("ip-1")
@@ -46,15 +57,24 @@ def test_a_reserved_attempt_counts_at_once_and_a_refund_gives_it_back() -> None:
     limiter.reserve("ip-2")
 
 
-def test_rate_limiter_reset_is_wall_clock() -> None:
-    limiter = RateLimiter(rpm=5)
+def test_a_refunded_attempt_does_not_set_the_retry_after() -> None:
+    """Left in its window at cost 0, a refunded attempt still decided how long to wait."""
+    limiter = RateLimiter(rpm=3)
 
     with patch("gateway.rate_limit.time") as mock_time:
-        mock_time.monotonic.return_value = 1000.0
+        mock_time.monotonic.return_value = 0.0
         mock_time.time.return_value = 1700000000.0
-        info = limiter.check("user-1")
+        limiter.refund("ip-1", limiter.reserve("ip-1"))
+        mock_time.monotonic.return_value = 50.0
+        for _ in range(3):
+            limiter.reserve("ip-1")
+        mock_time.monotonic.return_value = 55.0
 
-    assert info.reset == pytest.approx(1700000060.0, abs=1.0)
+        with pytest.raises(HTTPException) as refused:
+            limiter.reserve("ip-1")
+
+    # The failures at 50 s free at 110 s, not the refunded attempt at 60 s.
+    assert (refused.value.headers or {})["Retry-After"] == "55"
 
 
 def test_rate_limiter_rejects_over_limit() -> None:

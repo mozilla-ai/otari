@@ -68,10 +68,17 @@ MARKED_VALUES = {
     "quoted, with spaces and commas": ('{"password": "a b, c", "model": "gpt"}', '{"[redacted], "model": "gpt"}'),
     "an escaped quote inside": (r'{"password": "a\"b c", "model": "gpt"}', '{"[redacted], "model": "gpt"}'),
     "single quotes": ("{'password': 'a b, c', 'n': 1}", "{'[redacted], 'n': 1}"),
-    "a quote that never closes": ('password="abcdefgh, and', "[redacted]"),
+    "compact JSON": ('{"password":"a b","model":"gpt"}', '{"[redacted],"model":"gpt"}'),
+    "a quote that never closes": ('password="abcdefgh, and\nTraceback: here', "[redacted]\nTraceback: here"),
+    "text attached to the closing quote": ('password=""hunter2"" next', "[redacted] next"),
+    "a doubled quote inside": ("password='it''s-hunter' next", "[redacted] next"),
     "JSON inside JSON": (r"{\"password\": \"x1 y2\", \"n\": 1}", r"{\"[redacted], \"n\": 1}"),
-    "a prefixed name": ("client_secret=abc def", "client_[redacted] def"),
-    "a name with nothing after it": ("password=", "password="),
+    "a bare value in JSON": ('{"token": 12345678,"code":"x"}', '{"[redacted],"code":"x"}'),
+    "text after a reference": ('password="${DB}hunter2" next', "[redacted] next"),
+    "a reference with a default": ("password=${DB:-hunter2} next", "[redacted] next"),
+    "a client secret": ("client_secret=abc def", "[redacted] def"),
+    "a camel case name": ('{"refreshToken": "abc"}', '{"[redacted]}'),
+    "a cloud secret key": ("aws_secret_access_key = abc def", "[redacted] def"),
 }
 
 
@@ -96,15 +103,28 @@ def test_a_reference_to_a_variable_is_kept_quoted_or_not(text: str) -> None:
     assert "${SMTP_PASSWORD}" in mask_credentials(text)
 
 
-@pytest.mark.parametrize("filler", ["a-", "a_"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password=",
+        '{"token":null,"code":"model_not_found","message":"Unknown model"}',
+        "Ignoring DEEPSEEK_API_KEY: no entry in providers reads it",
+    ],
+)
+def test_text_that_only_names_a_field_is_kept(text: str) -> None:
+    assert mask_credentials(text) == text
+
+
+@pytest.mark.parametrize(
+    "filler", ["a-", "a_", "key-", "token ", "token", 'token="', "token=\\", "token:'\\\"", '"token": ', "://a:"]
+)
 def test_a_long_line_is_masked_quickly(filler: str) -> None:
-    line = filler * 100_000
+    line = filler * (200_000 // len(filler))
 
     started = time.perf_counter()
-    masked = mask_credentials(line)
+    mask_credentials(line)
     elapsed = time.perf_counter() - started
 
-    assert masked == line
     assert elapsed < 1
 
 

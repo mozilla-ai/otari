@@ -10,6 +10,20 @@ import re
 
 REDACTION_PLACEHOLDER = "[redacted]"
 
+# Whole names only: ``DEEPSEEK_API_KEY: no entry`` in a startup warning names a variable.
+_FIELD_NAME = (
+    r"\b(?:api[_-]?key|(?:access|refresh|id)[_-]?token|token|client[_-]?secret"
+    r"|(?:aws[_-]?)?secret[_-]?(?:access[_-]?)?key|secret|password)"
+)
+# A ``${VAR}`` reference names where a credential comes from rather than holding one, so it stays.
+_NOT_A_REFERENCE = r"(?!\\?[\"']?\$\{\w+\}\\?[\"']?(?:[\s,;&}\])]|$))"
+# Up to the closing quote, or the end of the line when none closes it, with anything attached to it.
+_QUOTED_VALUE = (
+    r"(?:\"(?:[^\"\\\n]|\\.)*+\"?|'(?:[^'\\\n]|\\.)*+'?"
+    r"|\\\"(?:(?!\\\").)*+(?:\\\")?|\\'(?:(?!\\').)*+(?:\\')?)"
+    r"(?:[^\s,;&}\])]\S*)?"
+)
+
 CREDENTIAL_SHAPES: tuple[re.Pattern[str], ...] = (
     # Authorization-header credentials, whatever scheme. The scheme is a word of
     # its own (not the tail of ``api_token``), and an access log's ``HTTP/1.1``
@@ -20,8 +34,9 @@ CREDENTIAL_SHAPES: tuple[re.Pattern[str], ...] = (
     # otari's own keys (tk-, tk_, legacy gw-).
     re.compile(r"\b(?:sk|pk|rk|gsk|xai|tk|gw)[-_][A-Za-z0-9._-]{8,}", re.IGNORECASE),
     # Keys whose prefix is the word itself (Mailgun's ``key-``). Hyphen only and a
-    # digit required, so prose such as ``key-rotation-schedule`` stays readable.
-    re.compile(r"\bkey-(?=[A-Za-z0-9._-]*\d)[A-Za-z0-9._-]{8,}", re.IGNORECASE),
+    # digit required, so prose such as ``key-rotation-schedule`` stays readable. The search for the
+    # digit is bounded, or a long line of ``key-`` would be read again from every one of them.
+    re.compile(r"\bkey-(?=[A-Za-z0-9._-]{0,64}\d)[A-Za-z0-9._-]{8,}", re.IGNORECASE),
     # Google API keys, which carry a fixed prefix and no separator.
     re.compile(r"\bAIza[A-Za-z0-9._-]{10,}"),
     # GitHub tokens: OAuth, personal, user-to-server, server-to-server, refresh,
@@ -40,13 +55,20 @@ CREDENTIAL_SHAPES: tuple[re.Pattern[str], ...] = (
     ),
     # A password embedded in a URL's userinfo; the host stays readable.
     re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),
-    # A credential named by its field: quoted, up to its closing quote, or bare, up to a space.
-    # A ``${VAR}`` reference names where a credential comes from rather than holding one, so it stays.
+    # The same credential in JSON or a dict, where the name is quoted: a bare value ends at the
+    # punctuation around it, and one that is only null or a switch is no credential.
     re.compile(
-        r"(?<![A-Za-z0-9])(?:api[_-]?key|access[_-]?token|token|secret|password)(?:\\?[\"'])?\s*[=:]\s*"
-        r"(?!\\?[\"']?\$\{)"
-        r"(?:\"(?:[^\"\\]|\\.)*+\"?|'(?:[^'\\]|\\.)*+'?|\\\"(?:(?!\\\").)*+(?:\\\")?|[^\s\"']\S*)",
-        re.IGNORECASE | re.DOTALL,
+        _FIELD_NAME
+        + r"\\?[\"']\s*[=:]\s*"
+        + _NOT_A_REFERENCE
+        + r"(?!(?:null|none|true|false)\b)(?:"
+        + _QUOTED_VALUE
+        + r"|[^\s\"',}\]][^\s,}\]]*)",
+        re.IGNORECASE,
+    ),
+    # An explicitly named credential, as it appears in a query string or an echoed form.
+    re.compile(
+        _FIELD_NAME + r"\s*[=:]\s*" + _NOT_A_REFERENCE + r"(?:" + _QUOTED_VALUE + r"|[^\s\"']\S*)", re.IGNORECASE
     ),
 )
 

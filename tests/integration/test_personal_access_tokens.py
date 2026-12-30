@@ -267,8 +267,21 @@ async def test_a_session_that_ended_cannot_make_a_token(async_db: AsyncSession, 
 async def test_no_address_can_be_blocked_while_a_token_is_being_made(
     async_db: AsyncSession, world: _World, db_session_factory: Callable[[], Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The account holds no address of its own, so only the one its link carries is checked."""
+    with db_session_factory() as db:
+        db.execute(update(User).where(col(User.id) == world.users["alpha_member"]).values(email=None))
+        db.add(
+            OAuthIdentityLink(
+                provider="acme-oidc",
+                subject="member-subject",
+                user_id=world.users["alpha_member"],
+                asserted_email="member@alpha.test",
+                email_assertion=EmailAssertion.VERIFIED,
+            )
+        )
+        db.commit()
     owner = await async_db.get(User, world.users["alpha_member"])
-    assert owner is not None
+    assert owner is not None and owner.email is None
     service = build_personal_access_token_service(UnitOfWork(async_db))
     add = service.tokens.add
     could_block: list[bool] = []

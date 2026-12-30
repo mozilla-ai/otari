@@ -16,10 +16,12 @@ from gateway.core.config import GatewayConfig
 from gateway.core.email_domains import blocklist_entry
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import (
+    BootstrapHandoverRefusedError,
     OAuthAccountSignsInAnotherWayError,
     OAuthEmailNotVerifiedError,
     OAuthIdentityLinkConflictError,
     OAuthIdentityUnknownError,
+    PasswordLinkUnavailableError,
     SignInBlockedError,
     SsoIdentityNotAdmittedError,
     TermsNotAcceptedError,
@@ -572,6 +574,32 @@ async def test_a_sign_in_that_presents_no_address_is_refused_when_a_linked_one_i
     with pytest.raises(SignInBlockedError):
         await service.start_session(blocked_account, asserted_email=None)
     assert await _session_count(async_db, blocked_id) == 0
+
+
+async def test_a_blocked_linked_address_refuses_the_handover_and_a_password_link(async_db: AsyncSession) -> None:
+    """Either would leave an account that no sign-in accepts, its password included."""
+    organization = await create_organization(async_db, slug="acme")
+    await _add_connection(async_db, organization.id)
+    await _add_claim(async_db, organization.id, domain="acme.example")
+    service = _sso_service(async_db)
+    signed_in = await service.sign_in_with_oauth(_sso_identity(email="ada@acme.example", subject="ada-subject"))
+    account = await async_db.get(User, signed_in.account.id)
+    assert account is not None
+    account.email = "ada@personal.example"
+    account.is_superuser = True
+    account.hashed_password = "not-a-real-hash"
+    account.email_verified_at = account.email_proven_at = datetime.now(UTC)
+    await async_db.commit()
+
+    async with service._uow:
+        await service._require_handover_target(account)
+        await service._require_password_link_allowed(account)
+    await _block_address(async_db, "ada@acme.example")
+    async with service._uow:
+        with pytest.raises(BootstrapHandoverRefusedError, match="address is blocked"):
+            await service._require_handover_target(account)
+        with pytest.raises(PasswordLinkUnavailableError, match="address is blocked"):
+            await service._require_password_link_allowed(account)
 
 
 async def test_a_sign_in_that_presents_no_address_goes_through_when_no_linked_one_is_blocked(
