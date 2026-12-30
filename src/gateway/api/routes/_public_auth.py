@@ -19,27 +19,24 @@ def throttle_public_auth(request: Request) -> None:
     limiter.check(client_ip)
 
 
-def refuse_exhausted_verification_attempts(request: Request) -> None:
+def reserve_verification_attempt(request: Request) -> str | None:
     """Without this a held token would let a caller guess the signup password and make the gateway
-    run bcrypt at whatever rate it manages.
+    run bcrypt at whatever rate it manages. Counted before the guess, so a burst cannot pass together.
     """
     limiter = getattr(request.app.state, "verification_failure_rate_limiter", None)
     client_ip = request.client.host if request.client else None
     if limiter is None or client_ip is None:
-        return
-    limiter.require_room(client_ip)
+        return None
+    handle: str = limiter.reserve(client_ip)
+    return handle
 
 
-def count_failed_verification(request: Request) -> None:
+def refund_verification_attempt(request: Request, handle: str | None) -> None:
     limiter = getattr(request.app.state, "verification_failure_rate_limiter", None)
     client_ip = request.client.host if request.client else None
-    if limiter is None or client_ip is None:
+    if limiter is None or client_ip is None or handle is None:
         return
-    try:
-        limiter.check(client_ip)
-    except HTTPException:
-        # The refusal being counted is the answer this call owes; the 429 is for the next one.
-        return
+    limiter.refund(client_ip, handle)
 
 
 def mail_unavailable(exc: MailNotConfiguredError) -> HTTPException:
@@ -50,9 +47,9 @@ def mail_unavailable(exc: MailNotConfiguredError) -> HTTPException:
 
 
 __all__ = [
-    "count_failed_verification",
     "mail_unavailable",
-    "refuse_exhausted_verification_attempts",
+    "refund_verification_attempt",
+    "reserve_verification_attempt",
     "throttle_public_auth",
 ]
 

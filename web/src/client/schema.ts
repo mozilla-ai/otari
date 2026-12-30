@@ -1073,7 +1073,9 @@ export interface paths {
          *     One refusal for a link that is unknown, expired or spent and for a password
          *     that does not match, and a refusal consumes nothing. Refusals are counted
          *     per client IP and answer 429 once over the limit, so a held link cannot be
-         *     used to guess its password; a verification that succeeds is never counted.
+         *     used to guess its password. An attempt counts while it is being answered,
+         *     so a burst from one address cannot all pass together, and one that succeeds
+         *     is given back.
          */
         post: operations["auth-verify_email_route"];
         delete?: never;

@@ -273,6 +273,52 @@ def test_request_reset_is_enumeration_safe(tmp_path: Path, recorded_mail: Record
         assert (known_sent, unknown_sent) == (1, 0)
 
 
+@pytest.mark.parametrize(("route", "body"), [("/auth/password/reset", "email"), ("/auth/resend-verification", "email")])
+def test_the_address_decides_nothing_about_how_long_the_answer_takes(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch, route: str, body: str
+) -> None:
+    """An address that gets a link and one that gets none pay the same price for a password check."""
+    checks: list[str] = []
+
+    async def record_the_check(password: str) -> bool:
+        checks.append(password)
+        return False
+
+    def ask(client: TestClient, email: str) -> int:
+        return client.post(f"{API_ROOT}{route}", json={body: email}).status_code
+
+    with _client(tmp_path) as client:
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
+        monkeypatch.setattr(user_service, "verify_absent_password_async", record_the_check)
+
+        assert ask(client, "ada@example.com") == 200
+        assert len(checks) == 1
+        assert ask(client, "nobody@example.com") == 200
+        assert len(checks) == 2
+
+
+def test_resending_a_link_for_an_unverified_signup_pays_the_same_price_as_an_unknown_address(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both mail, so only the password check before the send can tell the address apart."""
+    checks: list[str] = []
+
+    async def record_the_check(password: str) -> bool:
+        checks.append(password)
+        return False
+
+    with _client(tmp_path) as client:
+        _seed_member(client, tmp_path, email="ada@example.com")
+        signup = client.post(f"{API_ROOT}/auth/signup", json={"email": "ada@example.com", "password": PASSWORD})
+        assert signup.status_code == 200, signup.text
+        monkeypatch.setattr(user_service, "verify_absent_password_async", record_the_check)
+
+        sent = len(recorded_mail.sent)
+        assert client.post(f"{API_ROOT}/auth/resend-verification", json={"email": "ada@example.com"}).status_code == 200
+        assert len(recorded_mail.sent) == sent + 1
+        assert len(checks) == 1
+
+
 def test_request_reset_for_a_deactivated_identity_sends_nothing(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:

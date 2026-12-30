@@ -19,7 +19,7 @@ from gateway.core.settings.api_keys import ApiKeyConfig
 from gateway.core.settings.budgets import BudgetConfig
 from gateway.exceptions.budget_exceptions import DeclaredAccessError
 from gateway.main import apply_declared_access
-from gateway.models.api_keys import APIKey
+from gateway.models.api_keys import APIKey, DisabledReason
 from gateway.models.budgets import SCOPE_API_TOKEN, Budget, ScopedBudget
 from gateway.types.key_scope import KeyScopeSet
 
@@ -163,6 +163,60 @@ def test_changing_an_entry_in_config_writes_it_back_over_the_api_change(test_con
         assert client.get(f"{API_ROOT}/budgets/mlpa-global", headers=MASTER).json()["max_budget"] == 50
         assert client.get(f"{API_ROOT}/keys/{key['id']}", headers=MASTER).json()["is_active"] is True
         assert _authenticates(client, SECRET)
+
+
+def test_a_revoked_declared_key_stays_revoked_when_its_entry_changes(
+    test_config: GatewayConfig, test_db: Session
+) -> None:
+    """Revocation holds until no caller can undo it, so a config.yml change does not rewrite it."""
+    with _boot(_config(test_config, mlpa=_key())) as client:
+        (key,) = _declared_keys(client)
+        assert client.post(f"{API_ROOT}/oauth/apps/revoke", data={"token": SECRET}).status_code == 200
+        assert not _authenticates(client, SECRET)
+
+    with _boot(_config(test_config, mlpa=_key(key_name="mlpa-service"))) as client:
+        stored = client.get(f"{API_ROOT}/keys/{key['id']}", headers=MASTER).json()
+        assert stored["key_name"] == "mlpa-service"
+        assert stored["is_active"] is False
+        assert not _authenticates(client, SECRET)
+    row = test_db.get(APIKey, key["id"])
+    assert row is not None
+    assert row.disabled_reason is DisabledReason.REVOKED
+
+
+def test_a_new_secret_for_a_revoked_declared_key_is_not_marked_revoked(
+    test_config: GatewayConfig, test_db: Session
+) -> None:
+    with _boot(_config(test_config, mlpa=_key())) as client:
+        (key,) = _declared_keys(client)
+        assert client.post(f"{API_ROOT}/oauth/apps/revoke", data={"token": SECRET}).status_code == 200
+
+    with _boot(_config(test_config, mlpa=_key(secret=SecretStr(OTHER_SECRET)))) as client:
+        stored = client.get(f"{API_ROOT}/keys/{key['id']}", headers=MASTER).json()
+        assert stored["is_active"] is True
+        assert stored["disabled_reason"] is None
+        assert _authenticates(client, OTHER_SECRET)
+        assert not _authenticates(client, SECRET)
+    row = test_db.get(APIKey, key["id"])
+    assert row is not None
+    assert row.disabled_reason is None
+
+
+def test_a_revoked_declared_key_works_again_under_a_new_secret(test_config: GatewayConfig, test_db: Session) -> None:
+    with _boot(_config(test_config, mlpa=_key())) as client:
+        (key,) = _declared_keys(client)
+        assert client.post(f"{API_ROOT}/oauth/apps/revoke", data={"token": SECRET}).status_code == 200
+
+    with _boot(_config(test_config, mlpa=_key(secret=SecretStr(OTHER_SECRET)))) as client:
+        assert _authenticates(client, OTHER_SECRET)
+
+    with _boot(_config(test_config, mlpa=_key(secret=SecretStr(OTHER_SECRET), key_name="mlpa-service"))) as client:
+        stored = client.get(f"{API_ROOT}/keys/{key['id']}", headers=MASTER).json()
+        assert (stored["key_name"], stored["is_active"], stored["disabled_reason"]) == ("mlpa-service", True, None)
+        assert _authenticates(client, OTHER_SECRET)
+    row = test_db.get(APIKey, key["id"])
+    assert row is not None
+    assert (row.is_active, row.disabled_reason) == (True, None)
 
 
 def test_a_declared_key_deleted_through_the_api_is_created_again(test_config: GatewayConfig) -> None:

@@ -103,19 +103,6 @@ class SlidingWindowLog:
         reset_after = window.entries[0][0] + window_sec - now if window.entries else window_sec
         return RateLimitWindow(allowed=handle is not None, count=window.total, reset_after=reset_after, handle=handle)
 
-    def peek(self, key: str, window_sec: float) -> RateLimitWindow:
-        """Report what ``key`` has spent in the window without counting anything."""
-        window = self._requests.get(key)
-        if window is None:
-            return RateLimitWindow(allowed=True, count=0, reset_after=window_sec, handle=None)
-        now = time.monotonic()
-        cutoff = now - window_sec
-        while window.entries and window.entries[0][0] <= cutoff:
-            _, expired = window.entries.popleft()
-            window.total -= window.costs.pop(expired)
-        reset_after = window.entries[0][0] + window_sec - now if window.entries else window_sec
-        return RateLimitWindow(allowed=True, count=window.total, reset_after=reset_after, handle=None)
-
     def settle(self, key: str, handle: str, cost: int) -> None:
         """Make an admitted entry count for ``cost`` instead; a no-op once it has left the window."""
         window = self._requests.get(key)
@@ -123,6 +110,14 @@ class SlidingWindowLog:
             return
         window.total += cost - window.costs[handle]
         window.costs[handle] = cost
+
+    def drop(self, key: str, handle: str) -> None:
+        """Take an admitted entry out of its window, so it no longer sets the reset; a no-op once it has left."""
+        window = self._requests.get(key)
+        if window is None or handle not in window.costs:
+            return
+        window.entries = deque(entry for entry in window.entries if entry[1] != handle)
+        window.total -= window.costs.pop(handle)
 
     def _cleanup(self, cutoff: float) -> None:
         """Remove entries for keys with no recent requests."""
@@ -166,17 +161,19 @@ class RateLimiter:
         """
         return _info_or_raise(self._log.hit(user_id, self._rpm, self._window_sec), self._rpm)
 
-    def require_room(self, key: str) -> None:
-        """Raise the 429 ``check`` would raise once ``key`` has spent its allowance, counting nothing.
+    def reserve(self, key: str) -> str:
+        """Count an attempt for ``key`` now, and raise the 429 ``check`` would raise once it is over the limit.
 
-        For a limit counted only on failure, checked before the work a failure costs.
+        For a limit counted on attempts that may yet come to nothing, taken before the work
+        an attempt costs so concurrent ones cannot all pass on the same count.
         """
-        window = self._log.peek(key, self._window_sec)
-        if window.count >= self._rpm:
-            _info_or_raise(
-                RateLimitWindow(allowed=False, count=window.count, reset_after=window.reset_after, handle=None),
-                self._rpm,
-            )
+        window = self._log.hit(key, self._rpm, self._window_sec)
+        _info_or_raise(window, self._rpm)
+        return window.handle or ""
+
+    def refund(self, key: str, handle: str) -> None:
+        """Make a reserved attempt count for nothing, for one that came to nothing."""
+        self._log.drop(key, handle)
 
 
 class UserRateLimiter:

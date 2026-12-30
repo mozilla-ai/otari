@@ -261,6 +261,22 @@ async def test_a_member_asks_and_the_managers_are_mailed_once_each(async_db: Asy
 
 
 @pytest.mark.asyncio
+async def test_a_suspended_workspace_admin_is_not_mailed(async_db: AsyncSession) -> None:
+    team = await _team(async_db)
+    world = _World(async_db)
+    membership = await OrganizationMemberRepository(async_db).get_active_by_organization_and_user(
+        team.organization.id, team.admin.id
+    )
+    assert membership is not None
+    await OrganizationMemberRepository(async_db).update_membership(membership, {"status": "suspended"})
+    await async_db.commit()
+
+    await world.requests.create(user=team.ada, workspace_id=team.workspace.id, request=_ask())
+
+    assert await world.sent() == [("olive.owner@acme.example", "Ada Member asked for Sentry in Research")]
+
+
+@pytest.mark.asyncio
 async def test_without_mail_the_request_is_stored_and_nothing_is_sent(async_db: AsyncSession) -> None:
     team = await _team(async_db)
     world = _World(async_db, mail_ready=False)
