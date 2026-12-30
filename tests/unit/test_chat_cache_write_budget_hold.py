@@ -131,7 +131,7 @@ def _completion() -> ChatCompletion:
     )
 
 
-def _schema_tools() -> list[dict[str, Any]]:
+def _schema_tools(default: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         {
             "type": "function",
@@ -142,7 +142,7 @@ def _schema_tools() -> list[dict[str, Any]]:
                     "properties": {
                         "mode": {
                             "type": "object",
-                            "default": {"type": "ephemeral", "ttl": "1h"},
+                            "default": default,
                         }
                     },
                 },
@@ -226,9 +226,16 @@ def test_chat_admits_a_cache_write_the_write_rate_hold_covers(tmp_path: Path) ->
     assert response.status_code == 200, response.text
 
 
-def test_chat_ignores_cache_control_shaped_tool_schema_defaults(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "default",
+    [
+        {"type": "ephemeral", "ttl": "1h"},
+        {"cache_control": {"type": "ephemeral", "ttl": "1h"}},
+    ],
+)
+def test_chat_ignores_cache_control_shaped_tool_schema_defaults(tmp_path: Path, default: dict[str, Any]) -> None:
     messages = _plain_messages()
-    tools = _schema_tools()
+    tools = _schema_tools(default)
     budget = _budget_between(_hold(messages, None, tools), _hold(messages, "1h", tools))
     with _client(tmp_path) as client:
         headers = _setup(client, budget, "chat-schema-user")
