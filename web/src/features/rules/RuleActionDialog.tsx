@@ -1,6 +1,11 @@
+import { useCanManageWorkspace } from "@/features/organization/access"
 import { ChangeDefaultDialog } from "@/features/rules/ChangeDefaultDialog"
 import { RemoveLimitDialog } from "@/features/rules/RemoveLimitDialog"
-import type { Rule, RuleAction } from "@/features/rules/rules"
+import {
+  type Rule,
+  type RuleAction,
+  stoppableDefault,
+} from "@/features/rules/rules"
 import { StopDefaultDialog } from "@/features/rules/StopDefaultDialog"
 import { limitDialogCopy } from "@/features/spend/limitCopy"
 import { SetLimitDialog } from "@/features/spend/SetLimitDialog"
@@ -18,6 +23,7 @@ export function RuleActionDialog({
   pending: PendingAction
   onClose: () => void
 }) {
+  const canManageWorkspace = useCanManageWorkspace()
   const { action, rule } = pending
   const target = rule.spend?.target
   const teamDefault = rule.teamDefault
@@ -41,7 +47,7 @@ export function RuleActionDialog({
   if (action === "stop-default" && teamDefault) {
     return (
       <StopDefaultDialog
-        teamDefault={teamDefault}
+        teamDefault={stoppableDefault(teamDefault, canManageWorkspace)}
         peopleCount={rule.people?.length ?? 0}
         onClose={onClose}
       />

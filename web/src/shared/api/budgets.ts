@@ -77,8 +77,13 @@ export function useUpdateBudget() {
         method: "PATCH",
         body: JSON.stringify(body),
       }),
-    onSuccess: () =>
-      void queryClient.invalidateQueries({ queryKey: [BUDGETS] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [BUDGETS] })
+      // A ceiling carries its budget's figures, so a key's own cap would
+      // otherwise keep the old limit until it went stale.
+      void queryClient.invalidateQueries({ queryKey: [SCOPED_BUDGETS] })
+      invalidateOrganizationSpend(queryClient)
+    },
   })
 }
 

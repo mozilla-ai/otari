@@ -43,12 +43,18 @@ export function ScopeCell({ scope }: { scope: RuleScope }) {
     case "each":
       return (
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 md:flex-nowrap">
-          {subject(
-            `${scope.isDefault ? "Each person added to" : "People in"} ${scope.teams.join(", ")}`,
+          {scope.teams.length > 0 ? (
+            <>
+              {subject(
+                `${scope.isDefault ? "Each person added to" : "People in"} ${scope.teams.join(", ")}`,
+              )}
+              <span className="shrink-0 text-mono-caption text-subtle tabular-nums">
+                {scope.count}
+              </span>
+            </>
+          ) : (
+            subject("Nobody now")
           )}
-          <span className="shrink-0 text-mono-caption text-subtle tabular-nums">
-            {scope.count}
-          </span>
           {scope.includesYou ? kind("you included") : null}
         </span>
       )

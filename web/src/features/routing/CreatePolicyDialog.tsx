@@ -36,7 +36,11 @@ import {
   isRouted,
   seedDraft,
 } from "./policyDraft"
-import { describePartialScopeSave, MAX_CANDIDATES } from "./policyModel"
+import {
+  describePartialScopeSave,
+  MAX_CANDIDATES,
+  type RoutingRow,
+} from "./policyModel"
 import { RoutedPoolSection } from "./RoutedPoolSection"
 import { ScopePicker } from "./ScopePicker"
 import { TierDownSection } from "./TierDownSection"
@@ -74,6 +78,7 @@ export function CreatePolicyDialog({
   returnFocusRef,
   isDeploymentWide,
   workspaceId,
+  existing = [],
   onClose,
 }: {
   /**
@@ -94,6 +99,8 @@ export function CreatePolicyDialog({
   isDeploymentWide: boolean
   /** The workspace the write lands in; null only for a caller in none. */
   workspaceId: string | null
+  /** The policies and aliases this workspace already answers to. */
+  existing?: readonly Pick<RoutingRow, "name" | "user_id">[]
   onClose: () => void
 }) {
   // The pickers read the selected workspace rather than `workspaceId`, which is
@@ -132,11 +139,24 @@ export function CreatePolicyDialog({
   }
 
   const spec = buildSpec(draft)
+  // The server upserts on name and scope, so a create under a taken pair would
+  // replace that policy. The scopes a part-written save landed are this form's.
+  const isTaken =
+    isOpen &&
+    existing.some(
+      (row) =>
+        row.name === name.trim() &&
+        (userIds === null
+          ? (row.user_id ?? null) === null
+          : userIds.includes(row.user_id ?? "") &&
+            !written.userIds.includes(row.user_id ?? "")),
+    )
   const nameProblem = nameProblemOf(name)
   // "Scoped, nobody chosen" would submit as a global policy, the opposite of
   // what the tab says.
   const scopeReady = userIds === null || userIds.length > 0
   const canSubmit =
+    !isTaken &&
     name.trim() !== "" &&
     nameProblem === "" &&
     scopeReady &&
@@ -265,7 +285,14 @@ export function CreatePolicyDialog({
         />
       ) : (
         <>
-          <PolicyNameField value={name} onChange={setName} autoFocus />
+          <PolicyNameField
+            value={name}
+            onChange={setName}
+            takenMessage={
+              isTaken ? "A policy with this name already exists." : ""
+            }
+            autoFocus
+          />
 
           {intent === "fallback" || intent === "tierdown" ? (
             // Reads the catalog, not discovery, which lists only the

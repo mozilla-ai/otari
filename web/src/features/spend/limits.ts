@@ -68,6 +68,8 @@ export type LimitCeiling = Pick<
   | "token_limit"
   | "request_limit"
   | "current_spend"
+  | "current_tokens"
+  | "current_requests"
   | "reset_alignment"
   | "budget_duration_sec"
   | "period_start"
@@ -168,15 +170,15 @@ function summarize<C extends LimitCeiling>(
 /**
  * Ceilings as they stand at `now`. The gateway resets a ceiling on the next
  * request that reaches it, so one whose period ended with nothing since still
- * carries last period's spend: read at `now` it has spent nothing.
+ * carries last period's counts: read at `now` it has used nothing.
  */
 export function resetEndedPeriods<C extends LimitCeiling>(
   ceilings: readonly C[],
   now: number,
 ): C[] {
   return ceilings.map((one) =>
-    one.period_end && Date.parse(one.period_end) < now && one.current_spend > 0
-      ? { ...one, current_spend: 0 }
+    one.period_end && Date.parse(one.period_end) < now
+      ? { ...one, current_spend: 0, current_tokens: 0, current_requests: 0 }
       : one,
   )
 }

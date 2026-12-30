@@ -212,6 +212,7 @@ export function RoutingPage() {
         returnFocusRef={createButtonRef}
         isDeploymentWide={isOperator}
         workspaceId={writeWorkspaceId}
+        existing={rows}
         onClose={closeCreate}
       />
 

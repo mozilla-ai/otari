@@ -735,6 +735,29 @@ describe("PolicyDetailPage read-only", () => {
     ).toBeInTheDocument()
   })
 
+  it("says a policy switches on a condition it does not word, rather than none", async () => {
+    mockApi([
+      policy("api-authored", {
+        select: [
+          {
+            when: { budget_used_pct: { gt: 80 } },
+            target: "openai:gpt-5-nano",
+          },
+          { default: "openai:gpt-5-mini" },
+        ],
+      }),
+    ])
+    renderPolicy("api-authored")
+
+    const tierDowns = await section("Budget tier-down")
+    expect(
+      tierDowns.getByText(
+        "Set by a condition this page cannot show. See Stored spec below.",
+      ),
+    ).toBeInTheDocument()
+    expect(tierDowns.queryByText("None")).toBeNull()
+  })
+
   it("shows a policy it cannot edit without loss, with its spec in full", async () => {
     mockApi([
       policy("api-authored", {

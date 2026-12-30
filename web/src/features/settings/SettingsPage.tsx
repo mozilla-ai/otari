@@ -20,6 +20,7 @@ import { PageIntro } from "@/design-system/layout/PageIntro"
 import { PageStack } from "@/design-system/layout/PageStack"
 import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
 import { Toolbar } from "@/design-system/layout/Toolbar"
+import { DocsLink } from "@/design-system/navigation/DocsLink"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { CountryDatabaseCard } from "@/features/settings/CountryDatabaseCard"
 import { MailDeliveryCard } from "@/features/settings/MailDeliveryCard"
@@ -39,6 +40,7 @@ import {
   useUpdateSettings,
 } from "@/shared/api/settings"
 import { updateCheckQuery } from "@/shared/api/updateCheck"
+import { docsSourceHref } from "@/shared/helpers/docs"
 import { REVEAL_SETTING_EVENT } from "@/shared/helpers/revealSetting"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
 
@@ -572,9 +574,12 @@ function SecretKeyRow() {
             Generate a new key with <code>uv run otari gen-secret-key</code>,
             then restart with{" "}
             <code>OTARI_SECRET_KEY=&lt;new-key&gt;,&lt;old-key&gt;</code>.
-            Re-encrypt the stored provider keys, then restart with{" "}
-            <code>OTARI_SECRET_KEY=&lt;new-key&gt;</code> once none are
-            unreadable.
+            Re-encrypt the stored provider keys, then keep the old key in{" "}
+            <code>OTARI_SECRET_KEY</code> while anything written under it
+            remains.{" "}
+            <DocsLink href={docsSourceHref("configuration.md")}>
+              How to rotate the key
+            </DocsLink>
           </p>
         </div>
         <div className="shrink-0">

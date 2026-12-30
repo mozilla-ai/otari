@@ -14,7 +14,7 @@ import {
   useOrganizationSpendCeilings,
 } from "@/shared/api/budgets"
 import { useWorkspaces } from "@/shared/api/workspaces"
-import { formatDate, formatUsd } from "@/shared/helpers/format"
+import { formatDate, formatNumber, formatUsd } from "@/shared/helpers/format"
 
 import { limitLabel, periodLabel, scopeLabel } from "./organizationBudget"
 import { SpendCeilingDialog } from "./SpendCeilingDialog"
@@ -32,12 +32,36 @@ import { SpendCeilingDialog } from "./SpendCeilingDialog"
 const DEFAULT_PAGE_SIZE = 25
 
 function spentLabel(ceiling: OrganizationSpendCeiling): string {
-  const spent = formatUsd(ceiling.current_spend)
-  if (ceiling.reserved_spend === 0) return spent
+  const parts: string[] = []
   // Reserved is held against in-flight requests and settles into spend or is
-  // released, so it counts towards the cap and is not spend yet. Both shown,
-  // because a ceiling refuses on their sum.
-  return `${spent} (+${formatUsd(ceiling.reserved_spend)} held)`
+  // released. Both are shown, because a ceiling refuses on their sum.
+  if (
+    ceiling.max_budget !== null ||
+    (ceiling.token_limit === null && ceiling.request_limit === null)
+  ) {
+    parts.push(
+      ceiling.reserved_spend === 0
+        ? formatUsd(ceiling.current_spend)
+        : `${formatUsd(ceiling.current_spend)} (+${formatUsd(ceiling.reserved_spend)} held)`,
+    )
+  }
+  const count = (used: number, held: number, limit: number | null) =>
+    limit === null
+      ? null
+      : `${formatNumber(used)}${held > 0 ? ` (+${formatNumber(held)} held)` : ""} of ${formatNumber(limit)}`
+  const tokens = count(
+    ceiling.current_tokens,
+    ceiling.reserved_tokens,
+    ceiling.token_limit,
+  )
+  const requests = count(
+    ceiling.current_requests,
+    ceiling.reserved_requests,
+    ceiling.request_limit,
+  )
+  if (tokens) parts.push(`${tokens} tokens`)
+  if (requests) parts.push(`${requests} requests`)
+  return parts.join(", ")
 }
 
 export function SpendCeilingsCard({
@@ -252,7 +276,12 @@ export function SpendCeilingsCard({
       <ConfirmDialog
         isOpen={pendingDelete !== undefined}
         onOpenChange={(open) => {
-          if (!open) setPendingDelete(undefined)
+          if (!open) {
+            setPendingDelete(undefined)
+            // A failed delete stays on the mutation until it is reset, and
+            // would otherwise show on the next row's confirm as its own.
+            remove.reset()
+          }
         }}
         heading="Delete spend ceiling"
         body={

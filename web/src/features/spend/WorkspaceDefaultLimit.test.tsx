@@ -451,6 +451,31 @@ describe("WorkspaceDefaultLimit", () => {
     expect(within(dialog).queryByText(/This budget/)).toBeNull()
   })
 
+  it("shows the new amount in the row once the default is changed", async () => {
+    const { requests } = mockApi({ defaults: [weekly] })
+    const user = await renderLimit()
+    await screen.findByText("$40.00 a week")
+    await user.click(screen.getByRole("button", { name: "Row actions" }))
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change spend limit…" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    const amount = within(dialog).getByLabelText("Spend limit, in dollars")
+    await user.clear(amount)
+    await user.type(amount, "55")
+    await user.click(within(dialog).getByRole("button", { name: "Save limit" }))
+
+    expect(await screen.findByText("$55.00 a week")).toBeVisible()
+    expect(screen.queryByText("$40.00 a week")).toBeNull()
+    const reads = requests.filter(
+      (request) =>
+        request === `GET /workspaces/${WORKSPACE}/member-budget-policies`,
+    )
+    // One read for the row and one for the dialog are not enough: the budget
+    // the row holds is unchanged by them, so it is read again after the save.
+    expect(reads.length).toBeGreaterThan(2)
+  })
+
   it("closes the editor rather than move it when its workspace leaves the list", async () => {
     const { writes } = mockApi({ defaults: [weekly] })
     const both = [

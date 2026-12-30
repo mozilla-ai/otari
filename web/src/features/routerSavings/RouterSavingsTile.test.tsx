@@ -92,6 +92,17 @@ describe("RouterSavingsTile", () => {
     ).toBeInTheDocument()
   })
 
+  it("calls a loss too small to print a saving, as the page does", async () => {
+    // -$0.00001 prints as "$0.00", so it read as "cost $0.00 more than it
+    // saved" while the page it links to showed no loss at all.
+    mockSavings(subagentSavings({ totals: { net_saved: -0.00001 } }))
+    await renderTile()
+
+    const line = await screen.findByText(/The subagent router/)
+    expect(line).toHaveTextContent("saved $0.00")
+    expect(line).not.toHaveTextContent("more than it saved")
+  })
+
   it("leaves the rate out where there is no baseline to divide", async () => {
     mockSavings(
       subagentSavings({ totals: { baseline_cost: 0, net_saved: 1.25 } }),

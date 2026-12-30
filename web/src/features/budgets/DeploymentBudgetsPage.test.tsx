@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ReactElement } from "react"
@@ -861,6 +865,48 @@ describe("DeploymentBudgetsPage", () => {
       await screen.findByRole("button", { name: "Save" }),
     ).toBeInTheDocument()
     expect(screen.getByLabelText("Spending limit (USD)")).toHaveValue("42")
+  })
+
+  it("leaves the people alone when the roster lands after the form opened", async () => {
+    const held = budget()
+    const fetchMock = mockApi({
+      budgets: [held],
+      users: [{ ...testUser("alice"), budget_id: held.budget_id }],
+    })
+    const answer = fetchMock.getMockImplementation()!
+    let isRosterUp = false
+    fetchMock.mockImplementation(async (input, init) =>
+      !isRosterUp && String(input).includes(`${API_ROOT}/users`)
+        ? jsonResponse({ detail: "Roster unavailable" }, 503)
+        : answer(input, init),
+    )
+    const user = userEvent.setup()
+    renderPage(<DeploymentBudgetsPage />)
+
+    const row = (await screen.findByText("11111111")).closest("tr")!
+    await screen.findByText(/Roster unavailable/)
+    await pressRowAction(user, "Edit…", row)
+    const name = await screen.findByLabelText("Name (optional)")
+
+    // The page reads the roster again when the network comes back.
+    isRosterUp = true
+    act(() => {
+      onlineManager.setOnline(false)
+      onlineManager.setOnline(true)
+    })
+    await waitFor(() =>
+      expect(screen.queryByText(/Roster unavailable/)).toBeNull(),
+    )
+
+    await user.clear(name)
+    await user.type(name, "Renamed")
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+
+    const patches = fetchMock.mock.calls
+      .filter(([, init]) => init?.method === "PATCH")
+      .map(([url]) => String(url))
+    expect(patches).toEqual([`${API_ROOT}/budgets/${held.budget_id}`])
   })
 
   it("edits the token and request caps a budget holds", async () => {

@@ -608,8 +608,8 @@ export function DeploymentBudgetsPage() {
   //
   // Success, not merely "not loading": `isLoading` goes false on a rejection
   // too, and a failed roster would then open a form claiming nobody holds this
-  // budget. The assignment controls are withheld instead, and the banner above
-  // says why.
+  // budget. The form reads that once, when it opens, and withholds the
+  // assignment controls otherwise; the banner above says why.
   const loading = budgets.isLoading || users.isLoading
   const rosterReady = users.isSuccess
 
@@ -1034,9 +1034,14 @@ function EditBudgetDialog({
   onClose: () => void
 }) {
   const updateBudget = useUpdateBudget()
-  const held = users
-    .filter((user) => user.budget_id === row.budget_id)
-    .map((user) => user.user_id)
+  // As the form found them: a roster landing while it is open would list people
+  // the form never showed, and saving would detach them all.
+  const [hadRoster] = useState(rosterReady)
+  const [held] = useState(() =>
+    users
+      .filter((user) => user.budget_id === row.budget_id)
+      .map((user) => user.user_id),
+  )
 
   return (
     <BudgetForm
@@ -1056,7 +1061,7 @@ function EditBudgetDialog({
       }}
       error={updateBudget.error ?? assignmentError}
       isPending={updateBudget.isPending || assigningUsers}
-      assignUsers={rosterReady && !isOrganizationOwned(row) ? users : undefined}
+      assignUsers={hadRoster && !isOrganizationOwned(row) ? users : undefined}
       assignmentNote={
         isOrganizationOwned(row)
           ? "This budget belongs to an organization, so people here cannot be held to it. Its limit and reset are still the deployment's to change."
@@ -1069,6 +1074,10 @@ function EditBudgetDialog({
           { id: row.budget_id, body },
           {
             onSuccess: async () => {
+              if (!hadRoster || isOrganizationOwned(row)) {
+                onClose()
+                return
+              }
               if (await assignUsers(row.budget_id, userIds, held)) onClose()
             },
           },

@@ -12,30 +12,19 @@ import {
   defaultLimitTitle,
 } from "@/features/spend/limitCopy"
 import { perWords } from "@/features/spend/limits"
+import { useBudgetSharing } from "@/features/spend/useBudgetSharing"
 import {
-  budgetSharedWith,
-  isBudgetShared,
-  sharedBudgetWords,
-  UNSHARED,
-} from "@/features/spend/sharedBudget"
-import {
-  useAllSpendCeilings,
   useCreateOrganizationBudget,
   useDeleteOrganizationBudget,
   useRefreshSpendCeilings,
   useUpdateOrganizationBudget,
 } from "@/shared/api/budgets"
-import { useOrganizationMembers } from "@/shared/api/organizations"
 import {
-  useAllWorkspaceBudgetDefaults,
   useCreateWorkspaceBudgetDefault,
   useDeleteWorkspaceBudgetDefault,
   useWorkspaceBudgetDefaults,
-  useWorkspaces,
 } from "@/shared/api/workspaces"
 import { formatUsd } from "@/shared/helpers/format"
-
-const NO_IDS: string[] = []
 
 interface LimitedWorkspace {
   id: string
@@ -61,6 +50,9 @@ export function WorkspaceDefaultLimit({
     : workspaces[0]
   const workspaceId = shown?.id ?? null
   const defaults = useWorkspaceBudgetDefaults(workspaceId)
+  const current = (defaults.data ?? []).find(
+    (one) => one.provider_key_id === null,
+  )
   const createBudget = useCreateOrganizationBudget()
   const updateBudget = useUpdateOrganizationBudget()
   const deleteBudget = useDeleteOrganizationBudget()
@@ -85,51 +77,27 @@ export function WorkspaceDefaultLimit({
   const hasDefault = (defaults.data ?? []).some(
     (one) => one.provider_key_id === null,
   )
-  const isCheckingSharing = isEditing && hasDefault
-  const allWorkspaces = useWorkspaces(isCheckingSharing)
-  const allDefaults = useAllWorkspaceBudgetDefaults(
-    isCheckingSharing
-      ? (allWorkspaces.data ?? []).map((one) => one.id)
-      : NO_IDS,
-  )
-  const ceilings = useAllSpendCeilings(isCheckingSharing)
-  const members = useOrganizationMembers(isCheckingSharing)
+  const {
+    words: sharingWords,
+    isShared,
+    isUnread: isSharingUnread,
+    isLoading: isSharingLoading,
+  } = useBudgetSharing({
+    budgetId: current?.budget_id ?? null,
+    workspaceId,
+    workspace: shown?.name ?? "",
+    enabled: isEditing && hasDefault,
+  })
+  const isSharingKnown = !isSharingUnread && !isSharingLoading
 
   if (workspaces.length === 0) return null
   // An unread list is not an empty one: setting a limit over it would make a
   // second default beside the one it could not see.
   const isUnread = defaults.data === undefined && defaults.isError
   if (isUnread && !asks) return <ErrorBanner error={defaults.error} />
-  const current = (defaults.data ?? []).find(
-    (one) => one.provider_key_id === null,
-  )
   // $0 is a limit: nothing may be spent.
   const max = current?.max_budget ?? null
   const workspace = shown?.name ?? ""
-  const sharingReads = [allWorkspaces, ceilings, members]
-  const isSharingUnread =
-    sharingReads.some((read) => read.isError) || allDefaults.error !== null
-  const isSharingKnown =
-    !isSharingUnread &&
-    sharingReads.every((read) => read.data !== undefined) &&
-    allDefaults.isSuccess
-  const sharing =
-    current && workspaceId && isSharingKnown
-      ? budgetSharedWith({
-          budgetId: current.budget_id,
-          workspaceId,
-          defaults: allDefaults.data,
-          ceilings: ceilings.data ?? [],
-          members: members.data ?? [],
-          workspaceName: (id) =>
-            allWorkspaces.data?.find((one) => one.id === id)?.name ??
-            members.data
-              ?.flatMap((member) => member.workspaces ?? [])
-              .find((place) => place.workspace_id === id)?.workspace_name ??
-            "another workspace",
-        })
-      : UNSHARED
-  const isShared = isBudgetShared(sharing)
 
   const save = async (amount: number) => {
     if (!workspaceId) return
@@ -140,6 +108,8 @@ export function WorkspaceDefaultLimit({
           id: current.budget_id,
           body: { max_budget: amount },
         })
+        // The default's own read is keyed by this workspace, so it does not follow the budget.
+        await defaults.refetch()
       } else {
         const budget = await createBudget.mutateAsync({
           name: `Each person added to ${workspace}, monthly`,
@@ -290,7 +260,7 @@ export function WorkspaceDefaultLimit({
               ? ""
               : isSharingUnread
                 ? "Otari could not check whether other workspaces or limits use this budget. Saving changes every limit that does."
-                : sharedBudgetWords(sharing, workspace)
+                : sharingWords
           }
           submitLabel={isShared ? "Update shared budget" : "Save limit"}
           isSubmitBlocked={

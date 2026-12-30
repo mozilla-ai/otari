@@ -79,7 +79,13 @@ export function PolicyReadOnly({ row }: { row: RoutingRow }) {
       </PolicyGroup>
       <PolicyGroup title="Budget tier-down" isReadOnly>
         {tierDowns.length === 0 ? (
-          <NoneSet />
+          spec.select.some((entry) => entry.when) ? (
+            <p className="text-sm text-muted">
+              Set by a condition this page cannot show. See Stored spec below.
+            </p>
+          ) : (
+            <NoneSet />
+          )
         ) : (
           <ul className="flex flex-col gap-1 text-sm text-foreground">
             {tierDowns.map((tier) => (

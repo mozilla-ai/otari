@@ -175,21 +175,6 @@ export function memberLimitNote(
     : "Set on you by an owner or admin."
 }
 
-/**
- * Ceilings as they stand at `now`: one whose period ended has counted nothing
- * since, for requests and tokens as `resetEndedPeriods` reads it for spend.
- */
-function asOf(
-  ceilings: readonly OwnSpendCeiling[],
-  now: number,
-): OwnSpendCeiling[] {
-  return resetEndedPeriods(ceilings, now).map((one) =>
-    one.period_end && Date.parse(one.period_end) < now
-      ? { ...one, current_requests: 0, current_tokens: 0 }
-      : one,
-  )
-}
-
 export function memberLimit({
   ceilings,
   member,
@@ -214,7 +199,7 @@ export function memberLimit({
   const placements = new Set(
     here.workspaces.map((one) => one.workspace_member_id),
   )
-  const current = asOf(ceilings, now)
+  const current = resetEndedPeriods(ceilings, now)
   // A ceiling on a provider key caps one provider, not the person.
   const relevant = current.filter(
     (one) =>
