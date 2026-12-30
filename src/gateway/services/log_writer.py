@@ -63,19 +63,41 @@ class LogWriter(Protocol):
 
 
 class SingleLogWriter:
+    """A failed write is retried with backoff; a row refused for its contents is dropped
+    rather than retried, and so is a row whose retries are exhausted.
+    """
+
+    def __init__(self, retries: int = 3, retry_backoff: float = 0.5) -> None:
+        self._retries = retries
+        self._retry_backoff = retry_backoff
+
     async def put(self, log: UsageLog) -> bool:
-        async with create_log_session() as db:
-            try:
-                # The writer only logs, because the reservation reconcile path owns spend.
-                db.add(log)
-                await db.commit()
-                ROWS.labels(writer="single", result="written").inc()
-                return True
-            except DATABASE_IO_ERRORS as e:  # pragma: no cover - defensive logging
-                await db.rollback()
-                logger.error("SingleLogWriter failed: %s", e)
+        for attempt in range(self._retries + 1):
+            error: BaseException | None = None
+            async with create_log_session() as db:
+                try:
+                    rows = [log] if attempt == 0 else await rows_to_insert_again(db, [log])
+                    # The writer only logs, because the reservation reconcile path owns spend.
+                    db.add_all(rows)
+                    await db.commit()
+                except DATA_ERRORS as e:
+                    await db.rollback()
+                    logger.error("SingleLogWriter failed: %s", e)
+                    ROWS.labels(writer="single", result="dropped").inc()
+                    return False
+                except DATABASE_IO_ERRORS as e:
+                    await db.rollback()
+                    error = e
+                else:
+                    ROWS.labels(writer="single", result="written").inc()
+                    return True
+            if attempt < self._retries:
+                logger.warning("SingleLogWriter write failed, retrying: %s", error)
+                await asyncio.sleep(self._retry_backoff * 2**attempt)
+            else:
+                logger.error("SingleLogWriter failed: %s", error)
                 ROWS.labels(writer="single", result="dropped").inc()
-                return False
+        return False
 
     async def after_commit(self, logs: list[UsageLog]) -> None:
         ROWS.labels(writer="single", result="written").inc(len(logs))
