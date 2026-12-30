@@ -366,6 +366,26 @@ async def test_malformed_result_monitor_fails_open(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.asyncio
+async def test_an_answer_nested_past_what_json_reads_is_unavailable_and_fails_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`json.loads` raises RecursionError on nesting this deep, which is not a ValueError."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text='{"result":' + "[" * 100_000)
+
+    _patch_transport(monkeypatch, handler)
+    verdict = await run_input_guardrails(
+        [GuardrailConfig(profile="prompt-injection", mode="monitor")], "x", default_url=_URL
+    )
+
+    assert verdict.blocked is False
+    assert len(verdict.results) == 1
+    assert verdict.results[0].valid is None
+    assert verdict.flagged == []
+
+
+@pytest.mark.asyncio
 async def test_non_boolean_valid_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     """A non-boolean 'valid' (e.g. a string) is treated as malformed -> fail closed."""
     _patch_transport(monkeypatch, _result_handler({"valid": "nope"}))

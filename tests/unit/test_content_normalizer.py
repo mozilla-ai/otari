@@ -89,6 +89,39 @@ async def test_native_image_passthrough() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_scanned_pdf_is_described_under_the_number_its_pages_are_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page the rasterizer skipped leaves the next one numbered as it is, not shifted to 1."""
+
+    async def fake_extract(_data: bytes, _mime: str, _filename: str | None) -> ExtractionResult:
+        return ExtractionResult(ok=False, text="", detail="no extractable text")
+
+    async def fake_rasterize(_data: bytes, max_pages: int = 10) -> list[tuple[int, bytes]]:
+        return [(2, b"\x89PNG second")]
+
+    async def fake_describe(_config: Any, _url: str, **_: Any) -> tuple[str | None, None]:
+        return "a scanned page", None
+
+    monkeypatch.setattr(cn, "extract_text_from_file", fake_extract)
+    monkeypatch.setattr(cn, "rasterize_pdf", fake_rasterize)
+    monkeypatch.setattr(cn, "describe_image", fake_describe)
+
+    out = await cn._describe_pdf_pages(
+        cn._Source(cn._DOCUMENT, b"%PDF", "application/pdf", "scan.pdf", None),
+        GatewayConfig(vision_strategy="describe"),
+        cn.NormalizationStats(),
+        None,
+        None,
+        None,
+    )
+
+    assert out is not None
+    assert "-- Page 2 --" in out
+    assert "-- Page 1 --" not in out
+
+
+@pytest.mark.asyncio
 async def test_text_only_image_described(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_describe(
         config: GatewayConfig, data_url: str, **_: Any

@@ -1,6 +1,7 @@
 """The video content fetch: a URL is pinned and refused when private, a Gemini Files URL keeps its key."""
 
 import asyncio
+import gzip
 from collections.abc import AsyncIterator, Iterator
 from functools import partial
 from typing import Any
@@ -15,6 +16,7 @@ from google.genai._transformers import t_file_name
 
 from gateway.services.inference import VideoJobService
 from gateway.services.inference import _video_download as gateway_video
+from gateway.services.inference._video_download import VideoOutputTooLargeError
 from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.web_retrieval_network import PinnedTransportError
 
@@ -55,7 +57,7 @@ class _Recorder(httpx.AsyncBaseTransport):
         _Recorder.origins.append((request.url.host, request.url.port))
         _Recorder.hosts.append(str(request.url.raw_host, "ascii"))
         if self.stub_connections:
-            return httpx.Response(200, content=b"mp4", request=request)
+            return httpx.Response(200, stream=_Body(b"mp4"), request=request)
         raise httpx.ConnectError("no connection is made in a test", request=request)
 
     async def aclose(self) -> None:
@@ -66,7 +68,15 @@ class _Stub(httpx.AsyncBaseTransport):
     """Answer every request without connecting anywhere."""
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=b"mp4", request=request)
+        return httpx.Response(200, stream=_Body(b"mp4"), request=request)
+
+
+class _Body(httpx.AsyncByteStream):
+    def __init__(self, content: bytes) -> None:
+        self._content = content
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield self._content
 
 
 @pytest.fixture
@@ -309,10 +319,97 @@ async def test_an_output_url_larger_than_a_video_can_be_is_not_read_whole() -> N
         patch.object(httpx, "AsyncClient", make_client),
         patch.object(gateway_video, "MAX_OUTPUT_BYTES", _CHUNK * 4),
     ):
-        with pytest.raises(ProviderError, match="larger"):
+        with pytest.raises(VideoOutputTooLargeError, match="larger"):
             await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI)
 
     assert 1 < len(read) < _CHUNKS
+
+
+@pytest.mark.asyncio
+async def test_a_gzip_answer_that_unpacks_past_the_limit_is_refused() -> None:
+    """The limit counts what a chunk decodes to, which a compressed answer can multiply."""
+    unpacked = gzip.compress(b"x" * 64 * 1024 * 1024)
+
+    class _Compressed(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=_Body(unpacked), headers={"content-encoding": "gzip"}, request=request)
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Compressed(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with (
+        patch.object(httpx, "AsyncClient", make_client),
+        patch.object(gateway_video, "MAX_OUTPUT_BYTES", 1_000),
+    ):
+        with pytest.raises(VideoOutputTooLargeError, match="larger"):
+            await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_with_two_encodings_is_refused() -> None:
+    class _Twice(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            packed = gzip.compress(gzip.compress(b"mp4"))
+            return httpx.Response(
+                200, stream=_Body(packed), headers={"content-encoding": "gzip, gzip"}, request=request
+            )
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Twice(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with patch.object(httpx, "AsyncClient", make_client):
+        with pytest.raises(ProviderError, match="an encoding Otari does not read"):
+            await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI)
+
+
+class _Trickle(httpx.AsyncByteStream):
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while True:
+            await asyncio.sleep(0.02)
+            yield b"-"
+
+
+@pytest.mark.asyncio
+async def test_a_video_that_outlasts_its_deadline_is_a_read_timeout() -> None:
+    class _Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=_Trickle(), request=request)
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Slow(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with (
+        patch.object(httpx, "AsyncClient", make_client),
+        patch.object(gateway_video, "_TOTAL_SECONDS", 0.2),
+    ):
+        with pytest.raises(httpx.ReadTimeout, match="longer than its deadline"):
+            await asyncio.wait_for(_download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI), 5.0)
+
+
+@pytest.mark.asyncio
+async def test_the_fetch_asks_for_no_content_encoding() -> None:
+    asked: list[httpx.Request] = []
+
+    class _Recording(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            asked.append(request)
+            return httpx.Response(200, stream=_Body(b"mp4"), request=request)
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Recording(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with patch.object(httpx, "AsyncClient", make_client):
+        assert await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI) == b"mp4"
+
+    assert asked[0].headers["accept-encoding"] == "identity"
 
 
 @pytest.mark.asyncio

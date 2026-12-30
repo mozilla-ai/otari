@@ -134,6 +134,7 @@ from gateway.services.inference._upstream_user import (
     upstream_user_identifier,
     with_upstream_user,
 )
+from gateway.services.inference._video_download import VideoOutputTooLargeError
 from gateway.services.inference._videos import (
     ESTIMATED_VIDEO_SECONDS,
     CompletedVideoUsage,
@@ -259,5 +260,6 @@ __all__ = [
     "upstream_exception_shape",
     "upstream_retry_after",
     "VideoJobService",
+    "VideoOutputTooLargeError",
     "VideoRateLookup",
 ]

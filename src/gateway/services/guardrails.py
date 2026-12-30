@@ -286,7 +286,7 @@ async def _validate_one(
         ) from exc
     try:
         result = json.loads(content)["result"]
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
         raise GuardrailsNotReachableError(
             f"guardrail profile {cfg.profile!r} returned no readable 'result': {type(exc).__name__}",
             public_detail=_unevaluated_detail(cfg.profile),

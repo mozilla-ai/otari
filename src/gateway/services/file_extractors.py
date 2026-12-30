@@ -865,14 +865,14 @@ def extract_bounded_pdf_text_sync(
     return BoundedPDFExtractionResult(text, True, truncated, past_pages and not text_cut)
 
 
-def _rasterize_sync(data: bytes, max_pages: int) -> list[bytes]:
+def _rasterize_sync(data: bytes, max_pages: int) -> list[tuple[int, bytes]]:
     try:
         import pypdfium2 as pdfium
     except ImportError:
         logger.warning("pypdfium2 not installed; cannot rasterize scanned PDF")
         return []
 
-    images: list[bytes] = []
+    images: list[tuple[int, bytes]] = []
     with _PDFIUM_LOCK:
         pdf = pdfium.PdfDocument(data)
         try:
@@ -888,7 +888,7 @@ def _rasterize_sync(data: bytes, max_pages: int) -> list[bytes]:
                     pil_image = bitmap.to_pil()
                     buffer = io.BytesIO()
                     pil_image.save(buffer, format="PNG")
-                    images.append(buffer.getvalue())
+                    images.append((index + 1, buffer.getvalue()))
                 finally:
                     page.close()
         finally:
@@ -906,7 +906,8 @@ def _raster_scale(width: float, height: float) -> float:
     return min(_RASTER_SCALE, math.sqrt(_MAX_RENDER_PIXELS / pixels), _MAX_RENDER_SIDE / max(width, height))
 
 
-async def rasterize_pdf(data: bytes, max_pages: int = 10) -> list[bytes]:
+async def rasterize_pdf(data: bytes, max_pages: int = 10) -> list[tuple[int, bytes]]:
+    """Each page's number from 1 with its image, so a page skipped here does not shift the others."""
     return await asyncio.to_thread(_rasterize_sync, data, max_pages)
 
 

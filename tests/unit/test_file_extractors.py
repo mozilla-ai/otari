@@ -1196,6 +1196,51 @@ def test_every_page_is_drawn_within_the_pixel_budget(monkeypatch: pytest.MonkeyP
     assert scales == [pytest.approx(math.sqrt(32 * 1024 * 1024) / 14_400)] * 2
 
 
+def _pages_of(sizes: list[tuple[float, float]], monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, bytes]]:
+    class FakeBitmap:
+        def to_pil(self) -> Any:
+            from PIL import Image
+
+            return Image.new("RGB", (1, 1))
+
+    class FakePage:
+        def __init__(self, size: tuple[float, float]) -> None:
+            self.size = size
+
+        def get_size(self) -> tuple[float, float]:
+            return self.size
+
+        def render(self, *, scale: float) -> FakeBitmap:
+            return FakeBitmap()
+
+        def close(self) -> None:
+            pass
+
+    class FakeDocument:
+        def __init__(self, _data: bytes) -> None:
+            pass
+
+        def __len__(self) -> int:
+            return len(sizes)
+
+        def __getitem__(self, index: int) -> FakePage:
+            return FakePage(sizes[index])
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setitem(__import__("sys").modules, "pypdfium2", type("m", (), {"PdfDocument": FakeDocument}))
+    return file_extractors._rasterize_sync(b"%PDF", len(sizes))
+
+
+def test_a_skipped_page_leaves_the_pages_after_it_numbered_as_they_are(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pages = _pages_of([(0.0, 0.0), (612.0, 792.0)], monkeypatch)
+
+    assert [number for number, _png in pages] == [2]
+
+
 def test_a_page_with_no_area_is_skipped() -> None:
     assert file_extractors._raster_scale(0.0, 0.0) == 0.0
 

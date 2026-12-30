@@ -48,7 +48,7 @@ from gateway.repositories.tenancy import (
 )
 from gateway.schemas.providers import OrgProviderKeyCreateRequest
 from gateway.services.budgets import _ledger as ledger
-from gateway.services.inference import VideoJobService
+from gateway.services.inference import VideoJobService, VideoOutputTooLargeError
 from gateway.services.model_discovery_service import ProviderDiscovery
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy import OrgProviderKeyService
@@ -1012,6 +1012,27 @@ def test_a_remembered_address_that_expired_is_fetched_again_from_the_provider(
     assert first.status_code == 200 and second.status_code == 200, (first.text, second.text)
     assert [call.args[0].url for call in download.call_args_list] == [stale_url, fresh.url, fresh.url]
     retrieve.assert_awaited_once()
+
+
+def test_a_video_past_the_download_limit_is_a_502_that_asks_for_no_fresh_address(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    _per_second(client, master_key_header)
+    headers = _user_key(client, master_key_header)
+    done = _job(status="completed", seconds=3, outputs=[VideoOutput(url="https://cdn.example/v.mp4")])
+    assert _start(client, headers, done, seconds=3).status_code == 200
+    download = AsyncMock(side_effect=VideoOutputTooLargeError("The video is larger than 256 MiB."))
+
+    with (
+        patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=done)) as retrieve,
+        patch("gateway.services.inference._videos._download_output", new=download),
+    ):
+        response = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert response.status_code == 502, response.text
+    assert "larger than 256 MiB" in response.json()["detail"]
+    download.assert_awaited_once()
+    retrieve.assert_not_awaited()
 
 
 def test_a_remembered_address_the_provider_cannot_replace_keeps_the_download_failure(

@@ -185,9 +185,13 @@ def test_a_row_from_a_call_that_has_ended_is_refused_and_counts_against_nothing(
     # A kept connection still names the allowance of the call that has ended.
     connection = Replies(finished)
     connection.asked()
+    connection.feed(_SIGNED_IN)
+    connection.asked()
+    connection.feed(_NO_PARAMETERS + _columns(25))
     finished.done()
     with pytest.raises(RefusedReply):
-        connection.feed(_row(b"x" * megabyte))
+        connection.feed(_row(b"x"))
+    # What the ended call held is still there for the calls that came after it.
     assert rows.add(Allowance(rows), 2 * megabyte)
 
 
@@ -197,6 +201,7 @@ def test_a_call_that_has_ended_still_takes_a_notice_and_a_setting_but_no_row() -
     connection.asked()
     connection.feed(_SIGNED_IN)
     connection.asked()
+    connection.feed(_NO_PARAMETERS + _columns(25))
     finished.done()
     connection.feed(_message("N", b"\0\0"))
     connection.feed(_message("S", b"TimeZone\0UTC\0"))

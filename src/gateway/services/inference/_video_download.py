@@ -15,10 +15,14 @@ from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.url_safety import never_admitted_reason
 from gateway.services.web_retrieval_network import (
     PINNED_TARGET_EXTENSION,
+    ContentDecodingError,
+    NetworkDeadline,
+    NetworkDeadlineExceeded,
     NoCookieJar,
     PinnedAsyncHTTPTransport,
     PinnedTransportError,
     RetrievalTargetError,
+    read_capped_decoded_body,
     validate_retrieval_target,
 )
 
@@ -26,9 +30,14 @@ GOOGLE_FILES_HOST = "generativelanguage.googleapis.com"
 # Gemini's Files API needs the provider key, and its SDK reads the file name out of the URL.
 _GOOGLE_FILES_PROVIDER = LLMProvider.GEMINI
 _TIMEOUT = httpx.Timeout(600.0, connect=5.0, pool=10.0)
+# One deadline for the whole answer, so a trickle of bytes cannot hold it open past this.
+_TOTAL_SECONDS = 600.0
 # The endpoint names the output URL, and a video of no real length fits in this.
 MAX_OUTPUT_BYTES = 256 * 1024 * 1024
-_CHUNK_BYTES = 1024 * 1024
+
+
+class VideoOutputTooLargeError(ProviderError):
+    """A video the provider holds is past the size this gateway downloads."""
 
 
 async def _google_files_output(
@@ -89,6 +98,7 @@ async def download_output(
             raise ProviderError("Video output's inline data is not valid base64.") from exc
     if output.url is None:
         raise InvalidRequestError("Video output has neither a URL nor inline data to download.")
+    output_url = output.url
     api_base = _api_base(kwargs)
     ask = await _google_files_output(provider, api_base, operator_instance=operator_instance, output=output)
     if ask is not None:
@@ -99,23 +109,37 @@ async def download_output(
         timeout=_TIMEOUT,
         cookies=NoCookieJar(),
     ) as client:
-        # The endpoint chose this URL, so the answer is counted as it arrives rather than buffered whole.
-        request = client.build_request("GET", output.url)
-        response = await client.send(request, stream=True)
+        deadline = NetworkDeadline(_TOTAL_SECONDS)
+
+        async def fetch() -> bytes:
+            # No decoding is offered, so what arrives is what is counted as it arrives.
+            request = client.build_request("GET", output_url, headers={"Accept-Encoding": "identity"})
+            response = await client.send(request, stream=True)
+            try:
+                response.raise_for_status()
+                if (declared := response.headers.get("content-length")) is not None and declared.isdigit():
+                    if int(declared) > MAX_OUTPUT_BYTES:
+                        raise _too_large()
+                body = await read_capped_decoded_body(response, deadline=deadline, max_bytes=MAX_OUTPUT_BYTES)
+            finally:
+                await response.aclose()
+            if body.truncated:
+                raise _too_large()
+            return body.content
+
         try:
-            response.raise_for_status()
-            # The URL is a signed secret, so no message repeats it.
-            if (declared := response.headers.get("content-length")) is not None and declared.isdigit():
-                if int(declared) > MAX_OUTPUT_BYTES:
-                    raise ProviderError(f"Video output is larger than {MAX_OUTPUT_BYTES} bytes.")
-            content = bytearray()
-            async for chunk in response.aiter_bytes(chunk_size=_CHUNK_BYTES):
-                if len(content) + len(chunk) > MAX_OUTPUT_BYTES:
-                    raise ProviderError(f"Video output is larger than {MAX_OUTPUT_BYTES} bytes.")
-                content.extend(chunk)
-            return bytes(content)
-        finally:
-            await response.aclose()
+            return await deadline.run(fetch)
+        except NetworkDeadlineExceeded as exc:
+            raise httpx.ReadTimeout("the video took longer than its deadline") from exc
+        except ContentDecodingError as exc:
+            raise ProviderError("The video's address answered in an encoding Otari does not read.") from exc
+
+
+def _too_large() -> VideoOutputTooLargeError:
+    # The URL is a signed secret, so the reason names the limit and never the URL.
+    return VideoOutputTooLargeError(
+        f"The video is larger than {MAX_OUTPUT_BYTES // (1024 * 1024)} MiB, the largest Otari downloads."
+    )
 
 
 def _api_base(kwargs: Mapping[str, Any]) -> str | None:

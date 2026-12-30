@@ -68,7 +68,7 @@ _reads_in_flight: set[int] = set()
 _removed: dict[tuple[uuid.UUID, uuid.UUID], int] = {}
 _loaded_at: float | None = None
 _threads: ThreadPoolExecutor | None = None
-# One organization may hold all threads but one, so its slow vendor never stops the others' checks.
+# The pool has one thread more than an organization may hold, so one slow vendor cannot fill it.
 _places: dict[uuid.UUID | None, asyncio.Semaphore] = {}
 
 
@@ -405,18 +405,18 @@ def _create(name: GuardrailName, arguments: dict[str, Any]) -> Guardrail:
     guardrail = AnyGuardrail.create(name, **arguments)
     if isinstance(guardrail, OpenaiModeration) and arguments.get("base_url"):
         # Typed for httpx2 only, but the SDK takes an httpx client too (its legacy-client branch).
-        # The SDK's own client keeps 10 minutes per read, so a slow server would hold a thread far
-        # longer than the pool is sized for.
+        # One attempt, since a retry cannot help after the check's deadline has passed.
         guardrail.client = guardrail.client.with_options(
-            http_client=_pinned_client(),  # type: ignore[arg-type]
+            http_client=_pinned_client(_CHECK_TIMEOUT_SECONDS),  # type: ignore[arg-type]
             timeout=httpx.Timeout(_CHECK_TIMEOUT_SECONDS, connect=5.0),  # type: ignore[arg-type]
+            max_retries=0,
         )
     return guardrail
 
 
-def _pinned_client() -> httpx.Client:
+def _pinned_client(total_seconds: float) -> httpx.Client:
     return httpx.Client(
-        transport=OwnedEndpointSyncTransport(total_seconds=_BUILD_TIMEOUT_SECONDS),
+        transport=OwnedEndpointSyncTransport(total_seconds=total_seconds),
         timeout=_PINNED_CLIENT_TIMEOUT,
         follow_redirects=False,
     )
@@ -437,7 +437,7 @@ def _watsonx_on_a_pinned_client(arguments: dict[str, Any]) -> dict[str, Any]:
         Credentials(url=arguments["url"], api_key=api_key),
         project_id=project_id,
         space_id=space_id,
-        httpx_client=_pinned_client(),
+        httpx_client=_pinned_client(_BUILD_TIMEOUT_SECONDS),
     )
     remaining = {k: v for k, v in arguments.items() if k not in {"api_key", "url", "project_id", "space_id"}}
     return {**remaining, "api_client": api_client}
@@ -472,7 +472,7 @@ def _place(organization_id: uuid.UUID | None) -> asyncio.Semaphore:
     """Made on first use, sized for the pool as it is then."""
     place = _places.get(organization_id)
     if place is None:
-        place = asyncio.Semaphore(max(1, _max_threads() - 1))
+        place = asyncio.Semaphore(_max_threads())
         _places[organization_id] = place
     return place
 
@@ -518,7 +518,7 @@ def _thread_pool() -> ThreadPoolExecutor:
     global _threads  # noqa: PLW0603
 
     if _threads is None:
-        _threads = ThreadPoolExecutor(max_workers=_max_threads(), thread_name_prefix="otari-guardrail")
+        _threads = ThreadPoolExecutor(max_workers=_max_threads() + 1, thread_name_prefix="otari-guardrail")
     return _threads
 
 

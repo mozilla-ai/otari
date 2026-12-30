@@ -77,9 +77,9 @@ _MAX_VERIFIER_LENGTH = 4096
 # A real policy nests a handful of levels deep, and building the document recurses once per level.
 _MAX_POLICY_NESTING = 50
 
-# Each alias stands for a whole copy of its anchor's value at evaluation, so aliases are bounded by what
-# they add together rather than by how many there are: ten gates may share one short list.
-_MAX_ALIASED_WEIGHT = 1024 * 1024
+# Aliases are bounded by what they add together, not by how many there are, and they may add as much
+# as a whole document holds: ten gates may share one short list.
+_MAX_ALIASED_WEIGHT = MAX_POLICY_BYTES
 
 
 class PolicyError(Exception):
@@ -102,7 +102,7 @@ def _construct_mapping(loader: Any, node: yaml.MappingNode) -> dict[Any, Any]:
             raise yaml.constructor.ConstructorError(
                 "while constructing a mapping",
                 node.start_mark,
-                f"found unhashable key {key!r}",
+                "found unhashable key",
                 key_node.start_mark,
             ) from exc
         if duplicate:
@@ -119,11 +119,8 @@ def _construct_mapping(loader: Any, node: yaml.MappingNode) -> dict[Any, Any]:
 _DuplicateKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
 
 
-# libyaml errors carry no source snippet, so errors are re-read with the pure loader; `CSafeLoader`
-# is absent in sdist installs without libyaml.
-_HAS_LIBYAML = hasattr(yaml, "CSafeLoader")
-
-if _HAS_LIBYAML:
+# `CSafeLoader` is absent where PyYAML is built without libyaml.
+if hasattr(yaml, "CSafeLoader"):
 
     class _FastDuplicateKeyLoader(yaml.CSafeLoader): ...
 
@@ -133,11 +130,26 @@ else:
     _fast_loader = _DuplicateKeyLoader
 
 
+def _with_snippets(error: yaml.YAMLError, raw_yaml: str) -> yaml.YAMLError:
+    """libyaml's marks carry a position and no text, so its errors would show no line."""
+    # The NUL ends the last line, which get_snippet would otherwise walk off the end of the text.
+    buffered = raw_yaml + "\0"
+    if isinstance(error, yaml.MarkedYAMLError):
+        error.context_mark = _marked(error.context_mark, buffered)
+        error.problem_mark = _marked(error.problem_mark, buffered)
+    return error
+
+
+def _marked(mark: Any, buffered_yaml: str) -> Any:
+    if mark is None or mark.buffer is not None:
+        return mark
+    return yaml.Mark(mark.name, mark.index, mark.line, mark.column, buffered_yaml, mark.index)
+
+
 def _refuse_what_the_document_weighs(raw_yaml: str, source: str) -> None:
     """Reads the events only, which does not recurse."""
     # A stack of [weight, anchor or None] for every open collection: an anchor weighs what its
-    # collection holds when the collection ends. An alias weighs what its anchor weighs, and 1 when
-    # the anchor is unknown, which the loader reports.
+    # collection holds when the collection ends, and an alias weighs what its anchor weighs.
     open_collections: list[list[Any]] = []
     anchor_weights: dict[str, int] = {}
     aliased_weight = 0
@@ -177,16 +189,7 @@ def _load_policy_document(raw_yaml: str, source: str) -> Any:
         # codeql[py/unsafe-deserialization]
         return yaml.load(raw_yaml, Loader=_fast_loader)
     except yaml.YAMLError as exc:
-        error: yaml.YAMLError = exc
-        if _HAS_LIBYAML:
-            # If the pure loader accepts what the fast one refused, the fast one's error stands,
-            # since it is the document this build would evaluate.
-            try:
-                # codeql[py/unsafe-deserialization]
-                yaml.load(raw_yaml, Loader=_DuplicateKeyLoader)
-            except yaml.YAMLError as readable:
-                error = readable
-        raise PolicyError(f"{source} is not valid YAML: {error}") from exc
+        raise PolicyError(f"{source} is not valid YAML: {_with_snippets(exc, raw_yaml)}") from exc
     except Exception as exc:
         # Some tags raise a plain ValueError, KeyError or worse from the constructor rather than a
         # YAMLError, and every caller of this handles only PolicyError.
@@ -460,7 +463,13 @@ def _parse_gate(raw: Any) -> GateSpec:
 
 
 def parse_policy(raw_yaml: str, *, source: str) -> PolicySpec:
-    if len(raw_yaml.encode("utf-8")) > MAX_POLICY_BYTES:
+    if raw_yaml.startswith("\ufeff"):
+        raw_yaml = raw_yaml[1:]
+    try:
+        encoded = raw_yaml.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise PolicyError(f"{source} is not valid UTF-8 text.") from exc
+    if len(encoded) > MAX_POLICY_BYTES:
         raise PolicyError(f"{source} is larger than {MAX_POLICY_BYTES} bytes.")
 
     document = _load_policy_document(raw_yaml, source)

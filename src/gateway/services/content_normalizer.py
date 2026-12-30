@@ -454,11 +454,11 @@ async def _describe_pdf_pages(
         stats.details.append("scanned PDF: rasterization unavailable")
         return None
     descriptions: list[str] = []
-    for index, page_png in enumerate(pages, start=1):
+    for number, page_png in pages:
         page_src = _Source(_IMAGE, page_png, "image/png", None, None)
         rendered = await _render_image(page_src, config, stats, upstream_user, country_gate, billed_workspace_id)
         if rendered:
-            descriptions.append(f"-- Page {index} --\n{rendered}")
+            descriptions.append(f"-- Page {number} --\n{rendered}")
     if not descriptions:
         return None
     label = src.filename or "document.pdf"

@@ -1,3 +1,4 @@
+import re
 import time
 from dataclasses import fields
 from typing import cast
@@ -693,6 +694,36 @@ def test_a_yaml_error_keeps_the_offending_line_and_a_caret() -> None:
     message = str(excinfo.value)
     assert "bad: indent" in message
     assert "^" in message
+
+
+def test_a_duplicate_key_error_shows_its_line_and_a_caret() -> None:
+    with pytest.raises(PolicyError) as excinfo:
+        parse_policy("b: 1\nb: 2\n", source="test.yml")
+    message = str(excinfo.value)
+    assert "duplicate key" in message
+    assert "line 2" in message
+    assert "b: 2" in message
+    assert re.search(r"\n *\^", message)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "%YAML 1.3\n---\na: 2026-13-45",
+        "%YAML 1.3\n---\n? [" + "x" * 5_000 + "]\n: 1",
+        "? [" + "x" * 5_000 + "]\n: 1",
+        "a: \ud800",
+    ],
+)
+def test_a_refused_document_is_described_in_a_short_message(broken: str) -> None:
+    with pytest.raises(PolicyError) as excinfo:
+        parse_policy(broken, source="test.yml")
+    assert len(str(excinfo.value)) < 1_000
+
+
+def test_an_unterminated_flow_sequence_is_refused() -> None:
+    with pytest.raises(PolicyError):
+        parse_policy("%YAML 1.3\n---\n" + "[" * 60, source="test.yml")
 
 
 def _accepting(accept_warnings: str) -> str:
