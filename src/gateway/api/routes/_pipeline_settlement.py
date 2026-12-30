@@ -1132,12 +1132,12 @@ def build_streaming_response(
         containers: set[str] = set()
         if answered_rounds is not None:
             if answered_rounds.result is not None:
-                containers.update(provider_code_containers(answered_rounds.result))
+                containers.update(provider_code_containers(answered_rounds.result, completed_only=True))
                 containers.update(folded_code_containers(getattr(answered_rounds.result, "usage", None)))
             for event in answered_rounds.events:
                 containers.update(provider_stream_code_containers(event))
         if cut_round is not None:
-            containers.update(provider_code_containers(cut_round))
+            containers.update(provider_code_containers(cut_round, completed_only=True))
             containers.update(folded_code_containers(getattr(cut_round, "usage", None)))
         return containers
 
