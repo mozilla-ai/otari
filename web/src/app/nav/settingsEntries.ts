@@ -5,7 +5,7 @@ import { navItemForPath } from "./registry"
 import type { NavItem, NavPath } from "./types"
 
 /** A setting, field, column or button on a page. */
-export interface SettingsItem {
+interface SettingsItem {
   label: string
   /** The help beside it, or its config key: searched, and never shown. */
   about?: string
