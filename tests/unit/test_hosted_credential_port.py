@@ -45,6 +45,7 @@ from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import (
     ERROR_CODE_HEADER,
     INSUFFICIENT_FUNDS,
+    PROVIDER_FILTERED,
     PROVIDER_NOT_CONFIGURED,
     RefusalException,
 )
@@ -67,6 +68,7 @@ from gateway.services.provider_kwargs import (
     reaches_organization_key,
     resolve_provider_selector,
 )
+from gateway.services.providers import ProviderFilterRefusal, WorkspaceProviderFilteredError
 from gateway.services.routing import AutomaticRouter, CompiledPlan
 from gateway.types.attempt import Attempt
 
@@ -979,6 +981,40 @@ async def test_unknown_response_provider_becomes_a_502(monkeypatch: pytest.Monke
     assert "not-a-provider" not in str(exc_info.value.detail)
     assert len(released) == 1
     assert [row["status_code"] for row in rejections] == [502]
+
+
+@pytest.mark.parametrize(
+    ("port_outcome", "error_code"),
+    [
+        ({"error": HostedAccessDeniedError("not entitled")}, None),
+        (
+            {
+                "error": WorkspaceProviderFilteredError(
+                    "filtered", WORKSPACE_ID, refusal=ProviderFilterRefusal("provider", "blocked", "openai")
+                )
+            },
+            PROVIDER_FILTERED,
+        ),
+        ({"error": RuntimeError("adapter blew up")}, None),
+        ({"credential": HostedCredential(api_key="k", api_base=None, response_provider="tinfoil")}, None),
+        ({"credential": HostedCredential(api_key="k", api_base=None, response_provider="not-a-provider")}, None),
+    ],
+    ids=["denied", "filtered", "adapter-failure", "tinfoil", "unknown-upstream"],
+)
+@pytest.mark.asyncio
+async def test_a_refusal_row_names_the_end_user_and_its_code(
+    monkeypatch: pytest.MonkeyPatch, port_outcome: dict[str, Any], error_code: str | None
+) -> None:
+    _, rejections = _capture_settlement(monkeypatch)
+    ctx = _ctx(resolved_provider=_uncredentialed())
+    ctx.upstream_user = "end-user-1"
+
+    with pytest.raises(HTTPException):
+        await _dispatch(ctx, RecordingPort(**port_outcome))
+
+    (row,) = rejections
+    assert row["safety_identifier"] == "end-user-1"
+    assert row.get("error_code") == error_code
 
 
 # ---------------------------------------------------------------------------

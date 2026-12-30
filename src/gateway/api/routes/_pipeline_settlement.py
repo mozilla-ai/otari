@@ -696,6 +696,8 @@ async def release_reservation(ctx: RequestContext) -> None:
     """A refund releases the hold without recording spend, so when ctx.tool_charge is set the
     reservation is reconciled instead.
     """
+    if ctx.reservation_released:
+        return
     if ctx.rate_limit_grant is not None:
         await ctx.rate_limit_grant.settle(ctx.tool_charge_tokens)
     billable = bool(ctx.tool_charge or ctx.tool_charge_tokens)
@@ -708,10 +710,18 @@ async def release_reservation(ctx: RequestContext) -> None:
         await _facade_attr("reconcile_reservation", reconcile_reservation, _orig_reconcile_reservation)(
             ctx.db, ctx.reservation, ctx.tool_charge, actual_tokens=ctx.tool_charge_tokens
         )
-        return
-    # The refund commits what is written before it, so the claim goes back with the hold.
-    await _hand_back_sponsorship(ctx)
-    await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(ctx.db, ctx.reservation)
+    else:
+        # The refund commits what is written before it, so the claim goes back with the hold.
+        await _hand_back_sponsorship(ctx)
+        try:
+            await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(
+                ctx.db, ctx.reservation
+            )
+        except BaseException:
+            # A hold with no ledger row is not released again once a commit may have landed it.
+            ctx.reservation_released = ctx.reservation.reservation_id is None and ctx.reservation.release_sent
+            raise
+    ctx.reservation_released = True
 
 
 async def throttle_early_rejection(raw_request: Request, user_id: str) -> bool:
@@ -808,6 +818,9 @@ async def _log_failure_and_refund(
             api_key_id=ctx.api_key_id,
             model=model,
             provider=provider,
+            # The instance is a name the operator chose; tool prices and a stated cost key on the implementation.
+            provider_type=(ctx.serving[3] if ctx.serving is not None else ctx.served_provider_type)
+            or ctx.config.provider_instance_type(provider_key(provider)),
             endpoint=adapter.endpoint,
             user_id=ctx.user_id,
             usage_override=usage,
@@ -1751,6 +1764,7 @@ async def run_single_attempt_stream(
                         attempt.model,
                         deployment_paid=attempt.deployment_paid,
                         provider_type=attempt.provider.value,
+                        position=attempt.position,
                     )
                     return await _facade_attr("open_stream", open_stream, _orig_open_stream)(
                         adapter=adapter,
@@ -1859,11 +1873,13 @@ async def run_single_attempt_stream(
     except SandboxNotReachableError as exc:
         logger.error("Sandbox unreachable for %s:%s: %s", provider, model, type(exc).__name__)
         refusal = _sandbox_error(adapter, exc, tool_ctx=served_tools)
+        # A lost sandbox leaves a walk before it can report which candidate it was on.
+        sent_to, sent_model = ctx.serving[:2] if ctx.serving is not None else (provider, model)
         await _release_after_failure(
             ctx,
             adapter,
-            provider,
-            model,
+            sent_to,
+            sent_model,
             exc,
             error=str(refusal.detail),
             status_code=refusal.status_code,
@@ -2004,6 +2020,9 @@ async def log_exhausted_plan(
         api_key_id=ctx.api_key_id,
         model=last.model,
         provider=last.instance,
+        provider_type=last.provider.value,
+        # A candidate refused before it was sent is not an attempt on its provider.
+        upstream_attempt=ctx.serving is not None and ctx.serving[:2] == (last.instance, last.model),
         endpoint=adapter.endpoint,
         user_id=ctx.user_id,
         usage_override=answered,
@@ -2129,6 +2148,7 @@ async def _log_absorbed_row(
             latency_ms=_elapsed_ms(ctx.started_at),
             dispatch_ms=_dispatch_ms(ctx) if dispatched else None,
             counts_toward_budget=False,
+            upstream_attempt=dispatched,
             attribution=_attribution_for(ctx, attempt, absorbed=True),
             workspace_id=ctx.workspace_id,
             tags=ctx.tags,
@@ -2173,6 +2193,7 @@ async def run_non_stream(
     answer_key = str(uuid.uuid4())
     # The answer's row, once the writer has it: a failed settlement then charges it rather than writing another.
     published: LoggedUsage | None = None
+    missing_usage: MissingUsageSettlement | None = None
     native_capture: NativeToolCapture | None = None
     native_attempt: Attempt | None = None
     try:
@@ -2203,6 +2224,7 @@ async def run_non_stream(
                         attempt.model,
                         deployment_paid=attempt.deployment_paid,
                         provider_type=attempt.provider.value,
+                        position=attempt.position,
                     )
                     result = await _facade_attr("dispatch_non_stream", dispatch_non_stream, _orig_dispatch_non_stream)(
                         adapter=adapter,
@@ -2457,11 +2479,13 @@ async def run_non_stream(
         # when the sandbox container is down.
         logger.error("Sandbox unreachable for %s:%s: %s", provider, model, type(e).__name__)
         refusal = _sandbox_error(adapter, e, tool_ctx=served_tools)
+        # A lost sandbox leaves a walk before it can report which candidate it was on.
+        sent_to, sent_model = ctx.serving[:2] if ctx.serving is not None else (provider, model)
         await _release_after_failure(
             ctx,
             adapter,
-            provider,
-            model,
+            sent_to,
+            sent_model,
             e,
             error=str(refusal.detail),
             status_code=refusal.status_code,
@@ -2486,7 +2510,9 @@ async def run_non_stream(
             usage = served_usage
         if published is not None and not settled:
             # The answer's row is already written and cannot be retracted, so only its charge is redone.
-            await _settle_answer(ctx, provider, model, published, served_usage, key=answer_key)
+            await _settle_answer(
+                ctx, provider, model, published, served_usage, key=answer_key, missing_usage=missing_usage
+            )
         else:
             await _log_failure_and_refund(
                 ctx,

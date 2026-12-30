@@ -67,6 +67,7 @@ from gateway.core.config import (
     REQUEST_ID_HEADER,
     GatewayConfig,
 )
+from gateway.core.database import release_session
 from gateway.core.error_codes import (
     BILLING_URL_HEADER,
     ERROR_CODE_HEADER,
@@ -2879,6 +2880,65 @@ def test_a_decision_on_the_deployments_key_is_charged_at_the_deployments_rate(
 
     assert response.status_code == status.HTTP_200_OK, response.text
     assert [(entry[0], entry[2]) for entry in probe.LEDGER] == [("charge", Decimal("0.0021"))]
+
+
+def test_a_decision_whose_hold_commit_landed_unacknowledged_is_released(
+    billed_decisions: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed_decisions
+    _price_decisions(client)
+    key = _key(client)
+
+    with patch("gateway.api.routes._passthrough.release_session", new=_commit_lands_then_fails):
+        response, upstream = _decide(client, key)
+
+    assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.text
+    upstream.assert_not_called()
+    assert probe.HOLDS[1:] == [("release", probe.HOLDS[0][1])]
+    assert probe.HELD["amount"] == 0
+    assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(
+    "available", [Decimal("0"), Decimal("0.000000001")], ids=["funds gate refused", "hold refused"]
+)
+def test_a_decision_refused_for_funds_keeps_the_credit_granted_just_before(
+    billed_decisions: tuple[TestClient, ModuleType], available: Decimal
+) -> None:
+    client, probe = billed_decisions
+    _price_decisions(client)
+    key = _key(client)
+    probe.FUNDS["available"] = available
+
+    async def grant(billing: Any, *, organization_id: Any) -> None:
+        probe.PENDING.setdefault(id(billing.session), []).append(("credit", organization_id))
+
+    with patch.object(probe.ProbeBilling, "apply_due_credit", grant):
+        response, _ = _decide(client, key)
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    assert [entry[0] for entry in probe.LEDGER] == ["credit"]
+    assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("ended_by", ["the provider", "the hold's commit"])
+def test_a_decision_keeps_its_own_error_when_its_hold_cannot_be_released(
+    billed_decisions: tuple[TestClient, ModuleType], ended_by: str
+) -> None:
+    client, probe = billed_decisions
+    _price_decisions(client)
+    key = _key(client)
+    failure = DecisionProviderError("typesafe failed", status_code=429) if ended_by == "the provider" else None
+    commit = patch(
+        "gateway.api.routes._passthrough.release_session",
+        new=_commit_lands_then_fails if ended_by == "the hold's commit" else release_session,
+    )
+
+    with commit, patch.object(probe.ProbeBilling, "release_hold", AsyncMock(side_effect=RuntimeError("billing down"))):
+        response, _ = _decide(client, key, side_effect=failure)
+
+    assert response.status_code == (429 if failure else status.HTTP_503_SERVICE_UNAVAILABLE), response.text
+    assert _user(client)["reserved"] == pytest.approx(0.0)
 
 
 def test_a_failed_decision_gives_its_hold_back_uncharged(billed_decisions: tuple[TestClient, ModuleType]) -> None:

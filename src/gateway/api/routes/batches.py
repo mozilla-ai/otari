@@ -189,7 +189,8 @@ def batch_estimate(
     for item in items:
         body = item.body
         billed = {name: value for name, value in body.items() if name not in _BATCH_UNBILLED_FIELDS}
-        declared = body.get("max_completion_tokens", body.get("max_tokens", body.get("max_output_tokens")))
+        caps = (body.get(name) for name in ("max_completion_tokens", "max_tokens", "max_output_tokens"))
+        declared = next((cap for cap in caps if cap is not None), None)
         total += estimate_cost(
             pricing,
             prompt_chars=len(json.dumps(billed, default=str)),
