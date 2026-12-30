@@ -4,6 +4,47 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.86.0](https://github.com/mozilla-ai/otari/releases/tag/v0.86.0) - 2026-12-30
+
+
+
+### Bug Fixes
+
+- **deps:** Clear the wcmatch ReDoS advisory and accept pillow's unpatched ImageMath one in [#4343](https://github.com/mozilla-ai/otari/pull/4343) by [@daavoo](https://github.com/daavoo) ([`0558d05`](https://github.com/mozilla-ai/otari/commit/0558d05520332824beacc1747f28e15af64dd62f))
+- **responses:** Read OpenAI's web search count beside usage in [#4096](https://github.com/mozilla-ai/otari/pull/4096) by [@abu-tahir-0](https://github.com/abu-tahir-0) ([`f832f1a`](https://github.com/mozilla-ai/otari/commit/f832f1af9368bc9c28d69c44841d6c551639befc))
+- **tinfoil:** Bill Tinfoil's web search as a provider search, once per request in [#3968](https://github.com/mozilla-ai/otari/pull/3968) by [@agpituk](https://github.com/agpituk) ([`87eb234`](https://github.com/mozilla-ai/otari/commit/87eb234b4a3b160fce6317c5a3475aa9d6f1ce65))
+- **traces:** Show token cost breakdowns for gateway sessions in [#4333](https://github.com/mozilla-ai/otari/pull/4333) by [@bdprk](https://github.com/bdprk) ([`c7812a9`](https://github.com/mozilla-ai/otari/commit/c7812a95412081c9b69a6b550656a2e74e7c20ed))
+- **traces:** Split Tinfoil request costs by token in [#4351](https://github.com/mozilla-ai/otari/pull/4351) by [@HareeshBahuleyan](https://github.com/HareeshBahuleyan) ([`88b61fd`](https://github.com/mozilla-ai/otari/commit/88b61fd63ff8552d41baa682698c354e3e5b8beb))
+- **traces:** Preserve unreported cache reads on gateway spans in [#4315](https://github.com/mozilla-ai/otari/pull/4315) by [@Engsam1990](https://github.com/Engsam1990) ([`073c4f5`](https://github.com/mozilla-ai/otari/commit/073c4f5a78ea65de168387b341e83aaf240cfb33))
+- **usage:** Read time bounds in UTC and refuse filters a bulk change ignores in [#4373](https://github.com/mozilla-ai/otari/pull/4373) by [@jigjigjig](https://github.com/jigjigjig) ([`afa0bac`](https://github.com/mozilla-ai/otari/commit/afa0bacd82346d718592555a5e4a0cca2246d584))
+- **budgets:** Release holds when a request ends early in [#4371](https://github.com/mozilla-ai/otari/pull/4371) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`580994b`](https://github.com/mozilla-ai/otari/commit/580994b3e9f394e4a90fd79ee40ea70732591586))
+- **organizations:** Let an admin change a guardrail or SSO connection that stopped working in [#4378](https://github.com/mozilla-ai/otari/pull/4378) by [@jigjigjig](https://github.com/jigjigjig) ([`859318b`](https://github.com/mozilla-ai/otari/commit/859318bfa193479c5db335b6c1e4c3e22be3be2c))
+- **budgets:** Settle holds when a request fails or is cancelled part way in [#4375](https://github.com/mozilla-ai/otari/pull/4375) by [@jigjigjig](https://github.com/jigjigjig) ([`7c90d44`](https://github.com/mozilla-ai/otari/commit/7c90d44b834a45cbf426606bc09f0ae4cb084ca8))
+- **responses:** Keep the caller's tool calls and never repeat streamed text in [#4381](https://github.com/mozilla-ai/otari/pull/4381) by [@jigjigjig](https://github.com/jigjigjig) ([`b974300`](https://github.com/mozilla-ai/otari/commit/b9743007b8e2b6708ab961f67cef80a342bad34e))
+
+
+### Features
+
+- **web:** Add a new Activity page to try, behind the N key in [#4289](https://github.com/mozilla-ai/otari/pull/4289) by [@jigjigjig](https://github.com/jigjigjig) ([`97ea8e4`](https://github.com/mozilla-ai/otari/commit/97ea8e4ef5336cd5b2510f54c1e4be2b31e7cb34))
+- **cli:** Add migration readiness check to otari migrate in [#4084](https://github.com/mozilla-ai/otari/pull/4084) by [@daavoo](https://github.com/daavoo) ([`cd7a1b6`](https://github.com/mozilla-ai/otari/commit/cd7a1b6ab52143a84b1202159a81b8f2266282cc))
+- **vector-stores:** Let a file be ready in two indexes in [#4346](https://github.com/mozilla-ai/otari/pull/4346) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`0c2d7d5`](https://github.com/mozilla-ai/otari/commit/0c2d7d5f573d9de0b23116d5e65d4f80753adaf0))
+- **vector-stores:** Add Pinecone as a vector database in [#4350](https://github.com/mozilla-ai/otari/pull/4350) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`ee407cb`](https://github.com/mozilla-ai/otari/commit/ee407cb64c3945e590107b6ed19e7a1c4ee98a13))
+- **vector-stores:** Connect PostgreSQL with pgvector in [#4349](https://github.com/mozilla-ai/otari/pull/4349) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`3f766d7`](https://github.com/mozilla-ai/otari/commit/3f766d73b63fb100d02f6b39c74efda204953410))
+- **vector-stores:** Add the engine that re-indexes a store in [#4352](https://github.com/mozilla-ai/otari/pull/4352) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`0122031`](https://github.com/mozilla-ai/otari/commit/012203111d653244fc5db1b8f22c1ba3ab2d7cff))
+- **vector-stores:** Add the routes that re-index a store in [#4359](https://github.com/mozilla-ai/otari/pull/4359) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`5faca7e`](https://github.com/mozilla-ai/otari/commit/5faca7e0db6389739a6c5f09ae9cc00edfd3369c))
+- **vector-stores:** Go back to the index a re-index left in [#4361](https://github.com/mozilla-ai/otari/pull/4361) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`741cac0`](https://github.com/mozilla-ai/otari/commit/741cac09d183e8a50e48da35971237f316e41e58))
+- **web:** Search every setting from the settings sidebar in [#4362](https://github.com/mozilla-ai/otari/pull/4362) by [@jigjigjig](https://github.com/jigjigjig) ([`5dd9bb2`](https://github.com/mozilla-ai/otari/commit/5dd9bb2c5f1816bb17ea149a6ed2f0636076de53))
+- **vector-stores:** Re-index every store of a workspace in [#4360](https://github.com/mozilla-ai/otari/pull/4360) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`5bc1187`](https://github.com/mozilla-ai/otari/commit/5bc1187031b49917efc6c61ff7517ea68acb429f))
+- **web:** Show each session's size and work on the new Activity page, and model time in hours in [#4364](https://github.com/mozilla-ai/otari/pull/4364) by [@jigjigjig](https://github.com/jigjigjig) ([`6b0585c`](https://github.com/mozilla-ai/otari/commit/6b0585cc1a836d8d425b846da1e355927d690814))
+
+
+
+### New Contributors
+
+- [@bdprk](https://github.com/bdprk) made their first contribution in [#4333](https://github.com/mozilla-ai/otari/pull/4333)
+- [@abu-tahir-0](https://github.com/abu-tahir-0) made their first contribution in [#4096](https://github.com/mozilla-ai/otari/pull/4096)
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.85.0...v0.86.0
 ## [0.85.0](https://github.com/mozilla-ai/otari/releases/tag/v0.85.0) - 2026-12-26
 
 
@@ -862,7 +903,7 @@ The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 - **BREAKING:** **config:** One definition of this deployment's own addresses in [#3608](https://github.com/mozilla-ai/otari/pull/3608) by [@peteski22](https://github.com/peteski22) ([`39dd0ee`](https://github.com/mozilla-ai/otari/commit/39dd0ee3391e87af05f61efe4f3ced7afb0be2e1))
 - Let a key's model allow-list name an organization key by its slug in [#3607](https://github.com/mozilla-ai/otari/pull/3607) by [@daavoo](https://github.com/daavoo) ([`efe4f26`](https://github.com/mozilla-ai/otari/commit/efe4f265fceb909310efee6216b30be648fc9340))
 - **routing:** Rank unserved models last, for longer while missing in [#3583](https://github.com/mozilla-ai/otari/pull/3583) by [@hasangzl](https://github.com/hasangzl) ([`e1d7081`](https://github.com/mozilla-ai/otari/commit/e1d7081489ca337e02d633a4ac7d03158632efff))
-- **hook:** Keep --repo-only when re-running hook setup in [#3495](https://github.com/mozilla-ai/otari/pull/3495) by [@AnvitDevadiga](https://github.com/AnvitDevadiga) ([`b39efe8`](https://github.com/mozilla-ai/otari/commit/b39efe8e13d9656aecfd1f1ae0372b1f9e6db8b9))
+- **hook:** Keep --repo-only when re-running hook setup in [#3495](https://github.com/mozilla-ai/otari/pull/3495) ([`b39efe8`](https://github.com/mozilla-ai/otari/commit/b39efe8e13d9656aecfd1f1ae0372b1f9e6db8b9))
 - **models:** Describe a model served on an OpenAI-compatible key in [#3617](https://github.com/mozilla-ai/otari/pull/3617) by [@daavoo](https://github.com/daavoo) ([`0e8d64e`](https://github.com/mozilla-ai/otari/commit/0e8d64e70b986931520287383bb627ed4ee85c0a))
 - **tools:** Refuse an unserved provider before its metadata is read by [@daavoo](https://github.com/daavoo) ([`e07d652`](https://github.com/mozilla-ai/otari/commit/e07d6528f7ad322966de3d9f4932bd60ed9b0c22))
 - **invitations:** Tell the inviter who has to prove a recorded address in [#3626](https://github.com/mozilla-ai/otari/pull/3626) by [@daavoo](https://github.com/daavoo) ([`27af719`](https://github.com/mozilla-ai/otari/commit/27af719797114822f5d91e65de446412e3054d80))
@@ -915,7 +956,6 @@ The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 - [@gabsferreira](https://github.com/gabsferreira) made their first contribution in [#3520](https://github.com/mozilla-ai/otari/pull/3520)
 - [@JuampiHernandez](https://github.com/JuampiHernandez) made their first contribution in [#3581](https://github.com/mozilla-ai/otari/pull/3581)
 - [@Specstreamai](https://github.com/Specstreamai) made their first contribution in [#3293](https://github.com/mozilla-ai/otari/pull/3293)
-- [@AnvitDevadiga](https://github.com/AnvitDevadiga) made their first contribution in [#3495](https://github.com/mozilla-ai/otari/pull/3495)
 
 **Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.58.0...v0.59.0
 ## [0.58.0](https://github.com/mozilla-ai/otari/releases/tag/v0.58.0) - 2026-11-26
