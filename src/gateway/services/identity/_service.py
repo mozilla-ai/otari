@@ -206,7 +206,8 @@ class IdentityService:
             # A write before the check, so on SQLite, where the lock is a no-op, this transaction holds the one
             # write lock when it reads the blocklist.
             await self._sessions.prune_expired(now)
-            presented = {email for email in (account.email, asserted_email) if email is not None}
+            linked = await self._links.asserted_addresses_of(account.id)
+            presented = {email for email in (account.email, asserted_email, *linked) if email is not None}
             if presented and await self.blocked_among(presented):
                 logger.info("Refused a sign-in to account %s, whose address is blocked", account.id)
                 raise SignInBlockedError

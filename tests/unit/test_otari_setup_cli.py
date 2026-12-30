@@ -422,6 +422,33 @@ def test_logout_does_not_claim_a_revoke_that_did_not_happen(
     assert not item.files[0].exists()
 
 
+def test_logout_uses_the_saved_setup_address_over_the_environment(
+    home: Path, revoking: type[_RevokeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = KeyStore(URL)
+    store.save(KEY)
+    otari_setup._write_manifest(URL, [], "vendor/model")  # noqa: SLF001
+    monkeypatch.setenv("OTARI_URL", "https://other.otari.example")
+
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    assert revoking.revoked == [KEY]
+    assert store.load() is None
+
+
+def test_logout_warns_when_no_key_is_saved_for_the_setup_address(home: Path, revoking: type[_RevokeClient]) -> None:
+    otari_setup._write_manifest(URL, [], "vendor/model")  # noqa: SLF001
+    KeyStore("https://earlier.otari.example").save(KEY)
+
+    result = CliRunner().invoke(cli, ["logout"])
+
+    assert result.exit_code == 0, result.output
+    assert revoking.revoked == []
+    assert f"No key was saved for {URL}" in result.output
+    assert "https://earlier.otari.example/keys" in result.output
+
+
 class _BudgetClient:
     def __init__(self, remaining: float, limit: float) -> None:
         self._limits = [{"scope": "api_token", "remaining_usd": remaining, "limit_usd": limit}]

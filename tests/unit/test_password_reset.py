@@ -273,6 +273,30 @@ def test_request_reset_is_enumeration_safe(tmp_path: Path, recorded_mail: Record
         assert (known_sent, unknown_sent) == (1, 0)
 
 
+@pytest.mark.parametrize(("route", "body"), [("/auth/password/reset", "email"), ("/auth/resend-verification", "email")])
+def test_the_address_decides_nothing_about_how_long_the_answer_takes(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch, route: str, body: str
+) -> None:
+    """An address that gets a link and one that gets none pay the same price for a password check."""
+    checks: list[str] = []
+
+    async def record_the_check(password: str) -> bool:
+        checks.append(password)
+        return False
+
+    def ask(client: TestClient, email: str) -> int:
+        return client.post(f"{API_ROOT}{route}", json={body: email}).status_code
+
+    with _client(tmp_path) as client:
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
+        monkeypatch.setattr(user_service, "verify_absent_password_async", record_the_check)
+
+        assert ask(client, "ada@example.com") == 200
+        assert len(checks) == 1
+        assert ask(client, "nobody@example.com") == 200
+        assert len(checks) == 2
+
+
 def test_request_reset_for_a_deactivated_identity_sends_nothing(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:

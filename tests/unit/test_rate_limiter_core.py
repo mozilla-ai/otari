@@ -29,19 +29,21 @@ def test_rate_limiter_returns_rate_limit_info() -> None:
     assert info2.remaining == 3
 
 
-def test_require_room_counts_nothing_and_refuses_once_the_allowance_is_spent() -> None:
+def test_a_reserved_attempt_counts_at_once_and_a_refund_gives_it_back() -> None:
     limiter = RateLimiter(rpm=2)
-    for _ in range(5):
-        limiter.require_room("ip-1")
-    limiter.check("ip-1")
-    limiter.require_room("ip-1")
-    limiter.check("ip-1")
+    first = limiter.reserve("ip-1")
+    limiter.reserve("ip-1")
 
     with pytest.raises(HTTPException) as refused:
-        limiter.require_room("ip-1")
+        limiter.reserve("ip-1")
     assert refused.value.status_code == 429
     assert "Retry-After" in (refused.value.headers or {})
-    limiter.require_room("ip-2")
+
+    limiter.refund("ip-1", first)
+    limiter.reserve("ip-1")
+    limiter.refund("ip-1", "an-entry-that-left-the-window")
+    # Another key keeps its own allowance.
+    limiter.reserve("ip-2")
 
 
 def test_rate_limiter_reset_is_wall_clock() -> None:

@@ -21,7 +21,12 @@ from gateway.exceptions.providers_exceptions import (
 )
 from gateway.log_config import logger
 from gateway.models.providers import HostedProvider, HostedProviderRegion
-from gateway.models.secret_fields import carries_redaction, redact_secret_like_values, restore_redacted_values
+from gateway.models.secret_fields import (
+    carries_redaction,
+    redact_secret_like_values,
+    restore_redacted_values,
+    stored_secrets_survive,
+)
 from gateway.repositories.providers import HostedProviderRegionRepository, HostedRegionConflict
 from gateway.schemas.providers import (
     HostedProviderRegionCreateRequest,
@@ -109,8 +114,18 @@ def _ensure_servable(row: HostedProvider, *, encrypted_api_key: str | None, api_
         raise HostedProviderApiKeyMissingError(row.provider)
 
 
+def _holds_secret_extras(region: HostedProviderRegion) -> bool:
+    """Extras no configured key can read are taken to hold one."""
+    if region.encrypted_client_args is None:
+        return False
+    stored = client_args_of(region)
+    return stored is None or stored_secrets_survive(stored, None, sent=False)
+
+
 def ensure_regions_follow(row: HostedProvider, regions: Sequence[HostedProviderRegion], *, moved: bool) -> None:
     for region in regions:
+        if moved and region.api_base is None and _holds_secret_extras(region):
+            raise HostedProviderRegionKeyRequiredError(region.slug)
         if region.encrypted_api_key is not None:
             if moved and region.api_base is None:
                 raise HostedProviderRegionKeyRequiredError(region.slug)
@@ -214,21 +229,29 @@ class HostedProviderRegions:
             region = _region(regions, row.name, slug)
             if request.label is not None:
                 region.label = request.label
+            moved = False
             if "api_base" in fields:
                 before = _region_origin(row, region)
                 region.api_base = None if api_base is None else unmask_api_base(api_base, region.api_base)
-                after = _region_origin(row, region)
-                if region.encrypted_api_key is not None and "api_key" not in fields and before != after:
+                moved = before != _region_origin(row, region)
+                if region.encrypted_api_key is not None and "api_key" not in fields and moved:
                     # Otherwise the region's own key would reach an endpoint chosen without knowing
                     # it.
                     raise HostedProviderKeyRequiredError
             if "api_key" in fields:
                 region.encrypted_api_key = encrypted_key
                 region.api_key_last4 = last4(request.api_key) if request.api_key is not None else None
-            if "client_args" in fields:
-                stored = client_args_of(region)
-                if stored is None and carries_redaction(request.client_args):
+            stored = client_args_of(region)
+            sent_args = "client_args" in fields
+            if sent_args and stored is None and carries_redaction(request.client_args):
+                raise HostedProviderClientArgsUnreadableError
+            if moved:
+                if not sent_args and stored is None and region.encrypted_client_args is not None:
                     raise HostedProviderClientArgsUnreadableError
+                if stored_secrets_survive(stored, request.client_args, sent=sent_args):
+                    # As the region's key would, its extras would reach an endpoint they are not meant for.
+                    raise HostedProviderKeyRequiredError
+            if sent_args:
                 region.encrypted_client_args = encrypt_client_args(restore_redacted_values(request.client_args, stored))
             if "data_location" in fields:
                 region.data_location = request.data_location

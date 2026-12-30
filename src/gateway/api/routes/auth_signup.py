@@ -18,9 +18,9 @@ from gateway.api.deps import (
 )
 from gateway.api.routes._public_auth import (
     client_origin,
-    count_failed_verification,
     mail_unavailable,
-    refuse_exhausted_verification_attempts,
+    refund_verification_attempt,
+    reserve_verification_attempt,
     throttle_public_auth,
 )
 from gateway.core.addresses import MAX_STORED_ADDRESS_LENGTH
@@ -214,7 +214,7 @@ async def verify_email_route(
     per client IP and answer 429 once over the limit, so a held link cannot be
     used to guess its password; a verification that succeeds is never counted.
     """
-    refuse_exhausted_verification_attempts(request)
+    attempt = reserve_verification_attempt(request)
     try:
         identity = await verify_email(
             db,
@@ -225,8 +225,11 @@ async def verify_email_route(
             open_signup=config.open_signup,
         )
     except VerificationTokenInvalidError:
-        count_failed_verification(request)
         raise
+    except Exception:
+        refund_verification_attempt(request, attempt)
+        raise
+    refund_verification_attempt(request, attempt)
     assert identity.email is not None
     return VerifyEmailResponse(email=identity.email)
 

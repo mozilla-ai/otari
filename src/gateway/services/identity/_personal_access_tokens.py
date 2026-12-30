@@ -69,9 +69,7 @@ class PersonalAccessTokenService:
         token = PERSONAL_ACCESS_TOKEN_PREFIX + generate_token()
         now = self.clock()
         async with self.uow:
-            # The blocklist's lock before any row lock, as a sign-in takes it: a block commits either
-            # before this (and is read here) or after it (and deletes the token this makes).
-            if user.email and await self.blocklist.blocked_among({user.email}):
+            if await self.owner_blocked(user.id):
                 raise PersonalAccessTokenBlockedError()
             owner = await self._make_room(user.id, now)
             if owner is None or not owner.is_active:

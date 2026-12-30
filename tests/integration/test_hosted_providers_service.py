@@ -32,6 +32,7 @@ from gateway.exceptions.providers_exceptions import (
     HostedProviderClientArgsUnreadableError,
     HostedProviderKeyRequiredError,
     HostedProviderNotFoundError,
+    HostedProviderRegionKeyRequiredError,
     HostedProviderUnknownOrganizationError,
     HostedProviderUnknownProviderError,
     HostedProviderUnsafeApiBaseError,
@@ -53,6 +54,7 @@ from gateway.schemas.providers import (
     HostedProviderCreateRequest,
     HostedProviderRegionCreateRequest,
     HostedProviderRegionUpdateRequest,
+    HostedProviderTestRequest,
     HostedProviderUpdateRequest,
 )
 from gateway.services.model_discovery_service import ProviderDiscovery, get_model_cache
@@ -375,7 +377,7 @@ async def test_repointing_the_base_at_another_origin_needs_the_key_again(
     service = _service(async_db)
     await service.create_provider(HostedProviderCreateRequest(provider="openai", api_key=KEY, api_base="https://a/v1"))
 
-    for elsewhere in ("https://evil.example/v1", "http://a/v1", "https://a:9999/v1"):
+    for elsewhere in ("https://other.example/v1", "http://a/v1", "https://a:9999/v1"):
         with pytest.raises(HostedProviderKeyRequiredError):
             await service.update_provider("openai", HostedProviderUpdateRequest(api_base=elsewhere))
     # The same origin on another path, a cleared base, and a move that brings the key are all fine.
@@ -385,6 +387,229 @@ async def test_repointing_the_base_at_another_origin_needs_the_key_again(
         "openai", HostedProviderUpdateRequest(api_base="https://b/v1", api_key="sk-live-moved-4321")
     )
     assert (moved.api_base, moved.api_key_last4) == ("https://b/v1", "4321")
+
+
+def _stored_extras() -> dict[str, object]:
+    # An extra that holds a credential, beside one that names no destination.
+    return {
+        "default_headers": {"Authorization": "Bearer " + "Ab12" * 8, "X-Tenant": "tenant-a"},
+        "region": "eu-west-1",
+    }
+
+
+async def _hosted_with_extras(async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> HostedProviderService:
+    _discovery(monkeypatch)
+    service = _service(async_db)
+    await service.create_provider(
+        HostedProviderCreateRequest(
+            provider="openai", api_key=KEY, api_base="https://a/v1", client_args=_stored_extras()
+        )
+    )
+    return service
+
+
+# The stored extras with the one entry that holds no secret changed, beside the credential untouched.
+def _stored_extras_with_region(region: str) -> dict[str, object]:
+    return {**_stored_extras(), "region": region}
+
+
+async def _stored_row(async_db: AsyncSession) -> HostedProvider:
+    [row] = (await async_db.execute(select(HostedProvider).where(col(HostedProvider.name) == "openai"))).scalars().all()
+    return row
+
+
+async def test_moving_the_base_with_a_new_key_is_refused_while_secret_extras_would_follow(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The extras hold a credential for the stored endpoint, as the stored key does."""
+    service = await _hosted_with_extras(async_db, monkeypatch)
+    before = (await _stored_row(async_db)).encrypted_client_args
+
+    # Typing a new key changes nothing about where the stored extras may go: left out, and sent
+    # back with the masked entry still masked, both keep them where they are.
+    for move in (
+        HostedProviderUpdateRequest(api_base="https://other.example/v1", api_key="sk-live-moved-4321"),
+        HostedProviderUpdateRequest(
+            api_base="https://other.example/v1",
+            api_key="sk-live-moved-4321",
+            client_args={**_stored_extras(), "default_headers": {"Authorization": REDACTED_VALUE}},
+        ),
+    ):
+        with pytest.raises(HostedProviderKeyRequiredError):
+            await service.update_provider("openai", move)
+        row = await _stored_row(async_db)
+        assert (row.api_base, row.encrypted_client_args) == ("https://a/v1", before)
+
+    # Only what the request typed itself may follow.
+    typed = {"default_headers": {"Authorization": "Bearer " + "Zx98" * 8}}
+    moved = await service.update_provider(
+        "openai",
+        HostedProviderUpdateRequest(
+            api_base="https://other.example/v1", api_key="sk-live-moved-4321", client_args=typed
+        ),
+    )
+    assert moved.api_base == "https://other.example/v1"
+    resolved = await service.resolve("openai", organization_id=None)
+    assert resolved is not None and resolved.client_args == typed
+
+    cleared = await service.update_provider("openai", HostedProviderUpdateRequest(client_args={}))
+    assert cleared.client_args == {}
+
+
+async def test_extras_that_hold_no_secret_follow_the_origin(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _discovery(monkeypatch)
+    service = _service(async_db)
+    await service.create_provider(
+        HostedProviderCreateRequest(
+            provider="openai", api_key=KEY, api_base="https://a/v1", client_args={"region": "eu"}
+        )
+    )
+    not_sent = await service.update_provider(
+        "openai", HostedProviderUpdateRequest(api_base="https://b/v1", api_key="sk-live-follows-1111")
+    )
+    assert not_sent.api_base == "https://b/v1"
+    followed = await service.update_provider(
+        "openai",
+        HostedProviderUpdateRequest(
+            api_base="https://c/v1",
+            api_key="sk-live-follows-1111",
+            client_args=_stored_extras_with_region("us"),
+        ),
+    )
+    assert followed.api_base == "https://c/v1"
+    resolved = await service.resolve("openai", organization_id=None)
+    assert resolved is not None and resolved.client_args == _stored_extras_with_region("us")
+
+
+async def test_a_region_move_with_a_new_key_is_refused_while_secret_extras_would_follow(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A region's extras hold a credential for its endpoint, as its key does."""
+    service = await _hosted_with_extras(async_db, monkeypatch)
+    await service.add_region("openai", HostedProviderRegionCreateRequest(slug="eu", label="EU", primary_slug="de"))
+    await service.update_region(
+        "openai", "eu", HostedProviderRegionUpdateRequest(api_base="https://a/v1", client_args=_stored_extras())
+    )
+
+    for move in (
+        HostedProviderRegionUpdateRequest(api_base="https://other.example/v1", api_key="sk-live-moved-4321"),
+        HostedProviderRegionUpdateRequest(
+            api_base="https://other.example/v1",
+            api_key="sk-live-moved-4321",
+            client_args={**_stored_extras(), "default_headers": {"Authorization": REDACTED_VALUE}},
+        ),
+    ):
+        with pytest.raises(HostedProviderKeyRequiredError):
+            await service.update_region("openai", "eu", move)
+
+    typed = {"default_headers": {"Authorization": "Bearer " + "Zx98" * 8}}
+    moved = await service.update_region(
+        "openai",
+        "eu",
+        HostedProviderRegionUpdateRequest(
+            api_base="https://other.example/v1", api_key="sk-live-moved-4321", client_args=typed
+        ),
+    )
+    [eu] = [region for region in moved.regions if region.slug == "eu"]
+    assert eu.api_base == "https://other.example/v1"
+    assert eu.client_args == {"default_headers": {"Authorization": REDACTED_VALUE}}
+
+
+async def test_a_region_that_follows_the_provider_keeps_its_secret_extras_from_a_new_origin(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _discovery(monkeypatch)
+    service = _service(async_db)
+    await service.create_provider(HostedProviderCreateRequest(provider="openai", api_key=KEY, api_base="https://a/v1"))
+    await service.add_region(
+        "openai",
+        HostedProviderRegionCreateRequest(slug="eu", label="EU", primary_slug="de", client_args=_stored_extras()),
+    )
+    move = HostedProviderUpdateRequest(api_base="https://other.example/v1", api_key="sk-live-moved-4321")
+    with pytest.raises(HostedProviderRegionKeyRequiredError):
+        await service.update_provider("openai", move)
+
+    await service.update_region("openai", "eu", HostedProviderRegionUpdateRequest(client_args={"region": "eu"}))
+    assert (await service.update_provider("openai", move)).api_base == "https://other.example/v1"
+
+
+async def test_region_extras_that_hold_no_secret_follow_its_origin(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = await _hosted_with_extras(async_db, monkeypatch)
+    await service.add_region(
+        "openai",
+        HostedProviderRegionCreateRequest(slug="eu", label="EU", primary_slug="de", client_args={"region": "eu"}),
+    )
+    moved = await service.update_region(
+        "openai",
+        "eu",
+        HostedProviderRegionUpdateRequest(api_base="https://other.example/v1", api_key="sk-live-moved-4321"),
+    )
+    [eu] = [region for region in moved.regions if region.slug == "eu"]
+    assert (eu.api_base, eu.client_args) == ("https://other.example/v1", {"region": "eu"})
+
+
+async def test_a_connection_test_to_another_origin_sends_none_of_the_stored_extras(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _discovery(monkeypatch)
+    service = _service(async_db)
+    # The only extra holds a credential, so there is nothing of it that may follow the origin.
+    stored = {"default_headers": {"Authorization": "Bearer " + "Ab12" * 8}}
+    await service.create_provider(
+        HostedProviderCreateRequest(provider="openai", api_key=KEY, api_base="https://a/v1", client_args=stored)
+    )
+
+    await service.test_credentials(
+        HostedProviderTestRequest(
+            provider="openai", name="openai", api_base="https://other.example/v1", api_key="sk-live-typed-5678"
+        )
+    )
+    assert calls[-1]["api_base"] == "https://other.example/v1"
+    assert calls[-1]["client_args"] is None
+
+    with pytest.raises(HostedProviderClientArgsUnreadableError):
+        await service.test_credentials(
+            HostedProviderTestRequest(
+                provider="openai",
+                name="openai",
+                api_base="https://other.example/v1",
+                api_key="sk-live-typed-5678",
+                client_args={"default_headers": {"Authorization": REDACTED_VALUE}},
+            )
+        )
+
+    typed = {"default_headers": {"Authorization": "Bearer " + "Zx98" * 8}}
+    await service.test_credentials(
+        HostedProviderTestRequest(
+            provider="openai",
+            name="openai",
+            api_base="https://other.example/v1",
+            api_key="sk-live-typed-5678",
+            client_args=typed,
+        )
+    )
+    assert calls[-1]["client_args"] == typed
+
+    # Extras that hold no secret follow, as they do when the provider is moved.
+    await service.create_provider(
+        HostedProviderCreateRequest(
+            provider="openai", name="plain", api_key=KEY, api_base="https://a/v1", client_args={"region": "eu"}
+        )
+    )
+    await service.test_credentials(
+        HostedProviderTestRequest(
+            provider="openai", name="plain", api_base="https://other.example/v1", api_key="sk-live-typed-5678"
+        )
+    )
+    assert calls[-1]["client_args"] == {"region": "eu"}
+
+    # The stored endpoint still gets the stored extras.
+    await service.test_credentials(HostedProviderTestRequest(provider="openai", name="openai"))
+    assert calls[-1]["client_args"] == stored
 
 
 @pytest.mark.parametrize(
@@ -431,7 +656,10 @@ async def test_a_stored_base_the_api_cannot_read_is_kept_when_a_write_does_not_t
     toggled = await service.update_provider("openai", HostedProviderUpdateRequest(enabled=False))
     assert (toggled.api_base, toggled.enabled) == (None, False)
     moved = await service.update_provider(
-        "openai", HostedProviderUpdateRequest(api_base="https://a/v1", api_key="sk-live-moved-4321")
+        "openai",
+        HostedProviderUpdateRequest(
+            api_base="https://a/v1", api_key="sk-live-moved-4321", client_args={"region": "eu"}
+        ),
     )
     assert moved.api_base == "https://a/v1"
 

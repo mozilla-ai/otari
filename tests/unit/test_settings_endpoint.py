@@ -294,6 +294,15 @@ def test_config_view_redacts_url_credentials() -> None:
     assert GatewayConfig().database_url.startswith("sqlite:///")
 
 
+def test_config_view_redacts_the_search_url_credentials() -> None:
+    config = GatewayConfig(web_search_url="http://searx:s3cr3t-pw@search.internal:8080")
+
+    by_key = {field.key: str(field.value) for field in _config_fields(config)}
+
+    assert "s3cr3t-pw" not in by_key["web_search_url"]
+    assert by_key["web_search_url"] == "http://searx:***@search.internal:8080"
+
+
 @pytest.mark.parametrize(
     ("files_url", "shown"),
     [

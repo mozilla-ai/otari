@@ -39,7 +39,7 @@ from gateway.models.providers import (
     HostedProvider,
     HostedProviderModel,
 )
-from gateway.models.secret_fields import carries_redaction, restore_redacted_values
+from gateway.models.secret_fields import carries_redaction, restore_redacted_values, stored_secrets_survive
 from gateway.repositories.providers import (
     HostedModelConflict,
     HostedProviderConflict,
@@ -298,6 +298,15 @@ class HostedProviderService:
                     api_base = unmask_api_base(api_base, row.api_base)
                 new_origin = safe_origin(api_base)
                 moved = new_origin != safe_origin(row.api_base)
+            sent_args = "client_args" in request.model_fields_set
+            stored_args = client_args_of(row)
+            unreadable_args = row.encrypted_client_args is not None and stored_args is None
+            if sent_args and stored_args is None and carries_redaction(request.client_args):
+                # Taken literally, the mask would be stored as the value.
+                raise HostedProviderClientArgsUnreadableError
+            if moved and unreadable_args and not sent_args:
+                raise HostedProviderClientArgsUnreadableError
+            if request.api_base is not None:
                 if (
                     moved
                     and new_origin is not None
@@ -315,14 +324,15 @@ class HostedProviderService:
             elif removes_key:
                 row.encrypted_api_key = None
                 row.api_key_last4 = None
+            if moved and stored_secrets_survive(stored_args, request.client_args, sent=sent_args):
+                # As the stored key would, the stored extras would reach the new endpoint unasked.
+                raise HostedProviderKeyRequiredError
             if row.encrypted_api_key is None and not hosted_key_optional(row.provider, row.api_base):
                 raise HostedProviderApiKeyMissingError(row.provider)
-            if "client_args" in request.model_fields_set:
-                stored = client_args_of(row)
-                if stored is None and carries_redaction(request.client_args):
-                    # Taken literally, the mask would be stored as the value.
-                    raise HostedProviderClientArgsUnreadableError
-                row.encrypted_client_args = encrypt_client_args(restore_redacted_values(request.client_args, stored))
+            if sent_args:
+                row.encrypted_client_args = encrypt_client_args(
+                    restore_redacted_values(request.client_args, stored_args)
+                )
             if request.enabled is not None:
                 row.enabled = request.enabled
             if request.serves_unlisted_models is not None:
@@ -792,13 +802,18 @@ class HostedProviderService:
             elif "api_base" not in request.model_fields_set:
                 api_base = stored.api_base
             stored_credential = credential_of(stored, quiet=True)
+            elsewhere = safe_origin(api_base) != safe_origin(stored.api_base)
             if api_key is None:
-                if safe_origin(api_base) != safe_origin(stored.api_base) and stored.encrypted_api_key is not None:
+                if elsewhere and stored.encrypted_api_key is not None:
                     raise HostedProviderKeyRequiredError
                 api_key = stored_credential.api_key if stored_credential is not None else None
             stored_args = stored_credential.client_args if stored_credential is not None else None
             if "client_args" not in request.model_fields_set:
-                client_args = stored_args
+                # Stored extras that hold a secret are meant for the stored endpoint alone.
+                secret_follows = elsewhere and stored_secrets_survive(stored_args, None, sent=False)
+                client_args = None if secret_follows else stored_args
+            elif elsewhere and carries_redaction(client_args):
+                raise HostedProviderClientArgsUnreadableError
             elif stored_args is None and carries_redaction(client_args):
                 raise HostedProviderClientArgsUnreadableError
             else:
