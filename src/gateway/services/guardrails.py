@@ -23,7 +23,6 @@ from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.tool_usage import TOOL_ERROR_SENTINEL
 from gateway.services.url_safety import UnsafeURLError, validate_mcp_url
 from gateway.services.web_retrieval_network import (
-    ContentDecodingError,
     NetworkDeadline,
     NetworkDeadlineExceeded,
     read_capped_decoded_body,
@@ -268,11 +267,6 @@ async def _validate_one(
             f"guardrail profile {cfg.profile!r} failed against {base_url}: HTTP {exc.response.status_code}",
             public_detail=_unevaluated_detail(cfg.profile),
             reason=f"http_{exc.response.status_code}",
-        ) from exc
-    except ContentDecodingError as exc:
-        raise GuardrailsNotReachableError(
-            f"guardrail profile {cfg.profile!r} failed against {base_url}: {exc}",
-            public_detail=_unevaluated_detail(cfg.profile),
         ) from exc
     except (httpx.ProtocolError, httpx.DecodingError) as exc:
         raise GuardrailsNotReachableError(

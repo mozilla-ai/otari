@@ -79,6 +79,7 @@ INHERITED_HEADERS = {
 # Literals of the same shape that name no header at all.
 NOT_HEADERS = {
     "x-ai": "The xAI provider id.",
+    "x-compress": "A Content-Encoding token.",
     "x-gzip": "A Content-Encoding token.",
     "x-otari-key-scopes": "An OpenAPI specification extension, a prefix the specification requires.",
 }

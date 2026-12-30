@@ -366,6 +366,16 @@ async def test_malformed_result_monitor_fails_open(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.asyncio
+async def test_an_answer_in_an_encoding_that_is_not_read_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-encoding": "br"}, stream=_EndlessStream())
+
+    _patch_transport(monkeypatch, handler)
+    with pytest.raises(GuardrailsNotReachableError, match="unsupported content encoding"):
+        await run_input_guardrails([GuardrailConfig(profile="prompt-injection", mode="block")], "x", default_url=_URL)
+
+
+@pytest.mark.asyncio
 async def test_an_answer_nested_past_what_json_reads_is_unavailable_and_fails_open(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

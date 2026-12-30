@@ -621,6 +621,15 @@ def test_a_long_number_is_refused_quickly_and_not_repeated(number: str) -> None:
     assert len(str(refused.value)) < 500
 
 
+@pytest.mark.parametrize(
+    "document", ['a: "\\U00110000"\n', f"%YAML 1.{'1' * 5_000}\n---\na: 1\n"], ids=["character", "version"]
+)
+@pytest.mark.usefixtures("_either_loader")
+def test_a_document_either_loader_cannot_scan_is_a_policy_error(document: str) -> None:
+    with pytest.raises(PolicyError, match="not valid YAML"):
+        parse_policy(document, source="test.yml")
+
+
 @pytest.mark.usefixtures("_either_loader")
 def test_an_ordinary_number_still_reads() -> None:
     document = policy_module._load_policy_document("priority: 10\n", "test.yml")

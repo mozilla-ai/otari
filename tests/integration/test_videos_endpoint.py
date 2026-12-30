@@ -1035,6 +1035,27 @@ def test_a_video_past_the_download_limit_is_a_502_that_asks_for_no_fresh_address
     retrieve.assert_not_awaited()
 
 
+def test_a_fresh_address_past_the_download_limit_is_a_502_that_says_so(
+    client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    _per_second(client, master_key_header)
+    headers = _user_key(client, master_key_header)
+    done = _job(status="completed", seconds=3, outputs=[VideoOutput(url="https://cdn.example/v.mp4")])
+    assert _start(client, headers, done, seconds=3).status_code == 200
+    too_large = VideoOutputTooLargeError("The video is larger than 256 MiB.")
+    download = AsyncMock(side_effect=[httpx.ReadTimeout("one read took too long"), too_large])
+    fresh = _job(status="completed", seconds=3, outputs=[VideoOutput(url="https://cdn.example/fresh.mp4")])
+
+    with (
+        patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=fresh)),
+        patch("gateway.services.inference._videos._download_output", new=download),
+    ):
+        response = client.get(f"{API_ROOT}/videos/video_abc/content", headers=headers)
+
+    assert response.status_code == 502, response.text
+    assert "larger than 256 MiB" in response.json()["detail"]
+
+
 @pytest.mark.parametrize(
     ("failure", "downloads"),
     [

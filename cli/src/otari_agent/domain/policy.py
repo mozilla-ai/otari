@@ -194,8 +194,11 @@ def _refuse_what_the_document_weighs(raw_yaml: str, source: str) -> None:
                     anchor_weights[event.anchor] = weight
                 if open_collections:
                     open_collections[-1][0] += weight
-    except yaml.YAMLError:
-        # Not this pass's to report: the loader that would read the document reports it.
+    except PolicyError:
+        raise
+    except Exception:
+        # Not this pass's to report: the loader that would read the document reports it. The pure
+        # one also raises a plain ValueError.
         return
 
 
