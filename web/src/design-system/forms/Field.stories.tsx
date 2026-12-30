@@ -30,6 +30,21 @@ export const WithValue: Story = {
   args: { value: "ci-pipeline" },
 }
 
+export const SelectedOnOpen: Story = {
+  render: () => {
+    const [name, setName] = useState("github-k7m2")
+    return (
+      <Field
+        label="Server name"
+        value={name}
+        onChange={setName}
+        autoFocus
+        selectOnAutoFocus
+      />
+    )
+  },
+}
+
 export const Required: Story = {
   args: { value: "ci-pipeline", isRequired: true },
 }

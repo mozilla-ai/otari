@@ -3,13 +3,13 @@ import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import type { McpServerFoldCandidate } from "@/client"
+import type { McpServerFoldCandidate, WorkspaceMcpServer } from "@/client"
 import { McpServerDialog } from "@/features/tools/McpServerDialog"
 import {
   type McpServerScope,
   workspaceMcpScope,
 } from "@/shared/api/mcpServerScope"
-import { mcpServerFoldCandidate } from "@/tests/fixtures"
+import { mcpServerFoldCandidate, workspaceMcpServer } from "@/tests/fixtures"
 
 const WORKSPACE = "11111111-1111-1111-1111-111111111111"
 
@@ -83,10 +83,14 @@ function lookupBody(asked: Asked[]): unknown {
 }
 
 function renderDialog({
+  duplicate,
+  servers = [],
   scope = workspaceMcpScope(WORKSPACE),
   canAddForOrganization = true,
   error = null,
 }: {
+  duplicate?: WorkspaceMcpServer
+  servers?: WorkspaceMcpServer[]
   scope?: McpServerScope
   canAddForOrganization?: boolean
   error?: unknown
@@ -95,9 +99,11 @@ function renderDialog({
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  const dialog = (canAdd: boolean, shown: unknown) => (
+  const dialog = (canAdd: boolean, shown: unknown, source = duplicate) => (
     <QueryClientProvider client={client}>
       <McpServerDialog
+        servers={servers}
+        duplicate={source}
         isOpen
         onOpenChange={() => {}}
         scope={scope}
@@ -111,6 +117,8 @@ function renderDialog({
   )
   const { rerender } = render(dialog(canAddForOrganization, error))
   return Object.assign(onSubmit, {
+    refreshSource: (source: WorkspaceMcpServer) =>
+      rerender(dialog(canAddForOrganization, error, source)),
     rerender: (canAdd: boolean, shown: unknown = error) =>
       rerender(dialog(canAdd, shown)),
   })
@@ -129,6 +137,92 @@ async function fillAndSubmit(user: ReturnType<typeof userEvent.setup>) {
 describe("McpServerDialog", () => {
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it("keeps the original access policy and block-all control after a source refresh", async () => {
+    const user = userEvent.setup()
+    const duplicate = workspaceMcpServer({
+      allowed_tools: [],
+      everyone_tools: ["get_issue"],
+    })
+    const submit = renderDialog({ duplicate })
+    submit.refreshSource({
+      ...duplicate,
+      allowed_tools: null,
+      everyone_tools: ["*"],
+    })
+
+    expect(
+      screen.getByRole("radio", { name: /Allow selected tools/ }),
+    ).toBeChecked()
+    const block = screen.getByRole("checkbox", { name: "Block all tools" })
+    expect(block).toBeChecked()
+    await user.click(block)
+    await user.click(screen.getByRole("button", { name: "Add MCP server" }))
+    expect(submit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        allowed_tools: null,
+        everyone_tools: ["get_issue"],
+      }),
+      workspaceMcpScope(WORKSPACE),
+    )
+  })
+
+  it("keeps a shared OAuth client ID and takes a fresh client secret", async () => {
+    const user = userEvent.setup()
+    const submit = renderDialog({
+      duplicate: workspaceMcpServer({
+        credential_mode: "shared",
+        oauth_client_id: "registered-client",
+        has_oauth_client_secret: true,
+      }),
+    })
+    expect(screen.getByLabelText("OAuth client ID")).toHaveValue(
+      "registered-client",
+    )
+    const secret = screen.getByLabelText("Client secret")
+    expect(secret).toHaveValue("")
+    await user.type(secret, "new-secret")
+    await user.click(screen.getByRole("button", { name: "Add MCP server" }))
+    expect(submit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        credential_mode: "shared",
+        oauth_client_id: "registered-client",
+        oauth_client_secret: "new-secret",
+      }),
+      workspaceMcpScope(WORKSPACE),
+    )
+  })
+
+  it("retries a random suffix that collides with a visible server", () => {
+    vi.spyOn(Math, "random").mockReturnValueOnce(0).mockReturnValueOnce(0.5)
+    renderDialog({
+      duplicate: workspaceMcpServer({ name: " github " }),
+      servers: [workspaceMcpServer({ name: "github-0000" })],
+    })
+    expect(screen.getByLabelText("Name")).toHaveValue("github-i000")
+  })
+
+  it("reserves room for the four-character suffix on a long name", () => {
+    renderDialog({ duplicate: workspaceMcpServer({ name: "a".repeat(128) }) })
+    expect(screen.getByLabelText("Name")).toHaveDisplayValue(
+      /^a{123}-[a-z0-9]{4}$/,
+    )
+  })
+
+  it("parses a duplicate's allow-list once the text is edited", async () => {
+    const user = userEvent.setup()
+    const submit = renderDialog({
+      duplicate: workspaceMcpServer({ allowed_tools: ["one,two"] }),
+    })
+    const field = screen.getByLabelText("Allowed tools")
+    await user.clear(field)
+    await user.type(field, "get_issue, list_issues")
+    await user.click(screen.getByRole("button", { name: "Add MCP server" }))
+    expect(submit).toHaveBeenCalledWith(
+      expect.objectContaining({ allowed_tools: ["get_issue", "list_issues"] }),
+      workspaceMcpScope(WORKSPACE),
+    )
   })
 
   it("offers an organization owner or admin the whole organization, preselected", () => {
