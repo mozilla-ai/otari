@@ -145,14 +145,22 @@ async def test_renaming_updates_one_trace_in_place_without_clobbering_or_cross_o
             spans=(span,),
         )
 
+    async def stored() -> list[tuple[str, str | None, int]]:
+        page = await store.search(TraceScope.deployment(), TraceFilter(), limit=10, offset=0)
+        return [(item.trace_id, item.name, item.span_count) for item in page.items]
+
     await store.write((write("sp-1", name="Initial-Name", rename=True),))
+    assert await stored() == [("s-stable", "Initial-Name", 1)]
     await store.write((write("sp-2", name="Renamed-Session", rename=True),))
+    assert await stored() == [("s-stable", "Renamed-Session", 2)]
     # Subsequent write without Otari-Session-Name (rename=False) keeps the renamed display name.
     await store.write((write("sp-3", name="stable-key", rename=False),))
+    assert await stored() == [("s-stable", "Renamed-Session", 3)]
     # Another user cannot overwrite the owner's trace name.
-    await store.write((write("sp-4", name="Other-User", rename=True, user_id="bob"),))
+    other = await store.write((write("sp-4", name="Other-User", rename=True, user_id="bob"),))
+    assert (other.accepted, other.rejected) == (0, 1)
+    assert await stored() == [("s-stable", "Renamed-Session", 3)]
     # Duplicate span with a new explicit name still updates the trace name.
-    await store.write((write("sp-2", name="Final-Name", rename=True),))
-
-    page = await store.search(TraceScope.deployment(), TraceFilter(), limit=10, offset=0)
-    assert [(item.trace_id, item.name) for item in page.items] == [("s-stable", "Final-Name")]
+    dup = await store.write((write("sp-2", name="Final-Name", rename=True),))
+    assert (dup.accepted, dup.duplicate, dup.rejected) == (0, 1, 0)
+    assert await stored() == [("s-stable", "Final-Name", 3)]

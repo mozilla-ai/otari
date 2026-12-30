@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -56,6 +56,7 @@ class TraceGrowth:
     cost: Decimal
     earliest: datetime | None
     latest: datetime | None
+    name: str | None = None
 
 
 def _grown(
@@ -68,6 +69,7 @@ def _grown(
     cost: Any,
     earliest: Any,
     latest: Any,
+    name: Any,
 ) -> dict[str, Any]:
     return {
         "step_count": Trace.step_count + steps,
@@ -88,6 +90,7 @@ def _grown(
             (Trace.last_activity_at < latest, latest),
             else_=Trace.last_activity_at,
         ),
+        "name": case((name.is_(None), Trace.name), else_=name),
     }
 
 
@@ -118,22 +121,6 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         )
         await self.db.flush()
 
-    async def rename(self, names: Mapping[TraceKey, str]) -> None:
-        """Update display names in key order so concurrent writers lock traces in the same order."""
-        if not names:
-            return
-        for (workspace_id, trace_id), name in sorted(names.items(), key=lambda item: (str(item[0][0]), item[0][1])):
-            await self.db.execute(
-                update(Trace)
-                .where(
-                    Trace.workspace_id == workspace_id,
-                    Trace.trace_id == trace_id,
-                    Trace.name.is_distinct_from(name),
-                )
-                .values(name=name)
-            )
-        await self.db.flush()
-
     async def add_totals(self, growth: Sequence[TraceGrowth]) -> None:
         """SQLite cannot name a VALUES list's columns, so there it is a statement per trace;
         PostgreSQL does the whole batch in one.
@@ -157,6 +144,7 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
                             row.cost,
                             bindparam(None, row.earliest, type_=UtcDateTime()),
                             bindparam(None, row.latest, type_=UtcDateTime()),
+                            bindparam(None, row.name, type_=String),
                         )
                     )
                 )
@@ -174,6 +162,7 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
             column("cost", Numeric),
             column("earliest", DateTime(timezone=True)),
             column("latest", DateTime(timezone=True)),
+            column("name", String),
             name="grown",
         ).data(
             [
@@ -189,6 +178,7 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
                     row.cost,
                     bindparam(None, row.earliest, type_=DateTime(timezone=True)),
                     bindparam(None, row.latest, type_=DateTime(timezone=True)),
+                    bindparam(None, row.name, type_=String),
                 )
                 for row in ordered
             ]
@@ -207,6 +197,7 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
                     grown.c.cost,
                     grown.c.earliest,
                     grown.c.latest,
+                    grown.c.name,
                 )
             )
         )
