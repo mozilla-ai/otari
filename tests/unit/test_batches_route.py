@@ -16,16 +16,19 @@ from gateway.api.routes.batches import (
     CreateBatchRequest,
     _authorize_legacy_batch,
     _authorize_record,
+    _holding_provider,
     _lifecycle_workspace_id,
     batch_estimate,
     cancel_batch,
     retrieve_batch,
     retrieve_batch_results,
 )
+from gateway.core.config import GatewayConfig
 from gateway.log_config import logger as gateway_logger
 from gateway.models.money import MAX_USD_COST
 from gateway.models.pricing import ModelPricing
 from gateway.services.batch_service import record_batch
+from gateway.services.providers import _hosted_name_index
 
 
 class TestBatchRequestItem:
@@ -453,6 +456,9 @@ async def test_a_batch_is_read_from_the_region_that_accepted_it(
     record = None if accepted_by is None else SimpleNamespace(provider=accepted_by)
     resolve = AsyncMock(side_effect=_Resolved)
     monkeypatch.setattr("gateway.services.providers._hosted_name_index._providers", frozenset({"acme", "other"}))
+    monkeypatch.setattr(
+        "gateway.services.providers._hosted_name_index._served_regions", frozenset({"acme@sg", "other@sg"})
+    )
     monkeypatch.setattr(f"{module}.get_batch_record", AsyncMock(return_value=record))
     monkeypatch.setattr(f"{module}._authorize_record", MagicMock())
     for name in ("_lifecycle_workspace_id", "organization_for_workspace_id", "country_gate_for"):
@@ -474,3 +480,29 @@ async def test_a_batch_is_read_from_the_region_that_accepted_it(
 
     assert resolve.await_args is not None
     assert resolve.await_args.args[1] == resolved
+
+
+@pytest.mark.parametrize(
+    ("regions", "resolved"),
+    [([], "acme"), ([("sg", False)], "acme"), ([("sg", True)], "acme@sg")],
+    ids=["removed", "switched-off", "served"],
+)
+@pytest.mark.asyncio
+async def test_a_recorded_region_is_named_only_while_it_is_served(
+    monkeypatch: pytest.MonkeyPatch, regions: list[tuple[str, bool]], resolved: str
+) -> None:
+    row = SimpleNamespace(
+        id=uuid.uuid4(), name="acme", provider="openai", zero_data_retention=False, data_location=None
+    )
+    rows = [SimpleNamespace(slug=slug, enabled=enabled, data_location=None) for slug, enabled in regions]
+    providers = MagicMock(return_value=SimpleNamespace(list_all=AsyncMock(return_value=[row])))
+    listed = MagicMock(return_value=SimpleNamespace(list_for_providers=AsyncMock(return_value={row.id: rows})))
+    monkeypatch.setattr(_hosted_name_index, "HostedProviderRepository", providers)
+    monkeypatch.setattr(_hosted_name_index, "HostedProviderRegionRepository", listed)
+    _hosted_name_index.reset_hosted_name_index()
+    try:
+        await _hosted_name_index.refresh_hosted_name_index(AsyncMock(), GatewayConfig())
+
+        assert _holding_provider(SimpleNamespace(provider="acme@sg"), "acme") == resolved  # type: ignore[arg-type]
+    finally:
+        _hosted_name_index.reset_hosted_name_index()

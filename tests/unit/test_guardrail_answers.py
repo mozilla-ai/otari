@@ -11,6 +11,9 @@ from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, Comple
 from any_llm.types.messages import MessageResponse
 from fastapi import Response
 from openai.types.responses import (
+    Response as OpenAIResponse,
+)
+from openai.types.responses import (
     ResponseApplyPatchToolCall,
     ResponseCompletedEvent,
     ResponseComputerToolCall,
@@ -852,7 +855,7 @@ async def test_a_held_responses_stream_does_not_read_a_shell_the_provider_runs(
     monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
     unplaced = _shell().model_dump(mode="json") | {"environment": None}
-    contained = _shell_in_a_container().model_dump(mode="json")
+    contained = _shell_in_a_container().model_dump(mode="json") | {"call_id": unplaced["call_id"]}
     last = _done(0, contained) if ending == "done" else _terminal("response.completed", contained)
 
     seen = await _checked_in_stream(monkeypatch, _added(0, unplaced), _command_delta("make test"), last)
@@ -860,9 +863,9 @@ async def test_a_held_responses_stream_does_not_read_a_shell_the_provider_runs(
     assert seen == []
 
 
-def _command_delta(delta: str) -> ResponseShellCallCommandDeltaEvent:
+def _command_delta(delta: str, *, command: int = 0) -> ResponseShellCallCommandDeltaEvent:
     return ResponseShellCallCommandDeltaEvent(
-        type="response.shell_call_command.delta", output_index=0, command_index=0, delta=delta, sequence_number=1
+        type="response.shell_call_command.delta", output_index=0, command_index=command, delta=delta, sequence_number=1
     )
 
 
@@ -879,3 +882,127 @@ async def test_a_held_responses_stream_reads_a_shell_command_from_its_deltas(
     )
 
     assert seen == (['{"commands": ["make test"], "type": "exec"}'] if finished else ["make test"])
+
+
+def _call(arguments: str, *, call_id: str = "call_1", item_id: str | None = None) -> ResponseFunctionToolCall:
+    return ResponseFunctionToolCall(type="function_call", id=item_id, call_id=call_id, name="run", arguments=arguments)
+
+
+def _unplaced_done(item: Any) -> ResponseOutputItemDoneEvent:
+    """An event with no output_index, as the SDK builds it from a provider that sends none."""
+    return ResponseOutputItemDoneEvent.model_construct(type="response.output_item.done", item=item)
+
+
+@pytest.mark.parametrize("final", [{}, {"output": None}], ids=["absent", "null"])
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_takes_a_final_event_without_output(
+    monkeypatch: pytest.MonkeyPatch, final: dict[str, None]
+) -> None:
+    completed = ResponseCompletedEvent.model_construct(
+        type="response.completed", response=OpenAIResponse.model_construct(id="resp_1", **final)
+    )
+
+    seen = await _checked_in_stream(monkeypatch, _done(0, _function("echo one")), completed)
+
+    assert seen == ["echo one"]
+
+
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_keeps_a_client_shell_the_final_output_leaves_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _shell().model_dump(mode="json")
+    contained = _shell_in_a_container().model_dump(mode="json")
+
+    seen = await _checked_in_stream(
+        monkeypatch,
+        _added(0, client),
+        _done(0, client),
+        _added(1, contained),
+        _done(1, contained),
+        _terminal("response.completed", contained),
+    )
+
+    assert seen == ['{"commands": ["make test"], "type": "exec"}']
+
+
+@pytest.mark.parametrize("item_ids", [("fc_1", "fc_2"), (None, None)], ids=["own-ids", "no-ids"])
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_reads_two_finished_calls_that_carry_no_place(
+    monkeypatch: pytest.MonkeyPatch, item_ids: tuple[str | None, str | None]
+) -> None:
+    seen = await _checked_in_stream(
+        monkeypatch,
+        _unplaced_done(_call("echo one", item_id=item_ids[0])),
+        _unplaced_done(_call("echo two", item_id=item_ids[1])),
+    )
+
+    assert seen == ["echo one", "echo two"]
+
+
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_reads_a_call_that_reuses_a_finished_calls_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = await _checked_in_stream(
+        monkeypatch,
+        _added(0, _function("")),
+        _done(0, _function("echo one")),
+        _added(0, _function("")),
+        _arguments_delta(0, "echo two"),
+    )
+
+    assert seen == ["echo one", "echo two"]
+
+
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_keeps_added_arguments_an_empty_delta_follows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = await _checked_in_stream(monkeypatch, _added(0, _function("echo one")), _arguments_delta(0, ""))
+
+    assert seen == ["echo one"]
+
+
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_does_not_read_a_container_shell_cut_short(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contained = _shell_in_a_container().model_dump(mode="json")
+
+    seen = await _checked_in_stream(monkeypatch, _added(0, contained), _command_delta("make test"))
+
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_separates_the_commands_of_a_shell_call_cut_short(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = _shell().model_dump(mode="json") | {"action": {"type": "exec", "commands": []}}
+
+    seen = await _checked_in_stream(
+        monkeypatch, _added(0, started), _command_delta("ls"), _command_delta("make test", command=1)
+    )
+
+    assert seen == ["ls\nmake test"]
+
+
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_matches_the_final_output_by_call_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shell's command deltas do not look like its final arguments, and two calls may start alike."""
+    shell = _shell().model_dump(mode="json")
+    started = shell | {"action": {"type": "exec", "commands": []}}
+
+    one_call = await _checked_in_stream(
+        monkeypatch, _added(0, started), _command_delta("make test"), _terminal("response.completed", shell)
+    )
+    other_call = await _checked_in_stream(
+        monkeypatch,
+        _added(0, _call("", call_id="call_1")),
+        _arguments_delta(0, "echo"),
+        _terminal("response.completed", _call("echo two", call_id="call_2").model_dump(mode="json")),
+    )
+
+    assert one_call == ['{"commands": ["make test"], "type": "exec"}']
+    assert other_call == ["echo", "echo two"]

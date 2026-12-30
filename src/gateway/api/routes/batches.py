@@ -239,7 +239,11 @@ def _served_location(resolved: ResolvedProvider) -> str | None:
 
 def _holding_provider(record: BatchRecord | None, provider: str) -> str:
     """A hosted provider's own name may no longer resolve to the region that holds the batch."""
-    if record is not None and HostedRegionIndex.parent_of(record.provider) == provider:
+    if (
+        record is not None
+        and HostedRegionIndex.parent_of(record.provider) == provider
+        and HostedRegionIndex.served(record.provider)
+    ):
         return record.provider
     return provider
 

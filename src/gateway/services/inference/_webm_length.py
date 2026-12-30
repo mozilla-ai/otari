@@ -136,7 +136,6 @@ def webm_seconds(audio: BinaryIO) -> Decimal | None:
         # Blocks counted by a walk cut short are a floor, so they only answer beside a stated length.
         if walk.declared is None:
             return None
-        walk.drop_untimed_cluster()
         return walk.seconds()
 
 
@@ -156,13 +155,19 @@ class _Walk:
     """
 
     def __init__(self) -> None:
-        self.info_read = False
-        self.scale = _DEFAULT_TIMESTAMP_SCALE
+        self.scale: int | None = None
         self.declared: Decimal | None = None
         self.file = _Span()
         # A Cluster's blocks are held until it ends since its Timestamp may follow them.
         self.cluster = _Span()
         self.cluster_start: int | None = None
+
+    def read_info(self, scale: int, duration: Decimal | None) -> None:
+        """Decoders differ on which Info they follow, so the largest of each is taken."""
+        self.scale = scale if self.scale is None else max(self.scale, scale)
+        if duration is not None:
+            stated = duration * scale / _NANOSECONDS
+            self.declared = stated if self.declared is None else max(self.declared, stated)
 
     def fold(self) -> None:
         cluster = self.cluster
@@ -171,15 +176,16 @@ class _Walk:
             self.file.add(start + cluster.first, start + cluster.end)
         self.cluster, self.cluster_start = _Span(), None
 
-    def drop_untimed_cluster(self) -> None:
-        if self.cluster_start is None:
-            self.cluster = _Span()
-
     def seconds(self) -> Decimal | None:
+        # A file cut off in its last Cluster may have lost the Timestamp, without which its blocks
+        # would count from 0; a stated length answers for them.
+        if self.declared is not None and self.cluster_start is None:
+            self.cluster = _Span()
         self.fold()
         if self.file.first is None or self.file.end is None:
             return self.declared
-        blocks = Decimal(self.file.end - self.file.first) * self.scale / _NANOSECONDS
+        scale = self.scale or _DEFAULT_TIMESTAMP_SCALE
+        blocks = Decimal(self.file.end - self.file.first) * scale / _NANOSECONDS
         return blocks if self.declared is None else max(self.declared, blocks)
 
 
@@ -197,13 +203,13 @@ def _walk(cursor: _Cursor, walk: _Walk) -> Decimal | None:
             continue
         if size is None:
             raise _MalformedError
-        if element_id == _INFO and not walk.info_read:
-            walk.info_read = True
-            walk.scale, duration = _info(cursor.take(size), cursor.budget)
-            if duration is not None:
-                walk.declared = duration * walk.scale / _NANOSECONDS
+        if element_id == _INFO:
+            walk.read_info(*_info(cursor.take(size), cursor.budget))
         elif element_id == _CLUSTER_TIMESTAMP:
-            walk.cluster_start = _uint(cursor.take(size))
+            timestamp = cursor.take(size)
+            if len(timestamp) < size:
+                break
+            walk.cluster_start = _uint(timestamp)
         elif element_id in (_SIMPLE_BLOCK, _BLOCK):
             track = cursor.vint(keep_marker=False)
             if track is None:

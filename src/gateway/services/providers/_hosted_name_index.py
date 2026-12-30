@@ -20,6 +20,7 @@ _zero_retention: frozenset[str] = frozenset()
 _locations: dict[str, tuple[str | None, ...]] = {}
 _region_parents: dict[str, str] = {}
 _providers: frozenset[str] = frozenset()
+_served_regions: frozenset[str] = frozenset()
 # A refresh whose read began earlier never replaces what a later one already published.
 _refresh_count = 0
 _published_refresh = 0
@@ -93,7 +94,12 @@ def _serving_regions(
     ]
 
 
+def hosted_region_served(name: str) -> bool:
+    return name in _served_regions
+
+
 class HostedRegionIndex:
+    served = staticmethod(hosted_region_served)
     parent_of = staticmethod(hosted_region_parent)
     data_location_of = staticmethod(hosted_data_location)
 
@@ -144,7 +150,7 @@ async def refresh_hosted_name_index(uow: UnitOfWork, config: GatewayConfig) -> N
     it rather than lost.
     """
     global _names, _recent_retention, _recent_writes, _zero_retention, _locations, _region_parents, _providers  # noqa: PLW0603
-    global _refresh_count, _published_refresh  # noqa: PLW0603
+    global _refresh_count, _published_refresh, _served_regions  # noqa: PLW0603
 
     _refresh_count += 1
     number = _refresh_count
@@ -158,6 +164,7 @@ async def refresh_hosted_name_index(uow: UnitOfWork, config: GatewayConfig) -> N
     declared = {name for name, entry in entries.items() if entry.zero_data_retention}
     locations: dict[str, tuple[str | None, ...]] = {name: (entry.data_location,) for name, entry in entries.items()}
     parents: dict[str, str] = {}
+    served: set[str] = set()
     providers = frozenset(entries) | frozenset(row.name for row in rows)
     for row in rows:
         if row.zero_data_retention:
@@ -174,6 +181,8 @@ async def refresh_hosted_name_index(uow: UnitOfWork, config: GatewayConfig) -> N
             names[instance] = row.provider
             locations[instance] = (region.data_location,)
             parents[instance] = row.name
+            if region.enabled:
+                served.add(instance)
     if number < _published_refresh:
         return
     fresh = {name: implementation for name, implementation in names.items() if name != implementation}
@@ -186,6 +195,7 @@ async def refresh_hosted_name_index(uow: UnitOfWork, config: GatewayConfig) -> N
     retention = _replay(_recent_retention, read_from, declared)
     _names, _recent_writes, _recent_retention, _zero_retention = fresh, newer, retention, frozenset(declared)
     _locations, _region_parents, _providers, _published_refresh = locations, parents, providers, number
+    _served_regions = frozenset(served)
 
 
 def _replay(journal: dict[str, tuple[int, bool]], read_from: int, members: set[str]) -> dict[str, tuple[int, bool]]:
@@ -200,10 +210,11 @@ def _replay(journal: dict[str, tuple[int, bool]], read_from: int, members: set[s
 
 def reset_hosted_name_index() -> None:
     global _names, _recent_retention, _recent_writes, _zero_retention, _locations, _region_parents, _providers  # noqa: PLW0603
-    global _published_refresh  # noqa: PLW0603
+    global _published_refresh, _served_regions  # noqa: PLW0603
 
     _names, _recent_writes, _recent_retention, _zero_retention, _locations = {}, {}, {}, frozenset(), {}
     _region_parents, _providers, _published_refresh = {}, frozenset(), 0
+    _served_regions = frozenset()
 
 
 async def _refresh_on_a_session_of_its_own(config: GatewayConfig) -> None:

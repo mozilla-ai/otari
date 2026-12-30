@@ -126,16 +126,8 @@ def _deltas(dialect: str, event: Any) -> list[_Delta]:
             elif getattr(delta, "type", None) == "input_json_delta":
                 deltas.append(_Delta(("call", event.index), delta.partial_json))
     else:
-        kind = getattr(event, "type", None)
-        if kind in ("response.output_text.delta", "response.refusal.delta"):
+        if getattr(event, "type", None) in ("response.output_text.delta", "response.refusal.delta"):
             deltas.append(_Delta(("text", event.item_id, event.content_index), event.delta))
-        elif kind in (
-            "response.function_call_arguments.delta",
-            "response.custom_tool_call_input.delta",
-            "response.shell_call_command.delta",
-        ):
-            # An item's id may be absent or differ between events; its place in the output does not.
-            deltas.append(_Delta(("call", event.output_index), event.delta))
     return deltas
 
 
@@ -151,41 +143,113 @@ def _tool_names(dialect: str, event: Any) -> list[tuple[tuple[Any, ...], str]]:
         block = getattr(event, "content_block", None)
         if block is not None and getattr(event, "type", None) == "content_block_start" and block.type == "tool_use":
             return [(("call", event.index), block.name)]
-    else:
-        item = getattr(event, "item", None)
-        if (
-            item is not None
-            and getattr(event, "type", None) == "response.output_item.added"
-            and (getattr(item, "type", None) == "function_call" or is_caller_run_call(item))
-        ):
-            return [(("call", event.output_index), _call_name(item))]
     return []
 
 
-def _added_arguments(dialect: str, event: Any) -> tuple[tuple[Any, ...], str] | None:
-    """Read only where no delta or finished item follows, so they are kept apart from the deltas."""
-    if dialect != "responses" or getattr(event, "type", None) != "response.output_item.added":
-        return None
-    arguments = _call_arguments(event.item)
-    return None if arguments is None else (("call", event.output_index), arguments)
+@dataclass
+class _Call:
+    name: str
+    call_id: str | None
+    arguments: str | None
 
 
-def _finished_items(dialect: str, event: Any) -> list[tuple[tuple[Any, ...], Any]]:
-    """A provider may send a call's arguments only here, so they replace whatever the deltas
-    assembled.
+def _is_same_call(call_id: str | None, name: str | None, text: str, final: _Call) -> bool:
+    if call_id and final.call_id:
+        return call_id == final.call_id
+    return name == final.name and (final.arguments or "").startswith(text)
+
+
+def _event_key(event: Any) -> tuple[str, Any]:
+    if (index := getattr(event, "output_index", None)) is not None:
+        return ("index", index)
+    return ("id", getattr(event, "item_id", None) or getattr(getattr(event, "item", None), "id", None))
+
+
+def _is_provider_run(item: Any) -> bool:
+    return getattr(item, "type", None) == "shell_call" and not is_caller_run_call(item)
+
+
+class _ResponsesCalls:
+    """The calls of a streamed Responses answer. The SDK builds its events without validation, so
+    any field may be absent or None, and a call already sent may be missing from the final output.
     """
-    if dialect != "responses":
-        return []
-    kind = getattr(event, "type", None)
-    if kind == "response.output_item.done":
-        return [(("call", event.output_index), event.item)]
-    return []
 
+    def __init__(self) -> None:
+        self._started: dict[tuple[str, Any], _Call] = {}
+        self._deltas: dict[tuple[str, Any], dict[int | None, str]] = {}
+        self._finished: list[tuple[str, str]] = []
+        self._finished_keys: set[tuple[str, Any]] = set()
+        self._provider_keys: set[tuple[str, Any]] = set()
+        self._provider_call_ids: set[str] = set()
+        self._final: list[_Call] = []
 
-def _final_output(dialect: str, event: Any) -> list[Any]:
-    if dialect != "responses" or getattr(event, "type", None) not in ("response.completed", "response.incomplete"):
-        return []
-    return list(event.response.output)
+    def read(self, event: Any) -> None:
+        kind = getattr(event, "type", None)
+        if kind == "response.output_item.added":
+            self._read_added(_event_key(event), getattr(event, "item", None))
+        elif kind == "response.output_item.done":
+            self._read_done(_event_key(event), getattr(event, "item", None))
+        elif kind in (
+            "response.function_call_arguments.delta",
+            "response.custom_tool_call_input.delta",
+            "response.shell_call_command.delta",
+        ):
+            if isinstance(delta := getattr(event, "delta", None), str):
+                commands = self._deltas.setdefault(_event_key(event), {})
+                command = getattr(event, "command_index", None)
+                commands[command] = commands.get(command, "") + delta
+        elif kind in ("response.completed", "response.incomplete"):
+            self._read_final(getattr(getattr(event, "response", None), "output", None) or [])
+
+    def _read_added(self, key: tuple[str, Any], item: Any) -> None:
+        # A provider may reuse a key for its next item.
+        if key in self._finished_keys or key in self._provider_keys:
+            self._finished_keys.discard(key)
+            self._provider_keys.discard(key)
+            self._started.pop(key, None)
+            self._deltas.pop(key, None)
+        if _is_provider_run(item):
+            self._read_provider_run(key, item)
+        elif getattr(item, "type", None) == "function_call" or is_caller_run_call(item):
+            self._started[key] = _Call(_call_name(item), getattr(item, "call_id", None), _call_arguments(item))
+
+    def _read_done(self, key: tuple[str, Any], item: Any) -> None:
+        if _is_provider_run(item):
+            self._read_provider_run(key, item)
+        elif (arguments := _call_arguments(item)) is not None:
+            self._finished.append((_call_name(item), arguments))
+            self._finished_keys.add(key)
+
+    def _read_provider_run(self, key: tuple[str, Any] | None, item: Any) -> None:
+        if key is not None:
+            self._provider_keys.add(key)
+        if call_id := getattr(item, "call_id", None):
+            self._provider_call_ids.add(call_id)
+
+    def _read_final(self, output: list[Any]) -> None:
+        for item in output:
+            if _is_provider_run(item):
+                self._read_provider_run(None, item)
+            elif (arguments := _call_arguments(item)) is not None:
+                self._final.append(_Call(_call_name(item), getattr(item, "call_id", None), arguments))
+
+    def parts(self) -> list[AnswerPart]:
+        calls: list[tuple[str | None, str]] = list(self._finished)
+        for key in {**self._started, **self._deltas}:
+            if key in self._finished_keys or key in self._provider_keys:
+                continue
+            started = self._started.get(key)
+            if started is not None and started.call_id in self._provider_call_ids:
+                continue
+            text = "\n".join(self._deltas.get(key, {}).values())
+            name = call_id = None
+            if started is not None:
+                name, call_id, text = started.name, started.call_id, text or started.arguments or ""
+            if not any(_is_same_call(call_id, name, text, final) for final in self._final):
+                calls.append((name, text))
+        final_calls = [(final.name, final.arguments or "") for final in self._final]
+        calls += [call for call in final_calls if call not in self._finished]
+        return [AnswerPart("tool_call", text, tool=name) for name, text in calls]
 
 
 def _provider_call(dialect: str, event: Any) -> tuple[Any, ...] | None:
@@ -208,7 +272,7 @@ async def guarded_stream(
         events: list[Any] = []
         texts: dict[tuple[Any, ...], str] = {}
         names: dict[tuple[Any, ...], str] = {}
-        added: dict[tuple[Any, ...], str] = {}
+        calls = _ResponsesCalls()
         provider_calls: set[tuple[Any, ...]] = set()
         usage: CompletionUsage | None = None
         async for event in stream:
@@ -220,28 +284,8 @@ async def guarded_stream(
                 provider_calls.add(provider_call)
             for delta in _deltas(dialect, event):
                 texts[delta.channel] = texts.get(delta.channel, "") + delta.text
-            if (carried := _added_arguments(dialect, event)) is not None:
-                added[carried[0]] = carried[1]
-            for key, item in _finished_items(dialect, event):
-                if getattr(item, "type", None) == "shell_call" and not is_caller_run_call(item):
-                    for read in (names, texts, added):
-                        read.pop(key, None)
-                elif (arguments := _call_arguments(item)) is not None:
-                    names[key], texts[key] = _call_name(item), arguments
-            for index, item in enumerate(_final_output(dialect, event)):
-                key = ("call", index)
-                if getattr(item, "type", None) == "shell_call" and not is_caller_run_call(item):
-                    if names.get(key) == _call_name(item):
-                        for read in (names, texts, added):
-                            read.pop(key, None)
-                elif (arguments := _call_arguments(item)) is not None:
-                    # The final output may leave out an item already sent, which shifts the places after it.
-                    assembled = texts.get(key) or added.get(key, "")
-                    if names.get(key, _call_name(item)) != _call_name(item) or not arguments.startswith(assembled):
-                        key = ("call", "final", index)
-                    names[key], texts[key] = _call_name(item), arguments
-        for key, arguments in added.items():
-            texts.setdefault(key, arguments)
+            if dialect == "responses":
+                calls.read(event)
         # A call with no argument text is still checked, as a finished answer's call is: Messages
         # reads it as an empty object, the other dialects as the empty string they carry.
         for key in names:
@@ -252,6 +296,7 @@ async def guarded_stream(
             for key, text in texts.items()
             if (text or key in names) and key not in provider_calls
         ]
+        parts += calls.parts()
         try:
             await guardrails.finish_answer(parts)
         except AnswerRefused as refused:

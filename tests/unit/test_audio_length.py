@@ -172,23 +172,46 @@ def test_a_block_too_short_for_its_header_measures_nothing() -> None:
 
 
 def test_elements_inside_segment_info_count_toward_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A first Segment Info of 100 Void elements, then a recording of 56 elements."""
+    """A recording of 56 elements, whose Segment Info then holds 100 Void elements."""
     monkeypatch.setattr(_webm_length, "MAX_ELEMENTS", 100)
-    info = element(0x1549A966, element(0xEC, b"") * 100)
     recording = webm(_recording(1), unknown_sizes=True)
+    crowded = recording.replace(element(0x1549A966, b""), element(0x1549A966, element(0xEC, b"") * 100))
 
     assert audio_seconds(io.BytesIO(recording)) == Decimal("0.98")
-    assert audio_seconds(io.BytesIO(info + recording)) is None
+    assert audio_seconds(io.BytesIO(crowded)) is None
+    monkeypatch.setattr(_webm_length, "MAX_ELEMENTS", 156)
+    assert audio_seconds(io.BytesIO(crowded)) == Decimal("0.98")
 
 
-@pytest.mark.parametrize("duration", [100_000.0, None], ids=["with-a-duration", "without-a-duration"])
-def test_only_the_first_segment_info_sets_the_scale_and_the_stated_length(duration: float | None) -> None:
+@pytest.mark.parametrize(
+    ("duration", "expected"),
+    [(100_000.0, Decimal("200")), (None, Decimal("119.96"))],
+    ids=["with-a-duration", "without-a-duration"],
+)
+def test_every_segment_info_counts_toward_the_scale_and_the_stated_length(
+    duration: float | None, expected: Decimal
+) -> None:
+    """A second Info at 2 ms a tick, after one that states 60 s at 1 ms a tick."""
     body = element(0x2AD7B1, (2_000_000).to_bytes(3, "big"))
     if duration is not None:
         body += element(0x4489, struct.pack(">d", duration))
     audio = webm(_recording(60), duration=60_000.0, unknown_sizes=True) + element(0x1549A966, body)
 
-    assert audio_seconds(io.BytesIO(audio)) == Decimal("60")
+    assert audio_seconds(io.BytesIO(audio)) == expected
+
+
+@pytest.mark.parametrize("between", [b"", element(0x1F43B675, b"")], ids=["adjacent", "an-empty-cluster-between"])
+@pytest.mark.parametrize("small_first", [True, False], ids=["small-scale-first", "small-scale-last"])
+def test_a_segment_info_with_a_small_scale_does_not_shorten_the_blocks(small_first: bool, between: bytes) -> None:
+    small = element(0x1549A966, element(0x2AD7B1, b"\x01"))
+    recording = webm(_recording(60), unknown_sizes=True)
+    if small_first:
+        at = recording.index(element(0x1549A966, b""))
+        audio = recording[:at] + small + between + recording[at:]
+    else:
+        audio = recording + between + small
+
+    assert audio_seconds(io.BytesIO(audio)) == Decimal("59.98")
 
 
 def test_a_long_browser_recording_is_measured_within_the_budget() -> None:
@@ -232,6 +255,13 @@ def test_a_walk_cut_short_does_not_count_a_cluster_whose_timestamp_it_has_not_re
     audio = webm([3_600_000, 3_601_000], duration=2_000.0, timestamp_last=True)
 
     assert audio_seconds(io.BytesIO(audio)) == Decimal("2")
+
+
+@pytest.mark.parametrize("cut", range(3, 40))
+def test_a_file_cut_off_before_its_last_clusters_timestamp_does_not_count_that_cluster(cut: int) -> None:
+    audio = webm([3_600_000, 3_601_000], duration=2_000.0, timestamp_last=True)
+
+    assert audio_seconds(io.BytesIO(audio[:-cut])) == Decimal("2")
 
 
 def test_a_webm_file_out_of_file_operations_is_measured_by_its_duration(
