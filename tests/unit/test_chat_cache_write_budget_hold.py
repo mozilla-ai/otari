@@ -62,6 +62,13 @@ def _cached_messages(ttl: str | None) -> list[dict[str, Any]]:
     return [{"role": "user", "content": [{"type": "text", "text": PROMPT, "cache_control": control}]}]
 
 
+def _message_level_cached_messages(ttl: str | None) -> list[dict[str, Any]]:
+    control: dict[str, str] = {"type": "ephemeral"}
+    if ttl is not None:
+        control["ttl"] = ttl
+    return [{"role": "user", "content": PROMPT, "cache_control": control}]
+
+
 def _plain_messages() -> list[dict[str, Any]]:
     return [{"role": "user", "content": PROMPT}]
 
@@ -193,6 +200,27 @@ def test_chat_without_cache_control_still_fits_the_input_rate_hold(tmp_path: Pat
     budget = _budget_between(_hold(cached, None), _hold(cached, "5m"))
     with _client(tmp_path) as client:
         headers = _setup(client, budget, "chat-plain-user")
+        response = _post_chat(client, headers, messages)
+
+    assert response.status_code == 200, response.text
+
+
+def test_chat_refuses_message_level_cache_control_the_write_rate_hold_cannot_cover(tmp_path: Path) -> None:
+    messages = _message_level_cached_messages(None)
+    budget = _budget_between(_hold(messages, None), _hold(messages, "5m"))
+    with _client(tmp_path) as client:
+        headers = _setup(client, budget, "chat-message-hold-user")
+        response = _post_chat(client, headers, messages)
+
+    assert response.status_code == 403, response.text
+    assert response.headers[ERROR_CODE_HEADER] == BUDGET_EXCEEDED
+
+
+def test_chat_admits_a_cache_write_the_write_rate_hold_covers(tmp_path: Path) -> None:
+    messages = _cached_messages(None)
+    budget = _hold(messages, "5m")
+    with _client(tmp_path) as client:
+        headers = _setup(client, budget, "chat-write-fits-user")
         response = _post_chat(client, headers, messages)
 
     assert response.status_code == 200, response.text
