@@ -5,6 +5,7 @@ import uuid
 import pytest
 
 from gateway.core.config import GatewayConfig
+from gateway.ports.model_provider_port import HostedCredential
 from gateway.repositories.providers import StoredProviderFilter
 from gateway.services.model_access import ModelRefusal, organization_key_refusal
 from gateway.services.providers import WorkspaceHostedAccessDeniedError, narrow_hosted_models
@@ -46,6 +47,33 @@ def test_a_provider_switched_off_is_refused_even_for_a_call_naming_no_model() ->
         ensure_workspace_may_use_hosted(WORKSPACE, "mistral", None)
 
     assert refused.value.workspace_id == WORKSPACE
+
+
+def test_a_provider_switched_off_still_serves_work_the_provider_accepted() -> None:
+    """A manager can switch it off after submitting; the accepted work is still read and billed."""
+    with pytest.raises(WorkspaceHostedAccessDeniedError):
+        ensure_workspace_may_use_hosted(WORKSPACE, "mistral", None)
+
+    ensure_workspace_may_use_hosted(WORKSPACE, "mistral", None, accepted_work=True)
+
+
+def test_requiring_zero_data_retention_still_reads_accepted_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(access, "_zero_retention_workspaces", frozenset({WORKSPACE}))
+    with pytest.raises(WorkspaceHostedAccessDeniedError):
+        ensure_workspace_may_use_hosted(WORKSPACE, "anthropic", "claude-sonnet-4")
+
+    ensure_workspace_may_use_hosted(WORKSPACE, "anthropic", "claude-sonnet-4", accepted_work=True)
+
+
+def test_a_region_the_workspace_stopped_allowing_still_serves_accepted_work() -> None:
+    credential = HostedCredential(api_key="sk-1", api_base=None, response_provider="openai", data_location="eu")
+    with pytest.raises(WorkspaceHostedAccessDeniedError):
+        access.narrow_to_workspace_locations(credential, frozenset({"us"}), WORKSPACE, "openai")
+
+    assert (
+        access.narrow_to_workspace_locations(credential, frozenset({"us"}), WORKSPACE, "openai", accepted_work=True)
+        == credential
+    )
 
 
 def test_a_narrowed_provider_serves_only_its_models() -> None:

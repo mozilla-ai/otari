@@ -96,11 +96,28 @@ def _tool_mounted_ids(tool: object) -> list[object]:
     ]
 
 
+def _requested_skills(value: object) -> list[object]:
+    """Anthropic's container object mounts the skills named in it; ``anthropic`` ones are the provider's own."""
+    if not isinstance(value, Mapping):
+        return []
+    skills = value.get("skills")
+    if isinstance(skills, Mapping) or not isinstance(skills, Sequence) or isinstance(skills, str):
+        return []
+    return [
+        skill.get("skill_id")
+        for skill in skills
+        if isinstance(skill, Mapping) and skill.get("type") != "anthropic" and skill.get("skill_id")
+    ]
+
+
 def names_provider_container(call_kwargs: Mapping[str, Any]) -> bool:
     """Provider-side container, file and skill ids name state on the provider's account, so where
     that account is shared the id cannot be honored.
     """
-    values = [call_kwargs.get("container")]
+    container = call_kwargs.get("container")
+    if _requested_skills(container):
+        return True
+    values = [container]
     tools = call_kwargs.get("tools") or ()
     values.extend(_tool_container(tool) for tool in tools)
     for value in values:
