@@ -1034,6 +1034,8 @@ async def _serve_from_hosted_credential(
             started_at=ctx.started_at,
             request_id=ctx.request_id,
             tags=ctx.tags,
+            safety_identifier=ctx.upstream_user,
+            error_code=error_code_of(denial.headers),
         )
         raise adapter.error(
             403, denied_detail, ErrorKind.PERMISSION, headers=dict(denial.headers) if denial.headers else None
@@ -1062,6 +1064,7 @@ async def _serve_from_hosted_credential(
             started_at=ctx.started_at,
             request_id=ctx.request_id,
             tags=ctx.tags,
+            safety_identifier=ctx.upstream_user,
         )
         raise adapter.error(502, HOSTED_CREDENTIAL_UNUSABLE_DETAIL, ErrorKind.API) from exc
 
@@ -1113,6 +1116,7 @@ async def _serve_from_hosted_credential(
             started_at=ctx.started_at,
             request_id=ctx.request_id,
             tags=ctx.tags,
+            safety_identifier=ctx.upstream_user,
         )
         raise adapter.error(400, detail, ErrorKind.INVALID_REQUEST) from exc
     except UnknownHostedUpstreamError as exc:
@@ -1137,6 +1141,7 @@ async def _serve_from_hosted_credential(
             started_at=ctx.started_at,
             request_id=ctx.request_id,
             tags=ctx.tags,
+            safety_identifier=ctx.upstream_user,
         )
         raise adapter.error(502, HOSTED_CREDENTIAL_UNUSABLE_DETAIL, ErrorKind.API) from exc
 
@@ -2529,7 +2534,16 @@ async def resolve_request_context(
     if config.sandbox_configured() and declares_code_execution(declared.tools):
         try:
             code_execution_policy = await code_execution_policies.for_request(workspace_id)
-        except Exception:
+        except _UNUSABLE_SESSION_ERRORS:
+            try:
+                await uow.abandon()
+            finally:
+                with contextlib.suppress(*DATABASE_ERRORS):
+                    await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(
+                        db, reservation
+                    )
+            raise
+        except BaseException:
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             raise
         code_execution_policy_loaded = True
@@ -2628,11 +2642,13 @@ async def resolve_request_context(
                     tokens=post_estimated_tokens,
                     model=model,
                     strategy=config.budget_strategy,
+                    model_is_free=is_free_pricing(gate_pricing) and post_estimate == 0,
                 )
         except HTTPException:
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             raise
         except asyncio.CancelledError:
+            await uow.abandon()
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             raise
         except TenancyError as exc:
@@ -2675,6 +2691,7 @@ async def resolve_request_context(
             )
             raise _country_refusal(adapter, detail, code=exc.error_code) from exc
         except Exception as exc:
+            await uow.abandon()
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             logger.error("Request setup failed after reservation: %s", exc)
             raise adapter.error(

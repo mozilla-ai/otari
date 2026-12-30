@@ -3157,6 +3157,49 @@ async def test_a_forced_tool_choice_runs_the_tool_once_when_streaming(
     assert [r.get("tool_choice") for r in rounds] == [tool_choice, None]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_gateway_call_ending_with_stop_is_run(monkeypatch: pytest.MonkeyPatch, stream: bool) -> None:
+    rounds: list[dict[str, Any]] = []
+
+    async def fake_acompletion(**kwargs: Any) -> Any:
+        rounds.append(kwargs)
+        first = len(rounds) == 1
+        if not stream:
+            if first:
+                return _completion(finish="stop", tool_calls=[("call_1", "fetch_url", "{}")])
+            return _completion(finish="stop", content="answer")
+        chunks = (
+            [_chunk(tool_calls=[(0, "call_1", "fetch_url", "{}")]), _chunk(finish="stop")]
+            if first
+            else [_chunk(content="answer"), _chunk(finish="stop")]
+        )
+
+        async def gen() -> AsyncIterator[ChatCompletionChunk]:
+            for chunk in chunks:
+                yield chunk
+
+        return gen()
+
+    monkeypatch.setattr(mcp_loop_module, "acompletion", fake_acompletion)
+    pool = _FakePool(tool_names=["fetch_url"])
+    kwargs = {
+        "model": "fake",
+        "messages": [{"role": "user", "content": "go"}],
+        "tool_choice": {"type": "function", "function": {"name": "fetch_url"}},
+    }
+
+    if stream:
+        chunks = [c async for c in mcp_tool_loop_stream(completion_kwargs=kwargs, pool=pool, max_iterations=5)]
+        answer = "".join(c.choices[0].delta.content or "" for c in chunks if c.choices)
+    else:
+        out = await mcp_tool_loop(completion_kwargs=kwargs, pool=pool, max_iterations=5)
+        answer = out.choices[0].message.content or ""
+
+    assert pool.calls == [("fetch_url", {})]
+    assert answer == "answer"
+
+
 _CALLER_TOOL = {"type": "function", "function": {"name": "user_tool", "parameters": {}}}
 
 

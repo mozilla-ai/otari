@@ -76,17 +76,23 @@ async def _safe_attached(servers: list[McpServerConfig], workspace_id: uuid.UUID
     every request of its workspace.
     """
 
-    async def check(server: McpServerConfig) -> None:
-        validating = validate_mcp_url(
-            server.url, has_authorization_token=bool(server.authorization_token), private_hosts=mcp_private_hosts()
-        )
-        if server.attached_budget is None:
-            await validating
-            return
-        async with server.attached_budget.spend():
-            await validating
+    budget = next((server.attached_budget for server in servers if server.attached_budget is not None), None)
+    left = budget.left() if budget is not None else None
 
-    checks = await asyncio.gather(*(check(server) for server in servers), return_exceptions=True)
+    async def check(server: McpServerConfig) -> None:
+        async with asyncio.timeout(left):
+            await validate_mcp_url(
+                server.url, has_authorization_token=bool(server.authorization_token), private_hosts=mcp_private_hosts()
+            )
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    try:
+        checks = await asyncio.gather(*(check(server) for server in servers), return_exceptions=True)
+    finally:
+        # The checks run together, so the shared budget pays for their wall time once.
+        if budget is not None:
+            budget.charge(loop.time() - started)
     safe: list[McpServerConfig] = []
     for server, outcome in zip(servers, checks, strict=True):
         if isinstance(outcome, TimeoutError):

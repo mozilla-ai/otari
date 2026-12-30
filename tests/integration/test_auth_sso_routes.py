@@ -21,11 +21,13 @@ from sqlalchemy.orm import Session
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.identity import EmailAssertion, OIDCConnection, ProviderIdentity
 from gateway.models.tenancy import Organization, OrganizationDomain, User
+from gateway.ports.growth_signal_port import GrowthSignalPort
 from gateway.rate_limit import RateLimiter
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 from gateway.services.secret_box import encrypt_secret, generate_secret_key
 
 from .conftest import build_test_client
+from .test_growth_signal_lifecycle import RecordingGrowthAdapter
 
 ORIGIN = "https://testserver"
 ISSUER = "https://sso.acme.example"
@@ -487,3 +489,71 @@ def test_a_refused_sign_in_leaves_the_first_sign_in_record_unset(
     assert response.status_code == 401, response.text
     db_session.refresh(connection)
     assert connection.first_sign_in_at is None
+
+
+def test_a_secret_replaced_while_the_provider_is_answering_is_not_proven(
+    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    organization = _add_organization(db_session, slug="acme")
+    connection = _add_connection(db_session, organization.id)
+    _add_claim(db_session, organization.id, domain="acme.example")
+
+    async def _replace_then_answer(*_args: Any, **_kwargs: Any) -> ProviderIdentity:
+        connection.encrypted_client_secret = encrypt_secret("a-replacement-secret")
+        db_session.commit()
+        return ProviderIdentity(
+            provider=f"oidc:{ISSUER}",
+            subject="ada-subject",
+            email="ada@acme.example",
+            full_name="Ada Lovelace",
+            email_verified=EmailAssertion.UNASSERTED,
+        )
+
+    monkeypatch.setattr("gateway.api.routes.auth_sso.exchange_sso_code", _replace_then_answer)
+    bound = _authorize(client, organization.slug)
+
+    response = client.post(f"{API_ROOT}/auth/sso/callback", json={"code": "the-code", "state": bound["state"]})
+
+    assert response.status_code == 200, response.text
+    db_session.refresh(connection)
+    assert connection.first_sign_in_at is None
+
+
+# ---------- what a callback reports ----------
+
+
+def test_a_sign_in_to_an_account_with_an_address_is_reported_to_the_growth_port(
+    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connection proves no address, so the account has one only where it was set some other way."""
+    recorder = RecordingGrowthAdapter()
+    client.app.state.container.bind(GrowthSignalPort, lambda session: recorder)  # type: ignore[attr-defined]
+    organization = _acme(db_session)
+    stub_exchange(monkeypatch)
+
+    def sign_in(code: str) -> uuid.UUID:
+        bound = _authorize(client, organization.slug)
+        response = client.post(f"{API_ROOT}/auth/sso/callback", json={"code": code, "state": bound["state"]})
+        assert response.status_code == 200, response.text
+        return uuid.UUID(response.json()["user_id"])
+
+    account = db_session.get(User, sign_in("code-one"))
+    assert account is not None
+    assert recorder.calls == [], "nothing to key a person on yet"
+    account.email = "ada@acme.example"
+    db_session.commit()
+    sign_in("code-two")
+
+    assert [(name, payload["email"]) for name, payload in recorder.calls] == [("sign_in", "ada@acme.example")]
+
+
+def test_a_state_naming_no_pending_sign_in_counts_as_an_auth_failure(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failures: list[str] = []
+    monkeypatch.setattr("gateway.api.routes.auth_sso.record_auth_failure", failures.append)
+
+    response = client.post(f"{API_ROOT}/auth/sso/callback", json={"code": "a-code", "state": "forged"})
+
+    assert response.status_code == 400, response.text
+    assert failures == ["invalid_sso"]

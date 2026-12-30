@@ -754,6 +754,8 @@ How a video is billed:
 - A key reads only the jobs its user started in its workspace. Another user's
   job, and an unknown id, are 404. The master key reads any job, and is the
   only key that reads a job whose workspace was deleted since.
+- A video larger than 256 MiB cannot be downloaded through Otari: the content
+  endpoint answers 502 saying so.
 
 Which providers serve video is any-llm's to say: Gemini, Together and DeepInfra
 in the release Otari pins. A provider without it is refused with 422 before it

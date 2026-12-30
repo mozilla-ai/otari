@@ -114,6 +114,16 @@ def stored_secrets_survive(stored: dict[str, Any] | None, submitted: dict[str, A
     return stored is not None and redact_secret_like_values(stored) != stored
 
 
+def without_secrets(stored: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The top-level entries masking leaves alone, which is what may follow an endpoint that is not
+    the one they were entered for.
+    """
+    if stored is None:
+        return None
+    kept = {name: value for name, value in stored.items() if redact_secret_like_values({name: value}) == {name: value}}
+    return kept or None
+
+
 def changes_beside_secrets(before: dict[str, Any], after: dict[str, Any]) -> bool:
     """Any text, nested value or added or dropped argument can decide where a secret goes, while a
     number, switch or null names no destination; mask both sides first.

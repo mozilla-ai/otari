@@ -223,7 +223,7 @@ def model_capabilities(
             structured_output = override.structured_output
         if override.input_modalities is not None:
             input_modalities = list(override.input_modalities)
-    if not _sends_response_format(config.provider_instance_type(instance), model_id):
+    if not _sends_response_format(provider_type or config.provider_instance_type(instance), model_id):
         structured_output = False
     flags = (
         (tool_call, ("tools", "tool_choice")),

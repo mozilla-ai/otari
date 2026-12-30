@@ -995,8 +995,8 @@ export interface paths {
          * @description Exchange an authorization code and set the HttpOnly session cookie.
          *
          *     The session is bound to the identity the organization's connection resolves to. A refusal is
-         *     counted as a failed sign-in, and a sign-in that creates the account, or is the first way in to
-         *     one, is reported to ``GrowthSignalPort`` once it has committed.
+         *     counted as a failed sign-in. A successful sign-in is reported to ``GrowthSignalPort`` once it has
+         *     committed, and so is one that creates the account or is the first way in to one.
          *
          *     **Maintenance mode freezes this.** A frozen deployment makes no outbound call and spends
          *     nobody's authorization code.
@@ -1073,7 +1073,9 @@ export interface paths {
          *     One refusal for a link that is unknown, expired or spent and for a password
          *     that does not match, and a refusal consumes nothing. Refusals are counted
          *     per client IP and answer 429 once over the limit, so a held link cannot be
-         *     used to guess its password; a verification that succeeds is never counted.
+         *     used to guess its password. An attempt counts while it is being answered,
+         *     so a burst from one address cannot all pass together, and one that succeeds
+         *     is given back.
          */
         post: operations["auth-verify_email_route"];
         delete?: never;

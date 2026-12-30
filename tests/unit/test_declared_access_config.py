@@ -155,6 +155,23 @@ def test_a_malformed_key_is_refused_without_quoting_its_secret(api_keys: Any) ->
     assert SECRET not in repr(refused.value.errors())
 
 
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "end_user_budget_ids: [a]\n    end_user_budget_id: b",
+        "scopes: ['end-users:read']",
+    ],
+    ids=["default-budget-off-the-list", "end-user-scope-without-a-service-key"],
+)
+def test_a_rule_across_fields_fails_the_load_without_quoting_the_secret(tmp_path: Path, rule: str) -> None:
+    with pytest.raises(ValidationError) as refused:
+        _load(tmp_path, f"api_keys:\n  mlpa:\n    secret: {SECRET}\n    {rule}\n")
+
+    printed = str(refused.value)
+    assert SECRET[:12] not in printed
+    assert SECRET[-12:] not in printed
+
+
 def test_the_default_end_user_budget_must_be_on_the_list() -> None:
     with pytest.raises(ValidationError, match="end_user_budget_id must be one of end_user_budget_ids"):
         ApiKeyConfig(secret=SecretStr(SECRET), end_user_budget_ids=["a"], end_user_budget_id="b")

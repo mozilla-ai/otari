@@ -5,19 +5,36 @@ own job: auth, provider selection, the key allow-list, budget reservation and
 settlement, the usage row, and how an upstream failure reaches the caller.
 """
 
+import asyncio
+import concurrent.futures
 import time
+from collections.abc import Callable
+from dataclasses import replace
+from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from gateway.adapters.billing_adapter import NullBillingAdapter
 from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
+from gateway.api.routes import _passthrough
 from gateway.core.config import API_KEY_HEADER, API_ROOT, REQUEST_ID_HEADER, GatewayConfig
+from gateway.core.error_codes import ERROR_CODE_HEADER, MODEL_NOT_ALLOWED
+from gateway.models.budgets import BudgetReservation
+from gateway.models.usage import UsageLog
 from gateway.models.users import User
 from gateway.rate_limit import UserRateLimiter
+from gateway.services.budgets import _ledger as ledger
+from gateway.services.budgets import refund_reservation
 from gateway.services.inference import DecisionProviderError
+from gateway.services.log_writer import SingleLogWriter
+
+from ._interrupts import Request, capped_key, ending_badly, holdings
+from .test_passthrough_disconnect import _Request
 
 DECISIONS_USAGE_LABEL = "/v1/decisions"
 
@@ -145,7 +162,9 @@ def test_decisions_master_key_requires_user(client: TestClient, master_key_heade
     assert resp.status_code == 400
 
 
-def test_decisions_honors_the_keys_model_allowlist(client: TestClient, master_key_header: dict[str, str]) -> None:
+def test_decisions_honors_the_keys_model_allowlist(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
     client.post(f"{API_ROOT}/users", json={"user_id": "narrow-user"}, headers=master_key_header)
     key = client.post(
         f"{API_ROOT}/keys",
@@ -155,7 +174,13 @@ def test_decisions_honors_the_keys_model_allowlist(client: TestClient, master_ke
     headers = {API_KEY_HEADER: f"Bearer {key['key']}"}
 
     with _mock_decision():
-        assert client.post(f"{API_ROOT}/decisions", json=PAYLOAD, headers=headers).status_code == 403
+        refused = client.post(f"{API_ROOT}/decisions", json=PAYLOAD, headers=headers)
+    assert refused.status_code == 403
+    assert refused.headers[ERROR_CODE_HEADER] == MODEL_NOT_ALLOWED
+    with db_session_factory() as db:
+        assert list(db.scalars(select(UsageLog.error_code).where(UsageLog.user_id == "narrow-user"))) == [
+            MODEL_NOT_ALLOWED
+        ]
 
     granted = client.patch(
         f"{API_ROOT}/keys/{key['id']}",
@@ -423,3 +448,184 @@ def test_a_decision_reaches_only_a_provider_the_filters_allow(
         assert resp.status_code == 403, resp.text
         assert resp.headers["Otari-Error-Code"] == "provider_filtered"
         assert (row["status"], row["error_code"]) == ("error", "provider_filtered")
+
+
+def _budgeted_key(client: TestClient, master_key_header: dict[str, str]) -> dict[str, str]:
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=master_key_header).json()
+    user = client.post(
+        f"{API_ROOT}/users",
+        json={"user_id": "dropped", "budget_id": budget["budget_id"]},
+        headers=master_key_header,
+    )
+    assert user.status_code == 200, user.text
+    key = client.post(
+        f"{API_ROOT}/keys", json={"key_name": "dropped", "user_id": "dropped"}, headers=master_key_header
+    ).json()
+    return {API_KEY_HEADER: f"Bearer {key['key']}"}
+
+
+def _post_dropped(client: TestClient, headers: dict[str, str], request: _Request, *, fails: bool = False) -> None:
+    """Post a decision whose task the test cancels, as a forced stop does."""
+
+    async def answer(*_args: Any) -> dict[str, Any]:
+        request.remember()
+        if fails:
+            raise DecisionProviderError("upstream said no", status_code=500)
+        return ANSWER
+
+    with (
+        patch("gateway.api.routes._passthrough.request_decision", answer),
+        pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)),
+    ):
+        client.post(f"{API_ROOT}/decisions", json=PAYLOAD, headers=headers)
+
+
+@pytest.mark.parametrize("cancelled_on", ["first-settle", "second-settle"])
+def test_a_served_decision_cancelled_while_it_settles_is_still_charged(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    cancelled_on: str,
+) -> None:
+    client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": "typesafe:jev-latest", "input_price_per_million": 2.0, "output_price_per_million": 10.0},
+        headers=master_key_header,
+    )
+    headers = _budgeted_key(client, master_key_header)
+    request = _Request()
+    claim = ledger.try_terminate
+    claims = 0
+
+    async def claiming(db: Any, reservation_id: str | None, status: Any) -> bool:
+        nonlocal claims
+        claimed = await claim(db, reservation_id, status)
+        claims += 1
+        if cancelled_on == "second-settle" and claims == 1:
+            raise RuntimeError("settlement lost")
+        if claims == (1 if cancelled_on == "first-settle" else 2):
+            request.cancel()
+            await asyncio.sleep(0.05)
+        return claimed
+
+    with patch.object(ledger, "try_terminate", claiming):
+        _post_dropped(client, headers, request)
+
+    user = client.get(f"{API_ROOT}/users/dropped", headers=master_key_header).json()
+    assert user["spend"] == pytest.approx(0.0021)
+    assert user["reserved"] == pytest.approx(0.0)
+    assert [row["status"] for row in _decision_rows(client, master_key_header, "dropped")] == ["success"]
+    with db_session_factory() as db:
+        assert list(db.scalars(select(BudgetReservation.status))) == ["settled"]
+
+
+def test_a_failed_decision_cancelled_while_its_row_is_written_holds_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
+    headers = _budgeted_key(client, master_key_header)
+    request = _Request()
+    put = SingleLogWriter.put
+
+    async def cancelling_put(writer: SingleLogWriter, log: UsageLog) -> bool:
+        request.cancel()
+        await asyncio.sleep(0.05)
+        return await put(writer, log)
+
+    with patch.object(SingleLogWriter, "put", cancelling_put):
+        _post_dropped(client, headers, request, fails=True)
+
+    with db_session_factory() as db:
+        assert list(db.scalars(select(BudgetReservation.status))) == ["released"]
+    assert [row["status"] for row in _decision_rows(client, master_key_header, "dropped")] == ["error"]
+
+
+# Each await between the reservation and the answer: (owner, name, whether the call lands before the stop).
+_DECISION_AWAITS: dict[str, tuple[Any, str, bool]] = {
+    "reserve": (_passthrough, "reserve_budget", True),
+    "quoted-hold": (NullBillingAdapter, "hold", True),
+    "due-credit": (NullBillingAdapter, "apply_due_credit", False),
+    "funds-gate": (NullBillingAdapter, "require_funds_on_deposit", False),
+    "hold": (NullBillingAdapter, "hold", True),
+    "commit": (_passthrough, "release_session", True),
+    "dispatch": (_passthrough, "request_decision", False),
+    "failed-row": (SingleLogWriter, "put", False),
+    "charge": (NullBillingAdapter, "charge", False),
+}
+
+
+@pytest.mark.parametrize(
+    ("awaited", "how"),
+    [
+        *((awaited, "cancelled") for awaited in _DECISION_AWAITS),
+        ("quoted-hold", "twice"),
+        ("hold", "twice"),
+        ("dispatch", "twice"),
+        ("quoted-hold", "fails"),
+        ("funds-gate", "fails"),
+        ("hold", "fails"),
+    ],
+)
+def test_a_decision_stopped_part_way_holds_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    awaited: str,
+    how: str,
+) -> None:
+    client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": "typesafe:jev-latest", "input_price_per_million": 2.0, "output_price_per_million": 10.0},
+        headers=master_key_header,
+    )
+    headers = capped_key(client, master_key_header)
+    request = Request()
+    held: set[str] = set()
+    placing, releasing = NullBillingAdapter.hold, NullBillingAdapter.release_hold
+
+    async def hold(port: NullBillingAdapter, **kwargs: Any) -> None:
+        await placing(port, **kwargs)
+        held.add(kwargs["hold_id"])
+
+    async def release_hold(port: NullBillingAdapter, **kwargs: Any) -> None:
+        await releasing(port, **kwargs)
+        held.discard(kwargs["hold_id"])
+
+    async def answer(*_args: Any) -> dict[str, Any]:
+        if awaited == "failed-row":
+            raise DecisionProviderError("upstream said no", status_code=500)
+        return ANSWER
+
+    resolving = _passthrough.SelectorDecision.resolve
+
+    def resolve(call: Any) -> Any:
+        request.remember()
+        quote = resolving(call)
+        return replace(quote, charge=Decimal("0.0021")) if awaited == "quoted-hold" else quote
+
+    with (
+        patch.object(_passthrough.SelectorDecision, "resolve", resolve),
+        patch.object(NullBillingAdapter, "hold", hold),
+        patch.object(NullBillingAdapter, "release_hold", release_hold),
+        patch.object(_passthrough, "request_decision", answer),
+    ):
+        owner, name, landed = _DECISION_AWAITS[awaited]
+        stopped = request.stopping(getattr(owner, name), how=how, landed=landed and how != "fails")
+        undoing = refund_reservation
+        if how == "twice":
+            undoing = request.stopping(undoing)
+        with (
+            patch.object(owner, name, stopped),
+            patch.object(_passthrough, "refund_reservation", undoing),
+            ending_badly(),
+        ):
+            client.post(f"{API_ROOT}/decisions", json=PAYLOAD, headers=headers)
+
+    assert request.stopped == (2 if how == "twice" else 1)
+    charged = awaited == "charge"
+    assert holdings(db_session_factory) == ((Decimal("0.0021"), ["settled"]) if charged else (Decimal(0), ["released"]))
+    assert held == set()
+    if how == "fails":
+        (row,) = _decision_rows(client, master_key_header, "held")
+        assert row["status_code"] == 503

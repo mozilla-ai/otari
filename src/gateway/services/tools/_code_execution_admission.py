@@ -157,16 +157,21 @@ async def declare_code_execution(
         )
     )
     # Only with a sandbox, so a stale ID gets the container refusal rather than the executor one.
-    if names_held_sandbox and sandbox_available and requested_executor in (None, CodeExecutor.AUTO):
+    resumes_sandbox = names_held_sandbox and sandbox_available and requested_executor in (None, CodeExecutor.AUTO)
+    if resumes_sandbox:
         requested_executor = CodeExecutor.OTARI
 
     preference: CodeExecutor | None = None
     code_execution_policy: ResolvedCodeExecutionPolicy | None = None
     if sandbox_available and (sandbox_tool_entry is not None or provider_code_entry is not None):
         code_execution_policy = await resolve_policy()
+        workspace_executor = code_execution_policy.executor if code_execution_policy is not None else None
+        # An ``auto`` pin leaves the choice to Otari, so it does not conflict with resuming its sandbox.
+        if resumes_sandbox and workspace_executor is CodeExecutor.AUTO:
+            workspace_executor = None
         preference, executor_conflict = resolve_code_executor_preference(
             requested=requested_executor,
-            workspace=code_execution_policy.executor if code_execution_policy is not None else None,
+            workspace=workspace_executor,
             deployment=config.effective_code_executor(),
         )
         if executor_conflict and provider_code_entry is not None:

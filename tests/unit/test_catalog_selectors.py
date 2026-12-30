@@ -904,3 +904,26 @@ def test_a_bare_old_id_reaches_its_plus_tier_under_the_same_rule_as_the_id() -> 
         assert selectors.resolve_catalog_selector("cohere/command-a") == "cohere:command-a-03-2025"
     finally:
         selectors.reset_selector_index()
+
+
+def test_a_dashed_version_reaches_an_organizations_own_key_first() -> None:
+    deployment = [selectors.OfferingRow("groq:foo-1.5", "groq", "groq", 0.1)]
+    own = [selectors.OfferingRow("together:foo-1.5", "together", "together", 0.2)]
+    union: dict[str, tuple[str, tuple[str, ...]]] = {
+        "other/foo-1.5": ("foo-1.5", ("groq:foo-1.5",)),
+        "acme/foo-1.5": ("foo-1.5", ("together:foo-1.5",)),
+    }
+    view = selectors.build_organization_selectors(deployment, own, union)
+    selectors.set_selector_index(
+        selectors.build_selector_index(
+            deployment,
+            {"other/foo-1.5": ("foo-1.5", ("groq:foo-1.5",))},
+            organizations={_ORG_A: view},
+            workspace_organization={_WORKSPACE_A: _ORG_A},
+        )
+    )
+    try:
+        dotted = selectors.resolve_catalog_selector("foo-1.5", workspace_id=_WORKSPACE_A)
+        assert selectors.resolve_catalog_selector("foo-1-5", workspace_id=_WORKSPACE_A) == dotted
+    finally:
+        selectors.reset_selector_index()

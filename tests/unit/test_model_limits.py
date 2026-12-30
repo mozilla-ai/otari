@@ -277,3 +277,11 @@ def test_an_undescribed_model_clears_its_reasoning() -> None:
     apply_model_metadata(_config(), MODELS_DEV, model)
 
     assert model.reasoning is None
+
+
+def test_response_format_is_judged_by_the_provider_an_organization_key_declares() -> None:
+    capabilities = model_capabilities(
+        _config(), MODELS_DEV, "my-bedrock:nvidia.nemotron-nano-3-30b", provider_type="bedrock"
+    )
+
+    assert capabilities is not None and capabilities.supported_parameters == ["tools", "tool_choice"]

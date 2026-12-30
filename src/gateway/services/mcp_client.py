@@ -661,6 +661,8 @@ def _render_content_block(block: Any) -> str:
             )
             return f"[resource uri={uri or '?'} type={mime} bytes_b64={len(blob)}]"
         return f"[resource uri={uri or '?'}]"
+    if btype == "resource_link":
+        return f"[resource_link uri={getattr(block, 'uri', None) or '?'} name={getattr(block, 'name', None) or '?'}]"
     return f"[content type={btype}]"
 
 

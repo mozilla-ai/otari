@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from functools import partial
 from typing import Any, Literal, cast
 
@@ -198,6 +198,14 @@ async def test_a_guardrail_with_no_service_is_a_424_not_an_outage(monkeypatch: p
 _ECHO = "my-private-prompt"
 
 
+class _Bytes(httpx.AsyncByteStream):
+    def __init__(self, content: bytes) -> None:
+        self.content = content
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield self.content
+
+
 def _protocol_error() -> httpx.Response:
     """Fail the way httpx does on a malformed reply, quoting the bytes it read."""
     raise httpx.RemoteProtocolError(f"illegal header line: bytearray(b'{_ECHO}')")
@@ -235,10 +243,20 @@ async def test_a_malformed_answer_is_logged_without_what_the_service_sent(
     diagnosis: str,
 ) -> None:
     """The service may echo the prompt back, so the log says what was wrong with the answer and nothing it sent."""
+
+    def streamed(request: httpx.Request) -> httpx.Response:
+        response = answer()
+        if isinstance(response.stream, httpx.ByteStream):
+            held = response.read()
+            response = httpx.Response(
+                response.status_code, headers=response.headers, stream=_Bytes(held), request=request
+            )
+        return response
+
     real_async_client = httpx.AsyncClient
     monkeypatch.setattr(
         "gateway.services.guardrails.httpx.AsyncClient",
-        lambda **kwargs: real_async_client(transport=httpx.MockTransport(lambda _request: answer()), **kwargs),
+        lambda **kwargs: real_async_client(transport=httpx.MockTransport(streamed), **kwargs),
     )
     monkeypatch.setenv("OTARI_GUARDRAILS_URL", "http://anyguardrails:8000")
 
@@ -510,7 +528,11 @@ async def test_a_guardrail_score_that_is_not_a_number_still_refuses_as_json(
 async def test_an_answer_a_nan_scoring_guardrail_flags_is_refused_as_json(monkeypatch: pytest.MonkeyPatch) -> None:
     """End to end over the service's own client, with a service that writes a bare NaN, as a caller's may."""
     transport = httpx.MockTransport(
-        lambda _request: httpx.Response(200, content=b'{"profile": "mod", "result": {"valid": false, "score": NaN}}')
+        lambda request: httpx.Response(
+            200,
+            stream=_Bytes(b'{"profile": "mod", "result": {"valid": false, "score": NaN}}'),
+            request=request,
+        )
     )
     real_async_client = httpx.AsyncClient
 

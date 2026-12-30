@@ -8,6 +8,7 @@ import asyncio
 import codecs
 import contextlib
 import io
+import math
 import mimetypes
 import posixpath
 import re
@@ -46,6 +47,11 @@ _HELD_OBJECT_BYTES = 64
 _CELL_SLOT_BYTES = 11
 # Every PDFium call shares one lock, so this bounds how long one upload blocks all others.
 _MAX_PDF_PAGES = 1_000
+# The document declares its page size, so a page is drawn at 2x its points but within these bounds.
+# An A0 page (4768 x 6741 at 2x) still fits.
+_RASTER_SCALE = 2.0
+_MAX_RENDER_PIXELS = 32 * 1024 * 1024
+_MAX_RENDER_SIDE = 16_384
 _MAIN_CONTENT_SHARE = 0.25
 # Column XFD, the last one a spreadsheet may address.
 _MAX_SHEET_COLUMNS = 16_384
@@ -859,30 +865,49 @@ def extract_bounded_pdf_text_sync(
     return BoundedPDFExtractionResult(text, True, truncated, past_pages and not text_cut)
 
 
-def _rasterize_sync(data: bytes, max_pages: int) -> list[bytes]:
+def _rasterize_sync(data: bytes, max_pages: int) -> list[tuple[int, bytes]]:
     try:
         import pypdfium2 as pdfium
     except ImportError:
         logger.warning("pypdfium2 not installed; cannot rasterize scanned PDF")
         return []
 
-    images: list[bytes] = []
+    images: list[tuple[int, bytes]] = []
     with _PDFIUM_LOCK:
         pdf = pdfium.PdfDocument(data)
         try:
             for index in range(min(len(pdf), max_pages)):
                 page = pdf[index]
-                bitmap = page.render(scale=2.0)
-                pil_image = bitmap.to_pil()
-                buffer = io.BytesIO()
-                pil_image.save(buffer, format="PNG")
-                images.append(buffer.getvalue())
+                try:
+                    width, height = page.get_size()
+                    scale = _raster_scale(width, height)
+                    if scale == 0:
+                        logger.warning("PDF page %d has no area to draw; skipped", index + 1)
+                        continue
+                    bitmap = page.render(scale=scale)
+                    pil_image = bitmap.to_pil()
+                    buffer = io.BytesIO()
+                    pil_image.save(buffer, format="PNG")
+                    images.append((index + 1, buffer.getvalue()))
+                finally:
+                    page.close()
         finally:
             pdf.close()
     return images
 
 
-async def rasterize_pdf(data: bytes, max_pages: int = 10) -> list[bytes]:
+def _raster_scale(width: float, height: float) -> float:
+    """A render allocates its whole bitmap at the scale given, so a page the document declares large is
+    drawn smaller. 0 for a page with no area to draw.
+    """
+    pixels = width * height
+    if pixels <= 0:
+        return 0.0
+    return min(_RASTER_SCALE, math.sqrt(_MAX_RENDER_PIXELS / pixels), _MAX_RENDER_SIDE / max(width, height))
+
+
+async def rasterize_pdf(data: bytes, max_pages: int = 10) -> list[tuple[int, bytes]]:
+    """Each page's number from 1 with its image, so a page skipped here does not shift the others."""
     return await asyncio.to_thread(_rasterize_sync, data, max_pages)
 
 

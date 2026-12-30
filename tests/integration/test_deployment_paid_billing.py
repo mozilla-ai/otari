@@ -16,6 +16,7 @@ import itertools
 import json
 import logging
 import sys
+import uuid
 from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -67,10 +68,12 @@ from gateway.core.config import (
     REQUEST_ID_HEADER,
     GatewayConfig,
 )
+from gateway.core.database import release_session
 from gateway.core.error_codes import (
     BILLING_URL_HEADER,
     ERROR_CODE_HEADER,
     INSUFFICIENT_FUNDS,
+    MODEL_NOT_ALLOWED,
     PRICING_REQUIRED,
     RATE_LIMIT_RULE_HEADER,
     RATE_LIMITED,
@@ -1721,6 +1724,29 @@ def test_a_deployment_paid_batch_holds_its_estimate_until_its_results_are_charge
     assert _charges(probe) == [COST]
 
 
+def test_a_batch_line_asking_for_an_enormous_number_of_choices_is_answered(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key = _key(client)
+    body = {
+        "model": "openai:gpt-4o",
+        "requests": [{"custom_id": "r0", "body": {"messages": [{"role": "user", "content": "Hi"}], "n": 10**30}}],
+    }
+
+    with (
+        patch("gateway.api.routes.batches.AnyLLM.get_provider_class", return_value=_SupportsBatch),
+        patch("gateway.api.routes.batches.acreate_batch", new=AsyncMock(return_value=_batch("batch_many"))),
+    ):
+        response = client.post(f"{API_ROOT}/batches", json=body, headers=_auth(key))
+
+    assert response.status_code < status.HTTP_500_INTERNAL_SERVER_ERROR, response.text
+    if response.status_code != status.HTTP_200_OK:
+        assert _held(probe) == 0
+        assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
 def test_batches_created_together_cannot_all_pass_on_the_same_funds(billed: tuple[TestClient, ModuleType]) -> None:
     client, probe = billed
     _price(client, "openai:gpt-4o")
@@ -2881,6 +2907,65 @@ def test_a_decision_on_the_deployments_key_is_charged_at_the_deployments_rate(
     assert [(entry[0], entry[2]) for entry in probe.LEDGER] == [("charge", Decimal("0.0021"))]
 
 
+def test_a_decision_whose_hold_commit_landed_unacknowledged_is_released(
+    billed_decisions: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed_decisions
+    _price_decisions(client)
+    key = _key(client)
+
+    with patch("gateway.api.routes._passthrough.release_session", new=_commit_lands_then_fails):
+        response, upstream = _decide(client, key)
+
+    assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.text
+    upstream.assert_not_called()
+    assert probe.HOLDS[1:] == [("release", probe.HOLDS[0][1])]
+    assert probe.HELD["amount"] == 0
+    assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(
+    "available", [Decimal("0"), Decimal("0.000000001")], ids=["funds gate refused", "hold refused"]
+)
+def test_a_decision_refused_for_funds_keeps_the_credit_granted_just_before(
+    billed_decisions: tuple[TestClient, ModuleType], available: Decimal
+) -> None:
+    client, probe = billed_decisions
+    _price_decisions(client)
+    key = _key(client)
+    probe.FUNDS["available"] = available
+
+    async def grant(billing: Any, *, organization_id: Any) -> None:
+        probe.PENDING.setdefault(id(billing.session), []).append(("credit", organization_id))
+
+    with patch.object(probe.ProbeBilling, "apply_due_credit", grant):
+        response, _ = _decide(client, key)
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    assert [entry[0] for entry in probe.LEDGER] == ["credit"]
+    assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("ended_by", ["the provider", "the hold's commit"])
+def test_a_decision_keeps_its_own_error_when_its_hold_cannot_be_released(
+    billed_decisions: tuple[TestClient, ModuleType], ended_by: str
+) -> None:
+    client, probe = billed_decisions
+    _price_decisions(client)
+    key = _key(client)
+    failure = DecisionProviderError("typesafe failed", status_code=429) if ended_by == "the provider" else None
+    commit = patch(
+        "gateway.api.routes._passthrough.release_session",
+        new=_commit_lands_then_fails if ended_by == "the hold's commit" else release_session,
+    )
+
+    with commit, patch.object(probe.ProbeBilling, "release_hold", AsyncMock(side_effect=RuntimeError("billing down"))):
+        response, _ = _decide(client, key, side_effect=failure)
+
+    assert response.status_code == (429 if failure else status.HTTP_503_SERVICE_UNAVAILABLE), response.text
+    assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
 def test_a_failed_decision_gives_its_hold_back_uncharged(billed_decisions: tuple[TestClient, ModuleType]) -> None:
     client, probe = billed_decisions
     _price_decisions(client)
@@ -2892,3 +2977,170 @@ def test_a_failed_decision_gives_its_hold_back_uncharged(billed_decisions: tuple
     assert [entry[0] for entry in probe.HOLDS] == ["hold", "release"]
     assert probe.HELD["amount"] == 0
     assert probe.LEDGER == []
+
+
+def _switched_off(client: TestClient, workspace_id: str) -> None:
+    response = client.put(
+        f"{API_ROOT}/workspaces/{workspace_id}/hosted-providers/openai",
+        json={"enabled": False},
+        headers=MASTER,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+
+
+def _workspace_key(client: TestClient) -> tuple[dict[str, Any], str]:
+    key = _key(client)
+    workspaces = client.get(f"{API_ROOT}/workspaces", headers=MASTER)
+    assert workspaces.status_code == status.HTTP_200_OK, workspaces.text
+    [workspace] = workspaces.json()["data"]
+    return key, workspace["id"]
+
+
+def test_a_batch_accepted_before_its_workspace_switched_the_provider_off_is_still_read_and_charged(
+    billed: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key, workspace_id = _workspace_key(client)
+
+    created, _ = _create_batch(client, key, "batch_accepted")
+    assert created.status_code == status.HTTP_200_OK, created.text
+    with db_session_factory() as db:
+        recorded = db.execute(select(BatchRecord.workspace_id).where(BatchRecord.id == "batch_accepted"))
+        assert recorded.scalar_one() == uuid.UUID(workspace_id)
+
+    _switched_off(client, workspace_id)
+    with (
+        patch("gateway.api.routes.batches.AnyLLM.get_provider_class", return_value=_SupportsBatch),
+        patch("gateway.api.routes.batches.aretrieve_batch", new=AsyncMock(return_value=_batch("batch_accepted"))),
+    ):
+        retrieved = client.get(f"{API_ROOT}/batches/batch_accepted?provider=openai", headers=_auth(key))
+
+    assert retrieved.status_code == status.HTTP_200_OK, retrieved.text
+
+    with (
+        patch(
+            "gateway.api.routes.batches.aretrieve_batch",
+            new=AsyncMock(return_value=_batch("batch_accepted", "completed")),
+        ),
+        patch("gateway.api.routes.batches.aretrieve_batch_results", new=AsyncMock(return_value=_batch_results())),
+    ):
+        read = client.get(f"{API_ROOT}/batches/batch_accepted/results?provider=openai", headers=_auth(key))
+
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert _charges(probe)[-1] == COST
+    assert probe.HELD["amount"] == 0
+
+    refused, create = _create_batch(client, key, "batch_after_the_switch")
+    assert refused.status_code == status.HTTP_403_FORBIDDEN, refused.text
+    assert refused.headers[ERROR_CODE_HEADER] == MODEL_NOT_ALLOWED
+    create.assert_not_called()
+
+
+def test_a_deployment_paid_video_accepted_before_its_workspace_switched_the_provider_off_is_still_read_and_charged(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed
+    _price_video(client)
+    key, workspace_id = _workspace_key(client)
+
+    started, _ = _start_video(client, key, "video_accepted")
+    assert started.status_code == status.HTTP_200_OK, started.text
+    assert probe.HELD["amount"] == VIDEO_ESTIMATE
+
+    _switched_off(client, workspace_id)
+    with patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=_video("video_accepted"))):
+        retrieved = client.get(f"{API_ROOT}/videos/video_accepted", headers=_auth(key))
+
+    assert retrieved.status_code == status.HTTP_200_OK, retrieved.text
+
+    with patch(
+        "gateway.api.routes.videos.aretrieve_video",
+        new=AsyncMock(return_value=_video("video_accepted", "completed", seconds=8)),
+    ):
+        read = client.get(f"{API_ROOT}/videos/video_accepted", headers=_auth(key))
+
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert _charges(probe)[-1] == VIDEO_ESTIMATE
+    assert probe.HELD["amount"] == 0
+
+    refused, start = _start_video(client, key, "video_after_the_switch")
+    assert refused.status_code == status.HTTP_403_FORBIDDEN, refused.text
+    assert refused.headers[ERROR_CODE_HEADER] == MODEL_NOT_ALLOWED
+    start.assert_not_called()
+
+
+def _accepted_batch_then_switched_off(client: TestClient, batch_id: str) -> dict[str, Any]:
+    _price(client, "openai:gpt-4o")
+    key, workspace_id = _workspace_key(client)
+    created, _ = _create_batch(client, key, batch_id)
+    assert created.status_code == status.HTTP_200_OK, created.text
+    _switched_off(client, workspace_id)
+    return key
+
+
+def test_the_sweep_charges_a_batch_accepted_before_its_workspace_switched_the_provider_off(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed
+    _accepted_batch_then_switched_off(client, "batch_swept")
+
+    with (
+        patch(f"{BATCHES}.aretrieve_batch", new=AsyncMock(return_value=_batch("batch_swept", "completed"))),
+        patch(f"{BATCHES}.aretrieve_batch_results", new=AsyncMock(return_value=_batch_results())),
+    ):
+        settled = _sweep_batches(client)
+
+    assert settled == 1
+    assert _charges(probe) == [COST]
+    assert _held(probe) == 0
+
+
+def test_the_sweep_charges_a_video_accepted_before_its_workspace_switched_the_provider_off(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed
+    _price_video(client)
+    key, workspace_id = _workspace_key(client)
+    started, _ = _start_video(client, key, "video_swept")
+    assert started.status_code == status.HTTP_200_OK, started.text
+    _switched_off(client, workspace_id)
+    finished = _video_answers(video_swept=_video("video_swept", "completed", seconds=8))
+
+    with patch("gateway.api.routes._video_settlement.aretrieve_video", new=finished):
+        settled = _sweep_videos(client)
+
+    assert settled == 1
+    assert _charges(probe) == [VIDEO_ESTIMATE]
+    assert probe.HELD["amount"] == 0
+
+
+def test_a_batch_accepted_before_its_workspace_switched_the_provider_off_can_still_be_canceled(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, _ = billed
+    key = _accepted_batch_then_switched_off(client, "batch_to_cancel")
+    running = AsyncMock(return_value=_batch("batch_to_cancel", "in_progress"))
+    cancel = AsyncMock(return_value=_batch("batch_to_cancel", "cancelled"))
+
+    with (
+        patch("gateway.api.routes.batches.aretrieve_batch", new=running),
+        patch("gateway.api.routes.batches.acancel_batch", new=cancel),
+    ):
+        response = client.post(f"{API_ROOT}/batches/batch_to_cancel/cancel?provider=openai", headers=_auth(key))
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    cancel.assert_awaited_once()
+
+
+def test_a_batch_accepted_before_its_workspace_switched_the_provider_off_is_still_listed(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, _ = billed
+    key = _accepted_batch_then_switched_off(client, "batch_listed")
+
+    with patch("gateway.api.routes.batches.alist_batches", new=AsyncMock(return_value=[_batch("batch_listed")])):
+        response = client.get(f"{API_ROOT}/batches?provider=openai", headers=_auth(key))
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert [batch["id"] for batch in response.json()["data"]] == ["batch_listed"]

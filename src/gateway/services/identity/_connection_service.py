@@ -53,7 +53,13 @@ from gateway.services.identity._enforcement import (
 )
 from gateway.services.identity._membership import organization_for_email_domain
 from gateway.services.organizations import ClaimedDomain, ClaimedDomains
-from gateway.services.secret_box import encrypt_secret, secret_box_configured
+from gateway.services.secret_box import (
+    SecretBoxUnavailableError,
+    SecretDecryptionError,
+    decrypt_secret,
+    encrypt_secret,
+    secret_box_configured,
+)
 from gateway.services.tenancy import (
     OrganizationService,
     sso_blocks_membership,
@@ -79,6 +85,26 @@ def _secret_to_store(request: OIDCConnectionRequest, stored: OIDCConnection | No
     if stored is None or stored.issuer != request.issuer or stored.client_id != request.client_id:
         raise OIDCConnectionSecretRequiredError
     return _StoredSecret(encrypted=stored.encrypted_client_secret, last4=stored.client_secret_last4)
+
+
+def _signs_in_as_stored(stored: OIDCConnection, request: OIDCConnectionRequest, discovered: DiscoveredProvider) -> bool:
+    """Whether a sign-in proven against ``stored`` still proves the submitted settings."""
+    if (stored.issuer, stored.resolved_issuer, stored.client_id) != (
+        request.issuer,
+        discovered.resolved_issuer,
+        request.client_id,
+    ):
+        return False
+    if request.client_secret is None:
+        return True
+    try:
+        return request.client_secret == decrypt_secret(stored.encrypted_client_secret)
+    except (SecretBoxUnavailableError, SecretDecryptionError):
+        return False
+
+
+def _sign_in_settings(connection: OIDCConnection) -> tuple[str, str, str, str]:
+    return (connection.issuer, connection.resolved_issuer, connection.client_id, connection.encrypted_client_secret)
 
 
 class OIDCConnectionService:
@@ -346,9 +372,17 @@ class OIDCConnectionService:
         return self._sso_redirect_uri
 
     async def record_first_sign_in(self, connection: OIDCConnection) -> None:
+        """``connection`` holds the settings the sign-in used; one replaced since then proves nothing."""
+        # Read before the reload below, which overwrites this same object.
+        used, organization_id = _sign_in_settings(connection), connection.organization_id
         async with self._uow:
             current = await self._connections.get_by_id(connection.id)
             if current is None or current.first_sign_in_at is not None:
+                return
+            # Serialized against a save, which would otherwise commit new settings under this stamp.
+            await self._organizations.organizations.lock_settings(organization_id)
+            current = await self._connections.get_by_id(connection.id)
+            if current is None or current.first_sign_in_at is not None or _sign_in_settings(current) != used:
                 return
             current.first_sign_in_at = datetime.now(UTC)
             self._connections.stage(current)
@@ -462,7 +496,8 @@ class OIDCConnectionService:
         connection = await self._connections.get_for_organization(organization.id)
         if connection is None:
             raise OIDCConnectionNotFoundError
-        if connection.first_sign_in_at is None:
+        # Already required, the edit is to the exception, which must not wait on the route working.
+        if connection.first_sign_in_at is None and not organization.sso_required:
             raise OIDCConnectionUnprovenError
         if not connection.enabled:
             raise OIDCConnectionDisabledError
@@ -620,6 +655,8 @@ class OIDCConnectionService:
         discovered: DiscoveredProvider,
         secret: _StoredSecret,
     ) -> None:
+        if not _signs_in_as_stored(connection, request, discovered):
+            connection.first_sign_in_at = None
         connection.issuer = request.issuer
         connection.resolved_issuer = discovered.resolved_issuer
         connection.client_id = request.client_id

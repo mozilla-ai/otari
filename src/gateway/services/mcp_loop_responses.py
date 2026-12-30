@@ -75,6 +75,15 @@ __all__ = [
 ]
 
 
+def is_caller_run_call(item: Any) -> bool:
+    """A call item the caller executes; the gateway's tools are only ever ``function_call`` items."""
+    kind = getattr(item, "type", None)
+    if kind == "shell_call":
+        # A container reference marks a shell the provider runs itself.
+        return getattr(getattr(item, "environment", None), "type", None) != "container_reference"
+    return kind in ("custom_tool_call", "local_shell_call", "apply_patch_call", "computer_call")
+
+
 def _split_function_calls(
     output: list[Any],
     pool: ToolBackend,
@@ -83,6 +92,7 @@ def _split_function_calls(
     has_foreign = False
     for item in output:
         if getattr(item, "type", None) != "function_call":
+            has_foreign = has_foreign or is_caller_run_call(item)
             continue
         if not getattr(item, "namespace", None) and pool.owns_tool(item.name):
             owned.append(item)
@@ -376,6 +386,7 @@ class _ResponsesStreamState:
         self.reasoning_items: dict[int, Any] = {}
         self.deferred_terminal: ResponseStreamEvent | None = None
         self.owned_specs: list[dict[str, Any]] = []
+        self.has_caller_call = False
         self.native_items: list[Any] = []
         # A ``function_call_output`` can never be sent for a call the gateway consumed, so its
         # events are swallowed.
@@ -383,6 +394,17 @@ class _ResponsesStreamState:
         # Each iteration numbers its output from 0 but the client sees one response, so forwarded
         # items are renumbered.
         self.visible_output_index: dict[int, int] = {}
+
+
+def _with_grown_extra_input(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """The SDK merges ``extra_body`` over the request body, so an ``input`` there has to grow with
+    the transcript.
+    """
+    extra_body = kwargs.get("extra_body")
+    if not extra_body or not isinstance(original := extra_body.get("input"), list):
+        return kwargs
+    appended = kwargs["input_data"][len(original) :]
+    return {**kwargs, "extra_body": {**extra_body, "input": [*original, *appended]}}
 
 
 class _ResponsesToolLoopStrategy:
@@ -413,7 +435,7 @@ class _ResponsesToolLoopStrategy:
         return openai_to_responses_tools(tools)
 
     async def call(self, kwargs: dict[str, Any]) -> Response:
-        result: Response = await call_responses(aresponses, kwargs, **self._call_options())
+        result: Response = await call_responses(aresponses, _with_grown_extra_input(kwargs), **self._call_options())
         return result
 
     def new_usage_accumulator(self) -> dict[str, Any]:
@@ -519,7 +541,9 @@ class _ResponsesToolLoopStrategy:
             acc["compactions"].extend(_compaction_items(output))
 
     async def open_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ResponseStreamEvent]:
-        stream: AsyncIterator[ResponseStreamEvent] = await call_responses(aresponses, kwargs, **self._call_options())
+        stream: AsyncIterator[ResponseStreamEvent] = await call_responses(
+            aresponses, _with_grown_extra_input(kwargs), **self._call_options()
+        )
         return stream
 
     def new_stream_state(self) -> _ResponsesStreamState:
@@ -566,6 +590,8 @@ class _ResponsesToolLoopStrategy:
                 state.compaction_items[output_index] = item
             if item is not None and isinstance(output_index, int) and getattr(item, "type", None) == "reasoning":
                 state.reasoning_items[output_index] = item
+            if item is not None and is_caller_run_call(item):
+                state.has_caller_call = True
             if (
                 etype == "response.output_item.added"
                 and item is not None
@@ -639,7 +665,7 @@ class _ResponsesToolLoopStrategy:
             # the stream.
             return True
         owned_specs: list[dict[str, Any]] = []
-        has_foreign = False
+        has_foreign = state.has_caller_call
         for idx in sorted(state.function_calls):
             spec = state.function_calls[idx]
             if idx in state.hidden_output_indices and pool.owns_tool(spec["name"]):

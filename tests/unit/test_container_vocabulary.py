@@ -76,6 +76,15 @@ def test_what_a_container_field_asks_for_is_read_in_both_vocabularies() -> None:
                 {"type": "shell", "environment": {"type": "container_reference", "container_id": "cntr_abc"}},
             ]
         },
+        {"container": {"skills": [{"type": "custom", "skill_id": "skill_abc"}]}},
+        {
+            "container": {
+                "skills": [
+                    {"type": "anthropic", "skill_id": "pdf"},
+                    {"type": "custom", "skill_id": "skill_abc"},
+                ]
+            }
+        },
     ],
     ids=[
         "anthropic-id",
@@ -83,6 +92,8 @@ def test_what_a_container_field_asks_for_is_read_in_both_vocabularies() -> None:
         "openai-object-id",
         "openai-shell-id",
         "openai-shell-after-another-tool",
+        "anthropic-custom-skill",
+        "anthropic-custom-skill-after-a-provider-skill",
     ],
 )
 def test_a_providers_container_id_is_named(call_kwargs: dict[str, object]) -> None:
@@ -96,6 +107,8 @@ def test_a_providers_container_id_is_named(call_kwargs: dict[str, object]) -> No
         {"container": None},
         {"container": "auto"},
         {"container": "otari_cntr_1"},
+        {"container": {"skills": [{"type": "anthropic", "skill_id": "pdf"}]}},
+        {"container": {"skills": [{"type": "custom"}]}},
         {"tools": [{"type": "code_interpreter", "container": {"type": "auto"}}]},
         {"tools": [{"type": "code_interpreter", "container": "otari_cntr_1"}]},
         {"tools": [{"type": "function", "container": "cntr_abc"}]},
@@ -114,6 +127,8 @@ def test_a_providers_container_id_is_named(call_kwargs: dict[str, object]) -> No
         "null",
         "auto",
         "gateway-id",
+        "anthropic-provider-skill",
+        "anthropic-skill-with-no-id",
         "openai-auto",
         "openai-gateway-id",
         "not-code-interpreter",

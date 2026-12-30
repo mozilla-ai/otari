@@ -168,7 +168,7 @@ async def read_engine_settings(
             return await _read_engine_settings(client, api_base=api_base, api_key=api_key, extra_headers=extra_headers)
         async with httpx.AsyncClient(timeout=_MODEL_INFO_TIMEOUT_SECONDS, follow_redirects=False) as own:
             return await _read_engine_settings(own, api_base=api_base, api_key=api_key, extra_headers=extra_headers)
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx.HTTPError, ValueError, RecursionError) as exc:
         logger.info("Could not read the SGLang server's model info (%s)", type(exc).__name__)
     return None
 

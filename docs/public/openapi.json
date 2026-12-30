@@ -44800,7 +44800,7 @@
     },
     "/api/v1/auth/sso/callback": {
       "post": {
-        "description": "Exchange an authorization code and set the HttpOnly session cookie.\n\nThe session is bound to the identity the organization's connection resolves to. A refusal is\ncounted as a failed sign-in, and a sign-in that creates the account, or is the first way in to\none, is reported to ``GrowthSignalPort`` once it has committed.\n\n**Maintenance mode freezes this.** A frozen deployment makes no outbound call and spends\nnobody's authorization code.",
+        "description": "Exchange an authorization code and set the HttpOnly session cookie.\n\nThe session is bound to the identity the organization's connection resolves to. A refusal is\ncounted as a failed sign-in. A successful sign-in is reported to ``GrowthSignalPort`` once it has\ncommitted, and so is one that creates the account or is the first way in to one.\n\n**Maintenance mode freezes this.** A frozen deployment makes no outbound call and spends\nnobody's authorization code.",
         "operationId": "auth-callback_sso",
         "requestBody": {
           "content": {
@@ -44951,7 +44951,7 @@
     },
     "/api/v1/auth/verify-email": {
       "post": {
-        "description": "Confirm an address from its verification link and the password chosen at signup, lifting the sign-in gate.\n\nOne refusal for a link that is unknown, expired or spent and for a password\nthat does not match, and a refusal consumes nothing. Refusals are counted\nper client IP and answer 429 once over the limit, so a held link cannot be\nused to guess its password; a verification that succeeds is never counted.",
+        "description": "Confirm an address from its verification link and the password chosen at signup, lifting the sign-in gate.\n\nOne refusal for a link that is unknown, expired or spent and for a password\nthat does not match, and a refusal consumes nothing. Refusals are counted\nper client IP and answer 429 once over the limit, so a held link cannot be\nused to guess its password. An attempt counts while it is being answered,\nso a burst from one address cannot all pass together, and one that succeeds\nis given back.",
         "operationId": "auth-verify_email_route",
         "requestBody": {
           "content": {

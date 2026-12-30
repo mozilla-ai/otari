@@ -9,9 +9,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 # A Bedrock-style id names its vendor, and sometimes a region, before the model:
-# ``anthropic.claude-sonnet-4``, ``us.anthropic.claude-sonnet-4``. A dot followed
-# by a digit is a version (``glm-4.6``, ``gpt-4.1``), not a vendor prefix.
-_VENDOR_PREFIX = re.compile(r"^(?:[a-z]{2,4}\.)?[a-z][a-z0-9-]*\.(?=[a-z])")
+# ``anthropic.claude-sonnet-4``, ``us.anthropic.claude-sonnet-4``, ``us-gov.anthropic.claude-sonnet-4``. A
+# dot followed by a digit is a version (``glm-4.6``, ``gpt-4.1``), not a vendor prefix.
+_VENDOR_PREFIX = re.compile(r"^(?:(?:global|us-gov|[a-z]{2,4})\.)?[a-z][a-z0-9-]*\.(?=[a-z])")
 
 
 def _model_name(model: str) -> str:

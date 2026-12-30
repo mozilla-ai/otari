@@ -22,6 +22,11 @@ from gateway.models.guardrails import GuardrailConfig
 from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.tool_usage import TOOL_ERROR_SENTINEL
 from gateway.services.url_safety import UnsafeURLError, validate_mcp_url
+from gateway.services.web_retrieval_network import (
+    NetworkDeadline,
+    NetworkDeadlineExceeded,
+    read_capped_decoded_body,
+)
 from gateway.types.traces import is_identifier
 
 logger = logging.getLogger(__name__)
@@ -204,6 +209,10 @@ class InProcessGuardrail(Protocol):
     async def check(self, prompt: str, /, **validate_kwargs: Any) -> InProcessVerdict: ...
 
 
+# A verdict is a few kilobytes, so an answer past this from the endpoint an entry names is refused.
+_MAX_VALIDATE_RESPONSE_BYTES = 1024 * 1024
+
+
 def _tenant_endpoint_client() -> httpx.AsyncClient:
     """Public addresses only, no redirects, as for every tenant-chosen destination; the operator's
     ``default_url`` may be a local sidecar.
@@ -224,10 +233,35 @@ async def _validate_one(
         payload["validate_kwargs"] = cfg.validate_kwargs
     # The credential goes in the header, not the body, since ``/validate`` forbids unknown body
     # fields; never logged.
-    headers = {"Authorization": f"Bearer {credential}"} if credential else None
+    headers = {"Authorization": f"Bearer {credential}"} if credential else {}
+    # The bounded reader decompresses gzip and deflate only, and httpx asks for zstd as well.
+    headers["Accept-Encoding"] = "gzip, deflate"
+    deadline = NetworkDeadline(_DEFAULT_TIMEOUT_S)
+
+    async def answer() -> bytes:
+        # Streamed, so the answer is decompressed and counted as it arrives rather than buffered whole.
+        request = client.build_request("POST", f"{base_url}/validate", json=payload, headers=headers)
+        response = await client.send(request, stream=True)
+        try:
+            response.raise_for_status()
+            body = await read_capped_decoded_body(response, deadline=deadline, max_bytes=_MAX_VALIDATE_RESPONSE_BYTES)
+            if body.truncated:
+                raise GuardrailsNotReachableError(
+                    f"guardrail profile {cfg.profile!r} answered with more than {_MAX_VALIDATE_RESPONSE_BYTES} bytes",
+                    public_detail=_unevaluated_detail(cfg.profile),
+                )
+            return body.content
+        finally:
+            await response.aclose()
+
     try:
-        response = await client.post(f"{base_url}/validate", json=payload, headers=headers)
-        response.raise_for_status()
+        # Sending and reading share one deadline, so an answer slow to start counts too.
+        content = await deadline.run(answer)
+    except NetworkDeadlineExceeded as exc:
+        raise GuardrailsNotReachableError(
+            f"guardrail profile {cfg.profile!r} failed against {base_url}: no answer within {_DEFAULT_TIMEOUT_S:g}s",
+            public_detail=_unevaluated_detail(cfg.profile),
+        ) from exc
     except httpx.HTTPStatusError as exc:
         raise GuardrailsNotReachableError(
             f"guardrail profile {cfg.profile!r} failed against {base_url}: HTTP {exc.response.status_code}",
@@ -245,8 +279,8 @@ async def _validate_one(
             public_detail=_unevaluated_detail(cfg.profile),
         ) from exc
     try:
-        result = response.json()["result"]
-    except (KeyError, TypeError, ValueError) as exc:
+        result = json.loads(content)["result"]
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
         raise GuardrailsNotReachableError(
             f"guardrail profile {cfg.profile!r} returned no readable 'result': {type(exc).__name__}",
             public_detail=_unevaluated_detail(cfg.profile),

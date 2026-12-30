@@ -156,7 +156,7 @@ async def test_web_refusal_after_code_admission_releases_the_container_claim() -
     web_policy: Any = _WebOff()
     claimed = frozenset({CODE_EXECUTION_TOOL_NAME, WEB_SEARCH_TOOL_NAME})
     answers = await _admit_candidates(
-        _chat_adapter(), ctx, code, [CandidateTools(claimed=claimed)], web_policy=web_policy
+        _chat_adapter(), ctx, code, [CandidateTools(claimed=claimed)], web_policy=web_policy, claims={}
     )
 
     refusal = answers[claimed]
