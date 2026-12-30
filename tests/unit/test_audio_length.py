@@ -1,5 +1,6 @@
 """The length of an uploaded audio file, read from the file itself."""
 
+import errno
 import io
 import struct
 import wave
@@ -273,3 +274,19 @@ def test_a_webm_file_out_of_file_operations_is_measured_by_its_duration(
 
     assert audio_seconds(io.BytesIO(webm(_recording(1), duration=30_000.0) + tail)) == Decimal("30")
     assert audio_seconds(io.BytesIO(webm(_recording(1)) + tail)) is None
+
+
+class _FileOnDisk(io.BytesIO):
+    """ext4 refuses to seek past its largest file size; an in-memory file does not."""
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if offset >= 2**44:
+            raise OSError(errno.EINVAL, "Invalid argument")
+        return super().seek(offset, whence)
+
+
+def test_a_damaged_element_size_past_what_a_file_allows_is_measured_by_the_stated_length() -> None:
+    damaged = b"\xec\x01" + (2**55).to_bytes(7, "big")
+    recording = webm(_recording(1), duration=60_000.0, unknown_sizes=True)
+
+    assert audio_seconds(_FileOnDisk(recording + damaged)) == Decimal("60")

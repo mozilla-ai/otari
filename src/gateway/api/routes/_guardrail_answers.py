@@ -208,6 +208,10 @@ class _ResponsesCalls:
             self._provider_keys.discard(key)
             self._started.pop(key, None)
             self._deltas.pop(key, None)
+        elif key in self._started:
+            unfinished = ("unfinished", len(self._started))
+            self._started[unfinished] = self._started.pop(key)
+            self._deltas[unfinished] = self._deltas.pop(key, {})
         if _is_provider_run(item):
             self._read_provider_run(key, item)
         elif getattr(item, "type", None) == "function_call" or is_caller_run_call(item):

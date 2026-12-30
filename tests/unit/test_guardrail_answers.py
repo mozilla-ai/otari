@@ -1006,3 +1006,41 @@ async def test_a_held_responses_stream_matches_the_final_output_by_call_id(monke
 
     assert one_call == ['{"commands": ["make test"], "type": "exec"}']
     assert other_call == ["echo", "echo two"]
+
+
+@pytest.mark.parametrize("second", ["cut-short", "finished", "run-by-the-provider"])
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_keeps_an_unfinished_call_whose_place_is_reused(
+    monkeypatch: pytest.MonkeyPatch, second: str
+) -> None:
+    first = [_added(0, _call("", call_id="call_1")), _arguments_delta(0, "echo one")]
+    if second == "run-by-the-provider":
+        contained = _shell_in_a_container().model_dump(mode="json")
+        after: list[Any] = [_added(0, contained), _done(0, contained)]
+    else:
+        after = [_added(0, _call("", call_id="call_2")), _arguments_delta(0, "echo two")]
+        after += [_done(0, _call("echo two", call_id="call_2"))] if second == "finished" else []
+
+    seen = await _checked_in_stream(monkeypatch, *first, *after)
+
+    assert sorted(seen) == (["echo one"] if second == "run-by-the-provider" else ["echo one", "echo two"])
+
+
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_tells_calls_with_no_place_apart_by_item_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unplaced(item_id: str, delta: str) -> list[Any]:
+        item = _call("", call_id=f"call_{item_id}", item_id=item_id)
+        return [
+            ResponseOutputItemAddedEvent.model_construct(type="response.output_item.added", item=item),
+            ResponseFunctionCallArgumentsDeltaEvent.model_construct(
+                type="response.function_call_arguments.delta", item_id=item_id, delta=delta
+            ),
+        ]
+
+    one, two = unplaced("fc_1", "echo one"), unplaced("fc_2", "echo two")
+
+    seen = await _checked_in_stream(monkeypatch, one[0], two[0], one[1], two[1])
+
+    assert seen == ["echo one", "echo two"]

@@ -71,7 +71,10 @@ class _Cursor:
         if size <= left:
             self._at += size
             return
-        self._audio.seek(size - left, io.SEEK_CUR)
+        try:
+            self._audio.seek(size - left, io.SEEK_CUR)
+        except OSError as exc:  # A damaged size can lie past what the file system allows.
+            raise _MalformedError from exc
         self._buffer, self._at = b"", 0
 
     def vint(self, *, keep_marker: bool) -> tuple[int, int] | None:
