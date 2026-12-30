@@ -93,8 +93,12 @@ class FakeState:
     discovery_not_found: bool = False
     # Asking what the database can do never answers, so only the gateway's own deadline ends the call.
     discovery_hangs: bool = False
+    discovery_started: threading.Event = field(default_factory=threading.Event)
+    discovery_cancelled: threading.Event = field(default_factory=threading.Event)
     # Closing a client never returns, as a teardown stuck on a dead connection does.
     close_hangs: bool = False
+    close_started: threading.Event = field(default_factory=threading.Event)
+    close_cancelled: threading.Event = field(default_factory=threading.Event)
     # When set, a probe signals ``probe_started`` and then waits, without blocking the event loop, until this is
     # set, so a test can send other requests while one probe is paused.
     probe_gate: threading.Event | None = None
@@ -128,7 +132,12 @@ class FakeVectorDatabase(AnyVector):
 
     async def aclose(self) -> None:
         if self._state.close_hangs:
-            await asyncio.Event().wait()
+            self._state.close_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self._state.close_cancelled.set()
+                raise
         await super().aclose()
 
     def _reach(self) -> None:
@@ -154,7 +163,12 @@ class FakeVectorDatabase(AnyVector):
         if self._state.discovery_not_found:
             raise NotFoundError("fake", 404)
         if self._state.discovery_hangs:
-            await asyncio.Event().wait()
+            self._state.discovery_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self._state.discovery_cancelled.set()
+                raise
         if (gate := self._state.probe_gate) is not None:
             self._state.probe_started.set()
             while not gate.is_set():

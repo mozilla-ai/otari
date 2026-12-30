@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-import time
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -1238,9 +1237,9 @@ def test_a_database_that_never_answers_is_ended_by_the_gateways_deadline(
     assert tested.json()["last_probe"]["ok"] is False
     assert tested.json()["last_probe"]["error"] == "timeout"
     assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
-    started = time.monotonic()
+    fake_db.state.discovery_cancelled.clear()
     assert run_removals(client, fake_db) == 1
-    assert time.monotonic() - started < 3
+    assert fake_db.state.discovery_cancelled.is_set()
     (leftover,) = _leftovers(test_db)
     assert leftover.last_error == "timeout"
 
@@ -1560,12 +1559,11 @@ def test_a_close_that_stalls_after_the_deadline_is_abandoned_in_time(
     gateway_logger.addHandler(caplog.handler)
     try:
         with caplog.at_level(logging.WARNING, logger=gateway_logger.name):
-            started = time.monotonic()
-            run_removals(client, fake_db)
-            elapsed = time.monotonic() - started
+            assert run_removals(client, fake_db) == 1
     finally:
         gateway_logger.removeHandler(caplog.handler)
-    assert elapsed < 3
+    assert fake_db.state.close_started.is_set()
+    assert fake_db.state.close_cancelled.is_set()
     assert "did not close in time" in caplog.text
     (leftover,) = _leftovers(test_db)
     assert leftover.last_error == "timeout"

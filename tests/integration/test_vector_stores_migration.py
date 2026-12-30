@@ -357,7 +357,7 @@ def test_the_downgrade_waits_for_a_store_being_written_and_is_refused_once_it_is
         )
         thread = threading.Thread(target=downgrade)
         thread.start()
-        asyncio.run(until_a_session_waits_on_a_lock(db_session_factory))
+        asyncio.run(until_a_session_waits_on_a_lock(db_session_factory, within=60.0, thread=thread))
         transaction.commit()
         thread.join(60)
 
@@ -628,7 +628,11 @@ def test_searchable_files_are_recorded_per_index_while_a_worker_is_mid_file_on_p
                 {"generation": just_done},
             )
             migration.start()
-            asyncio.run(until_a_session_waits_on_a_lock(lambda: Session(engine)))
+            asyncio.run(
+                until_a_session_waits_on_a_lock(
+                    lambda: Session(engine), within=60.0, thread=migration, failures=failures
+                )
+            )
         migration.join(timeout=60)
         assert not migration.is_alive()
         assert failures == []
@@ -693,7 +697,11 @@ def test_a_searchable_file_being_removed_does_not_deadlock_the_publications_revi
         with engine.begin() as removal:
             removal.execute(text("SELECT 1 FROM vector_store_files WHERE file_id = 'going' FOR UPDATE"))
             migration.start()
-            asyncio.run(until_a_session_waits_on_a_lock(lambda: Session(engine)))
+            asyncio.run(
+                until_a_session_waits_on_a_lock(
+                    lambda: Session(engine), within=60.0, thread=migration, failures=failures
+                )
+            )
             removal.execute(text("DELETE FROM vector_store_files WHERE file_id = 'going'"))
         migration.join(timeout=60)
         assert not migration.is_alive()
@@ -774,7 +782,11 @@ def test_going_back_comes_and_goes_beside_a_worker_that_holds_a_store_on_postgre
         with engine.begin() as worker:
             worker.execute(text("SELECT 1 FROM vector_stores WHERE id = 'vs_back' FOR UPDATE"))
             migration.start()
-            asyncio.run(until_a_session_waits_on_a_lock(lambda: Session(engine)))
+            asyncio.run(
+                until_a_session_waits_on_a_lock(
+                    lambda: Session(engine), within=60.0, thread=migration, failures=failures
+                )
+            )
             worker.execute(text("SELECT 1 FROM vector_store_reindexes WHERE id = 'vsri_1' FOR UPDATE"))
         migration.join(timeout=60)
         assert not migration.is_alive()
@@ -842,7 +854,11 @@ def test_re_index_costs_come_and_go_beside_a_worker_that_holds_a_store_on_postgr
         with engine.begin() as worker:
             worker.execute(text("SELECT 1 FROM vector_stores WHERE id = 'vs_costs' FOR UPDATE"))
             migration.start()
-            asyncio.run(until_a_session_waits_on_a_lock(lambda: Session(engine)))
+            asyncio.run(
+                until_a_session_waits_on_a_lock(
+                    lambda: Session(engine), within=60.0, thread=migration, failures=failures
+                )
+            )
             worker.execute(text("SELECT 1 FROM vector_store_reindexes WHERE id = 'vsri_costs' FOR UPDATE"))
         migration.join(timeout=60)
         assert not migration.is_alive()
