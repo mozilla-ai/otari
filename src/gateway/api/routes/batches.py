@@ -57,6 +57,7 @@ from gateway.core.usage import cache_read_tokens_of
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
 from gateway.models.inference import BatchRecord
+from gateway.models.money import MAX_USD_COST
 from gateway.models.pricing import ModelPricing
 from gateway.models.usage import UsageLog
 from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, BillingPort, InsufficientFundsError
@@ -177,6 +178,9 @@ BATCH_HOLD = timedelta(hours=50)
 
 _BATCH_UNBILLED_FIELDS = frozenset({"model", "max_tokens", "max_completion_tokens", "max_output_tokens", "metadata"})
 
+# A caller names the cap and the choices, so their product needs a bound that keeps the price computable.
+_MAX_LINE_OUTPUT_TOKENS = 2**31 - 1
+
 
 def _batch_choices(body: dict[str, Any]) -> int:
     """``n`` choices share the cap, so the line may write that many times the tokens one allows."""
@@ -203,15 +207,15 @@ def batch_estimate(
         per_choice: int = (
             declared if isinstance(declared, int) and not isinstance(declared, bool) and declared >= 0 else unset
         )
-        # The product of the choices is held as it is, so it is not capped a second time per choice.
+        output_tokens = clamp_output_tokens(per_choice, model_output_limit) * _batch_choices(body)
         total += estimate_cost(
             pricing,
             prompt_chars=len(json.dumps(billed, default=str)),
-            max_output_tokens=clamp_output_tokens(per_choice, model_output_limit) * _batch_choices(body),
+            max_output_tokens=min(output_tokens, _MAX_LINE_OUTPUT_TOKENS),
             default_output_tokens=default_output_tokens,
             facts=PriceFacts(batch=True),
         )
-    return total
+    return min(total, MAX_USD_COST)
 
 
 _BATCH_BILLS = "each line's tokens: price it per million input and output tokens"
@@ -231,6 +235,13 @@ def _batch_pricing_refusal(
 
 def _served_location(resolved: ResolvedProvider) -> str | None:
     return HostedRegionIndex.data_location_of(resolved.instance) if resolved.deployment_paid else None
+
+
+def _holding_provider(record: BatchRecord | None, provider: str) -> str:
+    """A hosted provider's own name may no longer resolve to the region that holds the batch."""
+    if record is not None and HostedRegionIndex.parent_of(record.provider) == provider:
+        return record.provider
+    return provider
 
 
 async def log_batch_usage(
@@ -800,7 +811,7 @@ async def retrieve_batch(
     organization_id = await organization_for_workspace_id(db, workspace_id)
     provider_enum, provider_kwargs, _ = await resolve_provider_by_name(
         config,
-        provider,
+        _holding_provider(record, provider),
         port=model_provider_port_on(raw_request, db),
         country_gate=await country_gate_for(
             config, raw_request, db, organization_id, api_key=api_key, accepted_work=True
@@ -837,7 +848,7 @@ async def cancel_batch(
     organization_id = await organization_for_workspace_id(db, workspace_id)
     provider_enum, provider_kwargs, _ = await resolve_provider_by_name(
         config,
-        provider,
+        _holding_provider(record, provider),
         port=model_provider_port_on(raw_request, db),
         country_gate=await country_gate_for(
             config, raw_request, db, organization_id, api_key=api_key, accepted_work=True
@@ -1004,7 +1015,7 @@ async def retrieve_batch_results(
     origin_organization_id = await organization_for_workspace_id(db, origin_workspace_id)
     provider_enum, provider_kwargs, deployment_paid = await resolve_provider_by_name(
         config,
-        provider,
+        _holding_provider(record, provider),
         port=model_provider_port_on(raw_request, db),
         country_gate=await country_gate_for(
             config, raw_request, db, origin_organization_id, api_key=api_key, accepted_work=True

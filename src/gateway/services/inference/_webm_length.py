@@ -134,7 +134,10 @@ def webm_seconds(audio: BinaryIO) -> Decimal | None:
         return _walk(_Cursor(audio, _Budget()), walk)
     except (_MalformedError, _OverBudgetError):
         # Blocks counted by a walk cut short are a floor, so they only answer beside a stated length.
-        return None if walk.declared is None else walk.seconds()
+        if walk.declared is None:
+            return None
+        walk.drop_untimed_cluster()
+        return walk.seconds()
 
 
 class _Span:
@@ -153,18 +156,24 @@ class _Walk:
     """
 
     def __init__(self) -> None:
+        self.info_read = False
         self.scale = _DEFAULT_TIMESTAMP_SCALE
         self.declared: Decimal | None = None
         self.file = _Span()
         # A Cluster's blocks are held until it ends since its Timestamp may follow them.
         self.cluster = _Span()
-        self.cluster_start = 0
+        self.cluster_start: int | None = None
 
     def fold(self) -> None:
         cluster = self.cluster
         if cluster.first is not None and cluster.end is not None:
-            self.file.add(self.cluster_start + cluster.first, self.cluster_start + cluster.end)
-        self.cluster, self.cluster_start = _Span(), 0
+            start = self.cluster_start or 0
+            self.file.add(start + cluster.first, start + cluster.end)
+        self.cluster, self.cluster_start = _Span(), None
+
+    def drop_untimed_cluster(self) -> None:
+        if self.cluster_start is None:
+            self.cluster = _Span()
 
     def seconds(self) -> Decimal | None:
         self.fold()
@@ -188,9 +197,9 @@ def _walk(cursor: _Cursor, walk: _Walk) -> Decimal | None:
             continue
         if size is None:
             raise _MalformedError
-        if element_id == _INFO:
+        if element_id == _INFO and not walk.info_read:
+            walk.info_read = True
             walk.scale, duration = _info(cursor.take(size), cursor.budget)
-            # The first Info carries the Duration; a later one repeats it and may omit it.
             if duration is not None:
                 walk.declared = duration * walk.scale / _NANOSECONDS
         elif element_id == _CLUSTER_TIMESTAMP:

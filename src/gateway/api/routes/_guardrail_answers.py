@@ -129,8 +129,13 @@ def _deltas(dialect: str, event: Any) -> list[_Delta]:
         kind = getattr(event, "type", None)
         if kind in ("response.output_text.delta", "response.refusal.delta"):
             deltas.append(_Delta(("text", event.item_id, event.content_index), event.delta))
-        elif kind in ("response.function_call_arguments.delta", "response.custom_tool_call_input.delta"):
-            deltas.append(_Delta(("call", event.item_id), event.delta))
+        elif kind in (
+            "response.function_call_arguments.delta",
+            "response.custom_tool_call_input.delta",
+            "response.shell_call_command.delta",
+        ):
+            # An item's id may be absent or differ between events; its place in the output does not.
+            deltas.append(_Delta(("call", event.output_index), event.delta))
     return deltas
 
 
@@ -153,19 +158,34 @@ def _tool_names(dialect: str, event: Any) -> list[tuple[tuple[Any, ...], str]]:
             and getattr(event, "type", None) == "response.output_item.added"
             and (getattr(item, "type", None) == "function_call" or is_caller_run_call(item))
         ):
-            return [(("call", item.id), _call_name(item))]
+            return [(("call", event.output_index), _call_name(item))]
     return []
 
 
-def _complete_call(dialect: str, event: Any) -> tuple[tuple[Any, ...], str, str] | None:
+def _added_arguments(dialect: str, event: Any) -> tuple[tuple[Any, ...], str] | None:
+    """Read only where no delta or finished item follows, so they are kept apart from the deltas."""
+    if dialect != "responses" or getattr(event, "type", None) != "response.output_item.added":
+        return None
+    arguments = _call_arguments(event.item)
+    return None if arguments is None else (("call", event.output_index), arguments)
+
+
+def _finished_items(dialect: str, event: Any) -> list[tuple[tuple[Any, ...], Any]]:
     """A provider may send a call's arguments only here, so they replace whatever the deltas
     assembled.
     """
-    item = getattr(event, "item", None)
-    if dialect != "responses" or item is None or getattr(event, "type", None) != "response.output_item.done":
-        return None
-    arguments = _call_arguments(item)
-    return None if arguments is None else (("call", item.id), _call_name(item), arguments)
+    if dialect != "responses":
+        return []
+    kind = getattr(event, "type", None)
+    if kind == "response.output_item.done":
+        return [(("call", event.output_index), event.item)]
+    return []
+
+
+def _final_output(dialect: str, event: Any) -> list[Any]:
+    if dialect != "responses" or getattr(event, "type", None) not in ("response.completed", "response.incomplete"):
+        return []
+    return list(event.response.output)
 
 
 def _provider_call(dialect: str, event: Any) -> tuple[Any, ...] | None:
@@ -188,6 +208,7 @@ async def guarded_stream(
         events: list[Any] = []
         texts: dict[tuple[Any, ...], str] = {}
         names: dict[tuple[Any, ...], str] = {}
+        added: dict[tuple[Any, ...], str] = {}
         provider_calls: set[tuple[Any, ...]] = set()
         usage: CompletionUsage | None = None
         async for event in stream:
@@ -199,9 +220,28 @@ async def guarded_stream(
                 provider_calls.add(provider_call)
             for delta in _deltas(dialect, event):
                 texts[delta.channel] = texts.get(delta.channel, "") + delta.text
-            if (complete := _complete_call(dialect, event)) is not None:
-                key, name, arguments = complete
-                names[key], texts[key] = name, arguments
+            if (carried := _added_arguments(dialect, event)) is not None:
+                added[carried[0]] = carried[1]
+            for key, item in _finished_items(dialect, event):
+                if getattr(item, "type", None) == "shell_call" and not is_caller_run_call(item):
+                    for read in (names, texts, added):
+                        read.pop(key, None)
+                elif (arguments := _call_arguments(item)) is not None:
+                    names[key], texts[key] = _call_name(item), arguments
+            for index, item in enumerate(_final_output(dialect, event)):
+                key = ("call", index)
+                if getattr(item, "type", None) == "shell_call" and not is_caller_run_call(item):
+                    if names.get(key) == _call_name(item):
+                        for read in (names, texts, added):
+                            read.pop(key, None)
+                elif (arguments := _call_arguments(item)) is not None:
+                    # The final output may leave out an item already sent, which shifts the places after it.
+                    assembled = texts.get(key) or added.get(key, "")
+                    if names.get(key, _call_name(item)) != _call_name(item) or not arguments.startswith(assembled):
+                        key = ("call", "final", index)
+                    names[key], texts[key] = _call_name(item), arguments
+        for key, arguments in added.items():
+            texts.setdefault(key, arguments)
         # A call with no argument text is still checked, as a finished answer's call is: Messages
         # reads it as an empty object, the other dialects as the empty string they carry.
         for key in names:

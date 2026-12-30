@@ -12,11 +12,15 @@ from any_llm.types.messages import MessageResponse
 from fastapi import Response
 from openai.types.responses import (
     ResponseApplyPatchToolCall,
+    ResponseCompletedEvent,
     ResponseComputerToolCall,
+    ResponseFunctionCallArgumentsDeltaEvent,
     ResponseFunctionShellToolCall,
     ResponseFunctionToolCall,
+    ResponseIncompleteEvent,
     ResponseOutputItemAddedEvent,
     ResponseOutputItemDoneEvent,
+    ResponseShellCallCommandDeltaEvent,
 )
 from openai.types.responses.response_output_item import LocalShellCall
 
@@ -544,11 +548,14 @@ async def test_a_held_responses_stream_reads_each_call_once_however_its_argument
         seen.append(text)
         return await _flag(guardrails, text, **kwargs)
 
+    places = {"fc_1": 0, "ct_1": 1, "fc_2": 2}
+
     def _item(event: str, item_id: str, kind: str, name: str, **arguments: str) -> SimpleNamespace:
-        return SimpleNamespace(type=event, item=SimpleNamespace(type=kind, id=item_id, name=name, **arguments))
+        item = SimpleNamespace(type=kind, id=item_id, name=name, **arguments)
+        return SimpleNamespace(type=event, output_index=places[item_id], item=item)
 
     def _delta(event: str, item_id: str, text: str) -> SimpleNamespace:
-        return SimpleNamespace(type=event, item_id=item_id, delta=text)
+        return SimpleNamespace(type=event, output_index=places[item_id], item_id=item_id, delta=text)
 
     monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", _record)
     guardrails = RequestGuardrails(
@@ -719,3 +726,156 @@ async def test_a_held_responses_stream_reads_a_computer_call_once_it_completes(
         [event async for event in guarded_stream(_events(*events), guardrails, "responses", lambda _: None)]
 
     assert seen == ['[{"text": "a forbidden answer", "type": "type"}]']
+
+
+async def _checked_in_stream(monkeypatch: pytest.MonkeyPatch, *events: Any) -> list[str]:
+    """Each tool call text the guardrail is given for a Responses stream it lets through."""
+    seen: list[str] = []
+
+    async def _allow(guardrails: list[GuardrailConfig], text: str, **_: object) -> GuardrailVerdict:
+        seen.append(text)
+        return GuardrailVerdict(
+            results=[GuardrailResult(profile=g.profile, mode=g.mode, valid=True) for g in guardrails]
+        )
+
+    monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", _allow)
+    guardrails = RequestGuardrails(
+        [GuardrailConfig(profile="mod", mode="block", on=["tool_calls"])], response=Response()
+    )
+    [event async for event in guarded_stream(_events(*events), guardrails, "responses", lambda _: None)]
+    return seen
+
+
+def _function(arguments: str, *, item_id: str | None = None) -> dict[str, Any]:
+    return ResponseFunctionToolCall(
+        type="function_call", id=item_id, call_id="call_1", name="run", arguments=arguments
+    ).model_dump(mode="json", exclude_none=True)
+
+
+def _arguments_delta(index: int, delta: str, *, item_id: str = "fc_1") -> ResponseFunctionCallArgumentsDeltaEvent:
+    return ResponseFunctionCallArgumentsDeltaEvent(
+        type="response.function_call_arguments.delta",
+        item_id=item_id,
+        output_index=index,
+        delta=delta,
+        sequence_number=index,
+    )
+
+
+def _terminal(kind: str, *output: dict[str, Any]) -> ResponseCompletedEvent | ResponseIncompleteEvent:
+    event = ResponseCompletedEvent if kind == "response.completed" else ResponseIncompleteEvent
+    response = {
+        "id": "resp_1",
+        "created_at": 0,
+        "model": "m",
+        "object": "response",
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+        "output": list(output),
+    }
+    return event.model_validate({"type": kind, "sequence_number": 9, "response": response})
+
+
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_reads_one_call_whatever_item_ids_its_events_carry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = await _checked_in_stream(
+        monkeypatch,
+        _added(0, _function("", item_id="fc_a")),
+        _arguments_delta(0, "echo hello", item_id="fc_b"),
+    )
+
+    assert seen == ["echo hello"]
+
+
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_reads_two_calls_that_carry_no_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = await _checked_in_stream(
+        monkeypatch,
+        _added(0, _function("")),
+        _done(0, _function("echo one")),
+        _added(1, _function("")),
+        _done(1, _function("echo two")),
+    )
+
+    assert seen == ["echo one", "echo two"]
+
+
+@pytest.mark.parametrize("deltas", [[], ["echo ", "hello"]], ids=["no-delta", "with-deltas"])
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_reads_arguments_an_added_item_carries(
+    monkeypatch: pytest.MonkeyPatch, deltas: list[str]
+) -> None:
+    seen = await _checked_in_stream(
+        monkeypatch,
+        _added(0, _function("echo hello")),
+        *(_arguments_delta(0, delta) for delta in deltas),
+    )
+
+    assert seen == ["echo hello"]
+
+
+@pytest.mark.parametrize("kind", ["response.completed", "response.incomplete"])
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_reads_the_calls_the_final_output_carries(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    seen = await _checked_in_stream(
+        monkeypatch,
+        _added(0, _function("")),
+        _arguments_delta(0, "echo"),
+        _terminal(kind, _function("echo one"), _function("echo two")),
+    )
+
+    assert seen == ["echo one", "echo two"]
+
+
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_reads_a_call_the_final_output_leaves_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = await _checked_in_stream(
+        monkeypatch,
+        _added(0, _function("")),
+        _done(0, _function("echo one")),
+        _terminal("response.completed", _function("echo two")),
+    )
+
+    assert seen == ["echo one", "echo two"]
+
+
+@pytest.mark.parametrize("ending", ["done", "completed"])
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_does_not_read_a_shell_the_provider_runs(
+    monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    unplaced = _shell().model_dump(mode="json") | {"environment": None}
+    contained = _shell_in_a_container().model_dump(mode="json")
+    last = _done(0, contained) if ending == "done" else _terminal("response.completed", contained)
+
+    seen = await _checked_in_stream(monkeypatch, _added(0, unplaced), _command_delta("make test"), last)
+
+    assert seen == []
+
+
+def _command_delta(delta: str) -> ResponseShellCallCommandDeltaEvent:
+    return ResponseShellCallCommandDeltaEvent(
+        type="response.shell_call_command.delta", output_index=0, command_index=0, delta=delta, sequence_number=1
+    )
+
+
+@pytest.mark.parametrize("finished", [False, True], ids=["cut-short", "finished"])
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_reads_a_shell_command_from_its_deltas(
+    monkeypatch: pytest.MonkeyPatch, finished: bool
+) -> None:
+    started = _shell().model_dump(mode="json") | {"action": {"type": "exec", "commands": []}}
+    done = [_done(0, _shell().model_dump(mode="json"))] if finished else []
+
+    seen = await _checked_in_stream(
+        monkeypatch, _added(0, started), _command_delta("make "), _command_delta("test"), *done
+    )
+
+    assert seen == (['{"commands": ["make test"], "type": "exec"}'] if finished else ["make test"])

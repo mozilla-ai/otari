@@ -1,5 +1,6 @@
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -17,8 +18,12 @@ from gateway.api.routes.batches import (
     _authorize_record,
     _lifecycle_workspace_id,
     batch_estimate,
+    cancel_batch,
+    retrieve_batch,
+    retrieve_batch_results,
 )
 from gateway.log_config import logger as gateway_logger
+from gateway.models.money import MAX_USD_COST
 from gateway.models.pricing import ModelPricing
 from gateway.services.batch_service import record_batch
 
@@ -393,3 +398,79 @@ def test_a_batch_line_asking_for_no_usable_number_of_choices_holds_one(choices: 
     # Only the characters ``n`` itself adds to the prompt may differ.
     held = batch_estimate(pricing, [some], default_output_tokens=0)
     assert one_choice <= held <= one_choice + 4 * _output_price()
+
+
+def test_a_batch_line_holds_more_output_than_a_response_may_report() -> None:
+    line = BatchRequestItem(custom_id="a", body={"max_tokens": 32_000, "n": 100})
+
+    held = batch_estimate(_per_token_pricing(), [line], default_output_tokens=0)
+
+    assert held >= 100 * 32_000 * _output_price()
+
+
+@pytest.mark.parametrize("body", [{"max_tokens": 4_000, "n": 10**30}, {"max_tokens": 10**30}], ids=["n", "max_tokens"])
+def test_a_batch_line_holds_a_bounded_number_of_output_tokens(body: dict[str, object]) -> None:
+    line = BatchRequestItem(custom_id="a", body=body)
+
+    held = batch_estimate(_per_token_pricing(), [line], default_output_tokens=0)
+
+    bound = (2**31 - 1) * _output_price()
+    assert bound <= held < bound + 100 * _output_price()
+    assert held <= MAX_USD_COST
+
+
+def test_a_batch_estimate_never_exceeds_the_largest_amount_that_can_be_stored() -> None:
+    line = BatchRequestItem(custom_id="a", body={"max_tokens": 10**30})
+    pricing = ModelPricing(model_key="openai:gpt-4o", input_price_per_million=1e9, output_price_per_million=1e9)
+
+    assert batch_estimate(pricing, [line], default_output_tokens=0) == MAX_USD_COST
+
+
+class _Resolved(Exception):
+    """Stops a route once it has named the provider to resolve."""
+
+
+@pytest.mark.parametrize("route", [retrieve_batch, cancel_batch, retrieve_batch_results])
+@pytest.mark.parametrize(
+    ("accepted_by", "asked", "resolved"),
+    [
+        ("acme@sg", "acme", "acme@sg"),
+        ("acme@sg", "acme@eu", "acme@eu"),
+        ("other@sg", "acme", "acme"),
+        (None, "acme", "acme"),
+    ],
+    ids=["its-region", "a-named-region", "another-provider", "no-record"],
+)
+@pytest.mark.asyncio
+async def test_a_batch_is_read_from_the_region_that_accepted_it(
+    monkeypatch: pytest.MonkeyPatch,
+    route: Callable[..., Awaitable[object]],
+    accepted_by: str | None,
+    asked: str,
+    resolved: str,
+) -> None:
+    module = "gateway.api.routes.batches"
+    record = None if accepted_by is None else SimpleNamespace(provider=accepted_by)
+    resolve = AsyncMock(side_effect=_Resolved)
+    monkeypatch.setattr("gateway.services.providers._hosted_name_index._providers", frozenset({"acme", "other"}))
+    monkeypatch.setattr(f"{module}.get_batch_record", AsyncMock(return_value=record))
+    monkeypatch.setattr(f"{module}._authorize_record", MagicMock())
+    for name in ("_lifecycle_workspace_id", "organization_for_workspace_id", "country_gate_for"):
+        monkeypatch.setattr(f"{module}.{name}", AsyncMock())
+    monkeypatch.setattr(f"{module}.model_provider_port_on", MagicMock())
+    monkeypatch.setattr(f"{module}.resolve_provider_by_name", resolve)
+    extra = {"log_writer": MagicMock(), "batch_results": MagicMock()} if route is retrieve_batch_results else {}
+
+    with pytest.raises(_Resolved):
+        await route(
+            batch_id="batch_1",
+            provider=asked,
+            raw_request=MagicMock(),
+            auth_result=(None, True),
+            db=AsyncMock(),
+            config=MagicMock(),
+            **extra,
+        )
+
+    assert resolve.await_args is not None
+    assert resolve.await_args.args[1] == resolved
