@@ -15,7 +15,7 @@ from any_llm import LLMProvider
 from any_llm.types.model import Model
 from sqlalchemy import Engine, delete, event, select, update
 from sqlalchemy import inspect as sa_inspect
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
@@ -1079,6 +1079,36 @@ async def test_removing_a_model_keeps_its_pricing_history(
     assert len(await _versions(async_db, "openai:gpt-4o")) == 1
 
 
+async def test_a_refresh_dialed_on_the_old_connection_repoints_nothing(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing comes from the credential the dial started with, so a provider
+    repointed while it was in flight must not take that listing's models or
+    prices."""
+    _defaults(monkeypatch, {"gpt-5": ("3", "12")})
+    service = _service(async_db)
+    _discovery(monkeypatch)
+    await service.create_provider(HostedProviderCreateRequest(provider="openai", api_key=KEY, api_base="https://a/v1"))
+    dial = DIAL
+
+    async def _repoint_then_answer(impl_name: str, **kwargs: object) -> ProviderDiscovery:
+        await service.update_provider(
+            "openai", HostedProviderUpdateRequest(api_base="https://b/v1", api_key="sk-live-moved-4321")
+        )
+        return ProviderDiscovery(
+            provider=impl_name, models=[Model(id="gpt-5", object="model", created=0, owned_by=impl_name)]
+        )
+
+    monkeypatch.setattr(dial, _repoint_then_answer)
+
+    outcome = await service.refresh_models("openai")
+
+    assert outcome.added == []
+    assert outcome.error is not None
+    assert await _offered(async_db, "openai") == {}
+    assert await _versions(async_db, "openai:gpt-5") == []
+
+
 async def test_refresh_offers_only_what_is_new_and_moves_a_seeded_price(
     async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2096,6 +2126,29 @@ async def test_a_change_to_a_provider_drops_its_cached_listing(
 
     cache.set("openai", [Model(id="stale", object="model", created=0, owned_by="openai")])
     await service.delete_provider("openai")
+    assert cache.stale("openai") is None
+
+
+async def test_a_data_location_change_whose_name_refresh_fails_is_still_saved_and_uncached(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The change commits before the refresh runs, so a database error there is the
+    next refresh's to fix, not a failed save that also leaves the old listing
+    cached."""
+    service = _service(async_db)
+    _discovery(monkeypatch, "gpt-4o")
+    await service.create_provider(HostedProviderCreateRequest(provider="openai", api_key=KEY))
+    cache = get_model_cache()
+    cache.set("openai", [Model(id="stale", object="model", created=0, owned_by="openai")])
+
+    async def _fail(*_args: object, **_kwargs: object) -> None:
+        raise OperationalError("SELECT 1", {}, Exception("the connection went away"))
+
+    monkeypatch.setattr("gateway.services.providers._hosted_provider_service.refresh_hosted_name_index", _fail)
+
+    updated = await service.update_provider("openai", HostedProviderUpdateRequest(data_location="EU"))
+
+    assert updated.data_location == "EU"
     assert cache.stale("openai") is None
 
 

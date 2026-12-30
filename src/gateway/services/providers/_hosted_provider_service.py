@@ -98,7 +98,12 @@ from gateway.services.pricing import DeploymentPricingService
 from gateway.services.provider_kwargs import configured_instances
 from gateway.services.providers._configured_provider_import import plan_import
 from gateway.services.providers._deployment_provider_move import PlannedMove, plan_move
-from gateway.services.providers._hosted_catalog_sweep import UNDECRYPTABLE, HostedCatalogSweep, LiveByoPairs
+from gateway.services.providers._hosted_catalog_sweep import (
+    REMOVED_MID_SWEEP,
+    UNDECRYPTABLE,
+    HostedCatalogSweep,
+    LiveByoPairs,
+)
 from gateway.services.providers._hosted_credentials import (
     ResolvedHostedProvider,
     client_args_of,
@@ -368,10 +373,17 @@ class HostedProviderService:
             await self.providers.save(row)
             public = self._public(source)
         remember_hosted_zero_data_retention(row.name, row.zero_data_retention)
-        if "data_location" in request.model_fields_set:
-            await refresh_hosted_name_index(self.uow, self.config)
         # The cached listing was made on what this request may just have changed.
         get_model_cache().clear(row.name)
+        if "data_location" in request.model_fields_set:
+            # The save is committed, so a failed refresh is left to the periodic one.
+            try:
+                await refresh_hosted_name_index(self.uow, self.config)
+            except Exception:
+                logger.warning(
+                    "Hosted provider name refresh after an update failed; the next refresh will retry",
+                    exc_info=True,
+                )
         return public
 
     async def add_region(self, provider: str, request: HostedProviderRegionCreateRequest) -> HostedProviderPublic:
@@ -763,12 +775,13 @@ class HostedProviderService:
             current = await self._provider_or_raise(provider)
             # A provider replaced, repointed or set to serve unlisted models during the dial is not
             # held to a listing that is no longer its own.
-            counts = (
-                current.identity == dialed
-                and current.credential(quiet=True) == credential
-                and listing_counts(discovery, serves_unlisted=current.serves_unlisted_models)
+            if current.identity != dialed or current.credential(quiet=True) != credential:
+                return HostedModelsRefreshPublic(added=[], repriced=[], count=len(offered), error=REMOVED_MID_SWEEP)
+            delisted = (
+                await self.offers.record_listing(provider, listed)
+                if listing_counts(discovery, serves_unlisted=current.serves_unlisted_models)
+                else NOT_DELISTED
             )
-            delisted = await self.offers.record_listing(provider, listed) if counts else NOT_DELISTED
             repriced = await self.offers.reseed(provider, defaults, serves_unlisted=source.serves_unlisted_models)
             await self.offers.offer(provider, added, defaults, serves_unlisted=source.serves_unlisted_models)
         return HostedModelsRefreshPublic(

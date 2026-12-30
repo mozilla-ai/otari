@@ -2337,15 +2337,17 @@ def _coerce_scalar_env(value: str, annotation: Any) -> Any:
 
 
 def _bridge_yaml_fields_to_env(config: GatewayConfig, yaml_set_fields: set[str]) -> None:
-    """os.environ.setdefault keeps an already-set OTARI_<FIELD> winning; booleans are lowercased to
-    the spellings every otari_env() consumer parses.
+    """An already-set OTARI_<FIELD> wins, as every reader treats an empty one as unset; booleans are
+    lowercased to the spellings every otari_env() consumer parses.
     """
     for field_name in yaml_set_fields:
         value = getattr(config, field_name)
         if value is None:
             continue
         serialized = ("true" if value else "false") if isinstance(value, bool) else str(value)
-        os.environ.setdefault(f"{OTARI_ENV_PREFIX}{field_name.upper()}", serialized)
+        env_name = f"{OTARI_ENV_PREFIX}{field_name.upper()}"
+        if not os.environ.get(env_name):
+            os.environ[env_name] = serialized
 
 
 # Fields an empty ``OTARI_<FIELD>`` switches off, where every other field reads an empty variable as unset.

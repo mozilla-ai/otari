@@ -7,6 +7,7 @@ from sqlalchemy import ColumnElement, CursorResult, delete, func, or_, select, u
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
+from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.provider_keys import (
     OrgProviderKey,
@@ -118,6 +119,20 @@ class OrgProviderKeyRepository(
             )
         )
         return result.scalars().first()
+
+    async def lock(self, key_id: uuid.UUID) -> None:
+        """Taken before a rule counts this key's rows, so two changes cannot each count past the
+        other's write. A no-op update takes SQLite's write lock, which has no row locks.
+        """
+        if dialect_name(self.db) == "sqlite":
+            await self.db.execute(
+                update(OrgProviderKey)
+                .where(col(OrgProviderKey.id) == key_id)
+                .values(id=col(OrgProviderKey.id))
+                .execution_options(synchronize_session=False)
+            )
+            return
+        await self.db.execute(select(col(OrgProviderKey.id)).where(col(OrgProviderKey.id) == key_id).with_for_update())
 
     async def get_by_org_provider_name(
         self,

@@ -11,6 +11,7 @@ any-llm can reach a provider; a case that dialed for real would be testing the
 network.
 """
 
+import asyncio
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -214,6 +215,49 @@ async def test_adding_a_provider_offers_its_models_in_one_call(
     assert await _offered(async_db, key.id) == {"gpt-4o": True}
 
 
+async def test_a_new_key_survives_a_model_another_request_offered_mid_dial(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key commits before the offer runs, so a name another request offers
+    while the provider is dialed must not fail the call that just made the key."""
+    organization = await _organization(async_db)
+    organization_id = organization.id
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    _defaults(monkeypatch, {"gpt-4o-2024-08-06": ("2.5", "10"), "gpt-4o-mini": ("0.15", "0.6")})
+    dialed = False
+
+    async def _stub(impl_name: str, **_: object) -> ProviderDiscovery:
+        nonlocal dialed
+        if not dialed:
+            dialed = True
+            made = (await async_db.execute(select(col(OrgProviderKey.id)))).scalar_one()
+            await OrgProviderKeyModelRepository(async_db).create_many(
+                [
+                    OrgProviderKeyModel(
+                        organization_id=organization_id,
+                        org_provider_key_id=made,
+                        model="gpt-4o-2024-08-06",
+                    )
+                ]
+            )
+            await async_db.commit()
+        return ProviderDiscovery(
+            provider=impl_name,
+            models=[
+                Model(id=model, object="model", created=0, owned_by=impl_name)
+                for model in ("gpt-4o-2024-08-06", "gpt-4o-mini")
+            ],
+        )
+
+    monkeypatch.setattr("gateway.services.providers._org_provider_model_service.test_provider_credentials", _stub)
+
+    key = await _service(async_db).add_provider_key(
+        user=owner, request=OrgProviderKeyCreateRequest(provider="openai", name="primary", api_key="sk-live-1234")
+    )
+
+    assert await _offered(async_db, key.id) == {"gpt-4o-2024-08-06": True, "gpt-4o-mini": True}
+
+
 async def test_a_key_survives_the_offer_that_follows_it_failing(
     async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -373,6 +417,42 @@ async def test_a_refresh_never_unlists_a_model_the_provider_dropped(
     result = await _service(async_db).refresh_models(user=owner, key_id=key_id)
 
     assert result.added == []
+    assert set(await _offered(async_db, key_id)) == {"gpt-4o", "gpt-4o-mini"}
+
+
+async def test_a_refresh_that_loses_the_race_to_an_offer_reports_what_it_landed(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The offered names are read before the provider is dialed, so another
+    request can offer one of them in between; that one is no longer new to this
+    pass."""
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    key_id = await _key(async_db, owner)
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10"), "gpt-4o-mini": ("0.15", "0.6")})
+    dialed = False
+
+    async def _stub(impl_name: str, **_: object) -> ProviderDiscovery:
+        nonlocal dialed
+        if not dialed:
+            dialed = True
+            # The name this pass still counts as new, offered by another request mid-dial.
+            await OrgProviderKeyModelRepository(async_db).create_many(
+                [OrgProviderKeyModel(organization_id=organization.id, org_provider_key_id=key_id, model="gpt-4o")]
+            )
+            await async_db.commit()
+        return ProviderDiscovery(
+            provider=impl_name,
+            models=[
+                Model(id=model, object="model", created=0, owned_by=impl_name) for model in ("gpt-4o", "gpt-4o-mini")
+            ],
+        )
+
+    monkeypatch.setattr("gateway.services.providers._org_provider_model_service.test_provider_credentials", _stub)
+
+    result = await _service(async_db).refresh_models(user=owner, key_id=key_id)
+
+    assert result.added == ["gpt-4o-mini"]
     assert set(await _offered(async_db, key_id)) == {"gpt-4o", "gpt-4o-mini"}
 
 
@@ -746,6 +826,39 @@ async def test_removing_a_model_keeps_its_rate(async_db: AsyncSession, monkeypat
         "openai:gpt-4o",
         "openai:gpt-4o-mini",
     ]
+
+
+async def test_two_removals_at_once_leave_the_key_one_model(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    owner_id = owner.id
+    key_id = await _key(async_db, owner)
+    _discovery(monkeypatch, "gpt-4o", "gpt-4o-mini")
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10"), "gpt-4o-mini": ("0.15", "0.6")})
+    await _service(async_db).refresh_models(user=owner, key_id=key_id)
+    model_ids = [row.id for row in (await _service(async_db).list_models(user=owner, key_id=key_id)).data]
+    await async_db.commit()
+    counted = OrgProviderKeyModelRepository.names_for_key
+
+    async def _slow_count(self: OrgProviderKeyModelRepository, org_provider_key_id: uuid.UUID) -> set[str]:
+        names = await counted(self, org_provider_key_id)
+        # Long enough for the other removal to count too, if nothing holds it back.
+        await asyncio.sleep(0.3)
+        return names
+
+    monkeypatch.setattr(OrgProviderKeyModelRepository, "names_for_key", _slow_count)
+
+    async def _remove(model_id: uuid.UUID) -> None:
+        async with AsyncSession(async_db.bind, expire_on_commit=False) as session:
+            user = await session.get_one(User, owner_id)
+            await _service(session).remove_model(user=user, key_id=key_id, model_id=model_id)
+
+    outcomes = await asyncio.gather(*(_remove(model_id) for model_id in model_ids), return_exceptions=True)
+
+    assert sorted(type(outcome).__name__ for outcome in outcomes) == ["NoneType", "OrgProviderLastModelError"]
+    assert len(await _offered(async_db, key_id)) == 1
 
 
 async def test_removing_the_last_model_is_refused_because_it_would_widen_the_key(

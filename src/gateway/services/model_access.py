@@ -820,17 +820,23 @@ def org_model_refusal(
     enabled = offer.offered.get(model)
     if enabled is None:
         builds = dated_builds(model, offer.offered)
-        shown = () if through_alias else tuple(f"{provider}:{build}" for build in builds)
+
+        def _qualified(names: tuple[str, ...]) -> tuple[str, ...]:
+            return () if through_alias else tuple(f"{provider}:{name}" for name in names)
+
         if builds and not any(offer.offered[build] for build in builds):
             return ModelRefusal(
                 code=MODEL_NOT_SERVING,
                 status_code=HTTPStatus.FORBIDDEN,
-                detail=model_not_serving_detail(selector, offer.key_name, served_as=shown),
+                detail=model_not_serving_detail(selector, offer.key_name, served_as=_qualified(builds)),
             )
+        # Only the builds a caller may send: naming one that is off would answer the retry it invites
+        # with not serving.
+        serving = tuple(build for build in builds if offer.offered[build])
         return ModelRefusal(
             code=MODEL_NOT_FOUND,
             status_code=HTTPStatus.NOT_FOUND,
-            detail=model_not_found_detail(selector, offer.key_name, dated=shown),
+            detail=model_not_found_detail(selector, offer.key_name, dated=_qualified(serving)),
         )
     if not enabled:
         return ModelRefusal(

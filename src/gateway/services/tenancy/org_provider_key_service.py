@@ -617,11 +617,15 @@ class OrgProviderKeyService:
             if await self.keys.get_by_org_slug(organization_id, slug) is not None:
                 raise OrgProviderKeySlugTakenError(slug)
             return slug
-        base = slug_from_name(name)[:56] or provider
+        # Short enough that "-custom" and a number still fit a slug's 64 characters.
+        base = slug_from_name(name)[:52] or provider
         if _slug_problem(base, self.config) is not None:
             base = f"{base}-custom"
         slug, n = base, 2
-        while await self.keys.get_by_org_slug(organization_id, slug) is not None:
+        while (
+            _slug_problem(slug, self.config) is not None
+            or await self.keys.get_by_org_slug(organization_id, slug) is not None
+        ):
             slug, n = f"{base}-{n}", n + 1
         return slug
 

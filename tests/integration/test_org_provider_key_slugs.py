@@ -133,6 +133,24 @@ async def test_a_slug_made_from_the_name_steps_around_a_provider_and_a_taken_slu
 
 
 @pytest.mark.asyncio
+async def test_a_numbered_slug_steps_around_a_configured_instance(async_db: AsyncSession) -> None:
+    _, admin = await _organization(async_db, "acme-slug-numbered")
+    config = GatewayConfig(providers={"vllm-lab-2": {"provider_type": "openai", "api_base": _SYNTHETIC}})
+    keys = OrgProviderKeyService(async_db, config=config)
+
+    slugs = [
+        (
+            await keys.create_key_for_user(
+                user=admin, request=OrgProviderKeyCreateRequest(provider=provider, name="vLLM Lab", api_base=_SYNTHETIC)
+            )
+        ).slug
+        for provider in ("openai", "anthropic")
+    ]
+
+    assert slugs == ["vllm-lab", "vllm-lab-3"]
+
+
+@pytest.mark.asyncio
 async def test_a_slug_survives_a_rename_and_a_new_endpoint(async_db: AsyncSession) -> None:
     _, admin = await _organization(async_db, "acme-slug-fixed")
     keys = OrgProviderKeyService(async_db)

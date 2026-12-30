@@ -273,6 +273,30 @@ async def test_a_stream_is_relayed_byte_for_byte_and_its_trailer_read() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_header_h11_cannot_encode_is_a_relay_error_and_closes_the_connection() -> None:
+    """A caller's own header arrives latin-1 decoded, and a value outside ASCII makes
+    h11 raise on the way out. That is the same refusal as any other unframeable
+    request: an error the route handles rather than one it has never seen."""
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        closed.set()
+        if await asyncio.wait_for(reader.read(65536), timeout=10) == b"":
+            writer.close()
+
+    closed = asyncio.Event()
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    relay = TinfoilRelay(ssl_context=False, port=port, dial_address="127.0.0.1", verifier=VouchingVerifier())
+    try:
+        with pytest.raises(TinfoilRelayError):
+            await relay.send(ENCLAVE, "chat/completions", [("Accept", "text/plain; charset=caf\u00e9")], CIPHERTEXT)
+        await asyncio.wait_for(closed.wait(), timeout=10)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
 async def test_a_whole_response_reports_usage_in_a_header() -> None:
     def respond(request: h11.Request, body: bytes) -> list[h11.Event]:
         return [

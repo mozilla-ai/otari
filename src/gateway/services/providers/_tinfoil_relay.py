@@ -310,7 +310,8 @@ class TinfoilRelay:
                 connection.send(h11.Data(data=body)) or b"",
                 connection.send(h11.EndOfMessage()) or b"",
             ]
-        except h11.LocalProtocolError as exc:
+        except (h11.LocalProtocolError, UnicodeEncodeError) as exc:
+            # h11 encodes a string header as ASCII, and a caller's own header need not be.
             writer.close()
             msg = "the request could not be framed"
             raise TinfoilRelayError(msg) from exc

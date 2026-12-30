@@ -432,6 +432,8 @@ class OrgProviderModelService:
         """
         async with self.uow:
             await self._key_for_user(user, key_id)
+            # Two removals that count past each other would leave no row, which is unnarrowed.
+            await self.keys.lock(key_id)
             row = await self.models.get_in_key(model_id, key_id)
             if row is None:
                 raise OrgProviderModelNotFoundError(model_id)
@@ -497,7 +499,7 @@ class OrgProviderModelService:
             )
 
         added = sorted({model.id for model in discovery.models} - offered)
-        repriced = await self._reprice(user=user, key_id=key_id, added=added)
+        repriced, added = await self._reprice(user=user, key_id=key_id, added=added)
         return OrgProviderModelsRefreshPublic(added=added, repriced=repriced, count=len(offered) + len(added))
 
     async def refresh_pricing(self, *, user: User, key_id: uuid.UUID) -> OrgProviderModelsRefreshPublic:
@@ -507,12 +509,12 @@ class OrgProviderModelService:
         async with self.uow:
             await self._key_for_user(user, key_id)
             count = len(await self.models.names_for_key(key_id))
-        repriced = await self._reprice(user=user, key_id=key_id, added=[])
+        repriced, _ = await self._reprice(user=user, key_id=key_id, added=[])
         return OrgProviderModelsRefreshPublic(added=[], repriced=repriced, count=count)
 
-    async def _reprice(self, *, user: User, key_id: uuid.UUID, added: Sequence[str]) -> list[str]:
+    async def _reprice(self, *, user: User, key_id: uuid.UUID, added: Sequence[str]) -> tuple[list[str], list[str]]:
         """The community lookup is synchronous and walks its dataset per model, so it runs off the
-        loop and outside any transaction.
+        loop and outside any transaction. Answers the models repriced and the ones it offered.
         """
         async with self.uow:
             key = await self._key_for_user(user, key_id)
@@ -522,24 +524,30 @@ class OrgProviderModelService:
             now = normalize_effective_at(None)
             keys_by_model = {row.model: f"{prefix}:{row.model}" for row in offered_rows}
             priced = await self.org_pricing.rates_in_effect(organization_id, keys_by_model.values(), now)
+            offered = {row.model for row in offered_rows}
 
         # A pass may move a rate it seeded and a model no table prices; never the deployment's own
         # list or a rate an admin chose.
         candidates = [row.model for row in offered_rows if _repriceable(priced.get(keys_by_model[row.model]))]
-        defaults = await self._defaults_for(prefix, [*candidates, *added])
+        wanted = [*candidates, *(model for model in added if model not in offered)]
+        defaults = await self._defaults_for(prefix, wanted)
 
         async with self.uow:
             # Re-authorized and re-read rather than carried across, since the transaction ended and
-            # rates are what a concurrent edit moves.
+            # rates are what a concurrent edit moves. Locked, so a second refresh sees what this one
+            # offers instead of inserting it again.
             await self._key_for_user(user, key_id)
+            await self.keys.lock(key_id)
             now = normalize_effective_at(None)
             offered_rows = list(await self.models.list_all_for_key(key_id))
+            offered = {row.model for row in offered_rows}
             keys_by_model = {row.model: f"{prefix}:{row.model}" for row in offered_rows}
             priced = await self.org_pricing.rates_in_effect(organization_id, keys_by_model.values(), now)
             allowed = await self._seedable(organization_id, prefix, candidates)
 
             repriced: list[str] = []
             fresh: list[OrganizationModelPricing] = []
+            fresh_models = [model for model in added if model not in offered]
             for row in offered_rows:
                 model_key = keys_by_model[row.model]
                 default = defaults.get(row.model)
@@ -562,16 +570,16 @@ class OrgProviderModelService:
                 repriced.append(row.model)
             await self.org_pricing.stage_seeded_rates(fresh)
 
-            if added:
+            if fresh_models:
                 await self._offer(
                     key_id=key_id,
                     organization_id=organization_id,
                     prefix=prefix,
-                    models=added,
+                    models=fresh_models,
                     defaults=defaults,
                 )
         await self.refresh_overlay()
-        return sorted(repriced)
+        return sorted(repriced), fresh_models
 
     async def _offer(
         self,

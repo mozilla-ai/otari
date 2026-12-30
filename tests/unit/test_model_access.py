@@ -593,6 +593,22 @@ def test_an_undated_name_with_two_dated_builds_is_not_found_and_names_them(works
     )
 
 
+def test_an_undated_name_with_one_of_two_dated_builds_off_names_only_the_one_it_serves(
+    workspace_id: uuid.UUID,
+) -> None:
+    """Naming a build that is off answers the retry it invites with not serving."""
+    _narrow_anthropic(workspace_id, offered={"claude-x-20250101": True, "claude-x-20250601": False})
+    refusal = org_model_refusal(
+        workspace_id, "anthropic", "claude-x", selector="anthropic:claude-x", through_alias=False
+    )
+    assert refusal is not None
+    assert (refusal.code, refusal.status_code) == (MODEL_NOT_FOUND, 404)
+    assert refusal.detail == (
+        "Provider key 'primary' does not offer 'anthropic:claude-x'. "
+        "It offers 'anthropic:claude-x-20250101'; send one of those."
+    )
+
+
 def test_an_undated_name_with_every_dated_build_off_is_not_serving_and_names_them(workspace_id: uuid.UUID) -> None:
     """Two builds is ambiguous only while one serves; with both off, the switch is what refuses."""
     _narrow_anthropic(workspace_id, offered={"claude-x-20250101": False, "claude-x-20250601": False})

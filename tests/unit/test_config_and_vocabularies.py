@@ -36,6 +36,8 @@ from gateway.models.budgets import (
 from gateway.schemas.budgets import CreateScopedBudgetRequest, OrganizationScopedBudgetCreate
 
 _TOOL_WORKSPACE_FIELDS = ("web_search_workspace_default", "code_execution_workspace_default")
+# YAML-set booleans read back from the environment by the gate that consults them.
+_BRIDGED_BOOL_FIELDS = ("web_search_allow_private_hosts", "provider_allow_private_hosts")
 _IDENTIFIER_KEY = "k" * 32
 
 
@@ -75,6 +77,45 @@ def test_tool_workspace_default_setting_wins_and_null_is_on(field: str, value: b
 def test_tool_workspace_default_environment_sets_it(field: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(f"OTARI_{field.upper()}", "false")
     assert getattr(GatewayConfig(), field) is False
+
+
+@pytest.mark.parametrize(
+    ("file_value", "expected"),
+    [("true", "true"), ("false", "false")],
+)
+@pytest.mark.parametrize("field", _BRIDGED_BOOL_FIELDS)
+def test_a_boolean_yaml_value_reaches_its_reader_through_an_empty_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, file_value: str, expected: str
+) -> None:
+    """A variable set to nothing is unset to load_config, and its reader would refuse it at startup
+    rather than take the file's value."""
+    monkeypatch.chdir(tmp_path)
+    config_file = tmp_path / "config.yml"
+    config_file.write_text(f"{field}: {file_value}\n")
+
+    with mock.patch.dict(os.environ):
+        for key in [key for key in os.environ if key.startswith("OTARI_")]:
+            del os.environ[key]
+        os.environ[f"OTARI_{field.upper()}"] = ""
+        load_config(str(config_file))
+
+        assert otari_env(field.upper()) == expected
+
+
+def test_a_text_yaml_value_reaches_its_reader_through_an_empty_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    config_file = tmp_path / "config.yml"
+    config_file.write_text("tools_header: X-Otari-Tools\n")
+
+    with mock.patch.dict(os.environ):
+        for key in [key for key in os.environ if key.startswith("OTARI_")]:
+            del os.environ[key]
+        os.environ["OTARI_TOOLS_HEADER"] = ""
+        load_config(str(config_file))
+
+        assert otari_env("TOOLS_HEADER") == "X-Otari-Tools"
 
 
 def test_unknown_top_level_keys_are_warned_about(
