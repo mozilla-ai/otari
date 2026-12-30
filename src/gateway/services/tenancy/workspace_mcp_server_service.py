@@ -676,7 +676,7 @@ class WorkspaceMcpServerKeyAccess(BaseModel):
 
 
 class McpToolSummary(BaseModel):
-    """One tool of a server: its name and, where the server described it, the first line of that description."""
+    """A tool the caller may use, with its description when provided by the server."""
 
     name: str
     description: str | None = Field(default=None, description="Untrusted text the server wrote; null when it has none")

@@ -623,6 +623,8 @@ describe("McpServerDetailPage, Access", () => {
   })
 
   it("shows a member the tools their own rule lets them use", async () => {
+    const description =
+      "List the open issues.\nFilter by label.\nReturns a cursor."
     mockMcpServerApi({
       server: workspaceMcpServer({ workspace_id: WORKSPACE }),
       role: "member",
@@ -637,7 +639,7 @@ describe("McpServerDetailPage, Access", () => {
         tools: [
           {
             name: "list_issues",
-            description: "List the open issues.",
+            description,
             read_only: true,
           },
           { name: "create_issue", description: null, read_only: false },
@@ -651,14 +653,21 @@ describe("McpServerDetailPage, Access", () => {
       name: `Your tools on ${SERVER.name}`,
     })
     expect(within(list).getByText("list_issues")).toBeVisible()
-    expect(within(list).getByText("List the open issues.")).toBeVisible()
+    const preview = within(list).getByText(/List the open issues/)
+    Object.defineProperties(preview, {
+      clientHeight: { value: 38 },
+      scrollHeight: { value: 57 },
+    })
+    await user.hover(preview)
+    expect((await screen.findByRole("tooltip")).textContent).toBe(description)
+    await user.unhover(preview)
     expect(within(list).getByText("create_issue")).toBeVisible()
     // Only the tool labeled read wears the chip.
     expect(within(list).getAllByText("Read-only")).toHaveLength(1)
 
     // The search reads names and descriptions.
     const search = screen.getByRole("searchbox", { name: "Search your tools" })
-    await user.type(search, "open issues")
+    await user.type(search, "cursor")
     expect(within(list).getByText("list_issues")).toBeVisible()
     expect(within(list).queryByText("create_issue")).not.toBeInTheDocument()
     await user.clear(search)

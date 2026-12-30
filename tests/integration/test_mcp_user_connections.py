@@ -614,7 +614,10 @@ def _catalog(monkeypatch: pytest.MonkeyPatch, seen: list[ResolvedMcpServer]) -> 
         seen.append(server)
         return ServerCheck(
             tool_names=["list_files", "read_file", "delete_file"],
-            descriptions={"list_files": "List the files in a folder.", "delete_file": "Delete one file."},
+            descriptions={
+                "list_files": "List the files in a folder.\nIncludes hidden files.",
+                "delete_file": "Delete one file.",
+            },
         )
 
     monkeypatch.setattr(mcp_stateless, "check_stored_server", check)
@@ -638,7 +641,7 @@ async def test_a_member_sees_the_tools_their_own_rule_admits(
     everyone = await service.my_tools(user=world.member, **ids)
     assert everyone.known and everyone.decided_by == "everyone"
     assert [(tool.name, tool.description) for tool in everyone.tools] == [
-        ("list_files", "List the files in a folder."),
+        ("list_files", "List the files in a folder.\nIncludes hidden files."),
         ("read_file", None),
     ]
 

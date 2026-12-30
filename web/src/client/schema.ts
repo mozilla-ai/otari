@@ -19723,7 +19723,7 @@ export interface components {
         };
         /**
          * McpToolSummary
-         * @description One tool of a server: its name and, where the server described it, the first line of that description.
+         * @description A tool the caller may use, with its description when provided by the server.
          */
         McpToolSummary: {
             /**
@@ -29531,7 +29531,7 @@ export interface components {
             tool_count?: number | null;
             /**
              * Tool Descriptions
-             * @description The first line of each offered tool's own description, where it has one: untrusted text the server wrote, for a person to read
+             * @description Each offered tool's description, where it has one. This is untrusted text the server wrote, for a person to read
              */
             tool_descriptions?: {
                 [key: string]: string;
