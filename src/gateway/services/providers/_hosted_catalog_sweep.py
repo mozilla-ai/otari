@@ -29,9 +29,7 @@ CONNECTION_CHANGED = (
     "The provider was replaced or its connection changed while its models were being listed, so nothing was offered on "
     "it. Refresh it again."
 )
-REMOVED_MID_SWEEP = (
-    "The provider was removed, switched off or replaced while the sweep ran, so nothing was offered on it."
-)
+REMOVED_MID_SWEEP = "The provider was removed or switched off while the sweep ran, so nothing was offered on it."
 
 
 def _added_only(dialed: list[HostedCatalogProviderRefreshPublic]) -> HostedCatalogRefreshPublic:
@@ -129,7 +127,7 @@ class HostedCatalogSweep:
                     )
                 ):
                     answer.added = []
-                    answer.error = REMOVED_MID_SWEEP
+                    answer.error = REMOVED_MID_SWEEP if current is None else CONNECTION_CHANGED
                     continue
                 held = await self.models.names_for_provider(answer.provider)
                 answer.added = [model for model in answer.added if model not in held]

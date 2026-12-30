@@ -21,11 +21,13 @@ from typing import Any
 import pytest
 from any_llm import LLMProvider
 from any_llm.types.model import Model
+from fastapi import BackgroundTasks
 from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
+from gateway.adapters.growth_signal_adapter import NullGrowthSignalAdapter
 from gateway.api.deps import build_model_metadata_override_service
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
@@ -57,6 +59,7 @@ from gateway.repositories.tenancy import (
 from gateway.schemas.providers import (
     EndpointAuthRequest,
     OrgProviderKeyCreateRequest,
+    OrgProviderKeyPublic,
     OrgProviderKeyUpdateRequest,
     OrgProviderModelsRefreshPublic,
 )
@@ -1528,3 +1531,41 @@ async def test_a_refresh_dialed_before_the_key_moved_offers_nothing(
     assert outcome.added == []
     assert outcome.error is not None and "changed while" in outcome.error
     assert await _offered(async_db, key_id) == {}
+
+
+async def test_a_key_that_moves_while_it_is_being_added_is_still_answered(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    owner_id = owner.id
+    await async_db.commit()
+    recorded: list[dict[str, Any]] = []
+
+    class _Growth(NullGrowthSignalAdapter):
+        async def record_action(self, **kwargs: Any) -> None:
+            recorded.append(kwargs)
+
+    async def _move(service: OrgProviderModelService, user: User) -> None:
+        [key_id] = (await async_db.execute(select(col(OrgProviderKey.id)))).scalars().all()
+        await service.provider_keys.update_key_for_user(
+            user=user, key_id=key_id, request=OrgProviderKeyUpdateRequest(api_key="sk-live-moved-4321")
+        )
+
+    async def _add(service: OrgProviderModelService, user: User) -> OrgProviderKeyPublic:
+        async def _dial(*_args: object, **_kwargs: object) -> ProviderDiscovery:
+            await _in_another_session(async_db, owner, _move)
+            return _listing("gpt-4o")
+
+        monkeypatch.setattr(service, "_dial", _dial)
+        return await service.add_provider_key(
+            user=user,
+            request=OrgProviderKeyCreateRequest(provider="openai", name="primary", api_key="sk-live-1234"),
+            growth=_Growth(None),
+            background_tasks=BackgroundTasks(),
+        )
+
+    created = await _in_another_session(async_db, owner, _add)
+
+    assert await _offered(async_db, created.id) == {}
+    assert [(call["user_id"], call["organization_id"]) for call in recorded] == [(owner_id, created.organization_id)]

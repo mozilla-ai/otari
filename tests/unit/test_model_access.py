@@ -611,7 +611,7 @@ def test_an_undated_name_with_one_of_two_dated_builds_off_names_only_the_one_it_
     assert (refusal.code, refusal.status_code) == (MODEL_NOT_FOUND, 404)
     assert refusal.detail == (
         "Provider key 'primary' does not offer 'anthropic:claude-x'. "
-        "It offers 'anthropic:claude-x-20250101'; send one of those."
+        "It offers 'anthropic:claude-x-20250101'; send that."
     )
 
 

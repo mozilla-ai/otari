@@ -106,7 +106,7 @@ def test_a_text_yaml_value_reaches_its_reader_through_an_empty_variable(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     config_file = tmp_path / "config.yml"
-    config_file.write_text("tools_header: X-Otari-Tools\n")
+    config_file.write_text("tools_header: Otari-Tools\n")
 
     with mock.patch.dict(os.environ):
         for key in [key for key in os.environ if key.startswith("OTARI_")]:
@@ -114,7 +114,7 @@ def test_a_text_yaml_value_reaches_its_reader_through_an_empty_variable(
         os.environ["OTARI_TOOLS_HEADER"] = ""
         load_config(str(config_file))
 
-        assert otari_env("TOOLS_HEADER") == "X-Otari-Tools"
+        assert otari_env("TOOLS_HEADER") == "Otari-Tools"
 
 
 def test_unknown_top_level_keys_are_warned_about(

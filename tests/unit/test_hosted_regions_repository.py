@@ -72,3 +72,16 @@ async def test_a_refusal_that_is_not_a_duplicate_slug_is_not_a_conflict(store: S
             await _regions(store).insert(hosted_provider_id=store.provider_id, slug="us")
 
     assert not isinstance(raised.value, HostedRegionConflict)
+
+
+async def test_locking_providers_leaves_when_they_were_edited(store: Store) -> None:
+    """The write that stands in for a lock on SQLite is not an edit."""
+    providers = HostedProviderRepository(store.uow)
+
+    async with store.uow:
+        await providers.lock(store.provider_id)
+        await providers.lock_all()
+
+    async with store.uow:
+        [row] = await providers.list_all(fresh=True)
+        assert row.updated_at is None

@@ -67,7 +67,7 @@ from gateway.services.providers import HostedProviderService
 from gateway.services.providers._hosted_catalog import KEEP_FETCH_TOOL, KEEP_OWNED_ENDPOINT
 from gateway.services.providers._hosted_name_index import reset_hosted_name_index
 from gateway.services.providers._hosted_vendors import vendor_of
-from gateway.services.secret_box import generate_secret_key
+from gateway.services.secret_box import encrypt_secret, generate_secret_key
 from gateway.types.models_dev import parse_catalog_v2
 
 from .conftest import _to_async_url
@@ -1219,6 +1219,30 @@ async def test_a_refresh_waits_for_the_sweep_offering_the_same_model(
     assert await _offered(async_db, "openai") == {"gpt-4o": True, "gpt-5": True}
 
 
+async def test_a_rotation_writes_providers_in_the_order_the_sweep_locks_them(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = [uuid.UUID(int=number) for number in (3, 1, 2)]
+    sealed = encrypt_secret(KEY)
+    for row_id in ids:
+        async_db.add(HostedProvider(id=row_id, name=f"p{row_id.int}", provider="openai", encrypted_api_key=sealed))
+        await async_db.flush()
+    await async_db.commit()
+    service = _service(async_db)
+    swap = service.providers.swap_ciphertexts
+    written: list[uuid.UUID] = []
+
+    async def _record(row_id: uuid.UUID, **kwargs: Any) -> bool:
+        written.append(row_id)
+        return await swap(row_id, **kwargs)
+
+    monkeypatch.setattr(service.providers, "swap_ciphertexts", _record)
+
+    await service.reencrypt()
+
+    assert written == sorted(ids)
+
+
 async def test_a_stored_provider_deleted_before_its_lock_leaves_the_configured_one(
     async_db: AsyncSession, postgres_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1832,7 +1856,7 @@ async def test_a_sweep_offers_nothing_on_a_provider_repointed_by_another_request
 
     [anthropic, openai] = sorted(applied.providers, key=lambda answer: answer.provider)
     assert openai.added == []
-    assert openai.error is not None
+    assert openai.error is not None and "connection changed" in openai.error
     assert anthropic.added == ["gpt-5"]
     assert await _offered(async_db, "openai") == {"gpt-4o": True}
     assert await _versions(async_db, "openai:gpt-5") == []

@@ -470,6 +470,8 @@ class OrgProviderModelService:
         the key already made.
         """
         key = await self.provider_keys.create_key_for_user(user=user, request=request)
+        # A refresh that rolls back expires the user, and reading it afterwards fails.
+        user_id, email = user.id, user.email
         try:
             await self.refresh_models(user=user, key_id=key.id)
         except DATABASE_ERRORS:
@@ -481,8 +483,8 @@ class OrgProviderModelService:
             await growth.record_action(
                 background_tasks=background_tasks,
                 action=GrowthAction.PROVIDER_KEY_ADDED,
-                user_id=user.id,
-                email=user.email,
+                user_id=user_id,
+                email=email,
                 organization_id=key.organization_id,
                 details={"provider": key.provider},
             )

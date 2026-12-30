@@ -68,10 +68,13 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
         return [HostedProvider(**{column: getattr(row, column) for column in columns}) for row in rows]
 
     async def list_encrypted(self) -> Sequence[HostedProvider]:
+        """In the order ``lock_all`` takes, as a rotation writes each row it reads."""
         result = await self.db.execute(
-            select(HostedProvider).where(
+            select(HostedProvider)
+            .where(
                 (HostedProvider.encrypted_api_key.is_not(None)) | (HostedProvider.encrypted_client_args.is_not(None))
             )
+            .order_by(HostedProvider.id)
         )
         return result.scalars().all()
 
@@ -123,7 +126,7 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
                 await self.db.execute(
                     update(HostedProvider)
                     .where(HostedProvider.id == row_id)
-                    .values(id=HostedProvider.id)
+                    .values(id=HostedProvider.id, updated_at=HostedProvider.updated_at)
                     .execution_options(synchronize_session=False)
                 ),
             )
@@ -135,7 +138,9 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
         """In one order, so two callers cannot each hold a provider the other waits for."""
         if dialect_name(self.db) == "sqlite":
             await self.db.execute(
-                update(HostedProvider).values(id=HostedProvider.id).execution_options(synchronize_session=False)
+                update(HostedProvider)
+                .values(id=HostedProvider.id, updated_at=HostedProvider.updated_at)
+                .execution_options(synchronize_session=False)
             )
             return
         await self.db.execute(select(HostedProvider.id).order_by(HostedProvider.id).with_for_update())

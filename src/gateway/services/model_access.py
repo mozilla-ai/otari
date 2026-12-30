@@ -570,7 +570,8 @@ def model_not_serving_detail(model: str, key_name: str, *, served_as: tuple[str,
 
 def model_not_found_detail(model: str, key_name: str, *, dated: tuple[str, ...] = ()) -> str:
     if dated:
-        return f"Provider key '{key_name}' does not offer '{model}'. It offers {_quoted(dated)}; send one of those."
+        send = "send that" if len(dated) == 1 else "send one of those"
+        return f"Provider key '{key_name}' does not offer '{model}'. It offers {_quoted(dated)}; {send}."
     return f"Provider key '{key_name}' does not offer '{model}'. Refresh the key's models or add it."
 
 
