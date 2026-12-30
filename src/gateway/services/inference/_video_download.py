@@ -40,6 +40,10 @@ class VideoOutputTooLargeError(ProviderError):
     """A video the provider holds is past the size this gateway downloads."""
 
 
+class VideoDownloadDeadlineExceeded(httpx.ReadTimeout):
+    """The whole download outran its deadline, so asking for another address would only start it over."""
+
+
 async def _google_files_output(
     provider: LLMProvider, api_base: str | None, *, operator_instance: bool, output: VideoOutput
 ) -> VideoOutput | None:
@@ -91,9 +95,12 @@ async def download_output(
     operator_instance: bool = False,
 ) -> bytes:
     if output.b64_data is not None:
+        text = "".join(output.b64_data.split())
+        if len(text) // 4 * 3 - text[-2:].count("=") > MAX_OUTPUT_BYTES:
+            raise _too_large()
         try:
             # Strict, so a stray character fails rather than being dropped; whitespace is line wrapping.
-            return base64.b64decode("".join(output.b64_data.split()), validate=True)
+            return base64.b64decode(text, validate=True)
         except ValueError as exc:  # binascii.Error, or non-ASCII input
             raise ProviderError("Video output's inline data is not valid base64.") from exc
     if output.url is None:
@@ -102,7 +109,10 @@ async def download_output(
     api_base = _api_base(kwargs)
     ask = await _google_files_output(provider, api_base, operator_instance=operator_instance, output=output)
     if ask is not None:
-        return await adownload_video(provider, ask, **kwargs)
+        content = await adownload_video(provider, ask, **kwargs)
+        if len(content) > MAX_OUTPUT_BYTES:
+            raise _too_large()
+        return content
     async with httpx.AsyncClient(
         transport=_VideoTransport(allow_private_hosts=allow_private_hosts),
         follow_redirects=False,
@@ -130,7 +140,7 @@ async def download_output(
         try:
             return await deadline.run(fetch)
         except NetworkDeadlineExceeded as exc:
-            raise httpx.ReadTimeout("the video took longer than its deadline") from exc
+            raise VideoDownloadDeadlineExceeded("the video took longer than its deadline") from exc
         except ContentDecodingError as exc:
             raise ProviderError("The video's address answered in an encoding Otari does not read.") from exc
 

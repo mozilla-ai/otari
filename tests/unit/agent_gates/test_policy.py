@@ -597,6 +597,37 @@ def test_unhashable_yaml_mapping_key_is_rejected_not_a_500() -> None:
         parse_policy(policy, source="test.yml")
 
 
+@pytest.fixture(params=["pure", "installed"])
+def _either_loader(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if request.param == "pure":
+        monkeypatch.setattr(policy_module, "_fast_loader", policy_module._DuplicateKeyLoader)
+
+
+_LONG_BASE_60 = "1:" * 124_999 + "11"
+
+
+@pytest.mark.parametrize(
+    "number",
+    ["0x" + "f" * 4_000, _LONG_BASE_60, f'!!int "{_LONG_BASE_60}"', f'!!int {{=: "0x{"f" * 4_000}"}}'],
+    ids=["hex", "base-60", "quoted-tag", "value-key"],
+)
+@pytest.mark.usefixtures("_either_loader")
+def test_a_long_number_is_refused_quickly_and_not_repeated(number: str) -> None:
+    started = time.monotonic()
+    with pytest.raises(PolicyError, match="found a number longer than 64 characters") as refused:
+        parse_policy(f"schema_version: {number}\n", source="test.yml")
+
+    assert time.monotonic() - started < 1.0
+    assert len(str(refused.value)) < 500
+
+
+@pytest.mark.usefixtures("_either_loader")
+def test_an_ordinary_number_still_reads() -> None:
+    document = policy_module._load_policy_document("priority: 10\n", "test.yml")
+
+    assert document == {"priority": 10}
+
+
 def test_a_duplicate_key_is_refused_by_whichever_loader_is_installed() -> None:
     """The fast loader and the readable one must agree on what they refuse.
 

@@ -451,7 +451,7 @@ async def _describe_pdf_pages(
     assert src.data is not None
     pages = await rasterize_pdf(src.data)
     if not pages:
-        stats.details.append("scanned PDF: rasterization unavailable")
+        stats.details.append("scanned PDF: no page could be rendered")
         return None
     descriptions: list[str] = []
     for number, page_png in pages:

@@ -46,6 +46,7 @@ from gateway.services.inference import (
     DeferredChargeError,
     DeploymentCharge,
     UpstreamFailure,
+    VideoDownloadDeadlineExceeded,
     VideoJobService,
     VideoOutputTooLargeError,
     deferred_charge,
@@ -517,6 +518,9 @@ async def retrieve_video_content(
         # A fresh address names the same video, so asking for one would find the same size.
         _log_provider_call_failure("download", provider_name, exc)
         raise _video_too_large(exc) from exc
+    except VideoDownloadDeadlineExceeded as exc:
+        _log_provider_call_failure("download", provider_name, exc)
+        raise provider_call_failure(exc) from exc
     except Exception as exc:
         # A record answered from memory may hold an address that has since expired.
         fresh = await _fresh_output(record, provider, kwargs, jobs) if record.completed_at is not None else None

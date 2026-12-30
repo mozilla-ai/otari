@@ -122,6 +122,27 @@ async def test_a_scanned_pdf_is_described_under_the_number_its_pages_are_given(
 
 
 @pytest.mark.asyncio
+async def test_a_scanned_pdf_with_no_page_drawn_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_rasterize(_data: bytes, max_pages: int = 10) -> list[tuple[int, bytes]]:
+        return []
+
+    monkeypatch.setattr(cn, "rasterize_pdf", fake_rasterize)
+    stats = cn.NormalizationStats()
+
+    out = await cn._describe_pdf_pages(
+        cn._Source(cn._DOCUMENT, b"%PDF", "application/pdf", "scan.pdf", None),
+        GatewayConfig(vision_strategy="describe"),
+        stats,
+        None,
+        None,
+        None,
+    )
+
+    assert out is None
+    assert stats.details == ["scanned PDF: no page could be rendered"]
+
+
+@pytest.mark.asyncio
 async def test_text_only_image_described(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_describe(
         config: GatewayConfig, data_url: str, **_: Any

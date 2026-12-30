@@ -332,6 +332,33 @@ def test_a_sync_endpoint_answering_in_an_unsupported_encoding_is_a_read_error() 
     client.close()
 
 
+@pytest.mark.parametrize("value", [b"caf\xe9", "caf\u00e9 \u2615".encode()], ids=["latin-1", "utf-8"])
+def test_a_sync_endpoint_answer_keeps_a_header_that_is_not_ascii(value: bytes) -> None:
+    async def answer(request: httpx.Request) -> httpx.Response:
+        headers = [(b"content-type", b"application/json"), (b"x-note", value)]
+        return httpx.Response(200, headers=headers, stream=_AnAnswer(b"{}"), request=request)
+
+    client = _network_with(answer, total_seconds=5.0)
+
+    response = client.get("https://1.1.1.1/v1/models")
+
+    assert (b"x-note", value) in response.headers.raw
+    client.close()
+
+
+def test_a_sync_endpoint_refusal_with_an_encoding_and_no_body_keeps_its_status() -> None:
+    async def answer(request: httpx.Request) -> httpx.Response:
+        headers = {"content-encoding": "gzip", "retry-after": "7"}
+        return httpx.Response(401, headers=headers, stream=_AnAnswer(b""), request=request)
+
+    client = _network_with(answer, total_seconds=5.0)
+
+    response = client.get("https://1.1.1.1/v1/models")
+
+    assert (response.status_code, response.headers["retry-after"], response.content) == (401, "7", b"")
+    client.close()
+
+
 _ANSWER = b'{"ok": true}'
 
 
@@ -343,6 +370,7 @@ class _AModelServer(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         self.send_response(200)
+        self.send_header("Seen-Accept-Encoding", self.headers.get("Accept-Encoding", ""))
         if self.path == "/chunked":
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
@@ -364,7 +392,8 @@ class _ToLoopback(httpx.AsyncBaseTransport):
         self._transport = httpx.AsyncHTTPTransport()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        local = httpx.Request(request.method, f"http://127.0.0.1:{self._port}{request.url.path}")
+        url = f"http://127.0.0.1:{self._port}{request.url.path}"
+        local = httpx.Request(request.method, url, headers=request.headers)
         return await self._transport.handle_async_request(local)
 
     async def aclose(self) -> None:
@@ -392,6 +421,7 @@ def test_a_sync_endpoint_answer_arrives_whole_from_a_real_server(model_server: i
         response = client.get(f"https://1.1.1.1{path}")
 
     assert response.json() == {"ok": True}
+    assert response.headers["seen-accept-encoding"] == "gzip, deflate"
 
 
 def _active_leases(transport: OwnedEndpointTransport) -> int:

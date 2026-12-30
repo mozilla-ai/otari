@@ -240,13 +240,11 @@ class OwnedEndpointSyncTransport(httpx.BaseTransport):
         except ContentDecodingError as exc:
             raise httpx.ReadError(str(exc)) from exc
         # The content is already decoded, so its headers no longer describe it.
-        returned = httpx.Headers(
-            [
-                (key, value)
-                for key, value in response.headers.multi_items()
-                if key.lower() not in {"content-encoding", "content-length", "transfer-encoding"}
-            ]
-        )
+        returned = [
+            (key, value)
+            for key, value in response.headers.raw
+            if key.lower() not in {b"content-encoding", b"content-length", b"transfer-encoding"}
+        ]
         return httpx.Response(
             status_code=response.status_code,
             headers=returned,

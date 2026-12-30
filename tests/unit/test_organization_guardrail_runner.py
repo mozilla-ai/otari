@@ -164,20 +164,10 @@ async def test_a_build_that_raises_is_recorded_rather_than_raised(monkeypatch: p
     assert entry.guardrail_name == "lakera_guard"
 
 
-def test_an_openai_moderation_served_at_its_own_address_answers_within_the_check_deadline(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_an_openai_moderation_served_at_its_own_address_answers_within_the_check_deadline() -> None:
     """The SDK's own client keeps its 10 minutes per read unless it is told otherwise, so one slow
     server would hold a thread for longer than the pool is sized for.
     """
-    given: list[float] = []
-
-    def _pinned(total_seconds: float) -> httpx.Client:
-        given.append(total_seconds)
-        return httpx.Client(transport=OwnedEndpointSyncTransport(total_seconds=total_seconds), follow_redirects=False)
-
-    monkeypatch.setattr(runner, "_pinned_client", _pinned)
-
     guardrail = runner._create(
         GuardrailName.OPENAI_MODERATION, {"api_key": VENDOR_KEY, "base_url": "https://moderation.example"}
     )
@@ -187,7 +177,7 @@ def test_an_openai_moderation_served_at_its_own_address_answers_within_the_check
     assert client.timeout == httpx.Timeout(runner._CHECK_TIMEOUT_SECONDS, connect=5.0)
     assert client.max_retries == 0
     transport = cast(OwnedEndpointSyncTransport, cast(Any, guardrail.client)._client._transport)
-    assert given == [runner._CHECK_TIMEOUT_SECONDS]
+    assert isinstance(transport, OwnedEndpointSyncTransport)
     assert transport._total_seconds == runner._CHECK_TIMEOUT_SECONDS
 
 
@@ -336,8 +326,11 @@ async def test_work_given_up_before_its_thread_starts_never_runs_and_frees_its_p
         await asyncio.sleep(0.2)
         with pytest.raises(TimeoutError):
             await runner._in_a_thread(lambda: ran.append("queued"), organization_id=ORGANIZATION_ID, seconds=0.1)
-        await _until_unlocked(ORGANIZATION_ID)
-        assert not _places(ORGANIZATION_ID).locked()
+        places = _places(ORGANIZATION_ID)
+        for _ in range(2):
+            await asyncio.wait_for(places.acquire(), 1.0)
+        for _ in range(2):
+            places.release()
     finally:
         released.set()
     await asyncio.gather(*holders)

@@ -16,7 +16,7 @@ from google.genai._transformers import t_file_name
 
 from gateway.services.inference import VideoJobService
 from gateway.services.inference import _video_download as gateway_video
-from gateway.services.inference._video_download import VideoOutputTooLargeError
+from gateway.services.inference._video_download import VideoDownloadDeadlineExceeded, VideoOutputTooLargeError
 from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.web_retrieval_network import PinnedTransportError
 
@@ -113,6 +113,71 @@ async def test_inline_data_that_is_not_base64_is_the_providers_failure(data: str
 @pytest.mark.asyncio
 async def test_inline_data_wrapped_over_lines_is_decoded() -> None:
     assert await _download(VideoOutput(b64_data="aGVs\nbG8=\n"), LLMProvider.OPENAI) == b"hello"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("data", "content"), [("aGVsbG8=", b"hello"), ("aGVs\nbG8=\n", b"hello"), ("aGVsbA==", b"hell")]
+)
+async def test_inline_data_up_to_the_limit_is_decoded(data: str, content: bytes) -> None:
+    with patch.object(gateway_video, "MAX_OUTPUT_BYTES", len(content)):
+        assert await _download(VideoOutput(b64_data=data), LLMProvider.OPENAI) == content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data", ["aGVsbG8=", "aGVsbG8h", "aGVs\nbG8h\n"])
+async def test_inline_data_past_the_limit_is_refused_before_it_is_decoded(data: str) -> None:
+    decode = patch("base64.b64decode", side_effect=AssertionError("decoded"))
+    with patch.object(gateway_video, "MAX_OUTPUT_BYTES", 4), decode:
+        with pytest.raises(VideoOutputTooLargeError, match="larger"):
+            await _download(VideoOutput(b64_data=data), LLMProvider.OPENAI)
+
+
+@pytest.mark.asyncio
+async def test_the_providers_own_download_is_held_to_the_limit() -> None:
+    async def fetch(*_args: Any, **_kwargs: Any) -> bytes:
+        return b"hello"
+
+    output = VideoOutput(url=_FILES_URL)
+    with patch("gateway.services.inference._video_download.adownload_video", new=fetch):
+        with patch.object(gateway_video, "MAX_OUTPUT_BYTES", 5):
+            assert await _download(output, LLMProvider.GEMINI) == b"hello"
+        with patch.object(gateway_video, "MAX_OUTPUT_BYTES", 4):
+            with pytest.raises(VideoOutputTooLargeError, match="larger"):
+                await _download(output, LLMProvider.GEMINI)
+
+
+@pytest.mark.asyncio
+async def test_a_download_past_its_total_deadline_says_so() -> None:
+    class _Never(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(5)
+            raise AssertionError("not cut off")
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Never(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with patch.object(httpx, "AsyncClient", make_client), patch.object(gateway_video, "_TOTAL_SECONDS", 0.05):
+        with pytest.raises(VideoDownloadDeadlineExceeded):
+            await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI)
+
+
+@pytest.mark.asyncio
+async def test_a_video_labelled_aws_chunked_is_served_as_sent() -> None:
+    class _Labelled(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            headers = {"content-encoding": "aws-chunked"}
+            return httpx.Response(200, headers=headers, stream=_Body(b"mp4"), request=request)
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Labelled(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with patch.object(httpx, "AsyncClient", make_client):
+        assert await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI) == b"mp4"
 
 
 @pytest.mark.asyncio

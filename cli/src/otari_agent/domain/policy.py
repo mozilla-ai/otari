@@ -35,6 +35,9 @@ MAX_POLICY_FILES = 64
 # would fail open every gate in the policy.
 MAX_GATE_ID_LENGTH = 200
 
+# Python refuses to print an integer past 4,300 digits, and no field of a policy needs one near that.
+_MAX_NUMBER_LENGTH = 64
+
 _SUPPORTED_SCHEMA_VERSIONS = {"1.0"}
 
 # Only a path is knowable at more than one moment, so four gate types admit one value; `runs` is
@@ -116,7 +119,19 @@ def _construct_mapping(loader: Any, node: yaml.MappingNode) -> dict[Any, Any]:
     return mapping
 
 
+def _construct_int(loader: Any, node: Any) -> int:
+    # Read through construct_scalar, which also takes the text from a `=` mapping.
+    if len(loader.construct_scalar(node)) > _MAX_NUMBER_LENGTH:
+        raise yaml.constructor.ConstructorError(
+            None, None, f"found a number longer than {_MAX_NUMBER_LENGTH} characters", node.start_mark
+        )
+    return cast(int, loader.construct_yaml_int(node))
+
+
+_INT_TAG = "tag:yaml.org,2002:int"
+
 _DuplicateKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
+_DuplicateKeyLoader.add_constructor(_INT_TAG, _construct_int)
 
 
 # `CSafeLoader` is absent where PyYAML is built without libyaml.
@@ -125,6 +140,7 @@ if hasattr(yaml, "CSafeLoader"):
     class _FastDuplicateKeyLoader(yaml.CSafeLoader): ...
 
     _FastDuplicateKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
+    _FastDuplicateKeyLoader.add_constructor(_INT_TAG, _construct_int)
     _fast_loader: Any = _FastDuplicateKeyLoader
 else:
     _fast_loader = _DuplicateKeyLoader
