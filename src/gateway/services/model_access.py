@@ -570,7 +570,8 @@ def model_not_serving_detail(model: str, key_name: str, *, served_as: tuple[str,
 
 def model_not_found_detail(model: str, key_name: str, *, dated: tuple[str, ...] = ()) -> str:
     if dated:
-        return f"Provider key '{key_name}' does not offer '{model}'. It offers {_quoted(dated)}; send one of those."
+        send = "send that" if len(dated) == 1 else "send one of those"
+        return f"Provider key '{key_name}' does not offer '{model}'. It offers {_quoted(dated)}; {send}."
     return f"Provider key '{key_name}' does not offer '{model}'. Refresh the key's models or add it."
 
 
@@ -819,18 +820,28 @@ def org_model_refusal(
         return not_allowed
     enabled = offer.offered.get(model)
     if enabled is None:
-        builds = dated_builds(model, offer.offered)
-        shown = () if through_alias else tuple(f"{provider}:{build}" for build in builds)
+        # A build the workspace restriction leaves out is never named: sending it would be refused.
+        every_build = dated_builds(model, offer.offered)
+        builds = tuple(build for build in every_build if offer.restricted is None or build in offer.restricted)
+        if every_build and not builds:
+            return not_allowed
+
+        def _qualified(names: tuple[str, ...]) -> tuple[str, ...]:
+            return () if through_alias else tuple(f"{provider}:{name}" for name in names)
+
         if builds and not any(offer.offered[build] for build in builds):
             return ModelRefusal(
                 code=MODEL_NOT_SERVING,
                 status_code=HTTPStatus.FORBIDDEN,
-                detail=model_not_serving_detail(selector, offer.key_name, served_as=shown),
+                detail=model_not_serving_detail(selector, offer.key_name, served_as=_qualified(builds)),
             )
+        # Only the builds a caller may send: naming one that is off would answer the retry it invites
+        # with not serving.
+        serving = tuple(build for build in builds if offer.offered[build])
         return ModelRefusal(
             code=MODEL_NOT_FOUND,
             status_code=HTTPStatus.NOT_FOUND,
-            detail=model_not_found_detail(selector, offer.key_name, dated=shown),
+            detail=model_not_found_detail(selector, offer.key_name, dated=_qualified(serving)),
         )
     if not enabled:
         return ModelRefusal(

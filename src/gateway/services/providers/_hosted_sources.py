@@ -194,10 +194,10 @@ class HostedSources:
     def entries(self) -> dict[str, HostedProviderEntry]:
         return self.config.hosted_provider_entries()
 
-    async def all(self) -> list[HostedSource]:
+    async def all(self, *, fresh: bool = False) -> list[HostedSource]:
         entries = self.entries()
-        rows = await self.providers.list_all()
-        regions = await self.regions.list_for_providers([row.id for row in rows])
+        rows = await self.providers.list_all(fresh=fresh)
+        regions = await self.regions.list_for_providers([row.id for row in rows], fresh=fresh)
         merged = {
             row.name: HostedSource(row=row, shadows_config=row.name in entries, regions=tuple(regions.get(row.id, ())))
             for row in rows
@@ -255,6 +255,19 @@ class HostedSources:
         row = await self.providers.get_by_name(name)
         if row is not None:
             regions = await self.regions.list_for_provider(row.id)
+            return HostedSource(row=row, shadows_config=name in entries, regions=tuple(regions))
+        entry = entries.get(name)
+        return None if entry is None else HostedSource(entry=entry)
+
+    async def reread(self, name: str) -> HostedSource | None:
+        """Locked and read afresh, for a caller that dialed since it last read: the session still holds
+        the rows from before the dial.
+        """
+        name = lookup_name(name)
+        entries = self.entries()
+        row = await self.providers.get_by_name(name)
+        if row is not None and await self.providers.lock_and_reload(row):
+            regions = await self.regions.list_for_provider(row.id, fresh=True)
             return HostedSource(row=row, shadows_config=name in entries, regions=tuple(regions))
         entry = entries.get(name)
         return None if entry is None else HostedSource(entry=entry)

@@ -273,6 +273,30 @@ async def test_a_stream_is_relayed_byte_for_byte_and_its_trailer_read() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_header_h11_cannot_encode_is_a_relay_error_and_closes_the_connection() -> None:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            if await asyncio.wait_for(reader.read(65536), timeout=5) == b"":
+                closed.set()
+        finally:
+            writer.close()
+
+    closed = asyncio.Event()
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    relay = TinfoilRelay(ssl_context=False, port=port, dial_address="127.0.0.1", verifier=VouchingVerifier())
+    try:
+        with pytest.raises(TinfoilRelayError) as refused:
+            await relay.send(ENCLAVE, "chat/completions", [("Accept", "text/plain; charset=caf\u00e9")], CIPHERTEXT)
+        # The held traceback keeps the writer alive, so only an explicit close can end the stream here.
+        await asyncio.wait_for(closed.wait(), timeout=10)
+        assert isinstance(refused.value.__cause__, UnicodeEncodeError)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
 async def test_a_whole_response_reports_usage_in_a_header() -> None:
     def respond(request: h11.Request, body: bytes) -> list[h11.Event]:
         return [

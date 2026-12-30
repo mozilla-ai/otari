@@ -72,15 +72,18 @@ class OrganizationModelPricingRepository(BaseRepository[OrganizationModelPricing
         organization_id: uuid.UUID,
         model_keys: Collection[str],
         as_of: datetime,
+        *,
+        lock: bool = False,
     ) -> dict[str, OrganizationModelPricing]:
         """effective_from is inclusive, effective_to exclusive, and the newest applicable period
-        wins.
+        wins. lock holds the rows and overwrites what the session already holds, for a caller about
+        to change them.
         """
         keys = sorted(set(model_keys))
         applicable: dict[str, OrganizationModelPricing] = {}
         for start in range(0, len(keys), _KEY_CHUNK):
             chunk = keys[start : start + _KEY_CHUNK]
-            result = await self.db.execute(
+            statement = (
                 select(OrganizationModelPricing)
                 .where(
                     col(OrganizationModelPricing.organization_id) == organization_id,
@@ -99,6 +102,9 @@ class OrganizationModelPricingRepository(BaseRepository[OrganizationModelPricing
                     col(OrganizationModelPricing.effective_from),
                 )
             )
+            if lock:
+                statement = statement.with_for_update().execution_options(populate_existing=True)
+            result = await self.db.execute(statement)
             for row in result.scalars():
                 # Ordered oldest-first, so the last applicable period seen for a key is the newest.
                 applicable[row.model_key] = row

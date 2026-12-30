@@ -113,6 +113,10 @@ _CLIENT_ARGS_UNSERVABLE = (
 )
 
 
+_CONNECTION_CHANGED = (
+    "The key's address or credential changed while its models were being listed, so nothing was offered. Refresh it "
+    "again."
+)
 _NO_CREDENTIAL_OF_ITS_OWN = (
     "This provider authenticates with the gateway's own Google Cloud credentials, never with a key, "
     "so an organization's key for it serves nothing. Ask the operator to add it as a hosted provider."
@@ -123,6 +127,10 @@ _NO_CREDENTIAL_OF_ITS_OWN = (
 class _DialCredential:
     api_key: str | None
     client_args: dict[str, Any] | None
+
+
+class _ConnectionChanged(Exception):
+    """The key moved to another address or credential after its models were listed."""
 
 
 @dataclass(frozen=True)
@@ -286,6 +294,11 @@ class OrgProviderModelService:
             raise OrgProviderKeyNotFoundError(key_id)
         return key
 
+    async def _lock_key_or_raise(self, key_id: uuid.UUID) -> None:
+        """A key can be deleted between the read that authorized the caller and the lock."""
+        if not await self.keys.lock(key_id):
+            raise OrgProviderKeyNotFoundError(key_id)
+
     async def _organization_serving(self, user: User, selector: str) -> uuid.UUID:
         organization = await self.organizations.get_active_organization_for_user(user)
         await self.organizations.require_active_organization_management_access(user=user, organization=organization)
@@ -362,6 +375,9 @@ class OrgProviderModelService:
 
         async with self.uow:
             key = await self._key_for_user(user, key_id)
+            # Locked here too, so an add and a refresh of the same model queue instead of each
+            # holding a row the other waits on.
+            await self._lock_key_or_raise(key_id)
             if await self.models.get_by_model(key_id, name) is not None:
                 raise OrgProviderModelAlreadyOfferedError(provider, name)
             try:
@@ -432,6 +448,8 @@ class OrgProviderModelService:
         """
         async with self.uow:
             await self._key_for_user(user, key_id)
+            # Two removals that count past each other would leave no row, which is unnarrowed.
+            await self._lock_key_or_raise(key_id)
             row = await self.models.get_in_key(model_id, key_id)
             if row is None:
                 raise OrgProviderModelNotFoundError(model_id)
@@ -452,6 +470,8 @@ class OrgProviderModelService:
         the key already made.
         """
         key = await self.provider_keys.create_key_for_user(user=user, request=request)
+        # A refresh that rolls back expires the user, and reading it afterwards fails.
+        user_id, email = user.id, user.email
         try:
             await self.refresh_models(user=user, key_id=key.id)
         except DATABASE_ERRORS:
@@ -463,8 +483,8 @@ class OrgProviderModelService:
             await growth.record_action(
                 background_tasks=background_tasks,
                 action=GrowthAction.PROVIDER_KEY_ADDED,
-                user_id=user.id,
-                email=user.email,
+                user_id=user_id,
+                email=email,
                 organization_id=key.organization_id,
                 details={"provider": key.provider},
             )
@@ -482,6 +502,7 @@ class OrgProviderModelService:
                     added=[], repriced=[], count=len(offered), error=_NO_CREDENTIAL_OF_ITS_OWN
                 )
             credential = self._credential(key)
+            dialed = self._connection(key)
 
         if credential is None:
             return OrgProviderModelsRefreshPublic(added=[], repriced=[], count=len(offered), error=_UNDECRYPTABLE)
@@ -497,8 +518,11 @@ class OrgProviderModelService:
             )
 
         added = sorted({model.id for model in discovery.models} - offered)
-        repriced = await self._reprice(user=user, key_id=key_id, added=added)
-        return OrgProviderModelsRefreshPublic(added=added, repriced=repriced, count=len(offered) + len(added))
+        try:
+            repriced, added, count = await self._reprice(user=user, key_id=key_id, added=added, dialed=dialed)
+        except _ConnectionChanged:
+            return OrgProviderModelsRefreshPublic(added=[], repriced=[], count=len(offered), error=_CONNECTION_CHANGED)
+        return OrgProviderModelsRefreshPublic(added=added, repriced=repriced, count=count)
 
     async def refresh_pricing(self, *, user: User, key_id: uuid.UUID) -> OrgProviderModelsRefreshPublic:
         """Separate from Refresh models because re-reading community rates is cheap and asking a
@@ -506,13 +530,15 @@ class OrgProviderModelService:
         """
         async with self.uow:
             await self._key_for_user(user, key_id)
-            count = len(await self.models.names_for_key(key_id))
-        repriced = await self._reprice(user=user, key_id=key_id, added=[])
+        repriced, _, count = await self._reprice(user=user, key_id=key_id, added=[])
         return OrgProviderModelsRefreshPublic(added=[], repriced=repriced, count=count)
 
-    async def _reprice(self, *, user: User, key_id: uuid.UUID, added: Sequence[str]) -> list[str]:
+    async def _reprice(
+        self, *, user: User, key_id: uuid.UUID, added: Sequence[str], dialed: tuple[object, ...] | None = None
+    ) -> tuple[list[str], list[str], int]:
         """The community lookup is synchronous and walks its dataset per model, so it runs off the
-        loop and outside any transaction.
+        loop and outside any transaction. Answers the models repriced, the ones it offered, and how
+        many the key offers once it is done.
         """
         async with self.uow:
             key = await self._key_for_user(user, key_id)
@@ -526,20 +552,26 @@ class OrgProviderModelService:
         # A pass may move a rate it seeded and a model no table prices; never the deployment's own
         # list or a rate an admin chose.
         candidates = [row.model for row in offered_rows if _repriceable(priced.get(keys_by_model[row.model]))]
-        defaults = await self._defaults_for(prefix, [*candidates, *added])
+        # Every added model, since one offered by now may be removed again before the lock below.
+        defaults = await self._defaults_for(prefix, list(dict.fromkeys([*candidates, *added])))
 
         async with self.uow:
-            # Re-authorized and re-read rather than carried across, since the transaction ended and
-            # rates are what a concurrent edit moves.
-            await self._key_for_user(user, key_id)
+            # Locked and re-read, so a second refresh sees what this one offers.
+            key = await self._key_for_user(user, key_id)
+            if not await self.keys.lock_and_reload(key):
+                raise OrgProviderKeyNotFoundError(key_id)
+            if dialed is not None and self._connection(key) != dialed:
+                raise _ConnectionChanged
             now = normalize_effective_at(None)
             offered_rows = list(await self.models.list_all_for_key(key_id))
+            offered = {row.model for row in offered_rows}
             keys_by_model = {row.model: f"{prefix}:{row.model}" for row in offered_rows}
-            priced = await self.org_pricing.rates_in_effect(organization_id, keys_by_model.values(), now)
+            priced = await self.org_pricing.rates_in_effect(organization_id, keys_by_model.values(), now, lock=True)
             allowed = await self._seedable(organization_id, prefix, candidates)
 
             repriced: list[str] = []
             fresh: list[OrganizationModelPricing] = []
+            fresh_models = [model for model in added if model not in offered]
             for row in offered_rows:
                 model_key = keys_by_model[row.model]
                 default = defaults.get(row.model)
@@ -562,16 +594,18 @@ class OrgProviderModelService:
                 repriced.append(row.model)
             await self.org_pricing.stage_seeded_rates(fresh)
 
-            if added:
-                await self._offer(
-                    key_id=key_id,
-                    organization_id=organization_id,
-                    prefix=prefix,
-                    models=added,
-                    defaults=defaults,
+            if fresh_models:
+                offered_rows.extend(
+                    await self._offer(
+                        key_id=key_id,
+                        organization_id=organization_id,
+                        prefix=prefix,
+                        models=fresh_models,
+                        defaults=defaults,
+                    )
                 )
         await self.refresh_overlay()
-        return sorted(repriced)
+        return sorted(repriced), fresh_models, len(offered_rows)
 
     async def _offer(
         self,
@@ -663,6 +697,15 @@ class OrgProviderModelService:
             )
         except (SecretBoxUnavailableError, SecretDecryptionError):
             return None
+
+    def _connection(self, key: OrgProviderKey) -> tuple[object, ...]:
+        return (
+            key.api_base,
+            self._credential(key),
+            key.endpoint_auth_method,
+            key.endpoint_auth_header_name,
+            key.encrypted_endpoint_auth_secret,
+        )
 
     @staticmethod
     def _carries_endpoint_auth(key: OrgProviderKey) -> bool:

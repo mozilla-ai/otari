@@ -272,7 +272,7 @@ async def _reject_internal_host(host: str, *, host_label: str, override_var: str
 def _allow_provider_private_hosts() -> bool:
     # Defaults to allow-all, unlike the MCP gates, since home-lab use needs private endpoints; the
     # shared parser makes a spelling like off enable the gate.
-    return parse_bool_env(otari_env("PROVIDER_ALLOW_PRIVATE_HOSTS", "true"))
+    return parse_bool_env(otari_env("PROVIDER_ALLOW_PRIVATE_HOSTS", "true") or "true")
 
 
 async def validate_provider_api_base(url: str) -> None:

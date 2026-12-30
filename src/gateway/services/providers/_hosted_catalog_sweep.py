@@ -25,9 +25,11 @@ LiveByoPairs = Callable[[Collection[str]], Awaitable[set[tuple[uuid.UUID, str]]]
 UNDECRYPTABLE = (
     "The stored key cannot be decrypted. Was OTARI_SECRET_KEY rotated? Re-enter the credential, then try again."
 )
-REMOVED_MID_SWEEP = (
-    "The provider was removed, switched off or replaced while the sweep ran, so nothing was offered on it."
+CONNECTION_CHANGED = (
+    "The provider was replaced or its connection changed while its models were being listed, so nothing was offered on "
+    "it. Refresh it again."
 )
+REMOVED_MID_SWEEP = "The provider was removed or switched off while the sweep ran, so nothing was offered on it."
 
 
 def _added_only(dialed: list[HostedCatalogProviderRefreshPublic]) -> HostedCatalogRefreshPublic:
@@ -93,14 +95,16 @@ class HostedCatalogSweep:
         async with self.uow:
             # Read again rather than carried across: a provider removed while the dials ran must not
             # get rows with nothing to own them.
-            sources = await self.sources.all()
+            if apply:
+                await self.sources.providers.lock_all()
+            sources = await self.sources.all(fresh=True)
             defined = {source.name for source in sources}
             # A roster outlives what defined its provider and serves nothing; an apply removes it
             # with the prices it was keeping.
             orphaned = sorted(await self.models.rostered_providers() - defined)
-            # Both paths drop what a provider removed, disabled or replaced mid-dial listed, so a
-            # listing is never credited to a credential that did not answer.
-            present = {source.name: source.identity for source in sources if source.enabled}
+            # Both paths drop what a provider removed, disabled, replaced or repointed mid-dial
+            # listed, so a listing is never credited to a credential that did not answer.
+            present = {source.name: source for source in sources if source.enabled}
             region_names = {
                 source.name: [region_instance(source.name, region.slug) for region in source.regions]
                 for source in sources
@@ -111,20 +115,27 @@ class HostedCatalogSweep:
                 if source.serves_unlisted_models
                 for name in (source.name, *region_names[source.name])
             )
-            current = {source.name: source for source in sources}
             for (source, credential, _), answer, listed in zip(serving, dialed, listings, strict=True):
-                if present.get(answer.provider) != source.identity:
+                current = present.get(answer.provider)
+                current_credential = None if current is None else current.credential(quiet=True)
+                if (
+                    current is None
+                    or current.identity != source.identity
+                    or (
+                        credential is not None
+                        and (current_credential is None or current_credential.connection != credential.connection)
+                    )
+                ):
                     answer.added = []
-                    answer.error = REMOVED_MID_SWEEP
-                elif apply:
-                    serves_unlisted = source.serves_unlisted_models
+                    answer.error = REMOVED_MID_SWEEP if current is None else CONNECTION_CHANGED
+                    continue
+                held = await self.models.names_for_provider(answer.provider)
+                answer.added = [model for model in answer.added if model not in held]
+                if apply:
+                    serves_unlisted = current.serves_unlisted_models
                     # A listing dialed before the provider was set to serve unlisted models, or on a
                     # connection it has left, must not count as a miss.
-                    if (
-                        listed is not None
-                        and answer.provider not in unlisted
-                        and current[answer.provider].credential(quiet=True) == credential
-                    ):
+                    if listed is not None and answer.provider not in unlisted:
                         delisting = await self.offers.record_listing(answer.provider, listed)
                         answer.delisted, answer.switched_off = delisting.missing, delisting.switched_off
                     answer.repriced = await self.offers.reseed(

@@ -49,8 +49,11 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
         result = await self.db.execute(select(HostedProvider).where(HostedProvider.name == name))
         return result.scalar_one_or_none()
 
-    async def list_all(self) -> Sequence[HostedProvider]:
-        result = await self.db.execute(select(HostedProvider).order_by(HostedProvider.name).limit(_ALL_PROVIDERS))
+    async def list_all(self, *, fresh: bool = False) -> Sequence[HostedProvider]:
+        statement = select(HostedProvider).order_by(HostedProvider.name).limit(_ALL_PROVIDERS)
+        if fresh:
+            statement = statement.execution_options(populate_existing=True)
+        result = await self.db.execute(statement)
         return result.scalars().all()
 
     async def list_all_detached(self) -> list[HostedProvider] | None:
@@ -65,10 +68,13 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
         return [HostedProvider(**{column: getattr(row, column) for column in columns}) for row in rows]
 
     async def list_encrypted(self) -> Sequence[HostedProvider]:
+        """In the order ``lock_all`` takes, as a rotation writes each row it reads."""
         result = await self.db.execute(
-            select(HostedProvider).where(
+            select(HostedProvider)
+            .where(
                 (HostedProvider.encrypted_api_key.is_not(None)) | (HostedProvider.encrypted_client_args.is_not(None))
             )
+            .order_by(HostedProvider.id)
         )
         return result.scalars().all()
 
@@ -120,13 +126,24 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
                 await self.db.execute(
                     update(HostedProvider)
                     .where(HostedProvider.id == row_id)
-                    .values(id=HostedProvider.id)
+                    .values(id=HostedProvider.id, updated_at=HostedProvider.updated_at)
                     .execution_options(synchronize_session=False)
                 ),
             )
             return touched.rowcount == 1
         locked = await self.db.execute(select(HostedProvider.id).where(HostedProvider.id == row_id).with_for_update())
         return locked.scalar_one_or_none() is not None
+
+    async def lock_all(self) -> None:
+        """In one order, so two callers cannot each hold a provider the other waits for."""
+        if dialect_name(self.db) == "sqlite":
+            await self.db.execute(
+                update(HostedProvider)
+                .values(id=HostedProvider.id, updated_at=HostedProvider.updated_at)
+                .execution_options(synchronize_session=False)
+            )
+            return
+        await self.db.execute(select(HostedProvider.id).order_by(HostedProvider.id).with_for_update())
 
     async def lock_and_reload(self, row: HostedProvider) -> bool:
         if not await self.lock(row.id):

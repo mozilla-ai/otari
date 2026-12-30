@@ -1035,6 +1035,22 @@ class TestProviderApiBaseSsrfGate:
         assert mock_alist.await_count == 1
 
     @pytest.mark.asyncio
+    async def test_an_empty_provider_variable_means_the_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Compose forwards an unset variable as an empty one, and load_config reads that as unset."""
+        monkeypatch.setenv("OTARI_PROVIDER_ALLOW_PRIVATE_HOSTS", "")
+        mock_alist = AsyncMock(return_value=[_make_model("local-model")])
+        with (
+            patch("gateway.services.model_discovery_service._supports_list_models", return_value=True),
+            patch("gateway.services.model_discovery_service.alist_models", mock_alist),
+        ):
+            result = await run_credentials_test(
+                "openai", api_key="sk", api_base="http://127.0.0.1:8000/v1", declared=True
+            )
+
+        assert result.error is None
+        assert mock_alist.await_count == 1
+
+    @pytest.mark.asyncio
     async def test_credentials_test_blocks_internal_when_gated(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("OTARI_PROVIDER_ALLOW_PRIVATE_HOSTS", "false")
         mock_alist = AsyncMock(return_value=[_make_model("local-model")])

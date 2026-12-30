@@ -103,6 +103,8 @@ ORG_PROVIDER_CACHE_TTL_SECONDS = 30.0
 class KeyOffer:
     key_name: str
     offered: dict[str, bool] | None
+    restricted: frozenset[str] | None = None
+    """The workspace's own restriction, apart from which models are switched on."""
 
 
 _org_cache: dict[tuple[uuid.UUID, str], dict[str, Any]] = {}
@@ -277,7 +279,11 @@ async def refresh_org_provider_cache(db: AsyncSession) -> None:
             offered = enabled_models_by_key.get(active.id)
             if offered is None and restricted is None:
                 continue
-            new_offers[(workspace_id, provider)] = KeyOffer(key_name=active.name, offered=offered_by_key.get(active.id))
+            new_offers[(workspace_id, provider)] = KeyOffer(
+                key_name=active.name,
+                offered=offered_by_key.get(active.id),
+                restricted=None if restricted is None else frozenset(restricted),
+            )
             if offered is None:
                 new_restrictions[(workspace_id, provider)] = list(restricted or ())
             elif restricted is None:
@@ -617,11 +623,15 @@ class OrgProviderKeyService:
             if await self.keys.get_by_org_slug(organization_id, slug) is not None:
                 raise OrgProviderKeySlugTakenError(slug)
             return slug
-        base = slug_from_name(name)[:56] or provider
+        # Short enough that "-custom" and a number still fit a slug's 64 characters.
+        base = slug_from_name(name)[:52] or provider
         if _slug_problem(base, self.config) is not None:
             base = f"{base}-custom"
         slug, n = base, 2
-        while await self.keys.get_by_org_slug(organization_id, slug) is not None:
+        while (
+            _slug_problem(slug, self.config) is not None
+            or await self.keys.get_by_org_slug(organization_id, slug) is not None
+        ):
             slug, n = f"{base}-{n}", n + 1
         return slug
 

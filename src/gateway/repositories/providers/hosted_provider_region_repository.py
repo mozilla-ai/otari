@@ -44,15 +44,21 @@ class HostedProviderRegionRepository(BaseRepository[HostedProviderRegion, Never,
         return list(result.scalars().all())
 
     async def list_for_providers(
-        self, provider_ids: Collection[uuid.UUID]
+        self, provider_ids: Collection[uuid.UUID], *, fresh: bool = False
     ) -> dict[uuid.UUID, list[HostedProviderRegion]]:
+        """fresh overwrites what the session already holds, for a caller re-reading after a change
+        another request made.
+        """
         if not provider_ids:
             return {}
-        result = await self.db.execute(
+        statement = (
             select(HostedProviderRegion)
             .where(HostedProviderRegion.hosted_provider_id.in_(provider_ids))
             .order_by(HostedProviderRegion.position, HostedProviderRegion.slug)
         )
+        if fresh:
+            statement = statement.execution_options(populate_existing=True)
+        result = await self.db.execute(statement)
         regions: dict[uuid.UUID, list[HostedProviderRegion]] = defaultdict(list)
         for row in result.scalars().all():
             regions[row.hosted_provider_id].append(row)
