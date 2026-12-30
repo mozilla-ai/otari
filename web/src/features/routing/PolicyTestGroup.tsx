@@ -46,7 +46,8 @@ export function PolicyTestGroup({
   const settledBudget = useDebounced(budgetUsed.trim())
   const hasTierDowns = asksBudgetUsed(row.spec)
   const budgetPct = Number(settledBudget)
-  const isBudgetValid = settledBudget === "" || Number.isFinite(budgetPct)
+  // A refresh can remove the field with a bad value still in it.
+  const isBudgetValid = !hasTierDowns || Number.isFinite(budgetPct)
 
   const { data: keys } = useKeys(workspaceId ?? undefined)
   const key = keys?.find((candidate) => candidate.id === keyId) ?? null
@@ -86,7 +87,8 @@ export function PolicyTestGroup({
     },
     isBudgetValid,
   )
-  const isFieldValid = Number.isFinite(Number(budgetUsed.trim()))
+  const isFieldValid =
+    !hasTierDowns || Number.isFinite(Number(budgetUsed.trim()))
   // An invalid budget compiles nothing, so the last plan would answer a value
   // that is no longer in the field.
   const plan = isFieldValid ? explain.data : undefined

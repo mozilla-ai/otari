@@ -1,9 +1,11 @@
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { PolicySpec } from "@/client"
 import { PolicyDetailPage } from "@/features/routing/PolicyDetailPage"
+import { PolicyTestGroup } from "@/features/routing/PolicyTestGroup"
 import { API_ROOT } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { apiKey, bootstrap, SURFACES } from "@/tests/fixtures"
@@ -881,6 +883,38 @@ describe("PolicyDetailPage test section", () => {
     const test = await section("Test")
     expect(
       test.getByRole("textbox", { name: /Budget used/ }),
+    ).toBeInTheDocument()
+  })
+
+  it("shows the plan once a refresh drops the condition a bad budget was typed for", async () => {
+    const tiered = policy("auto", COMBINED)
+    mockApi([tiered])
+    function Refreshing() {
+      const [spec, setSpec] = useState(COMBINED)
+      return (
+        <>
+          <button type="button" onClick={() => setSpec(CHAIN)}>
+            refresh
+          </button>
+          <PolicyTestGroup
+            row={{ ...tiered, spec, kind: "policy" }}
+            workspaceId={null}
+          />
+        </>
+      )
+    }
+    const user = userEvent.setup()
+    renderPage(<Refreshing />)
+
+    const test = await section("Test")
+    await user.type(test.getByRole("textbox", { name: /Budget used/ }), "abc")
+    await waitFor(() =>
+      expect(test.queryByRole("list", { name: "Tried in order" })).toBeNull(),
+    )
+    await user.click(screen.getByRole("button", { name: "refresh" }))
+
+    expect(
+      await test.findByRole("list", { name: "Tried in order" }),
     ).toBeInTheDocument()
   })
 
