@@ -56,6 +56,7 @@ class TraceGrowth:
     cost: Decimal
     earliest: datetime | None
     latest: datetime | None
+    name: str | None = None
 
 
 def _grown(
@@ -68,6 +69,7 @@ def _grown(
     cost: Any,
     earliest: Any,
     latest: Any,
+    name: Any,
 ) -> dict[str, Any]:
     return {
         "step_count": Trace.step_count + steps,
@@ -88,6 +90,7 @@ def _grown(
             (Trace.last_activity_at < latest, latest),
             else_=Trace.last_activity_at,
         ),
+        "name": case((name.is_(None), Trace.name), else_=name),
     }
 
 
@@ -141,6 +144,7 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
                             row.cost,
                             bindparam(None, row.earliest, type_=UtcDateTime()),
                             bindparam(None, row.latest, type_=UtcDateTime()),
+                            bindparam(None, row.name, type_=String),
                         )
                     )
                 )
@@ -158,6 +162,7 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
             column("cost", Numeric),
             column("earliest", DateTime(timezone=True)),
             column("latest", DateTime(timezone=True)),
+            column("name", String),
             name="grown",
         ).data(
             [
@@ -173,6 +178,7 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
                     row.cost,
                     bindparam(None, row.earliest, type_=DateTime(timezone=True)),
                     bindparam(None, row.latest, type_=DateTime(timezone=True)),
+                    bindparam(None, row.name, type_=String),
                 )
                 for row in ordered
             ]
@@ -191,6 +197,7 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
                     grown.c.cost,
                     grown.c.earliest,
                     grown.c.latest,
+                    grown.c.name,
                 )
             )
         )

@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import assert_never
 
-from gateway.core.config import CONVERSATION_HEADER
+from gateway.core.config import CONVERSATION_HEADER, SESSION_NAME_HEADER
 from gateway.types.traces import ClientLanguage, SessionSource, is_client_version, is_identifier
 
 SESSION_TAG = "session_id"
@@ -151,6 +151,7 @@ def _namespace(source: SessionSource) -> str:
 class SessionRef:
     source: SessionSource
     key: str
+    display_name: str | None = None
 
     def trace_id(self, workspace_id: uuid.UUID, user_id: str | None, api_key_id: str | None = None) -> str:
         owner = user_id if user_id is not None else f"key:{api_key_id or ''}"
@@ -160,7 +161,11 @@ class SessionRef:
     @property
     def name(self) -> str | None:
         """A harness's or an exporter's key is its own generated id, so it names nothing."""
-        return self.key if self.source == "client" and is_identifier(self.key) else None
+        if self.source != "client":
+            return None
+        if self.display_name is not None:
+            return self.display_name if is_identifier(self.display_name) else None
+        return self.key if is_identifier(self.key) else None
 
 
 def _clean(value: str | None) -> str | None:
@@ -181,9 +186,11 @@ def resolve_session(
     headers: Mapping[str, str], *, session_label: str | None, tags: Mapping[str, str] | None
 ) -> SessionRef | None:
     """A session the client named on purpose wins over one its harness sends."""
+    raw_name = _clean(headers.get(SESSION_NAME_HEADER))
+    display_name = raw_name if raw_name is not None and is_identifier(raw_name) else None
     for client_key in (headers.get(CONVERSATION_HEADER), session_label, (tags or {}).get(SESSION_TAG)):
         if (key := _clean(client_key)) is not None:
-            return SessionRef(source="client", key=key)
+            return SessionRef(source="client", key=key, display_name=display_name)
     for header in HARNESS_SESSION_HEADERS:
         if (key := _clean(headers.get(header))) is not None:
             return SessionRef(source="harness", key=key)

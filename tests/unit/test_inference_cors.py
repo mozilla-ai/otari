@@ -15,7 +15,7 @@ from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from gateway.core.config import API_ROOT, DEPLOYMENT_PAID_HEADER, GatewayConfig
+from gateway.core.config import API_ROOT, DEPLOYMENT_PAID_HEADER, SESSION_NAME_HEADER, GatewayConfig
 from gateway.main import _INFERENCE_CORS_PATHS, create_app
 
 MASTER_KEY = "sk-test-master"
@@ -187,6 +187,22 @@ def test_the_dashboard_policy_keeps_its_own_header_list(tmp_path: Path) -> None:
         )
 
     assert response.status_code == 400
+
+
+def test_session_name_header_is_allowed_on_listed_and_unlisted_inference_preflights(tmp_path: Path) -> None:
+    config = _config(tmp_path, cors_allow_origins=[DASHBOARD], cors_inference_origins=["*"])
+    with TestClient(create_app(config)) as client:
+        for origin in (DASHBOARD, PAGE):
+            response = client.options(
+                CHAT,
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": SESSION_NAME_HEADER,
+                },
+            )
+            assert response.status_code == 200
+            assert SESSION_NAME_HEADER.lower() in response.headers["access-control-allow-headers"].lower()
 
 
 def test_a_named_origin_is_opened_and_no_other(tmp_path: Path) -> None:

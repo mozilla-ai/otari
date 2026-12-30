@@ -174,6 +174,7 @@ class TraceService:
 
             rejected = 0
             kept: list[tuple[TraceWrite, list[SpanRecord]]] = []
+            renames: dict[TraceKey, str] = {}
             rows: dict[tuple[uuid.UUID, str, str], dict[str, Any]] = {}
             for trace, held in zip(traces, sealed, strict=True):
                 spans = _unique_spans(trace.spans)
@@ -182,6 +183,8 @@ class TraceService:
                     rejected += len(spans)
                     continue
                 kept.append((trace, spans))
+                if trace.rename and trace.name is not None:
+                    renames[_key(trace)] = trace.name
                 for span in spans:
                     rows.setdefault(
                         (trace.workspace_id, trace.trace_id, span.span_id),
@@ -208,7 +211,12 @@ class TraceService:
                         accepted += 1
                     else:
                         duplicate += 1
-            await self._traces.add_totals([_growth(key, spans, written_at) for key, spans in grown.items()])
+            await self._traces.add_totals(
+                [
+                    _growth(key, grown.get(key, []), written_at, renames.get(key))
+                    for key in grown.keys() | renames.keys()
+                ]
+            )
         return WriteResult(accepted=accepted, duplicate=duplicate, rejected=rejected)
 
     async def content_generation(self, workspace_id: uuid.UUID) -> int:
@@ -766,7 +774,7 @@ def _key(trace: TraceWrite) -> TraceKey:
     return (trace.workspace_id, trace.trace_id)
 
 
-def _growth(key: TraceKey, spans: list[SpanRecord], written_at: datetime) -> TraceGrowth:
+def _growth(key: TraceKey, spans: list[SpanRecord], written_at: datetime, name: str | None = None) -> TraceGrowth:
     moments = [_span_moment(span, written_at) for span in spans if not is_native_tool(span)]
     llm = [span for span in spans if span.kind == "llm"]
     calls = counted_once(llm)
@@ -785,6 +793,7 @@ def _growth(key: TraceKey, spans: list[SpanRecord], written_at: datetime) -> Tra
         cost=sum((span.cost_snapshot or Decimal(0) for span in llm), Decimal(0)),
         earliest=min((earliest for earliest, _ in moments), default=None),
         latest=max((latest for _, latest in moments), default=None),
+        name=name,
     )
 
 

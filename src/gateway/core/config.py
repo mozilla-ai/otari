@@ -64,6 +64,7 @@ OAUTH_PROVIDERS: tuple[str, ...] = ("github", "google")
 # enables the router.
 ROUTER_HEADER = "Otari-Router"
 CONVERSATION_HEADER = "Otari-Conversation-Id"
+SESSION_NAME_HEADER = "Otari-Session-Name"
 # ``keep`` retains request content on the session trace where the deployment and workspace keep
 # content; the client answers for consent.
 TRACE_CONTENT_HEADER = "Otari-Trace-Content"

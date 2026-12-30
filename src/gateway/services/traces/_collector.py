@@ -527,6 +527,7 @@ class RequestTrace:
             client_language=self.client_language,
             client_version=self.client_version,
             name=self.session.name if self.session else None,
+            rename=bool(self.session and self.session.display_name is not None and self.session.name is not None),
             spans=(step, *client_spans, *self.spans, *native_spans),
             # captured_at is when the request came in, so one that outlasts an erasure of its user
             # is not stored.
