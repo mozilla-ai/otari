@@ -177,6 +177,43 @@ def test_past_what_all_calls_may_hold_the_largest_ends_and_the_others_go_on() ->
     assert rows.add(Allowance(rows), 100)
 
 
+def test_a_row_from_a_call_that_has_ended_is_refused_and_counts_against_nothing() -> None:
+    rows = RowsInFlight(3 * 1024 * 1024)
+    finished, running = Allowance(rows), Allowance(rows)
+    megabyte = 1024 * 1024
+    assert rows.add(finished, megabyte) and rows.add(running, megabyte)
+    # A kept connection still names the allowance of the call that has ended.
+    connection = Replies(finished)
+    connection.asked()
+    finished.done()
+    with pytest.raises(RefusedReply):
+        connection.feed(_row(b"x" * megabyte))
+    assert rows.add(Allowance(rows), 2 * megabyte)
+
+
+def test_a_call_that_has_ended_still_takes_a_notice_and_a_setting_but_no_row() -> None:
+    finished = Allowance()
+    connection = Replies(finished)
+    connection.asked()
+    connection.feed(_SIGNED_IN)
+    connection.asked()
+    finished.done()
+    connection.feed(_message("N", b"\0\0"))
+    connection.feed(_message("S", b"TimeZone\0UTC\0"))
+    with pytest.raises(RefusedReply):
+        connection.feed(_row(b"x"))
+
+
+def test_every_call_under_way_may_hold_its_own_share_of_the_budget() -> None:
+    rows = RowsInFlight(3 * 1024 * 1024)
+    calls = [Allowance(rows) for _ in range(3)]
+    for call in calls:
+        assert rows.add(call, 1024 * 1024)
+    for call in calls:
+        call.done()
+    assert [rows.add(call, 1024 * 1024) for call in calls] == [True, True, True]
+
+
 @pytest.mark.parametrize("said", [_message("N", b"\0"), _message("S", b"TimeZone\0UTC\0"), _message("E", b"\0")])
 def test_what_comes_unasked_is_bounded_by_its_number(said: bytes) -> None:
     replies = _asked()

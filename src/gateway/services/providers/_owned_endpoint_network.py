@@ -5,7 +5,7 @@ the SDKs follow redirects by default.
 import asyncio
 import threading
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import httpx
 import httpx2
@@ -182,13 +182,25 @@ class OwnedEndpointHttpx2Transport(_Httpx2Bridge):
         super().__init__(OwnedEndpointTransport(transport_factory=transport_factory, private_hosts=private_hosts))
 
 
+async def _within[T](seconds: float | None, operation: Callable[[], Awaitable[T]]) -> T:
+    async with asyncio.timeout(seconds):
+        return await operation()
+
+
 class OwnedEndpointSyncTransport(httpx.BaseTransport):
     """The response body is read whole because the loop only runs while a request is being sent; not
     for a thread that already runs a loop.
     """
 
-    def __init__(self, *, transport_factory: TransportFactory | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        transport_factory: TransportFactory | None = None,
+        total_seconds: float | None = None,
+    ) -> None:
         self._transport_factory = transport_factory
+        # Bounds the request and the whole answer, where the client's own timeout bounds one read.
+        self._total_seconds = total_seconds
         self._local = threading.local()
 
     def _loop_and_transport(self) -> tuple[asyncio.AbstractEventLoop, OwnedEndpointTransport]:
@@ -218,7 +230,10 @@ class OwnedEndpointSyncTransport(httpx.BaseTransport):
                 await response.aclose()
             return response, content
 
-        response, content = loop.run_until_complete(send())
+        try:
+            response, content = loop.run_until_complete(_within(self._total_seconds, send))
+        except TimeoutError as exc:
+            raise httpx.ReadTimeout("the endpoint answered for longer than its deadline") from exc
         return httpx.Response(
             status_code=response.status_code,
             headers=response.headers.raw,

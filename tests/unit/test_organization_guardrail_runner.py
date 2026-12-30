@@ -13,16 +13,21 @@ would be testing the vendor.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import ipaddress
 import json
 import logging
+import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
+import httpx
 import pytest
 from any_guardrail import GuardrailName, GuardrailOutput
+from any_guardrail.guardrails.openai_moderation import OpenaiModeration
 from any_guardrail.types import CategoryResult
 
 from gateway.core.config import ENV_BRIDGED_FIELDS
@@ -35,6 +40,7 @@ from gateway.services.tenancy import organization_guardrail_runner as runner
 from gateway.services.tenancy.organization_guardrail_definition_service import stored_arguments_problem
 
 ORGANIZATION_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
+OTHER_ORGANIZATION_ID = uuid.UUID("22222222-2222-2222-2222-222222222222")
 VENDOR_KEY = "lakera-key-nobody-should-see"
 
 
@@ -66,10 +72,11 @@ def _definition(
     create_kwargs: dict[str, Any] | None = None,
     encrypted: str | None = None,
     updated_at: datetime | None = None,
+    organization_id: uuid.UUID = ORGANIZATION_ID,
 ) -> OrganizationGuardrailDefinition:
     return OrganizationGuardrailDefinition(
         id=uuid.uuid4(),
-        organization_id=ORGANIZATION_ID,
+        organization_id=organization_id,
         name="prod-lakera",
         guardrail_name=guardrail_name,
         create_kwargs=create_kwargs if create_kwargs is not None else {"endpoint": "https://api.lakera.ai/v2/guard"},
@@ -154,6 +161,205 @@ async def test_a_build_that_raises_is_recorded_rather_than_raised(monkeypatch: p
     assert entry is not None
     assert entry.guardrail is None
     assert entry.guardrail_name == "lakera_guard"
+
+
+def test_an_openai_moderation_served_at_its_own_address_answers_within_the_check_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The SDK's own client keeps its 10 minutes per read unless it is told otherwise, so one slow
+    server would hold a thread for longer than the pool is sized for.
+    """
+    pinned = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200)))
+    monkeypatch.setattr(runner, "_pinned_client", lambda: pinned)
+
+    guardrail = runner._create(
+        GuardrailName.OPENAI_MODERATION, {"api_key": VENDOR_KEY, "base_url": "https://moderation.example"}
+    )
+
+    assert isinstance(guardrail, OpenaiModeration)
+    client = cast(Any, guardrail.client)
+    assert client.timeout == httpx.Timeout(runner._CHECK_TIMEOUT_SECONDS, connect=5.0)
+    assert client.max_retries == 2
+    assert client._client is pinned
+
+
+def _places(organization_id: uuid.UUID) -> asyncio.Semaphore:
+    return runner._places[organization_id]
+
+
+def _organization_holds_no_places(organization_id: uuid.UUID) -> bool:
+    return organization_id in runner._places and _places(organization_id).locked() is False
+
+
+def _pool_of_two(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two threads, so one place per organization, and a pool the reset below builds."""
+    monkeypatch.setenv("OTARI_GUARDRAIL_THREAD_POOL_SIZE", "2")
+
+
+@pytest.mark.asyncio
+async def test_one_organizations_slow_checks_leave_threads_for_another_organizations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pool is shared, so one organization's slow vendor must not hold all of it."""
+    monkeypatch.setattr(runner, "_CHECK_TIMEOUT_SECONDS", 3.0)
+    _pool_of_two(monkeypatch)
+    released = threading.Event()
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def _evaluate(_name: GuardrailName, _guardrail: Any, prompt: str, **_kwargs: Any) -> GuardrailOutput:
+        if prompt == "slow":
+            loop.call_soon_threadsafe(started.set)
+            released.wait(5.0)
+        return GuardrailOutput(valid=True)
+
+    _stub_any_guardrail(monkeypatch, evaluate=_evaluate)
+    busy, other = _definition(), _definition(organization_id=OTHER_ORGANIZATION_ID)
+    _hold(busy, _Verdict())
+    _hold(other, _Verdict())
+    busy_handle = runner.handle(ORGANIZATION_ID, busy.id)
+    other_handle = runner.handle(OTHER_ORGANIZATION_ID, other.id)
+    assert busy_handle is not None and other_handle is not None
+
+    slow = asyncio.create_task(busy_handle.check("slow"))
+    await asyncio.wait_for(started.wait(), 2.0)
+    try:
+        # One thread is taken by the slow vendor, and the other organization still answers.
+        assert (await other_handle.check("other")).valid is True
+    finally:
+        released.set()
+    assert (await slow).valid is True
+
+    assert _organization_holds_no_places(ORGANIZATION_ID)
+
+
+@pytest.mark.asyncio
+async def test_a_thread_that_outlives_its_caller_keeps_its_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A caller that times out leaves its thread running, which still occupies the pool."""
+    monkeypatch.setattr(runner, "_CHECK_TIMEOUT_SECONDS", 0.2)
+    _pool_of_two(monkeypatch)
+    released = threading.Event()
+    started = asyncio.Event()
+    calls: list[str] = []
+    loop = asyncio.get_running_loop()
+
+    def _evaluate(_name: GuardrailName, _guardrail: Any, prompt: str, **_kwargs: Any) -> GuardrailOutput:
+        calls.append(prompt)
+        if prompt == "slow":
+            loop.call_soon_threadsafe(started.set)
+            released.wait(5.0)
+        return GuardrailOutput(valid=True)
+
+    try:
+        _stub_any_guardrail(monkeypatch, evaluate=_evaluate)
+        busy, other = _definition(), _definition(organization_id=OTHER_ORGANIZATION_ID)
+        _hold(busy, _Verdict())
+        _hold(other, _Verdict())
+        busy_handle = runner.handle(ORGANIZATION_ID, busy.id)
+        other_handle = runner.handle(OTHER_ORGANIZATION_ID, other.id)
+        assert busy_handle is not None and other_handle is not None
+
+        with pytest.raises(GuardrailsNotReachableError):
+            await asyncio.wait_for(busy_handle.check("slow"), 2.0)
+        assert started.is_set()
+        # The thread still runs, so the place stays taken and this check never reaches its vendor.
+        assert _places(ORGANIZATION_ID).locked()
+        with pytest.raises(GuardrailsNotReachableError):
+            await busy_handle.check("second")
+        assert calls == ["slow"]
+        assert (await other_handle.check("other")).valid is True
+
+        released.set()
+        await _until_unlocked(ORGANIZATION_ID)
+        assert (await busy_handle.check("third")).valid is True
+    finally:
+        released.set()
+
+
+@pytest.mark.asyncio
+async def test_work_given_up_before_its_thread_starts_never_runs_and_frees_its_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _pool_of_two(monkeypatch)
+    released = threading.Event()
+    ran: list[str] = []
+    holders = [
+        asyncio.create_task(runner._in_a_thread(lambda: released.wait(5.0), organization_id=uuid.uuid4(), seconds=5.0))
+        for _ in range(2)
+    ]
+    try:
+        await asyncio.sleep(0)
+        with pytest.raises(TimeoutError):
+            await runner._in_a_thread(lambda: ran.append("queued"), organization_id=ORGANIZATION_ID, seconds=0.1)
+        await _until_unlocked(ORGANIZATION_ID)
+        assert not _places(ORGANIZATION_ID).locked()
+    finally:
+        released.set()
+    await asyncio.gather(*holders)
+    assert ran == []
+
+
+async def _until_unlocked(organization_id: uuid.UUID) -> None:
+    """The place comes back on the loop once the thread ends, which is not the same moment."""
+    deadline = time.monotonic() + 2.0
+    while _places(organization_id).locked() and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_a_build_takes_a_place_as_a_check_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, "_CHECK_TIMEOUT_SECONDS", 3.0)
+    started = asyncio.Event()
+    built_at = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    builds = 0
+
+    # Two threads, so one place, and the build waits for the check that holds it.
+    _pool_of_two(monkeypatch)
+    released = threading.Event()
+
+    def _slow(_name: GuardrailName, _guardrail: Any, _prompt: str, **_kwargs: Any) -> GuardrailOutput:
+        loop.call_soon_threadsafe(started.set)
+        released.wait(5.0)
+        return GuardrailOutput(valid=True)
+
+    def _create(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal builds
+        builds += 1
+        loop.call_soon_threadsafe(built_at.set)
+        return _Verdict()
+
+    try:
+        _stub_any_guardrail(monkeypatch, create=_create, evaluate=_slow)
+        monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+        stored = encrypt_secret(json.dumps({"api_key": VENDOR_KEY}))
+        busy, other = _definition(encrypted=stored), _definition(encrypted=stored)
+        _hold(busy, _Verdict())
+        busy_handle = runner.handle(ORGANIZATION_ID, busy.id)
+        assert busy_handle is not None
+
+        slow = asyncio.create_task(busy_handle.check("x"))
+        await asyncio.wait_for(started.wait(), 2.0)
+
+        built = asyncio.create_task(runner._build(other))
+        assert await asyncio.wait_for(_settled(built_at), 0.2) is False
+        assert builds == 0
+
+        released.set()
+        finished = await built
+        assert finished is not None and finished.guardrail is not None
+        assert builds == 1
+        await slow
+
+        assert _organization_holds_no_places(ORGANIZATION_ID)
+    finally:
+        released.set()
+
+
+async def _settled(event: asyncio.Event) -> bool:
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(event.wait(), 0.1)
+    return event.is_set()
 
 
 @pytest.mark.asyncio

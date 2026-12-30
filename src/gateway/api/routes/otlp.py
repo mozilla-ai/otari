@@ -35,7 +35,7 @@ from gateway.api.deps import (
     workspace_keeps_trace_content,
 )
 from gateway.api.key_scopes import key_scope
-from gateway.api.routes._helpers import retryable_on_database_outage
+from gateway.api.routes._helpers import bounded_body, retryable_on_database_outage
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, release_session
 from gateway.log_config import logger
@@ -88,6 +88,7 @@ _DEFAULT_SOURCE = "otel"
 # A 413 is terminal for OTLP clients (4xx is not retried), and the cap bounds gzip bombs that
 # decompress fully before parsing.
 _MAX_BODY_BYTES = 8 * 1024 * 1024
+_TOO_LARGE = "OTLP payload too large"
 _MAX_EVENTS_PER_EXPORT = 10 * MAX_EVENTS_PER_BATCH
 # Independent of the event cap: one metric fans out into a data point per attribute combination, so
 # body size alone does not bound rows.
@@ -499,7 +500,9 @@ async def receive_traces(
     generation = await _content_generation(traces, config, api_key.workspace_id) if writer is not None else None
     await _release_after_auth(db)
     content_type = _content_type(request)
-    body = _decode_body(await request.body(), request.headers.get("content-encoding"))
+    body = _decode_body(
+        await bounded_body(request, _MAX_BODY_BYTES, _TOO_LARGE).body(), request.headers.get("content-encoding")
+    )
     parsed = _parse(body, content_type, ExportTraceServiceRequest())
     assert isinstance(parsed, ExportTraceServiceRequest)
 
@@ -596,7 +599,9 @@ async def receive_logs(
     admitted_at = datetime.now(UTC)
     await _release_after_auth(db)
     content_type = _content_type(request)
-    body = _decode_body(await request.body(), request.headers.get("content-encoding"))
+    body = _decode_body(
+        await bounded_body(request, _MAX_BODY_BYTES, _TOO_LARGE).body(), request.headers.get("content-encoding")
+    )
     parsed = _parse(body, content_type, ExportLogsServiceRequest())
     assert isinstance(parsed, ExportLogsServiceRequest)
 
@@ -676,7 +681,9 @@ async def receive_metrics(
     admitted_at = datetime.now(UTC)
     await _release_after_auth(db)
     content_type = _content_type(request)
-    body = _decode_body(await request.body(), request.headers.get("content-encoding"))
+    body = _decode_body(
+        await bounded_body(request, _MAX_BODY_BYTES, _TOO_LARGE).body(), request.headers.get("content-encoding")
+    )
     parsed = _parse(body, content_type, ExportMetricsServiceRequest())
     assert isinstance(parsed, ExportMetricsServiceRequest)
 

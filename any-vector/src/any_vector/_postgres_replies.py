@@ -125,6 +125,10 @@ class Allowance:
         return self._shared is None or self._shared.add(self, length + ROW_OVERHEAD)
 
     def done(self) -> None:
+        # A kept connection still names this allowance, so a row that comes after its call has ended
+        # is refused rather than charged to a call that will not release it. Notices and setting
+        # changes are not part of the call and keep coming.
+        self._rows = 0
         if self._shared is not None:
             self._shared.done(self)
 

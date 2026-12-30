@@ -18,7 +18,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import patch
@@ -81,6 +81,14 @@ def _text_response(text: str = "ok") -> MessageResponse:
         stop_sequence=None,
         usage=MessageUsage(input_tokens=5, output_tokens=2),
     )
+
+
+class _Bytes(httpx.AsyncByteStream):
+    def __init__(self, content: bytes) -> None:
+        self.content = content
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield self.content
 
 
 class _Guardrails:
@@ -152,7 +160,14 @@ def _post(
     monkeypatch: pytest.MonkeyPatch,
 ) -> httpx.Response:
     """Send one request with the provider and the guardrails service both stubbed."""
-    transport = httpx.MockTransport(guardrails.handler)
+
+    def streamed(request: httpx.Request) -> httpx.Response:
+        response = guardrails.handler(request)
+        return httpx.Response(
+            response.status_code, headers=response.headers, stream=_Bytes(response.read()), request=request
+        )
+
+    transport = httpx.MockTransport(streamed)
     real_async_client = httpx.AsyncClient
 
     def factory(*_args: object, **_kwargs: object) -> httpx.AsyncClient:

@@ -1,4 +1,5 @@
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 
@@ -20,6 +21,7 @@ from gateway.services.providers import (
 )
 from gateway.services.providers._owned_endpoint_network import (
     OwnedEndpointAddressError,
+    OwnedEndpointSyncTransport,
     OwnedEndpointTransport,
     _Httpx2Bridge,
     check_owned_endpoint_api_base,
@@ -221,6 +223,39 @@ def _streaming_transport(chunks: list[bytes], seen: list[httpx.Request]) -> Owne
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body())
 
     return OwnedEndpointTransport(transport_factory=lambda: httpx.MockTransport(handler))
+
+
+class _ATrickle(httpx.AsyncByteStream):
+    """An answer that sends one byte at a time and never stops."""
+
+    def __init__(self, sent: list[int] | None = None) -> None:
+        self._sent = sent
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while True:
+            await asyncio.sleep(0.02)
+            if self._sent is not None:
+                self._sent.append(1)
+            yield b"-"
+
+
+def test_a_sync_endpoint_that_never_stops_answering_is_cut_at_its_deadline() -> None:
+    sent: list[int] = []
+    transport = OwnedEndpointSyncTransport(
+        transport_factory=lambda: httpx.MockTransport(
+            lambda request: httpx.Response(200, stream=_ATrickle(sent), request=request)
+        ),
+        total_seconds=0.3,
+    )
+    client = httpx.Client(transport=transport)
+
+    started = time.monotonic()
+    with pytest.raises(httpx.ReadTimeout):
+        client.get("https://1.1.1.1/v1/stream")
+
+    assert time.monotonic() - started < 3.0
+    assert sent
+    client.close()
 
 
 def _active_leases(transport: OwnedEndpointTransport) -> int:

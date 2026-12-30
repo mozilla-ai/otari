@@ -8,7 +8,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -68,6 +68,8 @@ _reads_in_flight: set[int] = set()
 _removed: dict[tuple[uuid.UUID, uuid.UUID], int] = {}
 _loaded_at: float | None = None
 _threads: ThreadPoolExecutor | None = None
+# One organization may hold all threads but one, so its slow vendor never stops the others' checks.
+_places: dict[uuid.UUID | None, asyncio.Semaphore] = {}
 
 
 @dataclass(frozen=True)
@@ -106,9 +108,11 @@ class OrganizationGuardrailHandle:
         guardrail_name: GuardrailName,
         guardrail: Guardrail,
         *,
+        organization_id: uuid.UUID | None = None,
         fingerprint: datetime | None = None,
     ) -> None:
         self._definition_id = definition_id
+        self._organization_id = organization_id
         self._guardrail_name = guardrail_name
         self._guardrail = guardrail
         self._fingerprint = fingerprint
@@ -127,6 +131,7 @@ class OrganizationGuardrailHandle:
         try:
             output = await _in_a_thread(
                 lambda: AnyGuardrail.evaluate(self._guardrail_name, self._guardrail, prompt, **arguments),
+                organization_id=self._organization_id,
                 seconds=_CHECK_TIMEOUT_SECONDS,
             )
         except Exception as exc:  # noqa: BLE001 - see the module docstring: the message is never logged
@@ -157,7 +162,11 @@ def handle(organization_id: uuid.UUID, definition_id: uuid.UUID) -> Organization
     if entry is None or entry.guardrail is None:
         return None
     return OrganizationGuardrailHandle(
-        definition_id, GuardrailName(entry.guardrail_name), entry.guardrail, fingerprint=entry.fingerprint
+        definition_id,
+        GuardrailName(entry.guardrail_name),
+        entry.guardrail,
+        organization_id=organization_id,
+        fingerprint=entry.fingerprint,
     )
 
 
@@ -190,6 +199,7 @@ def reset_guardrail_runner() -> None:
 
     _held.clear()
     _removed.clear()
+    _places.clear()
     _loaded_at = None
     if _threads is not None:
         _threads.shutdown(wait=False, cancel_futures=True)
@@ -354,9 +364,11 @@ async def _build(definition: OrganizationGuardrailDefinition, *, seconds: float 
                 guardrail=None,
                 refusal=problem,
             )
+        deadline = seconds if seconds is not None else _BUILD_TIMEOUT_SECONDS
         guardrail = await _in_a_thread(
             lambda: _create(GuardrailName(definition.guardrail_name), arguments),
-            seconds=seconds if seconds is not None else _BUILD_TIMEOUT_SECONDS,
+            organization_id=definition.organization_id,
+            seconds=deadline,
         )
     except TimeoutError:
         logger.warning(
@@ -393,12 +405,21 @@ def _create(name: GuardrailName, arguments: dict[str, Any]) -> Guardrail:
     guardrail = AnyGuardrail.create(name, **arguments)
     if isinstance(guardrail, OpenaiModeration) and arguments.get("base_url"):
         # Typed for httpx2 only, but the SDK takes an httpx client too (its legacy-client branch).
-        guardrail.client = guardrail.client.with_options(http_client=_pinned_client())  # type: ignore[arg-type]
+        # The SDK's own client keeps 10 minutes per read, so a slow server would hold a thread far
+        # longer than the pool is sized for.
+        guardrail.client = guardrail.client.with_options(
+            http_client=_pinned_client(),  # type: ignore[arg-type]
+            timeout=httpx.Timeout(_CHECK_TIMEOUT_SECONDS, connect=5.0),  # type: ignore[arg-type]
+        )
     return guardrail
 
 
 def _pinned_client() -> httpx.Client:
-    return httpx.Client(transport=OwnedEndpointSyncTransport(), timeout=_PINNED_CLIENT_TIMEOUT, follow_redirects=False)
+    return httpx.Client(
+        transport=OwnedEndpointSyncTransport(total_seconds=_BUILD_TIMEOUT_SECONDS),
+        timeout=_PINNED_CLIENT_TIMEOUT,
+        follow_redirects=False,
+    )
 
 
 def _watsonx_on_a_pinned_client(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -429,12 +450,39 @@ def _safe_reason(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}" if isinstance(exc, ImportError) else type(exc).__name__
 
 
-async def _in_a_thread(call: Callable[[], _T], *, seconds: float) -> _T:
-    """A deadline abandons the answer, not the work: the thread runs to the end, so a timeout does
-    not free a thread.
+async def _in_a_thread(call: Callable[[], _T], *, organization_id: uuid.UUID | None, seconds: float) -> _T:
+    """A deadline abandons the answer, not the work: the thread runs to the end, and holds its
+    place until then.
     """
     loop = asyncio.get_running_loop()
-    return await asyncio.wait_for(loop.run_in_executor(_thread_pool(), call), seconds)
+    async with asyncio.timeout(seconds):
+        place = _place(organization_id)
+        await place.acquire()
+        try:
+            work: Future[_T] = _thread_pool().submit(call)
+        except BaseException:
+            place.release()
+            raise
+        # The thread outlives a caller that stops waiting, and holds the place until it ends.
+        work.add_done_callback(lambda _done: _on_the_loop(loop, place.release))
+        return await asyncio.wrap_future(work)
+
+
+def _place(organization_id: uuid.UUID | None) -> asyncio.Semaphore:
+    """Made on first use, sized for the pool as it is then."""
+    place = _places.get(organization_id)
+    if place is None:
+        place = asyncio.Semaphore(max(1, _max_threads() - 1))
+        _places[organization_id] = place
+    return place
+
+
+def _on_the_loop(loop: asyncio.AbstractEventLoop, call: Callable[[], None]) -> None:
+    try:
+        loop.call_soon_threadsafe(call)
+    except RuntimeError:
+        # The loop is closed: the worker is shutting down, and no place is worth keeping.
+        pass
 
 
 def _max_threads() -> int:

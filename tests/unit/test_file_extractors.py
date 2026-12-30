@@ -10,6 +10,7 @@ import asyncio
 import codecs
 import ctypes
 import io
+import math
 import zipfile
 from types import SimpleNamespace
 from typing import Any, cast
@@ -1136,6 +1137,67 @@ def test_pdfium_runs_under_the_module_lock(monkeypatch: pytest.MonkeyPatch) -> N
     file_extractors._rasterize_sync(b"%PDF", 1)
 
     assert held == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("size", "scale"),
+    [
+        # A0 at 2x stays where it was: 32 million pixels of the 32 MiB budget.
+        ((2384.0, 3370.0), 2.0),
+        ((14_400.0, 14_400.0), pytest.approx(math.sqrt(32 * 1024 * 1024) / 14_400)),
+        # A page very wide and almost flat is bounded by its longer side instead.
+        ((1_000_000.0, 1.0), pytest.approx(16_384 / 1_000_000)),
+        ((612.0, 792.0), 2.0),
+        ((0.0, 0.0), 0.0),
+    ],
+)
+def test_a_page_is_drawn_within_a_fixed_pixel_budget(size: tuple[float, float], scale: Any) -> None:
+    assert file_extractors._raster_scale(*size) == scale
+
+
+def test_every_page_is_drawn_within_the_pixel_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    scales: list[float] = []
+
+    class FakeBitmap:
+        def to_pil(self) -> Any:
+            from PIL import Image
+
+            return Image.new("RGB", (1, 1))
+
+    class FakePage:
+        size = (14_400.0, 14_400.0)
+
+        def get_size(self) -> tuple[float, float]:
+            return self.size
+
+        def render(self, *, scale: float) -> FakeBitmap:
+            scales.append(scale)
+            return FakeBitmap()
+
+        def close(self) -> None:
+            pass
+
+    class FakeDocument:
+        def __init__(self, _data: bytes) -> None:
+            pass
+
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, _index: int) -> FakePage:
+            return FakePage()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setitem(__import__("sys").modules, "pypdfium2", type("m", (), {"PdfDocument": FakeDocument}))
+
+    assert file_extractors._rasterize_sync(b"%PDF", 2)
+    assert scales == [pytest.approx(math.sqrt(32 * 1024 * 1024) / 14_400)] * 2
+
+
+def test_a_page_with_no_area_is_skipped() -> None:
+    assert file_extractors._raster_scale(0.0, 0.0) == 0.0
 
 
 def test_the_extension_comes_from_the_mime_type_when_there_is_no_filename() -> None:

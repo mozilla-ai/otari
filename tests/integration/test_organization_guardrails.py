@@ -16,7 +16,7 @@ import ipaddress
 import json
 import logging
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import httpx
@@ -795,6 +795,14 @@ async def test_a_linked_mandate_resolves_with_the_definition_that_serves_it(asyn
 # --------------------------------------------------------------------------- #
 
 
+class _Bytes(httpx.AsyncByteStream):
+    def __init__(self, content: bytes) -> None:
+        self.content = content
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield self.content
+
+
 def _stub_service(monkeypatch: pytest.MonkeyPatch, answer: httpx.Response | None) -> list[httpx.Request]:
     """Answer every ``/validate`` call with ``answer``, or fail to connect when it is None."""
     seen: list[httpx.Request] = []
@@ -803,7 +811,8 @@ def _stub_service(monkeypatch: pytest.MonkeyPatch, answer: httpx.Response | None
         seen.append(request)
         if answer is None:
             raise httpx.ConnectError("refused", request=request)
-        return answer
+        held = answer.read()
+        return httpx.Response(answer.status_code, headers=answer.headers, stream=_Bytes(held), request=request)
 
     real_async_client = httpx.AsyncClient
 

@@ -26,6 +26,9 @@ GOOGLE_FILES_HOST = "generativelanguage.googleapis.com"
 # Gemini's Files API needs the provider key, and its SDK reads the file name out of the URL.
 _GOOGLE_FILES_PROVIDER = LLMProvider.GEMINI
 _TIMEOUT = httpx.Timeout(600.0, connect=5.0, pool=10.0)
+# The endpoint names the output URL, and a video of no real length fits in this.
+MAX_OUTPUT_BYTES = 256 * 1024 * 1024
+_CHUNK_BYTES = 1024 * 1024
 
 
 async def _google_files_output(
@@ -96,9 +99,23 @@ async def download_output(
         timeout=_TIMEOUT,
         cookies=NoCookieJar(),
     ) as client:
-        response = await client.get(output.url)
-        response.raise_for_status()
-    return response.content
+        # The endpoint chose this URL, so the answer is counted as it arrives rather than buffered whole.
+        request = client.build_request("GET", output.url)
+        response = await client.send(request, stream=True)
+        try:
+            response.raise_for_status()
+            # The URL is a signed secret, so no message repeats it.
+            if (declared := response.headers.get("content-length")) is not None and declared.isdigit():
+                if int(declared) > MAX_OUTPUT_BYTES:
+                    raise ProviderError(f"Video output is larger than {MAX_OUTPUT_BYTES} bytes.")
+            content = bytearray()
+            async for chunk in response.aiter_bytes(chunk_size=_CHUNK_BYTES):
+                if len(content) + len(chunk) > MAX_OUTPUT_BYTES:
+                    raise ProviderError(f"Video output is larger than {MAX_OUTPUT_BYTES} bytes.")
+                content.extend(chunk)
+            return bytes(content)
+        finally:
+            await response.aclose()
 
 
 def _api_base(kwargs: Mapping[str, Any]) -> str | None:

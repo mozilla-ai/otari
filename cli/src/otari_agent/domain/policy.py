@@ -74,6 +74,13 @@ _MAX_RUBRIC_BYTES = 16 * 1024
 
 _MAX_VERIFIER_LENGTH = 4096
 
+# A real policy nests a handful of levels deep, and building the document recurses once per level.
+_MAX_POLICY_NESTING = 50
+
+# Each alias stands for a whole copy of its anchor's value at evaluation, so aliases are bounded by what
+# they add together rather than by how many there are: ten gates may share one short list.
+_MAX_ALIASED_WEIGHT = 1024 * 1024
+
 
 class PolicyError(Exception):
     """A policy the parser could not fully understand must never silently evaluate as no gates."""
@@ -126,7 +133,46 @@ else:
     _fast_loader = _DuplicateKeyLoader
 
 
+def _refuse_what_the_document_weighs(raw_yaml: str, source: str) -> None:
+    """Reads the events only, which does not recurse."""
+    # A stack of [weight, anchor or None] for every open collection: an anchor weighs what its
+    # collection holds when the collection ends. An alias weighs what its anchor weighs, and 1 when
+    # the anchor is unknown, which the loader reports.
+    open_collections: list[list[Any]] = []
+    anchor_weights: dict[str, int] = {}
+    aliased_weight = 0
+    try:
+        for event in yaml.parse(raw_yaml, Loader=_fast_loader):
+            if isinstance(event, (yaml.SequenceStartEvent, yaml.MappingStartEvent)):
+                open_collections.append([1, getattr(event, "anchor", None)])
+                if len(open_collections) > _MAX_POLICY_NESTING:
+                    raise PolicyError(f"{source} is nested more than {_MAX_POLICY_NESTING} levels deep.")
+            elif isinstance(event, (yaml.SequenceEndEvent, yaml.MappingEndEvent)):
+                weight, anchor = open_collections.pop()
+                if anchor is not None:
+                    anchor_weights[anchor] = weight
+                if open_collections:
+                    open_collections[-1][0] += weight
+            elif isinstance(event, yaml.AliasEvent):
+                weight = anchor_weights.get(event.anchor, 1)
+                aliased_weight += weight
+                if aliased_weight > _MAX_ALIASED_WEIGHT:
+                    raise PolicyError(f"{source} repeats YAML aliases past {_MAX_ALIASED_WEIGHT} characters of value.")
+                if open_collections:
+                    open_collections[-1][0] += weight
+            elif isinstance(event, yaml.ScalarEvent):
+                weight = 1 + len(event.value or "")
+                if event.anchor is not None:
+                    anchor_weights[event.anchor] = weight
+                if open_collections:
+                    open_collections[-1][0] += weight
+    except yaml.YAMLError:
+        # Not this pass's to report: the loader that would read the document reports it.
+        return
+
+
 def _load_policy_document(raw_yaml: str, source: str) -> Any:
+    _refuse_what_the_document_weighs(raw_yaml, source)
     try:
         # codeql[py/unsafe-deserialization]
         return yaml.load(raw_yaml, Loader=_fast_loader)
@@ -141,6 +187,10 @@ def _load_policy_document(raw_yaml: str, source: str) -> Any:
             except yaml.YAMLError as readable:
                 error = readable
         raise PolicyError(f"{source} is not valid YAML: {error}") from exc
+    except Exception as exc:
+        # Some tags raise a plain ValueError, KeyError or worse from the constructor rather than a
+        # YAMLError, and every caller of this handles only PolicyError.
+        raise PolicyError(f"{source} is not valid YAML: {exc}") from exc
 
 
 def _require_fields(document: dict[str, Any], known: set[str], where: str) -> None:
