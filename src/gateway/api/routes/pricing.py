@@ -345,6 +345,16 @@ def _keys_that_price(model_key: str, kind: PricingKind) -> list[str]:
     return keys
 
 
+def _old_spelling(model_key: str, kind: PricingKind) -> str | None:
+    """``model_key`` where it is a model's older ``provider/model`` spelling, which a row may sit under."""
+    if kind != MODEL_KIND:
+        return None
+    split = split_selector(model_key)
+    if split is None or model_key != f"{split[0]}/{split[1]}":
+        return None
+    return model_key
+
+
 @operator_router.get("/refresh/pending", response_model=PricingRefreshPreviewResponse)
 async def get_pending_pricing_refresh(
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -667,9 +677,20 @@ async def delete_pricing(
     ] = None,
     kind: _KindQuery = MODEL_KIND,
 ) -> None:
-    """Delete pricing entries for a model, or for a search or fetch instance."""
+    """Delete pricing entries for a model, or for a search or fetch instance.
+
+    A model can be priced under ``provider:model`` and under the older
+    ``provider/model``. The older spelling deletes the rows stored under exactly
+    that spelling where there are any, and otherwise both, as a lookup falls
+    through from one to the other. The current spelling deletes both.
+    """
 
     keys = _keys_that_price(model_key, kind)
+    old = _old_spelling(model_key, kind)
+    if old is not None:
+        alone = await price_rows_under_every_key(db, [model_key], kind, effective_at=effective_at)
+        if alone:
+            keys = [model_key]
 
     if effective_at is not None:
         normalized_effective_at = normalize_effective_at(effective_at)
