@@ -656,7 +656,11 @@ async def _apply_tool_charges(
 
 
 def _settled_tokens(usage: CompletionUsage | None) -> int:
-    return max(int(usage.total_tokens or 0), 0) if usage is not None else 0
+    """Token limits count billed tokens. Messages reports cache reads and writes outside ``total_tokens``."""
+    if usage is None:
+        return 0
+    tokens = billable_usage_of(usage)
+    return max(tokens.total_input_tokens + tokens.completion_tokens, 0)
 
 
 def _handle_counts_toward_budget(reservation: ReservationHandle | None) -> bool:
