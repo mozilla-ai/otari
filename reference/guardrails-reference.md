@@ -55,7 +55,10 @@ An entry with no service to run on is
 | `input` | The user content that arrived since the model's last turn. A final assistant message (a prefill) is not a turn. | Before the provider is called. |
 | `tool_results` | Every tool result in the request (a Chat Completions `tool` message, a Messages `tool_result` block, a Responses `function_call_output`), and each result of a tool Otari runs (MCP, web search, web fetch, code execution) before the model reads it. | Before the provider is called, and inside the tool loop. |
 | `tool_calls` | Each call the model makes: to a tool Otari runs, before it runs, and to one the client runs, before the answer reaches the client. A call's arguments are read as JSON. | Inside the tool loop, and once the answer is complete. |
-| `output` | The text of the model's answer. | Once the answer is complete. |
+| `output` | The text of the model's answer, a refusal included. | Once the answer is complete. |
+
+A shell, patch or computer call the client runs is read as the JSON of its
+action; a call the provider runs itself is not read.
 
 An older tool result is read again on every request because a client resends
 the results it holds, and a result withheld once has to stay withheld. Otari's
