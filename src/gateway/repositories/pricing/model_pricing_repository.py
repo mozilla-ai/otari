@@ -73,6 +73,20 @@ class ModelPricingRepository(BaseRepository[ModelPricing, Never, Never]):
                 latest[row.model_key] = row
         return latest
 
+    async def earliest_scheduled(self, model_key: str, *, as_of: datetime) -> ModelPricing | None:
+        """The first version of the key that takes effect after ``as_of``."""
+        result = await self.db.execute(
+            select(ModelPricing)
+            .where(
+                ModelPricing.kind == MODEL_KIND,
+                ModelPricing.model_key == model_key,
+                ModelPricing.effective_at > as_of,
+            )
+            .order_by(ModelPricing.effective_at)
+            .limit(1)
+        )
+        return result.scalars().first()
+
     @staticmethod
     def transient_version(
         model_key: str,

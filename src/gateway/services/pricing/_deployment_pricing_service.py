@@ -191,9 +191,15 @@ class DeploymentPricingService:
         effective_at = datetime.now(UTC)
         async with self.uow:
             latest = (await self.pricing.latest_versions([model_key], as_of=effective_at)).get(model_key)
+            if unit is None:
+                unit = latest.unit if latest is not None else None
+                if unit is None:
+                    # A rate nobody has metered yet is in the unit of its first version.
+                    scheduled = await self.pricing.earliest_scheduled(model_key, as_of=effective_at)
+                    unit = scheduled.unit if scheduled is not None else None
             columns, rates = price_write(
                 latest,
-                unit=unit or (latest.unit if latest is not None else "token"),
+                unit=unit or "token",
                 input_price_per_million=to_usd(input_price_per_million),
                 output_price_per_million=to_usd(output_price_per_million),
                 stated=cache_rates,
