@@ -14,7 +14,8 @@ per-address transport, which records what it would have dialed.
 from __future__ import annotations
 
 import ipaddress
-from collections.abc import Callable, Iterator, Sequence
+import json
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from typing import Any
 
 import httpx
@@ -332,6 +333,14 @@ async def test_a_caller_guardrail_url_inside_is_refused(
     assert socket.dialed == []
 
 
+class _Bytes(httpx.AsyncByteStream):
+    def __init__(self, content: bytes) -> None:
+        self.content = content
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield self.content
+
+
 async def test_the_operator_guardrail_service_is_not_held_to_the_tenant_rule(
     monkeypatch: pytest.MonkeyPatch, socket: _Socket
 ) -> None:
@@ -340,7 +349,7 @@ async def test_the_operator_guardrail_service_is_not_held_to_the_tenant_rule(
 
     def answer(request: httpx.Request) -> httpx.Response:
         operator.append(request)
-        return httpx.Response(200, json={"result": {"valid": True}})
+        return httpx.Response(200, stream=_Bytes(json.dumps({"result": {"valid": True}}).encode()), request=request)
 
     real = httpx.AsyncClient
 

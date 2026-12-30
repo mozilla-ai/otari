@@ -1,6 +1,10 @@
 import asyncio
+import gzip
+import http.server
+import threading
+import time
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 
 import httpx
 import httpx2
@@ -20,6 +24,7 @@ from gateway.services.providers import (
 )
 from gateway.services.providers._owned_endpoint_network import (
     OwnedEndpointAddressError,
+    OwnedEndpointSyncTransport,
     OwnedEndpointTransport,
     _Httpx2Bridge,
     check_owned_endpoint_api_base,
@@ -221,6 +226,202 @@ def _streaming_transport(chunks: list[bytes], seen: list[httpx.Request]) -> Owne
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body())
 
     return OwnedEndpointTransport(transport_factory=lambda: httpx.MockTransport(handler))
+
+
+class _ATrickle(httpx.AsyncByteStream):
+    """An answer that sends one byte at a time and never stops."""
+
+    def __init__(self, sent: list[int] | None = None) -> None:
+        self._sent = sent
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while True:
+            await asyncio.sleep(0.02)
+            if self._sent is not None:
+                self._sent.append(1)
+            yield b"-"
+
+
+class _AnAnswer(httpx.AsyncByteStream):
+    """One body, sent in one piece, over a transport the sync client can read asynchronously."""
+
+    def __init__(self, content: bytes) -> None:
+        self._content = content
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield self._content
+
+
+def test_a_sync_endpoint_that_never_stops_answering_is_cut_at_its_deadline() -> None:
+    sent: list[int] = []
+    transport = OwnedEndpointSyncTransport(
+        transport_factory=lambda: httpx.MockTransport(
+            lambda request: httpx.Response(200, stream=_ATrickle(sent), request=request)
+        ),
+        total_seconds=1.0,
+    )
+    client = httpx.Client(transport=transport)
+
+    started = time.monotonic()
+    with pytest.raises(httpx.ReadTimeout):
+        client.get("https://1.1.1.1/v1/stream")
+
+    assert time.monotonic() - started < 5.0
+    assert sent
+    client.close()
+
+
+def _network_with(answer: Callable[[httpx.Request], Awaitable[httpx.Response]], **kwargs: object) -> httpx.Client:
+    """The factory the transport is given stands in for the network, which answers asynchronously."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return await answer(request)
+
+    return httpx.Client(
+        transport=OwnedEndpointSyncTransport(
+            transport_factory=lambda: httpx.MockTransport(handler),
+            **kwargs,  # type: ignore[arg-type]
+        )
+    )
+
+
+async def _answered(request: httpx.Request, *, content: bytes, headers: dict[str, str] | None = None) -> httpx.Response:
+    return httpx.Response(200, headers=headers or {}, stream=_AnAnswer(content), request=request)
+
+
+def test_a_sync_endpoint_answers_a_gzip_body_decoded_and_as_long_as_it_is() -> None:
+    packed = gzip.compress(b'{"data": "hello"}')
+    client = _network_with(
+        lambda request: _answered(
+            request, content=packed, headers={"content-encoding": "gzip", "content-length": str(len(packed))}
+        ),
+        total_seconds=5.0,
+    )
+
+    response = client.get("https://1.1.1.1/v1/models")
+
+    assert response.content == b'{"data": "hello"}'
+    assert "content-encoding" not in response.headers
+    client.close()
+
+
+def test_a_sync_endpoint_whose_body_unpacks_past_its_bound_is_a_read_error() -> None:
+    # A few kilobytes packed from 8 MiB: the decoded body is what the bound counts, as httpx reads it.
+    packed = gzip.compress(b"x" * (8 * 1024 * 1024))
+    client = _network_with(
+        lambda request: _answered(request, content=packed, headers={"content-encoding": "gzip"}),
+        total_seconds=5.0,
+        max_bytes=1024 * 1024,
+    )
+
+    with pytest.raises(httpx.ReadError, match="more than 1048576 bytes"):
+        client.get("https://1.1.1.1/v1/models")
+
+    client.close()
+
+
+def test_a_sync_endpoint_answering_in_an_unsupported_encoding_is_a_read_error() -> None:
+    client = _network_with(
+        lambda request: _answered(request, content=b"{}", headers={"content-encoding": "br"}),
+        total_seconds=5.0,
+    )
+
+    with pytest.raises(httpx.ReadError, match="unsupported content encoding"):
+        client.get("https://1.1.1.1/v1/models")
+
+    client.close()
+
+
+@pytest.mark.parametrize("value", [b"caf\xe9", "caf\u00e9 \u2615".encode()], ids=["latin-1", "utf-8"])
+def test_a_sync_endpoint_answer_keeps_a_header_that_is_not_ascii(value: bytes) -> None:
+    async def answer(request: httpx.Request) -> httpx.Response:
+        headers = [(b"content-type", b"application/json"), (b"x-note", value)]
+        return httpx.Response(200, headers=headers, stream=_AnAnswer(b"{}"), request=request)
+
+    client = _network_with(answer, total_seconds=5.0)
+
+    response = client.get("https://1.1.1.1/v1/models")
+
+    assert (b"x-note", value) in response.headers.raw
+    client.close()
+
+
+def test_a_sync_endpoint_refusal_with_an_encoding_and_no_body_keeps_its_status() -> None:
+    async def answer(request: httpx.Request) -> httpx.Response:
+        headers = {"content-encoding": "gzip", "retry-after": "7"}
+        return httpx.Response(401, headers=headers, stream=_AnAnswer(b""), request=request)
+
+    client = _network_with(answer, total_seconds=5.0)
+
+    response = client.get("https://1.1.1.1/v1/models")
+
+    assert (response.status_code, response.headers["retry-after"], response.content) == (401, "7", b"")
+    client.close()
+
+
+_ANSWER = b'{"ok": true}'
+
+
+class _AModelServer(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: object) -> None:
+        return None
+
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Seen-Accept-Encoding", self.headers.get("Accept-Encoding", ""))
+        if self.path == "/chunked":
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(_ANSWER), _ANSWER))
+            return
+        body = gzip.compress(_ANSWER) if self.path == "/gzip" else _ANSWER
+        if self.path == "/gzip":
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class _ToLoopback(httpx.AsyncBaseTransport):
+    """Sends the pinned request to a server on this machine, over a real connection."""
+
+    def __init__(self, port: int) -> None:
+        self._port = port
+        self._transport = httpx.AsyncHTTPTransport()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        url = f"http://127.0.0.1:{self._port}{request.url.path}"
+        local = httpx.Request(request.method, url, headers=request.headers)
+        return await self._transport.handle_async_request(local)
+
+    async def aclose(self) -> None:
+        await self._transport.aclose()
+
+
+@pytest.fixture
+def model_server() -> Iterator[int]:
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _AModelServer)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@pytest.mark.parametrize("path", ["/length", "/chunked", "/gzip"])
+def test_a_sync_endpoint_answer_arrives_whole_from_a_real_server(model_server: int, path: str) -> None:
+    transport = OwnedEndpointSyncTransport(transport_factory=lambda: _ToLoopback(model_server), total_seconds=5.0)
+
+    with httpx.Client(transport=transport) as client:
+        response = client.get(f"https://1.1.1.1{path}")
+
+    assert response.json() == {"ok": True}
+    assert response.headers["seen-accept-encoding"] == "gzip, deflate"
 
 
 def _active_leases(transport: OwnedEndpointTransport) -> int:

@@ -1313,10 +1313,11 @@ class GatewayConfig(
         default=None,
         ge=1,
         description=(
-            "Threads reserved for the guardrails this gateway builds and runs itself. "
-            "any-guardrail calls its vendor synchronously, so a check holds one thread for "
+            "Checks the guardrails this gateway builds and runs itself may run at once. "
+            "any-guardrail calls its vendor synchronously, so a check holds a thread for "
             "its whole deadline and the bound is what stops a hung vendor from taking the "
-            "threads the rest of the process needs. Sized once, so config or environment "
+            "threads the rest of the process needs. One organization may use every place, "
+            "and the pool keeps one thread beyond them. Sized once, so config or environment "
             "only. Does not apply to the remote guardrails service."
         ),
     )

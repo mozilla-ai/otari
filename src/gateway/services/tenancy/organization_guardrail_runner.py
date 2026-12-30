@@ -8,7 +8,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -68,6 +68,8 @@ _reads_in_flight: set[int] = set()
 _removed: dict[tuple[uuid.UUID, uuid.UUID], int] = {}
 _loaded_at: float | None = None
 _threads: ThreadPoolExecutor | None = None
+# The pool has one thread more than an organization may hold, so one slow vendor cannot fill it.
+_places: dict[uuid.UUID | None, asyncio.Semaphore] = {}
 
 
 @dataclass(frozen=True)
@@ -106,9 +108,11 @@ class OrganizationGuardrailHandle:
         guardrail_name: GuardrailName,
         guardrail: Guardrail,
         *,
+        organization_id: uuid.UUID | None = None,
         fingerprint: datetime | None = None,
     ) -> None:
         self._definition_id = definition_id
+        self._organization_id = organization_id
         self._guardrail_name = guardrail_name
         self._guardrail = guardrail
         self._fingerprint = fingerprint
@@ -127,6 +131,7 @@ class OrganizationGuardrailHandle:
         try:
             output = await _in_a_thread(
                 lambda: AnyGuardrail.evaluate(self._guardrail_name, self._guardrail, prompt, **arguments),
+                organization_id=self._organization_id,
                 seconds=_CHECK_TIMEOUT_SECONDS,
             )
         except Exception as exc:  # noqa: BLE001 - see the module docstring: the message is never logged
@@ -157,7 +162,11 @@ def handle(organization_id: uuid.UUID, definition_id: uuid.UUID) -> Organization
     if entry is None or entry.guardrail is None:
         return None
     return OrganizationGuardrailHandle(
-        definition_id, GuardrailName(entry.guardrail_name), entry.guardrail, fingerprint=entry.fingerprint
+        definition_id,
+        GuardrailName(entry.guardrail_name),
+        entry.guardrail,
+        organization_id=organization_id,
+        fingerprint=entry.fingerprint,
     )
 
 
@@ -190,6 +199,7 @@ def reset_guardrail_runner() -> None:
 
     _held.clear()
     _removed.clear()
+    _places.clear()
     _loaded_at = None
     if _threads is not None:
         _threads.shutdown(wait=False, cancel_futures=True)
@@ -354,9 +364,11 @@ async def _build(definition: OrganizationGuardrailDefinition, *, seconds: float 
                 guardrail=None,
                 refusal=problem,
             )
+        deadline = seconds if seconds is not None else _BUILD_TIMEOUT_SECONDS
         guardrail = await _in_a_thread(
             lambda: _create(GuardrailName(definition.guardrail_name), arguments),
-            seconds=seconds if seconds is not None else _BUILD_TIMEOUT_SECONDS,
+            organization_id=definition.organization_id,
+            seconds=deadline,
         )
     except TimeoutError:
         logger.warning(
@@ -393,12 +405,21 @@ def _create(name: GuardrailName, arguments: dict[str, Any]) -> Guardrail:
     guardrail = AnyGuardrail.create(name, **arguments)
     if isinstance(guardrail, OpenaiModeration) and arguments.get("base_url"):
         # Typed for httpx2 only, but the SDK takes an httpx client too (its legacy-client branch).
-        guardrail.client = guardrail.client.with_options(http_client=_pinned_client())  # type: ignore[arg-type]
+        # One attempt, since a retry cannot help after the check's deadline has passed.
+        guardrail.client = guardrail.client.with_options(
+            http_client=_pinned_client(_CHECK_TIMEOUT_SECONDS),  # type: ignore[arg-type]
+            timeout=httpx.Timeout(_CHECK_TIMEOUT_SECONDS, connect=5.0),  # type: ignore[arg-type]
+            max_retries=0,
+        )
     return guardrail
 
 
-def _pinned_client() -> httpx.Client:
-    return httpx.Client(transport=OwnedEndpointSyncTransport(), timeout=_PINNED_CLIENT_TIMEOUT, follow_redirects=False)
+def _pinned_client(total_seconds: float) -> httpx.Client:
+    return httpx.Client(
+        transport=OwnedEndpointSyncTransport(total_seconds=total_seconds),
+        timeout=_PINNED_CLIENT_TIMEOUT,
+        follow_redirects=False,
+    )
 
 
 def _watsonx_on_a_pinned_client(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -416,7 +437,7 @@ def _watsonx_on_a_pinned_client(arguments: dict[str, Any]) -> dict[str, Any]:
         Credentials(url=arguments["url"], api_key=api_key),
         project_id=project_id,
         space_id=space_id,
-        httpx_client=_pinned_client(),
+        httpx_client=_pinned_client(_BUILD_TIMEOUT_SECONDS),
     )
     remaining = {k: v for k, v in arguments.items() if k not in {"api_key", "url", "project_id", "space_id"}}
     return {**remaining, "api_client": api_client}
@@ -429,12 +450,39 @@ def _safe_reason(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}" if isinstance(exc, ImportError) else type(exc).__name__
 
 
-async def _in_a_thread(call: Callable[[], _T], *, seconds: float) -> _T:
-    """A deadline abandons the answer, not the work: the thread runs to the end, so a timeout does
-    not free a thread.
+async def _in_a_thread(call: Callable[[], _T], *, organization_id: uuid.UUID | None, seconds: float) -> _T:
+    """A deadline abandons the answer, not the work: the thread runs to the end, and holds its
+    place until then.
     """
     loop = asyncio.get_running_loop()
-    return await asyncio.wait_for(loop.run_in_executor(_thread_pool(), call), seconds)
+    async with asyncio.timeout(seconds):
+        place = _place(organization_id)
+        await place.acquire()
+        try:
+            work: Future[_T] = _thread_pool().submit(call)
+        except BaseException:
+            place.release()
+            raise
+        # The thread outlives a caller that stops waiting, and holds the place until it ends.
+        work.add_done_callback(lambda _done: _on_the_loop(loop, place.release))
+        return await asyncio.wrap_future(work)
+
+
+def _place(organization_id: uuid.UUID | None) -> asyncio.Semaphore:
+    """Made on first use, sized for the pool as it is then."""
+    place = _places.get(organization_id)
+    if place is None:
+        place = asyncio.Semaphore(_max_threads())
+        _places[organization_id] = place
+    return place
+
+
+def _on_the_loop(loop: asyncio.AbstractEventLoop, call: Callable[[], None]) -> None:
+    try:
+        loop.call_soon_threadsafe(call)
+    except RuntimeError:
+        # The loop is closed: the worker is shutting down, and no place is worth keeping.
+        pass
 
 
 def _max_threads() -> int:
@@ -470,7 +518,7 @@ def _thread_pool() -> ThreadPoolExecutor:
     global _threads  # noqa: PLW0603
 
     if _threads is None:
-        _threads = ThreadPoolExecutor(max_workers=_max_threads(), thread_name_prefix="otari-guardrail")
+        _threads = ThreadPoolExecutor(max_workers=_max_threads() + 1, thread_name_prefix="otari-guardrail")
     return _threads
 
 

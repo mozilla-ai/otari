@@ -35,6 +35,9 @@ MAX_POLICY_FILES = 64
 # would fail open every gate in the policy.
 MAX_GATE_ID_LENGTH = 200
 
+# Python refuses to print an integer past 4,300 digits, and no field of a policy needs one near that.
+_MAX_NUMBER_LENGTH = 64
+
 _SUPPORTED_SCHEMA_VERSIONS = {"1.0"}
 
 # Only a path is knowable at more than one moment, so four gate types admit one value; `runs` is
@@ -74,6 +77,13 @@ _MAX_RUBRIC_BYTES = 16 * 1024
 
 _MAX_VERIFIER_LENGTH = 4096
 
+# A real policy nests a handful of levels deep, and building the document recurses once per level.
+_MAX_POLICY_NESTING = 50
+
+# Aliases are bounded by what they add together, not by how many there are, and they may add as much
+# as a whole document holds: ten gates may share one short list.
+_MAX_ALIASED_WEIGHT = MAX_POLICY_BYTES
+
 
 class PolicyError(Exception):
     """A policy the parser could not fully understand must never silently evaluate as no gates."""
@@ -95,7 +105,7 @@ def _construct_mapping(loader: Any, node: yaml.MappingNode) -> dict[Any, Any]:
             raise yaml.constructor.ConstructorError(
                 "while constructing a mapping",
                 node.start_mark,
-                f"found unhashable key {key!r}",
+                "found unhashable key",
                 key_node.start_mark,
             ) from exc
         if duplicate:
@@ -109,38 +119,100 @@ def _construct_mapping(loader: Any, node: yaml.MappingNode) -> dict[Any, Any]:
     return mapping
 
 
+def _construct_int(loader: Any, node: Any) -> int:
+    # Read through construct_scalar, which also takes the text from a `=` mapping.
+    if len(loader.construct_scalar(node)) > _MAX_NUMBER_LENGTH:
+        raise yaml.constructor.ConstructorError(
+            None, None, f"found a number longer than {_MAX_NUMBER_LENGTH} characters", node.start_mark
+        )
+    return cast(int, loader.construct_yaml_int(node))
+
+
+_INT_TAG = "tag:yaml.org,2002:int"
+
 _DuplicateKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
+_DuplicateKeyLoader.add_constructor(_INT_TAG, _construct_int)
 
 
-# libyaml errors carry no source snippet, so errors are re-read with the pure loader; `CSafeLoader`
-# is absent in sdist installs without libyaml.
-_HAS_LIBYAML = hasattr(yaml, "CSafeLoader")
-
-if _HAS_LIBYAML:
+# `CSafeLoader` is absent where PyYAML is built without libyaml.
+if hasattr(yaml, "CSafeLoader"):
 
     class _FastDuplicateKeyLoader(yaml.CSafeLoader): ...
 
     _FastDuplicateKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
+    _FastDuplicateKeyLoader.add_constructor(_INT_TAG, _construct_int)
     _fast_loader: Any = _FastDuplicateKeyLoader
 else:
     _fast_loader = _DuplicateKeyLoader
 
 
+def _with_snippets(error: yaml.YAMLError, raw_yaml: str) -> yaml.YAMLError:
+    """libyaml's marks carry a position and no text, so its errors would show no line."""
+    # The NUL ends the last line, which get_snippet would otherwise walk off the end of the text.
+    buffered = raw_yaml + "\0"
+    if isinstance(error, yaml.MarkedYAMLError):
+        error.context_mark = _marked(error.context_mark, buffered)
+        error.problem_mark = _marked(error.problem_mark, buffered)
+    return error
+
+
+def _marked(mark: Any, buffered_yaml: str) -> Any:
+    if mark is None or mark.buffer is not None:
+        return mark
+    return yaml.Mark(mark.name, mark.index, mark.line, mark.column, buffered_yaml, mark.index)
+
+
+def _refuse_what_the_document_weighs(raw_yaml: str, source: str) -> None:
+    """Reads the events only, which does not recurse."""
+    # A stack of [weight, anchor or None] for every open collection: an anchor weighs what its
+    # collection holds when the collection ends, and an alias weighs what its anchor weighs.
+    open_collections: list[list[Any]] = []
+    anchor_weights: dict[str, int] = {}
+    aliased_weight = 0
+    try:
+        for event in yaml.parse(raw_yaml, Loader=_fast_loader):
+            if isinstance(event, (yaml.SequenceStartEvent, yaml.MappingStartEvent)):
+                open_collections.append([1, getattr(event, "anchor", None)])
+                if len(open_collections) > _MAX_POLICY_NESTING:
+                    raise PolicyError(f"{source} is nested more than {_MAX_POLICY_NESTING} levels deep.")
+            elif isinstance(event, (yaml.SequenceEndEvent, yaml.MappingEndEvent)):
+                weight, anchor = open_collections.pop()
+                if anchor is not None:
+                    anchor_weights[anchor] = weight
+                if open_collections:
+                    open_collections[-1][0] += weight
+            elif isinstance(event, yaml.AliasEvent):
+                weight = anchor_weights.get(event.anchor, 1)
+                aliased_weight += weight
+                if aliased_weight > _MAX_ALIASED_WEIGHT:
+                    raise PolicyError(f"{source} repeats YAML aliases past {_MAX_ALIASED_WEIGHT} characters of value.")
+                if open_collections:
+                    open_collections[-1][0] += weight
+            elif isinstance(event, yaml.ScalarEvent):
+                weight = 1 + len(event.value or "")
+                if event.anchor is not None:
+                    anchor_weights[event.anchor] = weight
+                if open_collections:
+                    open_collections[-1][0] += weight
+    except PolicyError:
+        raise
+    except Exception:
+        # Not this pass's to report: the loader that would read the document reports it. The pure
+        # one also raises a plain ValueError.
+        return
+
+
 def _load_policy_document(raw_yaml: str, source: str) -> Any:
+    _refuse_what_the_document_weighs(raw_yaml, source)
     try:
         # codeql[py/unsafe-deserialization]
         return yaml.load(raw_yaml, Loader=_fast_loader)
     except yaml.YAMLError as exc:
-        error: yaml.YAMLError = exc
-        if _HAS_LIBYAML:
-            # If the pure loader accepts what the fast one refused, the fast one's error stands,
-            # since it is the document this build would evaluate.
-            try:
-                # codeql[py/unsafe-deserialization]
-                yaml.load(raw_yaml, Loader=_DuplicateKeyLoader)
-            except yaml.YAMLError as readable:
-                error = readable
-        raise PolicyError(f"{source} is not valid YAML: {error}") from exc
+        raise PolicyError(f"{source} is not valid YAML: {_with_snippets(exc, raw_yaml)}") from exc
+    except Exception as exc:
+        # Some tags raise a plain ValueError, KeyError or worse from the constructor rather than a
+        # YAMLError, and every caller of this handles only PolicyError.
+        raise PolicyError(f"{source} is not valid YAML: {exc}") from exc
 
 
 def _require_fields(document: dict[str, Any], known: set[str], where: str) -> None:
@@ -410,7 +482,13 @@ def _parse_gate(raw: Any) -> GateSpec:
 
 
 def parse_policy(raw_yaml: str, *, source: str) -> PolicySpec:
-    if len(raw_yaml.encode("utf-8")) > MAX_POLICY_BYTES:
+    if raw_yaml.startswith("\ufeff"):
+        raw_yaml = raw_yaml[1:]
+    try:
+        encoded = raw_yaml.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise PolicyError(f"{source} is not valid UTF-8 text.") from exc
+    if len(encoded) > MAX_POLICY_BYTES:
         raise PolicyError(f"{source} is larger than {MAX_POLICY_BYTES} bytes.")
 
     document = _load_policy_document(raw_yaml, source)

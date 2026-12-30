@@ -10,9 +10,12 @@ holds, which arrives as anything satisfying `InProcessGuardrail`.
 
 from __future__ import annotations
 
+import asyncio
+import gzip
 import ipaddress
 import json
-from collections.abc import Callable
+import time
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -27,9 +30,30 @@ from gateway.services.url_safety import UnsafeURLError
 _URL = "http://anyguardrails:8000"
 
 
+class _Bytes(httpx.AsyncByteStream):
+    def __init__(self, content: bytes) -> None:
+        self.content = content
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield self.content
+
+
+def _streamed(handler: Callable[[httpx.Request], httpx.Response]) -> Callable[[httpx.Request], httpx.Response]:
+    """Give an answer whose body is already in memory a stream, as one that arrives off the wire has."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        response = handler(request)
+        if isinstance(response.stream, httpx.ByteStream):
+            held = response.read()
+            return httpx.Response(response.status_code, headers=response.headers, stream=_Bytes(held), request=request)
+        return response
+
+    return answer
+
+
 def _patch_transport(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]) -> None:
     """Replace the module's ``httpx.AsyncClient`` with one backed by ``handler``."""
-    transport = httpx.MockTransport(handler)
+    transport = httpx.MockTransport(_streamed(handler))
     real_async_client = httpx.AsyncClient  # capture before patching to avoid recursion
 
     def factory(*_args: object, **_kwargs: object) -> httpx.AsyncClient:
@@ -122,6 +146,101 @@ async def test_block_mode_fails_closed_when_service_errors(monkeypatch: pytest.M
     _patch_transport(monkeypatch, handler)
     with pytest.raises(GuardrailsNotReachableError):
         await run_input_guardrails([GuardrailConfig(profile="prompt-injection", mode="block")], "x", default_url=_URL)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_larger_than_a_verdict_is_ever_is_not_read_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The entry names a server of the caller's own, which may answer with any size."""
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "application/json"}, stream=_EndlessStream())
+
+    _patch_transport(monkeypatch, handler)
+    with pytest.raises(GuardrailsNotReachableError):
+        await run_input_guardrails(
+            [GuardrailConfig(profile="prompt-injection", mode="block")], "x", default_url=_URL, unsafe={}
+        )
+
+
+class _EndlessStream(httpx.AsyncByteStream):
+    def __init__(self, chunk: bytes = b"x" * 65536, read: list[int] | None = None) -> None:
+        self.chunk = chunk
+        self.read = read
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while True:
+            if self.read is not None:
+                self.read.append(len(self.chunk))
+            yield self.chunk
+
+
+@pytest.mark.asyncio
+async def test_an_endless_answer_stops_being_read_soon_after_a_megabyte(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The entry names a server of the caller's own, which may never stop answering."""
+    read: list[int] = []
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_EndlessStream(read=read))
+
+    _patch_transport(monkeypatch, handler)
+    with pytest.raises(GuardrailsNotReachableError, match="answered with more than"):
+        await run_input_guardrails(
+            [GuardrailConfig(profile="prompt-injection", mode="block")], "x", default_url=_URL, unsafe={}
+        )
+    assert 1024 * 1024 <= sum(read) <= 2 * 1024 * 1024
+
+
+@pytest.mark.asyncio
+async def test_a_small_compressed_answer_that_grows_past_the_limit_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        packed = gzip.compress(b"x" * (2 * 1024 * 1024))
+        return httpx.Response(200, headers={"content-encoding": "gzip"}, stream=_Bytes(packed))
+
+    _patch_transport(monkeypatch, handler)
+    with pytest.raises(GuardrailsNotReachableError, match="answered with more than"):
+        await run_input_guardrails(
+            [GuardrailConfig(profile="prompt-injection", mode="block")], "x", default_url=_URL, unsafe={}
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_compressed_answer_within_the_limit_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        body = json.dumps({"profile": "prompt-injection", "result": {"valid": False, "score": 0.9}}).encode()
+        return httpx.Response(200, headers={"content-encoding": "gzip"}, stream=_Bytes(gzip.compress(body)))
+
+    _patch_transport(monkeypatch, handler)
+    verdict = await run_input_guardrails(
+        [GuardrailConfig(profile="prompt-injection", mode="block")], "x", default_url=_URL, unsafe={}
+    )
+    assert verdict.blocked is True
+
+
+class _NeverAnswers(httpx.AsyncBaseTransport):
+    """Accepts the request and never sends the first byte of an answer."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(3600)
+        return httpx.Response(200)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_never_starts_is_refused_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_async_client = httpx.AsyncClient
+
+    def factory(*_args: object, **_kwargs: object) -> httpx.AsyncClient:
+        return real_async_client(transport=_NeverAnswers())
+
+    monkeypatch.setattr("gateway.services.guardrails.httpx.AsyncClient", factory)
+    monkeypatch.setattr("gateway.services.guardrails._DEFAULT_TIMEOUT_S", 0.2)
+    started = time.monotonic()
+    with pytest.raises(GuardrailsNotReachableError, match="no answer within"):
+        await run_input_guardrails(
+            [GuardrailConfig(profile="prompt-injection", mode="block")], "x", default_url=_URL, unsafe={}
+        )
+    assert time.monotonic() - started < 2.0
 
 
 @pytest.mark.asyncio
@@ -244,6 +363,36 @@ async def test_malformed_result_monitor_fails_open(monkeypatch: pytest.MonkeyPat
     )
     assert verdict.blocked is False
     assert verdict.results[0].valid is None
+
+
+@pytest.mark.asyncio
+async def test_an_answer_in_an_encoding_that_is_not_read_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-encoding": "br"}, stream=_EndlessStream())
+
+    _patch_transport(monkeypatch, handler)
+    with pytest.raises(GuardrailsNotReachableError, match="unsupported content encoding"):
+        await run_input_guardrails([GuardrailConfig(profile="prompt-injection", mode="block")], "x", default_url=_URL)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_nested_past_what_json_reads_is_unavailable_and_fails_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`json.loads` raises RecursionError on nesting this deep, which is not a ValueError."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text='{"result":' + "[" * 100_000)
+
+    _patch_transport(monkeypatch, handler)
+    verdict = await run_input_guardrails(
+        [GuardrailConfig(profile="prompt-injection", mode="monitor")], "x", default_url=_URL
+    )
+
+    assert verdict.blocked is False
+    assert len(verdict.results) == 1
+    assert verdict.results[0].valid is None
+    assert verdict.flagged == []
 
 
 @pytest.mark.asyncio
@@ -387,6 +536,29 @@ async def test_a_credential_is_sent_as_a_bearer_header_for_its_own_profile_only(
 
     assert verdict.blocked is False
     assert seen == {"prompt-injection": "Bearer s3cret", "pii": None}
+
+
+@pytest.mark.asyncio
+async def test_the_endpoint_is_asked_for_only_the_encodings_the_reader_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """httpx offers zstd too, which the bounded reader would refuse to decompress."""
+    seen: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("accept-encoding"))
+        return httpx.Response(200, json={"profile": "prompt-injection", "result": {"valid": True}})
+
+    _patch_transport(monkeypatch, handler)
+    await run_input_guardrails(
+        [GuardrailConfig(profile="prompt-injection")],
+        "x",
+        default_url=_URL,
+        credentials={"prompt-injection": "s3cret"},
+    )
+    await run_input_guardrails([GuardrailConfig(profile="prompt-injection")], "x", default_url=_URL)
+
+    assert seen == ["gzip, deflate", "gzip, deflate"]
 
 
 def test_a_request_body_credential_needs_a_url_of_its_own() -> None:

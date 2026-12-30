@@ -15,12 +15,16 @@ from gateway.core.provider_params import TENANT_ENDPOINT_HTTPX2_PROVIDERS
 from gateway.services.url_safety import PrivateHosts, never_admitted_reason
 from gateway.services.web_retrieval_network import (
     PINNED_TARGET_EXTENSION,
+    ContentDecodingError,
+    NetworkDeadline,
+    NetworkDeadlineExceeded,
     NoCookieJar,
     PinnedAsyncHTTPTransport,
     PinnedTransportError,
     RetrievalAddressError,
     RetrievalTargetError,
     TransportFactory,
+    read_capped_decoded_body,
     validate_retrieval_target,
 )
 
@@ -187,8 +191,17 @@ class OwnedEndpointSyncTransport(httpx.BaseTransport):
     for a thread that already runs a loop.
     """
 
-    def __init__(self, *, transport_factory: TransportFactory | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        transport_factory: TransportFactory | None = None,
+        total_seconds: float = 60.0,
+        max_bytes: int = 1024 * 1024,
+    ) -> None:
         self._transport_factory = transport_factory
+        # Bounds the request and the whole answer, where the client's own timeout bounds one read.
+        self._total_seconds = total_seconds
+        self._max_bytes = max_bytes
         self._local = threading.local()
 
     def _loop_and_transport(self) -> tuple[asyncio.AbstractEventLoop, OwnedEndpointTransport]:
@@ -202,26 +215,39 @@ class OwnedEndpointSyncTransport(httpx.BaseTransport):
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         loop, transport = self._loop_and_transport()
         body = request.read()
+        headers = httpx.Headers(request.headers.raw)
+        headers["accept-encoding"] = "gzip, deflate"
+        deadline = NetworkDeadline(self._total_seconds)
 
         async def send() -> tuple[httpx.Response, bytes]:
             bridged = httpx.Request(
                 method=request.method,
                 url=request.url,
-                headers=request.headers.raw,
+                headers=headers,
                 content=body,
                 extensions=request.extensions,
             )
             response = await transport.handle_async_request(bridged)
-            try:
-                content = b"".join([chunk async for chunk in response.aiter_raw()])
-            finally:
-                await response.aclose()
-            return response, content
+            answer = await read_capped_decoded_body(response, deadline=deadline, max_bytes=self._max_bytes)
+            if answer.truncated:
+                raise httpx.ReadError(f"the endpoint answered with more than {self._max_bytes} bytes")
+            return response, answer.content
 
-        response, content = loop.run_until_complete(send())
+        try:
+            response, content = loop.run_until_complete(deadline.run(send))
+        except NetworkDeadlineExceeded as exc:
+            raise httpx.ReadTimeout("the endpoint answered for longer than its deadline") from exc
+        except ContentDecodingError as exc:
+            raise httpx.ReadError(str(exc)) from exc
+        # The content is already decoded, so its headers no longer describe it.
+        returned = [
+            (key, value)
+            for key, value in response.headers.raw
+            if key.lower() not in {b"content-encoding", b"content-length", b"transfer-encoding"}
+        ]
         return httpx.Response(
             status_code=response.status_code,
-            headers=response.headers.raw,
+            headers=returned,
             content=content,
             extensions={key: value for key, value in response.extensions.items() if key != "network_stream"},
         )

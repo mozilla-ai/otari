@@ -13,16 +13,21 @@ would be testing the vendor.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import ipaddress
 import json
 import logging
+import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
+import httpx
 import pytest
 from any_guardrail import GuardrailName, GuardrailOutput
+from any_guardrail.guardrails.openai_moderation import OpenaiModeration
 from any_guardrail.types import CategoryResult
 
 from gateway.core.config import ENV_BRIDGED_FIELDS
@@ -30,11 +35,13 @@ from gateway.log_config import logger as gateway_logger
 from gateway.main import _LIFESPAN_WORKERS
 from gateway.models.guardrails import OrganizationGuardrailDefinition
 from gateway.services.guardrails import GuardrailsNotReachableError, InProcessGuardrail
+from gateway.services.providers import OwnedEndpointSyncTransport
 from gateway.services.secret_box import encrypt_secret, generate_secret_key
 from gateway.services.tenancy import organization_guardrail_runner as runner
 from gateway.services.tenancy.organization_guardrail_definition_service import stored_arguments_problem
 
 ORGANIZATION_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
+OTHER_ORGANIZATION_ID = uuid.UUID("22222222-2222-2222-2222-222222222222")
 VENDOR_KEY = "lakera-key-nobody-should-see"
 
 
@@ -66,10 +73,11 @@ def _definition(
     create_kwargs: dict[str, Any] | None = None,
     encrypted: str | None = None,
     updated_at: datetime | None = None,
+    organization_id: uuid.UUID = ORGANIZATION_ID,
 ) -> OrganizationGuardrailDefinition:
     return OrganizationGuardrailDefinition(
         id=uuid.uuid4(),
-        organization_id=ORGANIZATION_ID,
+        organization_id=organization_id,
         name="prod-lakera",
         guardrail_name=guardrail_name,
         create_kwargs=create_kwargs if create_kwargs is not None else {"endpoint": "https://api.lakera.ai/v2/guard"},
@@ -154,6 +162,242 @@ async def test_a_build_that_raises_is_recorded_rather_than_raised(monkeypatch: p
     assert entry is not None
     assert entry.guardrail is None
     assert entry.guardrail_name == "lakera_guard"
+
+
+def test_an_openai_moderation_served_at_its_own_address_answers_within_the_check_deadline() -> None:
+    """The SDK's own client keeps its 10 minutes per read unless it is told otherwise, so one slow
+    server would hold a thread for longer than the pool is sized for.
+    """
+    guardrail = runner._create(
+        GuardrailName.OPENAI_MODERATION, {"api_key": VENDOR_KEY, "base_url": "https://moderation.example"}
+    )
+
+    assert isinstance(guardrail, OpenaiModeration)
+    client = cast(Any, guardrail.client)
+    assert client.timeout == httpx.Timeout(runner._CHECK_TIMEOUT_SECONDS, connect=5.0)
+    assert client.max_retries == 0
+    transport = cast(OwnedEndpointSyncTransport, cast(Any, guardrail.client)._client._transport)
+    assert isinstance(transport, OwnedEndpointSyncTransport)
+    assert transport._total_seconds == runner._CHECK_TIMEOUT_SECONDS
+
+
+def _places(organization_id: uuid.UUID) -> asyncio.Semaphore:
+    return runner._places[organization_id]
+
+
+def _organization_holds_no_places(organization_id: uuid.UUID) -> bool:
+    return organization_id in runner._places and _places(organization_id).locked() is False
+
+
+def _setting(monkeypatch: pytest.MonkeyPatch, places: int) -> None:
+    """Places per organization; the pool built next has one thread more."""
+    monkeypatch.setenv("OTARI_GUARDRAIL_THREAD_POOL_SIZE", str(places))
+
+
+@pytest.mark.asyncio
+async def test_one_organizations_slow_checks_leave_threads_for_another_organizations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pool is shared, so one organization's slow vendor must not hold all of it."""
+    monkeypatch.setattr(runner, "_CHECK_TIMEOUT_SECONDS", 3.0)
+    _setting(monkeypatch, 1)
+    released = threading.Event()
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def _evaluate(_name: GuardrailName, _guardrail: Any, prompt: str, **_kwargs: Any) -> GuardrailOutput:
+        if prompt == "slow":
+            loop.call_soon_threadsafe(started.set)
+            released.wait(5.0)
+        return GuardrailOutput(valid=True)
+
+    _stub_any_guardrail(monkeypatch, evaluate=_evaluate)
+    busy, other = _definition(), _definition(organization_id=OTHER_ORGANIZATION_ID)
+    _hold(busy, _Verdict())
+    _hold(other, _Verdict())
+    busy_handle = runner.handle(ORGANIZATION_ID, busy.id)
+    other_handle = runner.handle(OTHER_ORGANIZATION_ID, other.id)
+    assert busy_handle is not None and other_handle is not None
+
+    slow = asyncio.create_task(busy_handle.check("slow"))
+    await asyncio.wait_for(started.wait(), 2.0)
+    try:
+        assert _places(ORGANIZATION_ID).locked()
+        # The pool keeps one thread past them, so another organization still answers.
+        assert (await other_handle.check("other")).valid is True
+    finally:
+        released.set()
+    assert (await slow).valid is True
+
+    assert _organization_holds_no_places(ORGANIZATION_ID)
+
+
+@pytest.mark.asyncio
+async def test_one_organizations_second_check_still_answers_while_its_first_hangs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A setting of 2 costs one organization nothing: it may hold both of its places at once."""
+    monkeypatch.setattr(runner, "_CHECK_TIMEOUT_SECONDS", 3.0)
+    _setting(monkeypatch, 2)
+    released = threading.Event()
+    started = asyncio.Event()
+    calls: list[str] = []
+    loop = asyncio.get_running_loop()
+
+    def _evaluate(_name: GuardrailName, _guardrail: Any, prompt: str, **_kwargs: Any) -> GuardrailOutput:
+        calls.append(prompt)
+        if prompt == "slow":
+            loop.call_soon_threadsafe(started.set)
+            released.wait(5.0)
+        return GuardrailOutput(valid=True)
+
+    _stub_any_guardrail(monkeypatch, evaluate=_evaluate)
+    definition = _definition()
+    _hold(definition, _Verdict())
+    busy_handle = runner.handle(ORGANIZATION_ID, definition.id)
+    assert busy_handle is not None
+
+    slow = asyncio.create_task(busy_handle.check("slow"))
+    await asyncio.wait_for(started.wait(), 2.0)
+    try:
+        assert (await busy_handle.check("second")).valid is True
+        assert calls == ["slow", "second"]
+    finally:
+        released.set()
+    assert (await slow).valid is True
+
+
+@pytest.mark.asyncio
+async def test_a_thread_that_outlives_its_caller_keeps_its_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A thread is not cancellable, so one that outlives its caller still counts against the
+    organization that started it, while another organization's check still answers.
+    """
+    monkeypatch.setattr(runner, "_CHECK_TIMEOUT_SECONDS", 0.2)
+    _setting(monkeypatch, 1)
+    released = threading.Event()
+    started = asyncio.Event()
+    calls: list[str] = []
+    loop = asyncio.get_running_loop()
+
+    def _evaluate(_name: GuardrailName, _guardrail: Any, prompt: str, **_kwargs: Any) -> GuardrailOutput:
+        calls.append(prompt)
+        if prompt == "slow":
+            loop.call_soon_threadsafe(started.set)
+            released.wait(5.0)
+        return GuardrailOutput(valid=True)
+
+    try:
+        _stub_any_guardrail(monkeypatch, evaluate=_evaluate)
+        busy, other = _definition(), _definition(organization_id=OTHER_ORGANIZATION_ID)
+        _hold(busy, _Verdict())
+        _hold(other, _Verdict())
+        busy_handle = runner.handle(ORGANIZATION_ID, busy.id)
+        other_handle = runner.handle(OTHER_ORGANIZATION_ID, other.id)
+        assert busy_handle is not None and other_handle is not None
+
+        with pytest.raises(GuardrailsNotReachableError):
+            await asyncio.wait_for(busy_handle.check("slow"), 2.0)
+        assert started.is_set()
+        assert _places(ORGANIZATION_ID).locked()
+        with pytest.raises(GuardrailsNotReachableError):
+            await asyncio.wait_for(busy_handle.check("second"), 2.0)
+        assert calls == ["slow"]
+        assert (await other_handle.check("other")).valid is True
+
+        released.set()
+        await _until_unlocked(ORGANIZATION_ID)
+        assert (await busy_handle.check("third")).valid is True
+    finally:
+        released.set()
+
+
+@pytest.mark.asyncio
+async def test_work_given_up_before_its_thread_starts_never_runs_and_frees_its_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setting(monkeypatch, 2)
+    released = threading.Event()
+    ran: list[str] = []
+    holders = [
+        asyncio.create_task(runner._in_a_thread(lambda: released.wait(5.0), organization_id=uuid.uuid4(), seconds=5.0))
+        for _ in range(3)
+    ]
+    try:
+        await asyncio.sleep(0.2)
+        with pytest.raises(TimeoutError):
+            await runner._in_a_thread(lambda: ran.append("queued"), organization_id=ORGANIZATION_ID, seconds=0.1)
+        places = _places(ORGANIZATION_ID)
+        for _ in range(2):
+            await asyncio.wait_for(places.acquire(), 1.0)
+        for _ in range(2):
+            places.release()
+    finally:
+        released.set()
+    await asyncio.gather(*holders)
+    assert ran == []
+
+
+async def _until_unlocked(organization_id: uuid.UUID) -> None:
+    """The place comes back on the loop once the thread ends, which is not the same moment."""
+    deadline = time.monotonic() + 2.0
+    while _places(organization_id).locked() and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_a_build_takes_a_place_as_a_check_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, "_CHECK_TIMEOUT_SECONDS", 3.0)
+    started = asyncio.Event()
+    built_at = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    builds = 0
+
+    # One place, and the build waits for the check that holds it.
+    _setting(monkeypatch, 1)
+    released = threading.Event()
+
+    def _slow(_name: GuardrailName, _guardrail: Any, _prompt: str, **_kwargs: Any) -> GuardrailOutput:
+        loop.call_soon_threadsafe(started.set)
+        released.wait(5.0)
+        return GuardrailOutput(valid=True)
+
+    def _create(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal builds
+        builds += 1
+        loop.call_soon_threadsafe(built_at.set)
+        return _Verdict()
+
+    try:
+        _stub_any_guardrail(monkeypatch, create=_create, evaluate=_slow)
+        monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+        stored = encrypt_secret(json.dumps({"api_key": VENDOR_KEY}))
+        busy, other = _definition(encrypted=stored), _definition(encrypted=stored)
+        _hold(busy, _Verdict())
+        busy_handle = runner.handle(ORGANIZATION_ID, busy.id)
+        assert busy_handle is not None
+
+        slow = asyncio.create_task(busy_handle.check("x"))
+        await asyncio.wait_for(started.wait(), 2.0)
+
+        built = asyncio.create_task(runner._build(other))
+        assert await asyncio.wait_for(_settled(built_at), 0.2) is False
+        assert builds == 0
+
+        released.set()
+        finished = await built
+        assert finished is not None and finished.guardrail is not None
+        assert builds == 1
+        await slow
+
+        assert _organization_holds_no_places(ORGANIZATION_ID)
+    finally:
+        released.set()
+
+
+async def _settled(event: asyncio.Event) -> bool:
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(event.wait(), 0.1)
+    return event.is_set()
 
 
 @pytest.mark.asyncio
@@ -589,19 +833,19 @@ async def test_startup_judges_definitions_by_whether_the_deployment_needs_own_cr
     assert await stored_arguments_problem("lakera_guard", {}) is None
 
 
-def test_the_pool_is_four_threads_wide_unless_a_deployment_says_otherwise(
+def test_the_pool_is_one_thread_more_than_the_default_unless_a_deployment_says_otherwise(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("OTARI_GUARDRAIL_THREAD_POOL_SIZE", raising=False)
 
-    assert runner._thread_pool()._max_workers == 4
+    assert runner._thread_pool()._max_workers == 5
 
 
 def test_a_deployment_can_widen_the_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     """Read at first use, so the value a lifespan already bridged is the one that lands."""
     monkeypatch.setenv("OTARI_GUARDRAIL_THREAD_POOL_SIZE", "16")
 
-    assert runner._thread_pool()._max_workers == 16
+    assert runner._thread_pool()._max_workers == 17
 
 
 @pytest.mark.parametrize("configured", ["four", "", "0", "-1", "2.5"])
@@ -615,7 +859,7 @@ def test_a_pool_size_that_is_not_a_positive_integer_is_ignored(
     """
     monkeypatch.setenv("OTARI_GUARDRAIL_THREAD_POOL_SIZE", configured)
 
-    assert runner._thread_pool()._max_workers == 4
+    assert runner._thread_pool()._max_workers == 5
 
 
 def test_the_deployment_setting_reaches_the_pool_by_its_own_name() -> None:

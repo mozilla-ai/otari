@@ -46,7 +46,9 @@ from gateway.services.inference import (
     DeferredChargeError,
     DeploymentCharge,
     UpstreamFailure,
+    VideoDownloadDeadlineExceeded,
     VideoJobService,
+    VideoOutputTooLargeError,
     deferred_charge,
 )
 from gateway.services.log_writer import LogWriter
@@ -512,6 +514,13 @@ async def retrieve_video_content(
         content = await jobs.download_output(
             output, provider, kwargs, allow_private_hosts=private_hosts, operator_instance=operator_instance
         )
+    except VideoOutputTooLargeError as exc:
+        # A fresh address names the same video, so asking for one would find the same size.
+        _log_provider_call_failure("download", provider_name, exc)
+        raise _video_too_large(exc) from exc
+    except VideoDownloadDeadlineExceeded as exc:
+        _log_provider_call_failure("download", provider_name, exc)
+        raise provider_call_failure(exc) from exc
     except Exception as exc:
         # A record answered from memory may hold an address that has since expired.
         fresh = await _fresh_output(record, provider, kwargs, jobs) if record.completed_at is not None else None
@@ -523,10 +532,17 @@ async def retrieve_video_content(
             content = await jobs.download_output(
                 output, provider, kwargs, allow_private_hosts=private_hosts, operator_instance=operator_instance
             )
+        except VideoOutputTooLargeError as retry_exc:
+            _log_provider_call_failure("download", provider_name, retry_exc)
+            raise _video_too_large(retry_exc) from retry_exc
         except Exception as retry_exc:
             _log_provider_call_failure("download", provider_name, retry_exc)
             raise provider_call_failure(retry_exc) from retry_exc
     return Response(content=content, media_type=output.mime_type)
+
+
+def _video_too_large(exc: VideoOutputTooLargeError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
 
 
 def _log_provider_call_failure(action: str, provider: str, exc: Exception) -> None:
