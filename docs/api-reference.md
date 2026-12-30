@@ -1564,8 +1564,8 @@ The sessions [Sessions](sessions.md) describes are read on these routes.
 
 | Endpoint | Who |
 | --- | --- |
-| `GET /api/v1/organizations/me/traces`, `/count`, `/count/by-user`, `/series`, `/{trace_id}`, `/requests/{request_id}` | a signed-in member: an organization owner or admin reads every session in every workspace of their active organization, a workspace owner or admin every session in that workspace, anyone else only their own sessions in the workspaces they belong to; also the master key in the `Otari-Key` header, as the deployment operator in their active organization |
-| `GET /api/v1/traces`, and the same five | the deployment operator, every workspace of their active organization |
+| `GET /api/v1/organizations/me/traces`, `/count`, `/count/by-user`, `/series`, `/activity`, `/activity/tools`, `/{trace_id}`, `/requests/{request_id}` | a signed-in member: an organization owner or admin reads every session in every workspace of their active organization, a workspace owner or admin every session in that workspace, anyone else only their own sessions in the workspaces they belong to; also the master key in the `Otari-Key` header, as the deployment operator in their active organization |
+| `GET /api/v1/traces`, and the same seven | the deployment operator, every workspace of their active organization |
 
 `/count/by-user` counts the matching sessions for each user and leaves out
 sessions that name no user. The list takes `sort` (`last_activity` by default,
@@ -1578,6 +1578,23 @@ The list, count, count-by-user and series reads take the window the same way:
 `start` and `end` keep the sessions active between them (last active at or
 after `start`, started before `end`), so a session still running past `end` is
 listed in the window it was counted in.
+
+`/activity` and `/activity/tools` return what a window's sessions did in
+15-minute UTC buckets. `end` defaults to now and never passes it, and `start`
+defaults to a day before `end`. The window is at most the deployment's
+`trace_retention_days` long. When a window holds too much, the answer starts
+later, at the `start` it reports: `/activity` holds at most 5,000 sessions and
+500,000 spans, and `/activity/tools` at most 500,000 tool runs. Both take the
+filters of the list. `/activity` sums each selected session's model calls per
+session, model and branch: every session comes whole, with what ran before
+`start` or after `end`, and one that called no model is left out. A fallback
+attempt that was recovered counts its time, tokens and cost where it used any,
+but is not a failed call. `/activity/tools` counts only tool calls that ran
+between `start` and `end`, leaves out calls that were blocked or refused, and
+counts a call stored by both the gateway and the agent once. A window whose
+`start` is after its `end` answers 422 (`start is after end.`); one that cannot
+be answered within those limits answers 422 (`This window holds more than one
+answer can. Ask for a shorter one.`). Neither defines an `Otari-Error-Code`.
 
 The list, count, count-by-user and series reads narrow to one workspace with
 `workspace_id`, inside the caller's scope and never beyond it. `q` matches any part of a session's trace id, name,

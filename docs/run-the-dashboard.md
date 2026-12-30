@@ -12,6 +12,18 @@ to forward every path, not only `/`. A link from an older release, written as
 `http://localhost:8000/#/organization/provider-keys`, still works: the dashboard
 moves it to the path it names.
 
+## Find a setting
+
+The settings rail has a search field above its groups. On any settings page, `/`
+focuses it; with the rail collapsed, `/` first widens the rail and then focuses
+the field. Typing replaces the groups with the pages and settings that match,
+limited to what the signed-in user can open. Search looks for words written on
+the page and a few synonyms, not setting values. Arrow keys move through the
+results, Enter opens one, and Escape or the clear button empties the search.
+
+Opening a result goes to its page, scrolls the setting into view, and outlines
+it for a moment while the page loads. Leaving Settings clears the search.
+
 The dashboard reads `GET /api/v1/bootstrap` before it renders anything. If the
 gateway does not answer (it is down, restarting, or too slow to answer within 8
 seconds), the dashboard does not guess what it is connected to. It says the

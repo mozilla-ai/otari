@@ -24,7 +24,7 @@ From the main dashboard, select the workspace in the top-left corner. It lists t
 
 The sidebar of a workspace has **Activity**, **Traces**, **People**, **Guardrails**, **Routing**, **Models**, **Tools**, **MCP servers** and **API keys**, with **Create API key** above them. **People** lists the workspace's members and invitations, and is where people are added to it and their workspace role is set; see [Add people to a workspace](members.md#add-people-to-a-workspace).
 
-Open the account menu in the bottom-left corner and choose **Settings**, then use the **Organization** group in the sidebar to move between different areas:
+Open the account menu in the bottom-left corner and choose **Settings**, then use the **Organization** group in the sidebar to move between different areas (the search field above the groups finds any setting you can open; see [Find a setting](run-the-dashboard.md#find-a-setting)):
 
 * **Members & roles**: to invite members, set their organization role, and see every workspace each person is in.
 * **Spend & budgets**: to define how much can be spent and over what period. To enforce the budget, you need to create a **spend ceiling** that applies it to an organization or workspace.
