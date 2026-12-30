@@ -559,6 +559,24 @@ describe("SettingsPage", () => {
     expect(screen.queryByText(/Re-encrypted \d+ provider key/)).toBeNull()
   })
 
+  it("keeps the old secret key configured after a re-encrypt", async () => {
+    mockApi(SETTINGS, [storedProvider("openai")])
+
+    renderWithClient(<SettingsPage />)
+
+    const steps = await screen.findByText(/keep the old key in/)
+    expect(steps).toHaveTextContent(
+      "restart with OTARI_SECRET_KEY=<new-key>,<old-key>.",
+    )
+    expect(steps).not.toHaveTextContent("once none are unreadable")
+    expect(
+      screen.getAllByRole("link", { name: /rotate the key/i })[0],
+    ).toHaveAttribute(
+      "href",
+      "https://github.com/mozilla-ai/otari/blob/main/docs/configuration.md#runtime-provider-management",
+    )
+  })
+
   it("shows unreadable provider key recovery guidance in the Credential security category", async () => {
     mockApi(SETTINGS, [storedProvider("openai", false)])
 

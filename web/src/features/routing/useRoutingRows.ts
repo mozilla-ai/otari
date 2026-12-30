@@ -44,14 +44,18 @@ export function useRoutingRows() {
       (a.user_id ?? "").localeCompare(b.user_id ?? ""),
   )
 
+  const error = policies.error ?? aliases.error
+
   return {
     rows,
     // Until the context settles neither list has been asked, and an empty
     // table would read as "no policies" rather than "not yet".
     isLoading: !isContextSettled || policies.isLoading || aliases.isLoading,
+    /** A failed refetch keeps the old rows, so a name missing from them may be taken. */
+    isRead: policies.data !== undefined && aliases.data !== undefined && !error,
     // A row missing from a list being refetched may be one just renamed into it.
     isFetching: policies.isFetching || aliases.isFetching,
-    error: policies.error ?? aliases.error,
+    error,
     isOperator,
     canEdit,
     /** Whether `canEdit` is the caller's answer yet, rather than a guess. */

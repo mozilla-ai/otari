@@ -1,3 +1,4 @@
+import { useState } from "react"
 import { FiPlus, FiTrash2 } from "react-icons/fi"
 
 import { Button } from "@/design-system/actions/Button"
@@ -10,6 +11,37 @@ import { useNarrowingWorkspace } from "@/shared/hooks/SelectedWorkspace"
 
 import type { TierDown } from "./policyDraft"
 import { SectionRow } from "./SectionRow"
+
+function ThresholdField({
+  threshold,
+  onChange,
+}: {
+  threshold: number
+  onChange: (next: number) => void
+}) {
+  // "7." is 7, so drawing the number back would drop the point as it is typed.
+  const [typed, setTyped] = useState("")
+  const isDecimalInProgress = typed.includes(".") && Number(typed) === threshold
+
+  return (
+    <Field
+      label="Budget used at least (%)"
+      value={isDecimalInProgress ? typed : String(threshold)}
+      onChange={(value) => {
+        setTyped(value)
+        onChange(Number(value) || 0)
+      }}
+      description={
+        threshold >= 100 ? (
+          <span className="text-danger">Must be under 100.</span>
+        ) : threshold <= 0 ? (
+          // A cleared box coerces to 0, which blocks the save; this says why.
+          <span className="text-danger">Must be over 0.</span>
+        ) : undefined
+      }
+    />
+  )
+}
 
 /** The cheaper models a policy switches to as its budget fills. */
 export function TierDownSection({
@@ -43,20 +75,9 @@ export function TierDownSection({
           id={`tier-hint-${index}`}
           modelValue={tier.target}
         >
-          <Field
-            label="Budget used at least (%)"
-            value={String(tier.threshold)}
-            onChange={(value) =>
-              update(index, { threshold: Number(value) || 0 })
-            }
-            description={
-              tier.threshold >= 100 ? (
-                <span className="text-danger">Must be under 100.</span>
-              ) : tier.threshold <= 0 ? (
-                // A cleared box coerces to 0, which blocks the save; this says why.
-                <span className="text-danger">Must be over 0.</span>
-              ) : undefined
-            }
+          <ThresholdField
+            threshold={tier.threshold}
+            onChange={(threshold) => update(index, { threshold })}
           />
           <div className="min-w-56 flex-1">
             <ModelComboBox

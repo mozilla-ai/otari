@@ -35,13 +35,18 @@ function periodOf(target: LimitTarget): LimitPeriod | null {
 /** How a limit the form cannot name resets, said plainly: "every 7 days". */
 function currentPeriodWords(seconds: number | null | undefined): string {
   if (!seconds) return "It never resets now."
-  const days = seconds / 86_400
+  const count = (n: number, unit: string) => (n === 1 ? unit : `${n} ${unit}s`)
+  // Exact, never rounded: rounding would name a period this limit does not run on.
   const every =
-    days < 1
-      ? `${Math.round(seconds / HOUR_S)} hours`
-      : days === 1
+    seconds % 86_400 === 0
+      ? seconds === 86_400
         ? "24 hours"
-        : `${Math.round(days)} days`
+        : count(seconds / 86_400, "day")
+      : seconds % HOUR_S === 0
+        ? count(seconds / HOUR_S, "hour")
+        : seconds % 60 === 0
+          ? count(seconds / 60, "minute")
+          : count(seconds, "second")
   return `It resets every ${every} now, which is not one of these.`
 }
 

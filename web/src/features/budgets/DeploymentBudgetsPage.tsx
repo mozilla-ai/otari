@@ -608,8 +608,8 @@ export function DeploymentBudgetsPage() {
   //
   // Success, not merely "not loading": `isLoading` goes false on a rejection
   // too, and a failed roster would then open a form claiming nobody holds this
-  // budget. The assignment controls are withheld instead, and the banner above
-  // says why.
+  // budget. The form reads that once, when it opens, and withholds the
+  // assignment controls otherwise; the banner above says why.
   const loading = budgets.isLoading || users.isLoading
   const rosterReady = users.isSuccess
 
@@ -785,18 +785,18 @@ export function DeploymentBudgetsPage() {
    * Both directions, because this is now the only place a budget is attached to
    * a person: deselecting someone on the edit form has to detach them, which an
    * assign-only pass would silently ignore while the form reported success.
-   * Returns whether everything landed, so the caller decides what to close.
+   * Returns the people it could not update, so the caller decides what to close.
    */
   const assignUsers = async (
     budgetId: string,
     userIds: string[],
     previousUserIds: string[] = [],
-  ): Promise<boolean> => {
+  ): Promise<string[]> => {
     const added = userIds.filter((id) => !previousUserIds.includes(id))
     const removed = previousUserIds.filter((id) => !userIds.includes(id))
     if (added.length === 0 && removed.length === 0) {
       setPendingAssignments(undefined)
-      return true
+      return []
     }
     setAssigningUsers(true)
     setAssignmentError(undefined)
@@ -826,11 +826,11 @@ export function DeploymentBudgetsPage() {
           `The budget was saved, but these people were not updated: ${failedUserIds.join(", ")}. Retry to try again.`,
         ),
       )
-      return false
+      return failedUserIds
     }
 
     setPendingAssignments(undefined)
-    return true
+    return []
   }
 
   return (
@@ -1027,16 +1027,21 @@ function EditBudgetDialog({
     budgetId: string,
     userIds: string[],
     previousUserIds?: string[],
-  ) => Promise<boolean>
+  ) => Promise<string[]>
   onAssignmentReset: () => void
   assignmentError: Error | undefined
   assigningUsers: boolean
   onClose: () => void
 }) {
   const updateBudget = useUpdateBudget()
-  const held = users
-    .filter((user) => user.budget_id === row.budget_id)
-    .map((user) => user.user_id)
+  // As the form opened, then as its own saves left them: saving with a roster
+  // that landed later would detach people the form never showed.
+  const [hadRoster] = useState(rosterReady)
+  const [held, setHeld] = useState(() =>
+    users
+      .filter((user) => user.budget_id === row.budget_id)
+      .map((user) => user.user_id),
+  )
 
   return (
     <BudgetForm
@@ -1056,11 +1061,13 @@ function EditBudgetDialog({
       }}
       error={updateBudget.error ?? assignmentError}
       isPending={updateBudget.isPending || assigningUsers}
-      assignUsers={rosterReady && !isOrganizationOwned(row) ? users : undefined}
+      assignUsers={hadRoster && !isOrganizationOwned(row) ? users : undefined}
       assignmentNote={
         isOrganizationOwned(row)
           ? "This budget belongs to an organization, so people here cannot be held to it. Its limit and reset are still the deployment's to change."
-          : undefined
+          : hadRoster
+            ? undefined
+            : "The people on this budget had not loaded when this opened, so they stay as they are. Open it again to change them."
       }
       assignedUserIds={held}
       onSubmit={(body, userIds) => {
@@ -1069,7 +1076,23 @@ function EditBudgetDialog({
           { id: row.budget_id, body },
           {
             onSuccess: async () => {
-              if (await assignUsers(row.budget_id, userIds, held)) onClose()
+              if (!hadRoster || isOrganizationOwned(row)) {
+                onClose()
+                return
+              }
+              const failed = await assignUsers(row.budget_id, userIds, held)
+              if (failed.length === 0) {
+                onClose()
+                return
+              }
+              setHeld([
+                ...userIds.filter(
+                  (id) => held.includes(id) || !failed.includes(id),
+                ),
+                ...held.filter(
+                  (id) => !userIds.includes(id) && failed.includes(id),
+                ),
+              ])
             },
           },
         )
@@ -1106,7 +1129,7 @@ function CreateBudgetDialog({
     budgetId: string,
     userIds: string[],
     previousUserIds?: string[],
-  ) => Promise<boolean>
+  ) => Promise<string[]>
   onAssignmentReset: () => void
   assignmentError: Error | undefined
   assigningUsers: boolean
@@ -1145,9 +1168,12 @@ function CreateBudgetDialog({
       // Awaited, because the retry's success is what closes the form. Left
       // open, the label reverts to "Create budget" the moment the assignments
       // land and the next press creates a second budget.
-      if (await assignUsers(pendingAssignments.budgetId, userIds, held)) {
-        onClose()
-      }
+      const failed = await assignUsers(
+        pendingAssignments.budgetId,
+        userIds,
+        held,
+      )
+      if (failed.length === 0) onClose()
       return
     }
 
@@ -1156,7 +1182,7 @@ function CreateBudgetDialog({
       onSuccess: async (budget: Budget) => {
         if (
           userIds.length > 0 &&
-          !(await assignUsers(budget.budget_id, userIds))
+          (await assignUsers(budget.budget_id, userIds)).length > 0
         ) {
           return
         }

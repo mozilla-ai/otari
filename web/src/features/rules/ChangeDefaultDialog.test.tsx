@@ -3,6 +3,7 @@ import { screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ChangeDefaultDialog } from "@/features/rules/ChangeDefaultDialog"
 import type { TeamDefault } from "@/features/rules/rules"
+import { API_ROOT } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { bootstrap } from "@/tests/fixtures"
 import { AppProviders as Provider } from "@/tests/providers"
@@ -15,12 +16,17 @@ const WEEKLY: TeamDefault = {
   budgetId: "d",
   max: 25,
   period: { reset_alignment: "calendar_week", budget_duration_sec: null },
+  workspaces: [{ workspaceId: "ws-data", team: "Data", policyId: "p" }],
 }
 
-async function renderDialog(teamDefault: TeamDefault) {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-    Response.json({ data: [], count: 0 }),
-  )
+async function renderDialog(
+  teamDefault: TeamDefault,
+  routes: Record<string, unknown> = {},
+) {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input).replace(API_ROOT, "").split("?")[0]
+    return Response.json(routes[path] ?? { data: [], count: 0 })
+  })
   await renderWithRouter(
     <ChangeDefaultDialog teamDefault={teamDefault} onClose={() => {}} />,
     {
@@ -82,5 +88,67 @@ describe("Change a workspace's default limit", () => {
         name: "Monthly spend limit, in dollars",
       }),
     ).toBeVisible()
+  })
+
+  it("names the workspace whose own total the budget also is", async () => {
+    await renderDialog(WEEKLY, {
+      "/organizations/me/spend-ceilings": {
+        data: [
+          {
+            budget_id: WEEKLY.budgetId,
+            scope_type: "workspace",
+            scope_id: "ws-data",
+            provider_key_id: null,
+          },
+        ],
+        count: 1,
+      },
+    })
+
+    expect(
+      await screen.findByText(
+        "This budget is also Data’s limit for the whole workspace. Saving changes that limit too.",
+      ),
+    ).toBeVisible()
+  })
+
+  it("says what else a shared budget changes before saving", async () => {
+    await renderDialog(WEEKLY, {
+      "/workspaces": {
+        data: [
+          { id: "ws-data", name: "Data" },
+          { id: "ws-platform", name: "Platform" },
+        ],
+        count: 2,
+      },
+      "/workspaces/ws-platform/member-budget-policies": {
+        data: [
+          {
+            id: "p-platform",
+            workspace_id: "ws-platform",
+            budget_id: WEEKLY.budgetId,
+            provider_key_id: null,
+            name: null,
+            max_budget: 25,
+            budget_duration_sec: null,
+            reset_alignment: "calendar_week",
+            token_limit: null,
+            request_limit: null,
+            created_at: "2026-11-01T00:00:00Z",
+            updated_at: "2026-11-01T00:00:00Z",
+          },
+        ],
+        count: 1,
+      },
+    })
+
+    expect(
+      await screen.findByText(
+        "This budget is also the limit in Platform. Saving changes that limit too.",
+      ),
+    ).toBeVisible()
+    expect(
+      screen.getByRole("button", { name: "Update shared budget" }),
+    ).toBeEnabled()
   })
 })

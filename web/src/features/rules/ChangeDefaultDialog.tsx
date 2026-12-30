@@ -5,6 +5,7 @@ import {
   DEFAULT_LIMIT_DESCRIPTION,
   defaultLimitTitle,
 } from "@/features/spend/limitCopy"
+import { useBudgetSharing } from "@/features/spend/useBudgetSharing"
 import { useUpdateOrganizationBudget } from "@/shared/api/budgets"
 
 /**
@@ -20,6 +21,17 @@ export function ChangeDefaultDialog({
 }) {
   const updateBudget = useUpdateOrganizationBudget()
   const [error, setError] = useState<unknown>()
+  const {
+    words: sharingWords,
+    isShared,
+    isUnread,
+    isLoading,
+  } = useBudgetSharing({
+    budgetId: teamDefault.budgetId,
+    workspaceId: teamDefault.workspaceId,
+    workspace: teamDefault.team,
+    enabled: true,
+  })
   return (
     <LimitDialog
       isOpen
@@ -32,6 +44,13 @@ export function ChangeDefaultDialog({
       period={teamDefault.period}
       isPending={updateBudget.isPending}
       error={error}
+      notice={
+        isUnread
+          ? "Otari could not check whether other workspaces or limits use this budget. Saving changes every limit that does."
+          : sharingWords
+      }
+      submitLabel={isShared ? "Update shared budget" : "Save limit"}
+      isSubmitBlocked={isLoading && !isUnread}
       onSave={(amount) => {
         setError(undefined)
         updateBudget

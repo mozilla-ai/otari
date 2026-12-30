@@ -94,20 +94,31 @@ export function findFallthroughIndex(spec: PolicySpec): number {
   return index === -1 ? 0 : index
 }
 
-/** The conditional entries, i.e. everything that is not the fallthrough. */
+/** Whether a share of the budget used is all an entry asks, so one number words it. */
+function isBudgetCondition(entry: PolicySpec["select"][number]): boolean {
+  const asked = Object.entries(entry.when ?? {})
+    .filter(([, value]) => value !== null && value !== undefined)
+    .map(([key]) => key)
+  return (
+    entry.target !== undefined &&
+    asked.length === 1 &&
+    entry.when?.budget_used_pct?.gte !== undefined
+  )
+}
+
+/** Whether any entry reads the budget used, alone or beside a key or a user. */
+export function asksBudgetUsed(spec: PolicySpec): boolean {
+  return spec.select.some((entry) => entry.when?.budget_used_pct != null)
+}
+
+/** The conditional entries the dashboard can word: "from 80% of budget". */
 export function findBudgetConditions(
   spec: PolicySpec,
 ): { threshold: number; target: string }[] {
-  return spec.select
-    .filter(
-      (entry) =>
-        entry.when?.budget_used_pct?.gte !== undefined &&
-        entry.target !== undefined,
-    )
-    .map((entry) => ({
-      threshold: entry.when!.budget_used_pct!.gte!,
-      target: entry.target!,
-    }))
+  return spec.select.filter(isBudgetCondition).map((entry) => ({
+    threshold: entry.when!.budget_used_pct!.gte!,
+    target: entry.target!,
+  }))
 }
 
 /**

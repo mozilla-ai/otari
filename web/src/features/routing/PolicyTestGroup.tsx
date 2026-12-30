@@ -8,7 +8,7 @@ import { useDebounced } from "@/shared/hooks/useDebounced"
 
 import { selectorText } from "./PolicyCells"
 import { PolicyGroup } from "./PolicyGroup"
-import { findBudgetConditions, type RoutingRow } from "./policyModel"
+import { asksBudgetUsed, type RoutingRow } from "./policyModel"
 
 /** Why a candidate is in the plan, in the words the sections above use. */
 function reasonLabel(reason: string): string {
@@ -44,9 +44,10 @@ export function PolicyTestGroup({
   const [keyId, setKeyId] = useState("")
   // Trimmed, since `Number(" ")` is 0 and would read as a real 0%.
   const settledBudget = useDebounced(budgetUsed.trim())
-  const hasTierDowns = findBudgetConditions(row.spec).length > 0
+  const hasTierDowns = asksBudgetUsed(row.spec)
   const budgetPct = Number(settledBudget)
-  const isBudgetValid = settledBudget === "" || Number.isFinite(budgetPct)
+  // A refresh can remove the field with a bad value still in it.
+  const isBudgetValid = !hasTierDowns || Number.isFinite(budgetPct)
 
   const { data: keys } = useKeys(workspaceId ?? undefined)
   const key = keys?.find((candidate) => candidate.id === keyId) ?? null
@@ -86,7 +87,8 @@ export function PolicyTestGroup({
     },
     isBudgetValid,
   )
-  const isFieldValid = Number.isFinite(Number(budgetUsed.trim()))
+  const isFieldValid =
+    !hasTierDowns || Number.isFinite(Number(budgetUsed.trim()))
   // An invalid budget compiles nothing, so the last plan would answer a value
   // that is no longer in the field.
   const plan = isFieldValid ? explain.data : undefined

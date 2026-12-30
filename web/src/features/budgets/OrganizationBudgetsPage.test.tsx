@@ -74,12 +74,18 @@ function mockApi({
   writeStatus = 201,
   budgetsGate,
   models = [] as string[],
+  deleteStatus = 200,
+  ceilingDeleteStatus = 200,
 }: {
   budgets?: OrganizationBudget[]
   ceilings?: OrganizationSpendCeiling[]
   writeStatus?: number
   /** What GET /v1/models serves, which is where the provider picker looks. */
   models?: string[]
+  /** What a budget delete answers: 409 is the one a held budget gets. */
+  deleteStatus?: number
+  /** What a ceiling delete answers; 404 is a ceiling already gone. */
+  ceilingDeleteStatus?: number
   // Holds the budget list in flight, so a dialog can be opened before it
   // lands: that is when a default arriving after mount is observable.
   budgetsGate?: Promise<unknown>
@@ -105,7 +111,10 @@ function mockApi({
           count: ceilings.length,
         })
       }
-      if (method === "DELETE") return jsonResponse({ message: "deleted" })
+      if (method === "DELETE")
+        return ceilingDeleteStatus === 200
+          ? jsonResponse({ message: "deleted" })
+          : jsonResponse({ detail: "No ceiling here" }, ceilingDeleteStatus)
       return jsonResponse(spendCeiling(), writeStatus)
     }
     if (url.includes(`${API_ROOT}/organizations/me/budgets`)) {
@@ -113,7 +122,13 @@ function mockApi({
         if (budgetsGate) await budgetsGate
         return jsonResponse({ data: budgets, count: budgets.length })
       }
-      if (method === "DELETE") return jsonResponse({ message: "deleted" })
+      if (method === "DELETE")
+        return deleteStatus === 200
+          ? jsonResponse({ message: "deleted" })
+          : jsonResponse(
+              { detail: "This budget still holds 2 ceilings" },
+              deleteStatus,
+            )
       return jsonResponse(organizationBudget(), writeStatus)
     }
     if (url.endsWith(`${API_ROOT}/models`)) {
@@ -398,6 +413,43 @@ describe("OrganizationBudgetsPage", () => {
     expect(await within(table).findByText("No limit")).toBeInTheDocument()
   })
 
+  it("does not greet the next budget delete with the last one's refusal", async () => {
+    const requests = mockApi({
+      budgets: [
+        organizationBudget({ budget_id: "b-one", name: "one" }),
+        organizationBudget({
+          budget_id: "b-two",
+          name: "two",
+          ceiling_count: 2,
+        }),
+      ],
+      deleteStatus: 409,
+    })
+    const user = userEvent.setup()
+    renderPage()
+    const table = await screen.findByRole("grid", {
+      name: "Organization budgets",
+    })
+
+    const deletes = await within(table).findAllByRole("button", {
+      name: "Delete",
+    })
+    await user.click(deletes[0])
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Delete budget",
+      }),
+    )
+    expect(await screen.findByText(/still holds/)).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+
+    await user.click(deletes[1])
+    const next = await screen.findByRole("alertdialog")
+    expect(within(next).queryByText(/still holds/)).toBeNull()
+    expect(requests.filter((one) => one.method === "DELETE")).toHaveLength(1)
+  })
+
   it("does not greet the next budget open with the last attempt's refusal", async () => {
     // The create and update mutations live inside the dialog, below the card's
     // key, so the remount that clears the draft clears the refusal too. Held in
@@ -505,6 +557,106 @@ describe("OrganizationBudgetsPage", () => {
         /held by 3 spend ceilings, so this will be refused/,
       ),
     ).toBeInTheDocument()
+  })
+
+  it("does not greet the next ceiling delete with the last one's refusal", async () => {
+    mockApi({
+      ceilings: [
+        spendCeiling({ id: "c-one", name: "one" }),
+        spendCeiling({ id: "c-two", name: "two" }),
+      ],
+      ceilingDeleteStatus: 404,
+    })
+    const user = userEvent.setup()
+    renderPage()
+    const table = await screen.findByRole("grid", {
+      name: "Organization spend ceilings",
+    })
+
+    const deletes = await within(table).findAllByRole("button", {
+      name: "Delete",
+    })
+    await user.click(deletes[0])
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Delete ceiling",
+      }),
+    )
+    expect(await screen.findByText(/No ceiling here/)).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+
+    await user.click(deletes[1])
+    const next = await screen.findByRole("alertdialog")
+    expect(within(next).queryByText(/No ceiling here/)).toBeNull()
+  })
+
+  it("says what a ceiling capped at tokens has used of them", async () => {
+    // A token or request cap refuses requests whatever the dollars say, so the
+    // cell that says what is spent has to say this too.
+    mockApi({
+      ceilings: [
+        spendCeiling({
+          max_budget: null,
+          current_spend: 0,
+          token_limit: 1_000_000,
+          current_tokens: 1_000_000,
+          request_limit: 10,
+          current_requests: 4,
+          reserved_requests: 1,
+          period_end: null,
+        }),
+      ],
+    })
+    renderPage()
+
+    const table = await screen.findByRole("grid", {
+      name: "Organization spend ceilings",
+    })
+    expect(
+      await within(table).findByText(
+        "1,000,000 of 1,000,000 tokens, 4 (+1 held) of 10 requests",
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it("reads a token count as zero once its period has ended", async () => {
+    mockApi({
+      ceilings: [
+        spendCeiling({
+          max_budget: null,
+          token_limit: 1_000_000,
+          current_tokens: 900_000,
+          period_end: "2026-01-01T00:00:00+00:00",
+        }),
+      ],
+    })
+    renderPage()
+
+    const table = await screen.findByRole("grid", {
+      name: "Organization spend ceilings",
+    })
+    expect(
+      await within(table).findByText("0 of 1,000,000 tokens"),
+    ).toBeInTheDocument()
+  })
+
+  it("shows the dollars spent under a ceiling that caps nothing", async () => {
+    mockApi({
+      ceilings: [
+        spendCeiling({
+          max_budget: null,
+          current_spend: 12.5,
+          period_end: null,
+        }),
+      ],
+    })
+    renderPage()
+
+    const table = await screen.findByRole("grid", {
+      name: "Organization spend ceilings",
+    })
+    expect(await within(table).findByText(/^\$12\.50/)).toBeInTheDocument()
   })
 
   it("lists a ceiling with what it caps and what it has spent", async () => {
@@ -877,6 +1029,32 @@ describe("OrganizationBudgetsPage", () => {
       await screen.findByText(/Choose one of your own to take it over/),
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Save ceiling" })).toBeDisabled()
+  })
+
+  it("says a deployment-set ceiling has no budget of this organization's to move to", async () => {
+    mockApi({
+      budgets: [],
+      ceilings: [
+        spendCeiling({
+          manageable: false,
+          budget_id: "dddddddd-9999-9999-9999-999999999999",
+        }),
+      ],
+    })
+    const user = userEvent.setup()
+    renderPage()
+    const table = await screen.findByRole("grid", {
+      name: "Organization spend ceilings",
+    })
+
+    await user.click(await within(table).findByRole("button", { name: "Edit" }))
+
+    // There is none to choose, so "choose one of your own" would send the
+    // operator looking for a choice the form does not offer.
+    expect(await screen.findByText(/Add a budget first/)).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Choose one of your own to take it over/),
+    ).toBeNull()
   })
 
   it("announces the budget refusal on the Budget control, not five fields below it", async () => {

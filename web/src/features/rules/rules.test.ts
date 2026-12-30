@@ -22,6 +22,7 @@ import {
   rulesOfType,
   sortRules,
   stopDefaultWords,
+  stoppableDefault,
   type TeamDefault,
   toolEntries,
   type WorkspaceDefaultRow,
@@ -165,6 +166,21 @@ describe("buildRules, as an owner or admin reads it", () => {
     ],
   })
 
+  it("still says who a default reaches once everyone under it has left", () => {
+    const [rule] = buildRules({
+      ...perPerson,
+      members: [],
+      defaults: [policy("ws-platform", "each", { max_budget: 40 })],
+    })
+    expect(rule?.scope).toMatchObject({
+      teams: ["Platform"],
+      count: 0,
+      isDefault: true,
+    })
+    const [picked] = buildRules({ ...perPerson, members: [] })
+    expect(picked?.scope).toMatchObject({ teams: [], isDefault: false })
+  })
+
   it("makes one per-person rule of a budget's ceilings, counting only the people still here", () => {
     const [rule] = buildRules(perPerson)
     expect(rule).toMatchObject({
@@ -275,6 +291,8 @@ describe("buildRules, as an owner or admin reads it", () => {
           max_budget: 40,
           reset_alignment: "calendar_week",
         }),
+        // A second workspace hands out the same budget, which the rule names too.
+        policy("ws-data", "each", { max_budget: 40 }),
       ],
     })
     expect(rule?.scope).toMatchObject({ isDefault: true })
@@ -286,6 +304,14 @@ describe("buildRules, as an owner or admin reads it", () => {
       max: 40,
       // What the limit dialog says it resets on.
       period: { reset_alignment: "calendar_week", budget_duration_sec: null },
+      workspaces: [
+        {
+          workspaceId: "ws-platform",
+          team: "Platform",
+          policyId: "policy-each",
+        },
+        { workspaceId: "ws-data", team: "Data", policyId: "policy-each" },
+      ],
     })
   })
 
@@ -715,6 +741,7 @@ describe("what each role may do and see", () => {
     budgetId: "d",
     max: 25,
     period: { reset_alignment: "calendar_week", budget_duration_sec: null },
+    workspaces: [{ workspaceId: "ws-data", team: "Data", policyId: "p" }],
   }
   const teamDefault = rule({
     id: "spend-each-d",
@@ -753,15 +780,56 @@ describe("what each role may do and see", () => {
     expect(ruleActions(oldBudget, owner)).toEqual([])
   })
 
+  it("stops the default of the admin's own workspace where two hand one budget out", () => {
+    const shared = {
+      ...dataDefault,
+      workspaceId: "ws-platform",
+      team: "Platform",
+      policyId: "q",
+      workspaces: [
+        { workspaceId: "ws-platform", team: "Platform", policyId: "q" },
+        { workspaceId: "ws-data", team: "Data", policyId: "p" },
+      ],
+    }
+    expect(stoppableDefault(shared, dataAdmin)).toMatchObject({
+      workspaceId: "ws-data",
+      team: "Data",
+      policyId: "p",
+    })
+  })
+
   it("gives a workspace's own admin only the stop on that workspace's default", () => {
     const teamAdmin = { isManager: false, canManageWorkspace: dataAdmin }
     expect(ruleActions(teamDefault, teamAdmin)).toEqual(["stop-default"])
     expect(ruleActions(single, teamAdmin)).toEqual([])
+    // One budget can be two workspaces' default, and each admin may stop their own.
     expect(
       ruleActions(
         {
           ...teamDefault,
-          teamDefault: { ...dataDefault, workspaceId: "ws-platform" },
+          teamDefault: {
+            ...dataDefault,
+            workspaces: [
+              { workspaceId: "ws-platform", team: "Platform", policyId: "q" },
+              { workspaceId: "ws-data", team: "Data", policyId: "p" },
+            ],
+            workspaceId: "ws-platform",
+          },
+        },
+        teamAdmin,
+      ),
+    ).toEqual(["stop-default"])
+    expect(
+      ruleActions(
+        {
+          ...teamDefault,
+          teamDefault: {
+            ...dataDefault,
+            workspaceId: "ws-platform",
+            workspaces: [
+              { workspaceId: "ws-platform", team: "Platform", policyId: "q" },
+            ],
+          },
         },
         teamAdmin,
       ),
@@ -929,12 +997,17 @@ describe("the rule page", () => {
     expect(stopDefaultWords(5)).toContain("The 5 people under it keep theirs.")
   })
 
-  it("counts the people who left rather than listing them", () => {
+  it("counts the limits people have left, not the people", () => {
+    // Two workspaces handing one budget out are two ceilings, and one person
+    // removed from both reads as one of these, never as two people.
     expect(peopleBandWords(0)).toBe(
       "Each person has the whole limit to themselves.",
     )
     expect(peopleBandWords(8)).toBe(
-      "Each person has the whole limit to themselves. 8 people who have left still carry it and are not listed.",
+      "Each person has the whole limit to themselves. 8 limits held for people no longer in these workspaces are not listed.",
+    )
+    expect(peopleBandWords(1)).toBe(
+      "Each person has the whole limit to themselves. 1 limit held for someone no longer in these workspaces is not listed.",
     )
   })
 
@@ -943,5 +1016,12 @@ describe("the rule page", () => {
       "2 models, 1 tool",
     )
     expect(accessWords({ models: null, tools: [] })).toBe("Any model, 0 tools")
+    // The star is every tool to the server, so it is not one of them.
+    expect(accessWords({ models: null, tools: ["*"] })).toBe(
+      "Any model, any tool",
+    )
+    expect(accessWords({ models: ["openai:gpt-5"], tools: null })).toBe(
+      "1 model, any tool",
+    )
   })
 })

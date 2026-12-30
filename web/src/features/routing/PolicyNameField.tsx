@@ -18,15 +18,18 @@ export function PolicyNameField({
   value,
   onChange,
   previousName = "",
+  takenMessage = "",
   autoFocus,
 }: {
   value: string
   onChange: (next: string) => void
   /** The stored name, on an edit; a different one renames the policy. */
   previousName?: string
+  /** Why the name is not free, or "". */
+  takenMessage?: string
   autoFocus?: boolean
 }) {
-  const problem = nameProblemOf(value, previousName)
+  const problem = nameProblemOf(value, previousName) || takenMessage
   const isRenaming =
     previousName !== "" && value.trim() !== "" && value.trim() !== previousName
   return (

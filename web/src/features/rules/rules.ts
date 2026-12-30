@@ -131,6 +131,8 @@ export interface TeamDefault {
     WorkspaceBudgetDefault,
     "reset_alignment" | "budget_duration_sec"
   >
+  /** Every workspace handing this budget out, this one first. */
+  workspaces: { workspaceId: string; team: string; policyId: string }[]
 }
 
 /**
@@ -227,7 +229,12 @@ function defaultFor(
   budgetId: string,
   teamName: (workspaceId: string) => string,
 ): TeamDefault | undefined {
-  const row = defaultRowOf(defaults, budgetId)
+  const rows = defaults.filter(
+    (one) =>
+      one.default.budget_id === budgetId &&
+      one.default.provider_key_id === null,
+  )
+  const [row] = rows
   if (!row) return undefined
   return {
     workspaceId: row.workspaceId,
@@ -239,6 +246,11 @@ function defaultFor(
       reset_alignment: row.default.reset_alignment,
       budget_duration_sec: row.default.budget_duration_sec,
     },
+    workspaces: rows.map((one) => ({
+      workspaceId: one.workspaceId,
+      team: teamName(one.workspaceId),
+      policyId: one.default.id,
+    })),
   }
 }
 
@@ -488,12 +500,22 @@ export function buildRules(sources: RuleSources): Rule[] {
         : []
     })
     const people = peopleOf(placed, undefined)
+    // With nobody left under it, a default still reaches whoever is added next.
+    const givenIn =
+      placed.length === 0
+        ? (defaultFor(sources.defaults, budgetId, teamName)?.workspaces ?? [])
+        : []
     const scope: RuleScope = {
       kind: "each",
-      teams: uniqueTeams(placed),
+      teams:
+        givenIn.length > 0
+          ? givenIn.map((one) => one.team)
+          : uniqueTeams(placed),
       count: people.length,
       includesYou: people.some((one) => one.isYou),
-      isDefault: isDefaultWherePlaced(sources.defaults, budgetId, placed),
+      isDefault:
+        givenIn.length > 0 ||
+        isDefaultWherePlaced(sources.defaults, budgetId, placed),
     }
     const highest = people.reduce<{ spent: number; max: number } | undefined>(
       (top, one) =>
@@ -703,10 +725,22 @@ export function ruleActions(
     if (rule.spend?.target) return ["change-limit", "remove-limit"]
     return rule.teamDefault ? ["change-default"] : []
   }
-  return rule.teamDefault &&
-    caller.canManageWorkspace(rule.teamDefault.workspaceId)
+  return rule.teamDefault?.workspaces.some((one) =>
+    caller.canManageWorkspace(one.workspaceId),
+  )
     ? ["stop-default"]
     : []
+}
+
+/** The default as the caller may stop it: their own workspace's, where several hand the budget out. */
+export function stoppableDefault(
+  teamDefault: TeamDefault,
+  canManageWorkspace: (workspaceId: string) => boolean,
+): TeamDefault {
+  const own = teamDefault.workspaces.find((one) =>
+    canManageWorkspace(one.workspaceId),
+  )
+  return own ? { ...teamDefault, ...own } : teamDefault
 }
 
 export type RuleColumn =
@@ -814,19 +848,21 @@ export function peopleShown(
   return isAll ? ordered : ordered.slice(0, PEOPLE_SHOWN)
 }
 
-/** The people band's sentence, with those who left counted rather than listed. */
+/** The people band's sentence, with the limits nobody holds any more counted rather than listed. */
 export function peopleBandWords(formerCount: number): string {
   const base = "Each person has the whole limit to themselves."
   if (formerCount <= 0) return base
-  return formerCount === 1
-    ? `${base} 1 person who has left still carries it and is not listed.`
-    : `${base} ${formerCount} people who have left still carry it and are not listed.`
+  return `${base} ${formerCount} ${
+    formerCount === 1
+      ? "limit held for someone no longer"
+      : "limits held for people no longer"
+  } in these workspaces ${formerCount === 1 ? "is" : "are"} not listed.`
 }
 
 /** "2 models, 1 tool"; a list that is not set allows any. */
 export function accessWords(access: NonNullable<Rule["access"]>): string {
   const count = (list: string[] | null, one: string, many: string) =>
-    list === null
+    list === null || list.includes("*")
       ? `any ${one}`
       : `${list.length} ${list.length === 1 ? one : many}`
   const words = `${count(access.models, "model", "models")}, ${count(access.tools, "tool", "tools")}`

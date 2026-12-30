@@ -99,6 +99,21 @@ describe("SetLimitDialog on a period the form cannot name", () => {
     ).toBeVisible()
   })
 
+  it.each([
+    [1_800, "30 minutes"],
+    [5_400, "90 minutes"],
+    [60, "minute"],
+  ])("words a period of %i seconds exactly", async (seconds, words) => {
+    mockApi()
+    await renderDialog(limitOn({ ...TEN_DAYS, budget_duration_sec: seconds }))
+    expect(
+      within(await screen.findByRole("dialog")).getByText(
+        `It resets every ${words} now, which is not one of these.`,
+        { exact: false },
+      ),
+    ).toBeVisible()
+  })
+
   it("changes only the amount when no period is picked", async () => {
     const writes = mockApi()
     const user = await renderDialog()

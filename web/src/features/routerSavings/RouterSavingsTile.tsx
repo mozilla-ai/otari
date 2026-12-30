@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router"
 import { workspaceSearch } from "@/features/observe/viewWorkspace"
 import {
   formatSaved,
+  isLoss,
   pricedCount,
   savedFraction,
 } from "@/features/routerSavings/savingsModel"
@@ -57,7 +58,7 @@ export function RouterSavingsTile({
   return (
     <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-muted">
       <span className="text-foreground">
-        {totals.net_saved < 0
+        {isLoss(totals.net_saved)
           ? `The subagent router cost ${formatSaved(-totals.net_saved)} more than it saved ${words}${estimated}.`
           : `The subagent router saved ${formatSaved(totals.net_saved)}${rate} ${words}${estimated}.`}
       </span>

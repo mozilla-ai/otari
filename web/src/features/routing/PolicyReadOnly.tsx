@@ -37,6 +37,8 @@ export function PolicyReadOnly({ row }: { row: RoutingRow }) {
       : []
   const backups = spec.on_failure ?? []
   const tierDowns = findBudgetConditions(spec)
+  const hasUnworded =
+    spec.select.filter((entry) => entry.when).length > tierDowns.length
   const guardrails = spec.guardrails ?? []
 
   return (
@@ -78,9 +80,8 @@ export function PolicyReadOnly({ row }: { row: RoutingRow }) {
         )}
       </PolicyGroup>
       <PolicyGroup title="Budget tier-down" isReadOnly>
-        {tierDowns.length === 0 ? (
-          <NoneSet />
-        ) : (
+        {tierDowns.length === 0 && !hasUnworded ? <NoneSet /> : null}
+        {tierDowns.length > 0 ? (
           <ul className="flex flex-col gap-1 text-sm text-foreground">
             {tierDowns.map((tier) => (
               <li key={`${tier.threshold}:${tier.target}`}>
@@ -88,7 +89,13 @@ export function PolicyReadOnly({ row }: { row: RoutingRow }) {
               </li>
             ))}
           </ul>
-        )}
+        ) : null}
+        {hasUnworded ? (
+          <p className="text-sm text-muted">
+            {tierDowns.length > 0 ? "Also set" : "Set"} by a condition this page
+            cannot show. See Stored spec below.
+          </p>
+        ) : null}
       </PolicyGroup>
       <PolicyGroup title="Guardrails" isReadOnly>
         {guardrails.length === 0 ? (

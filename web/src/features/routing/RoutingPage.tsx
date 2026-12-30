@@ -37,6 +37,7 @@ export function RoutingPage() {
   const navigate = useNavigate()
   const {
     rows,
+    isRead,
     isLoading: isListLoading,
     error,
     isOperator,
@@ -212,6 +213,8 @@ export function RoutingPage() {
         returnFocusRef={createButtonRef}
         isDeploymentWide={isOperator}
         workspaceId={writeWorkspaceId}
+        existing={isRead ? rows : undefined}
+        existingError={error}
         onClose={closeCreate}
       />
 

@@ -9,8 +9,10 @@ import { organizationContext } from "@/tests/fixtures"
 import {
   ADMIN_WORKSPACE,
   adminContext,
+  CHAIN,
   MEMBERS,
   mockApi,
+  policy,
   policyWrites,
   renderInWorkspace,
   renderPage,
@@ -362,6 +364,100 @@ describe("Creating a routing policy", () => {
     ).toBeDisabled()
   })
 
+  it("refuses a name this workspace already answers to, which would replace it", async () => {
+    const { calls } = mockApi([policy("fast", CHAIN)])
+    const user = userEvent.setup()
+    renderPage(<RoutingPage />)
+
+    await startCreate(user)
+    await nameAndServe(user, "fast")
+    await typeModel(user, /^backup 1$/i, "anthropic:claude-haiku-4-5")
+
+    expect(
+      dialog().getByText("A policy or alias with this name already exists."),
+    ).toBeVisible()
+    expect(
+      dialog().getByRole("button", { name: "Create policy" }),
+    ).toBeDisabled()
+    await submitDialog(user)
+    expect(policyWrites(calls)).toHaveLength(0)
+  })
+
+  it("still refuses a person's own policy after a part-written save under another name", async () => {
+    const { calls } = mockApi(
+      [policy("smart", CHAIN, { user_id: "u-bob" })],
+      null,
+      [],
+      { members: MEMBERS, refuseFirstWriteFor: ["u-carol"] },
+    )
+    const user = userEvent.setup()
+    renderPage(<RoutingPage />)
+
+    await startCreate(user)
+    await fillFallback(user, "cheap")
+    await pickUsers(user, ["bob", "carol"])
+    await submitDialog(user)
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+
+    const name = screen.getByRole("textbox", { name: /^name$/i })
+    await user.clear(name)
+    await user.type(name, "smart")
+    expect(
+      dialog().getByText("A policy or alias with this name already exists."),
+    ).toBeVisible()
+    await submitDialog(user)
+    expect(policyWrites(calls).map((write) => write.name)).toEqual([
+      "cheap",
+      "cheap",
+    ])
+  })
+
+  it("will not create over a policy list it could not read", async () => {
+    const { calls } = mockApi([policy("fast", CHAIN)])
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+      String(input).includes(`${API_ROOT}/routing/policies`) &&
+      (init?.method ?? "GET") === "GET"
+        ? Response.json({ detail: "List unavailable" }, { status: 503 })
+        : answer(input, init),
+    )
+    const user = userEvent.setup()
+    renderPage(<RoutingPage />)
+    await screen.findByText(/List unavailable/)
+
+    await startCreate(user)
+    await fillFallback(user, "fast")
+
+    expect(dialog().getByText(/List unavailable/)).toBeVisible()
+    expect(
+      dialog().getByRole("button", { name: "Create policy" }),
+    ).toBeDisabled()
+    await submitDialog(user)
+    expect(policyWrites(calls)).toHaveLength(0)
+  })
+
+  it("lets one person have their own policy under a name every caller uses", async () => {
+    const { calls } = mockApi([policy("fast", CHAIN)], null, [], {
+      members: MEMBERS,
+    })
+    const user = userEvent.setup()
+    renderPage(<RoutingPage />)
+
+    await startCreate(user)
+    await fillFallback(user, "fast")
+    await pickUsers(user, ["bob"])
+
+    expect(
+      dialog().queryByText("A policy or alias with this name already exists."),
+    ).toBeNull()
+    await submitDialog(user)
+    await waitFor(() =>
+      expect(policyWrites(calls).map((write) => write.user_id)).toEqual([
+        "u-bob",
+      ]),
+    )
+  })
+
   it("creates a budget tier-down from a main model and a cheaper one", async () => {
     const { calls } = mockApi([])
     const user = userEvent.setup()
@@ -381,6 +477,21 @@ describe("Creating a routing policy", () => {
         { default: "openai:gpt-5" },
       ],
     })
+  })
+
+  it("keeps the point of a decimal threshold as it is typed", async () => {
+    mockApi([])
+    const user = userEvent.setup()
+    renderPage(<RoutingPage />)
+
+    await startCreate(user, "Tier down on budget")
+    const threshold = screen.getByRole("textbox", {
+      name: "Budget used at least (%)",
+    })
+    await user.clear(threshold)
+    await user.type(threshold, "7.5")
+
+    expect(threshold).toHaveValue("7.5")
   })
 
   it("refuses a tier-down threshold that could never fire", async () => {

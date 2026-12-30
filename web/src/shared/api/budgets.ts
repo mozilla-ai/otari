@@ -71,14 +71,18 @@ export function useCreateBudget() {
 
 export function useUpdateBudget() {
   const queryClient = useQueryClient()
+  const refreshCeilings = useRefreshSpendCeilings()
   return useMutation({
     mutationFn: ({ id, body }: { id: string; body: UpdateBudgetRequest }) =>
       apiFetch<Budget>(`/budgets/${encodeURIComponent(id)}`, {
         method: "PATCH",
         body: JSON.stringify(body),
       }),
-    onSuccess: () =>
-      void queryClient.invalidateQueries({ queryKey: [BUDGETS] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [BUDGETS] })
+      // A ceiling carries its budget's figures.
+      refreshCeilings()
+    },
   })
 }
 
@@ -353,7 +357,7 @@ export function useCreateOrganizationBudget() {
 // which is what lets the dialog send `max_budget: null` to take a budget back to
 // uncapped without deleting it.
 export function useUpdateOrganizationBudget() {
-  const queryClient = useQueryClient()
+  const refreshCeilings = useRefreshSpendCeilings()
   return useMutation({
     mutationFn: ({
       id,
@@ -366,12 +370,8 @@ export function useUpdateOrganizationBudget() {
         `/organizations/me/budgets/${encodeURIComponent(id)}`,
         { method: "PATCH", body: JSON.stringify(body) },
       ),
-    onSuccess: () => {
-      invalidateOrganizationSpend(queryClient)
-      // The roster's placement ceilings carry their budget's figure, which a
-      // workspace default's change moves for everyone it reached.
-      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
-    },
+    // A ceiling carries its budget's figures, on the roster and on a key too.
+    onSuccess: refreshCeilings,
   })
 }
 

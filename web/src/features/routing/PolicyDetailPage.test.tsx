@@ -1,9 +1,11 @@
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { PolicySpec } from "@/client"
 import { PolicyDetailPage } from "@/features/routing/PolicyDetailPage"
+import { PolicyTestGroup } from "@/features/routing/PolicyTestGroup"
 import { API_ROOT } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { apiKey, bootstrap, SURFACES } from "@/tests/fixtures"
@@ -735,6 +737,57 @@ describe("PolicyDetailPage read-only", () => {
     ).toBeInTheDocument()
   })
 
+  it("says a policy switches on a condition it does not word, rather than none", async () => {
+    mockApi([
+      policy("api-authored", {
+        select: [
+          {
+            when: { budget_used_pct: { gt: 80 } },
+            target: "openai:gpt-5-nano",
+          },
+          { default: "openai:gpt-5-mini" },
+        ],
+      }),
+    ])
+    renderPolicy("api-authored")
+
+    const tierDowns = await section("Budget tier-down")
+    expect(
+      tierDowns.getByText(
+        "Set by a condition this page cannot show. See Stored spec below.",
+      ),
+    ).toBeInTheDocument()
+    expect(tierDowns.queryByText("None")).toBeNull()
+  })
+
+  it("lists the tier-downs it can word and says there are others", async () => {
+    mockApi([
+      policy("mixed", {
+        select: [
+          {
+            when: { budget_used_pct: { gte: 90 } },
+            target: "openai:gpt-5-nano",
+          },
+          {
+            when: { budget_used_pct: { gte: 50 }, user_id: "alice" },
+            target: "openai:gpt-5",
+          },
+          { default: "openai:gpt-5-mini" },
+        ],
+      }),
+    ])
+    renderPolicy("mixed")
+
+    const tierDowns = await section("Budget tier-down")
+    expect(tierDowns.getByText(/From 90% of budget/)).toBeInTheDocument()
+    expect(tierDowns.queryByText(/From 50% of budget/)).toBeNull()
+    expect(
+      tierDowns.getByText(
+        "Also set by a condition this page cannot show. See Stored spec below.",
+      ),
+    ).toBeInTheDocument()
+  })
+
   it("shows a policy it cannot edit without loss, with its spec in full", async () => {
     mockApi([
       policy("api-authored", {
@@ -811,6 +864,58 @@ describe("PolicyDetailPage test section", () => {
         budget_used_pct: 85,
       }),
     )
+  })
+
+  it("asks the budget used for a tier-down that also names a key", async () => {
+    mockApi([
+      policy("api-authored", {
+        select: [
+          {
+            when: { budget_used_pct: { gte: 50 }, key_id: "key-1" },
+            target: "openai:gpt-5-nano",
+          },
+          { default: "openai:gpt-5-mini" },
+        ],
+      }),
+    ])
+    renderPolicy("api-authored")
+
+    const test = await section("Test")
+    expect(
+      test.getByRole("textbox", { name: /Budget used/ }),
+    ).toBeInTheDocument()
+  })
+
+  it("shows the plan once a refresh drops the condition a bad budget was typed for", async () => {
+    const tiered = policy("auto", COMBINED)
+    mockApi([tiered])
+    function Refreshing() {
+      const [spec, setSpec] = useState(COMBINED)
+      return (
+        <>
+          <button type="button" onClick={() => setSpec(CHAIN)}>
+            refresh
+          </button>
+          <PolicyTestGroup
+            row={{ ...tiered, spec, kind: "policy" }}
+            workspaceId={null}
+          />
+        </>
+      )
+    }
+    const user = userEvent.setup()
+    renderPage(<Refreshing />)
+
+    const test = await section("Test")
+    await user.type(test.getByRole("textbox", { name: /Budget used/ }), "abc")
+    await waitFor(() =>
+      expect(test.queryByRole("list", { name: "Tried in order" })).toBeNull(),
+    )
+    await user.click(screen.getByRole("button", { name: "refresh" }))
+
+    expect(
+      await test.findByRole("list", { name: "Tried in order" }),
+    ).toBeInTheDocument()
   })
 
   it("compiles as a chosen key, so its allow-list decides the plan", async () => {

@@ -148,7 +148,12 @@ export function OrganizationBudgetsCard() {
       <ConfirmDialog
         isOpen={pendingDelete !== undefined}
         onOpenChange={(open) => {
-          if (!open) setPendingDelete(undefined)
+          if (!open) {
+            setPendingDelete(undefined)
+            // A refusal stays on the mutation until it is reset, and would
+            // otherwise show on the next row's confirm as if that one failed.
+            remove.reset()
+          }
         }}
         heading="Delete budget"
         body={

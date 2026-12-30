@@ -36,7 +36,11 @@ import {
   isRouted,
   seedDraft,
 } from "./policyDraft"
-import { describePartialScopeSave, MAX_CANDIDATES } from "./policyModel"
+import {
+  describePartialScopeSave,
+  MAX_CANDIDATES,
+  type RoutingRow,
+} from "./policyModel"
 import { RoutedPoolSection } from "./RoutedPoolSection"
 import { ScopePicker } from "./ScopePicker"
 import { TierDownSection } from "./TierDownSection"
@@ -67,6 +71,9 @@ function useUserLabel(users: User[]): (userId: string) => string {
   }
 }
 
+const scopeKey = (name: string, userId: string) =>
+  JSON.stringify([name, userId])
+
 export function CreatePolicyDialog({
   isOpen,
   startAt,
@@ -74,6 +81,8 @@ export function CreatePolicyDialog({
   returnFocusRef,
   isDeploymentWide,
   workspaceId,
+  existing,
+  existingError,
   onClose,
 }: {
   /**
@@ -94,6 +103,13 @@ export function CreatePolicyDialog({
   isDeploymentWide: boolean
   /** The workspace the write lands in; null only for a caller in none. */
   workspaceId: string | null
+  /**
+   * The policies and aliases this workspace already answers to, or undefined
+   * while they are unread: a create over an unseen one would replace it.
+   */
+  existing: readonly Pick<RoutingRow, "name" | "user_id">[] | undefined
+  /** Why they could not be read. */
+  existingError?: Error | null
   onClose: () => void
 }) {
   // The pickers read the selected workspace rather than `workspaceId`, which is
@@ -122,6 +138,8 @@ export function CreatePolicyDialog({
     key: "",
     userIds: [],
   })
+  // Every name and person this form has written, whatever the payload was.
+  const [landed, setLanded] = useState<string[]>([])
   const [partialFailure, setPartialFailure] = useState<Error>()
   const [isWritingScopes, setIsWritingScopes] = useState(false)
 
@@ -131,12 +149,30 @@ export function CreatePolicyDialog({
     setDraft(seedDraft(next, initialTarget))
   }
 
+  const isPending = save.isPending || saveOrgPolicy.isPending || isWritingScopes
+
   const spec = buildSpec(draft)
+  // The server upserts on name and scope, so a create under a taken pair would
+  // replace that policy. A pair this form wrote is its own to write again.
+  const isTaken =
+    isOpen &&
+    !isPending &&
+    (existing ?? []).some(
+      (row) =>
+        row.name === name.trim() &&
+        (userIds === null
+          ? (row.user_id ?? null) === null
+          : row.user_id != null &&
+            userIds.includes(row.user_id) &&
+            !landed.includes(scopeKey(row.name, row.user_id))),
+    )
   const nameProblem = nameProblemOf(name)
   // "Scoped, nobody chosen" would submit as a global policy, the opposite of
   // what the tab says.
   const scopeReady = userIds === null || userIds.length > 0
   const canSubmit =
+    existing !== undefined &&
+    !isTaken &&
     name.trim() !== "" &&
     nameProblem === "" &&
     scopeReady &&
@@ -148,7 +184,6 @@ export function CreatePolicyDialog({
       userIds !== null ||
       JSON.stringify(draft) !==
         JSON.stringify(seedDraft(intent, initialTarget)))
-  const isPending = save.isPending || saveOrgPolicy.isPending || isWritingScopes
 
   /** Write one policy per chosen person, one at a time, and report both halves. */
   const writeUserScopes = async (scopes: string[]) => {
@@ -171,6 +206,10 @@ export function CreatePolicyDialog({
       }
     }
     setWritten({ key, userIds: done })
+    setLanded((prev) => [
+      ...prev,
+      ...done.map((userId) => scopeKey(name.trim(), userId)),
+    ])
     setIsWritingScopes(false)
     if (failed.length === 0) {
       onClose()
@@ -242,7 +281,10 @@ export function CreatePolicyDialog({
       error={
         intent === undefined
           ? undefined
-          : (partialFailure ?? save.error ?? saveOrgPolicy.error)
+          : (partialFailure ??
+            save.error ??
+            saveOrgPolicy.error ??
+            (existing === undefined ? existingError : undefined))
       }
       footerStart={
         intent === undefined ? null : (
@@ -265,7 +307,14 @@ export function CreatePolicyDialog({
         />
       ) : (
         <>
-          <PolicyNameField value={name} onChange={setName} autoFocus />
+          <PolicyNameField
+            value={name}
+            onChange={setName}
+            takenMessage={
+              isTaken ? "A policy or alias with this name already exists." : ""
+            }
+            autoFocus
+          />
 
           {intent === "fallback" || intent === "tierdown" ? (
             // Reads the catalog, not discovery, which lists only the
