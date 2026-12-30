@@ -1335,6 +1335,10 @@ stays the same; send `null` to clear it. `POST /api/v1/pricing` keeps omitted
 `pricing_tiers` the same way. Repricing a hosted model keeps tiers only from a
 price an operator set.
 
+A `pricing:` entry in the config file does not follow that rule: a higher layer's
+entry with the same name replaces the lower layer's entry whole, so a field it
+leaves out takes its default rather than the replaced entry's value.
+
 Use `pricing_tiers` for a rate that applies to an entire request after an input
 token threshold. The OpenAPI pricing schemas and dashboard editor show the
 accepted shape.
