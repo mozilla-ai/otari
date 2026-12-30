@@ -124,6 +124,18 @@ async def _reprice(
     return row
 
 
+async def _patched_without_a_unit(db: AsyncSession, price: float) -> ModelPricing:
+    uow = UnitOfWork(db)
+    service = DeploymentPricingService(
+        uow, pricing=ModelPricingRepository(uow), overrides=OrganizationModelPricingRepository(uow)
+    )
+    await service.write_rate(KEY, input_price_per_million=price, output_price_per_million=0, cache_rates={})
+    row = await price_in_effect(db, [KEY], datetime.now(UTC))
+    assert row is not None
+    await db.refresh(row)
+    return row
+
+
 def _details(row: ModelPricing) -> set[str]:
     text = row.rates.get("text", {}).get("input", {})
     found = {
@@ -281,6 +293,52 @@ async def test_a_scheduled_version_lends_nothing_to_a_price_written_now(db: Asyn
     row = await _reprice(db, route)
 
     assert (row.cache_read_price_per_million, row.pricing_tiers) == (Decimal("0.1"), [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("in_force", "named", "expected"),
+    [
+        pytest.param(None, None, "second", id="the-first-scheduled-version"),
+        pytest.param(None, "minute", "minute", id="a-named-unit-wins"),
+        pytest.param("character", None, "character", id="the-version-in-force-wins"),
+    ],
+)
+async def test_a_patch_with_no_unit_before_the_first_version_takes_only_its_unit(
+    db: AsyncSession, in_force: PriceUnit | None, named: PriceUnit | None, expected: str
+) -> None:
+    await _stored(db, effective_at=LATER, unit="minute")
+    await _stored(db, effective_at=LATER - timedelta(days=1), unit="second", pricing_tiers=[TIER])
+    if in_force is not None:
+        await _stored(db, unit=in_force)
+
+    row = await _patched_without_a_unit(db, 20) if named is None else await _reprice(db, "patch", price=20, unit=named)
+
+    assert (row.unit, row.input_price_per_million) == (expected, Decimal(20))
+    assert not row.pricing_tiers
+
+
+@pytest.mark.asyncio
+async def test_a_patch_with_no_unit_and_no_version_at_all_is_per_token(db: AsyncSession) -> None:
+    assert (await _patched_without_a_unit(db, 20)).unit == "token"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ROUTES)
+async def test_speech_audio_follows_the_text_price_on_every_reprice(db: AsyncSession, route: str) -> None:
+    """The stored row is read back each time, since the next reprice starts from it."""
+    await _stored(
+        db,
+        unit="character",
+        input_price_per_million=Decimal(40),
+        output_price_per_million=Decimal(0),
+        rates={"audio": {"input": {"price": 40, "unit": "character"}}},
+    )
+    for price in (4, 5, 0):
+        row = await _reprice(db, route, price=price, output=0, unit="character")
+
+        assert row.rates["audio"]["input"]["price"] == row.rates["text"]["input"]["price"] == price
+        assert is_free_pricing(row) is (price == 0)
 
 
 @pytest.mark.asyncio

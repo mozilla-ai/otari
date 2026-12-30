@@ -7131,6 +7131,11 @@ export interface paths {
         /**
          * Delete Pricing
          * @description Delete pricing entries for a model, or for a search or fetch instance.
+         *
+         *     A model can be priced under ``provider:model`` and under the older
+         *     ``provider/model``. The older spelling deletes the rows stored under exactly
+         *     that spelling where there are any, and otherwise both, as a lookup falls
+         *     through from one to the other. The current spelling deletes both.
          */
         delete: operations["pricing-delete_pricing"];
         options?: never;

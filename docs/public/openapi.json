@@ -67345,7 +67345,7 @@
     },
     "/api/v1/pricing/{model_key}": {
       "delete": {
-        "description": "Delete pricing entries for a model, or for a search or fetch instance.",
+        "description": "Delete pricing entries for a model, or for a search or fetch instance.\n\nA model can be priced under ``provider:model`` and under the older\n``provider/model``. The older spelling deletes the rows stored under exactly\nthat spelling where there are any, and otherwise both, as a lookup falls\nthrough from one to the other. The current spelling deletes both.",
         "operationId": "pricing-delete_pricing",
         "parameters": [
           {
