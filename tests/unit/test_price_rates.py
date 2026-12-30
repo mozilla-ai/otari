@@ -615,3 +615,50 @@ def test_audio_per_character_is_rewritten_beside_the_text_input_speech_reads() -
     written = rates_with_columns(block, columns)
 
     assert written["audio"]["input"] == written["text"]["input"] == {"price": Decimal(4), "unit": "character"}
+
+
+def test_a_rule_from_a_size_of_the_context_down_is_kept_beside_the_tiers() -> None:
+    """A tier says from a size on, so a rule that says up to one is not one, and is kept as it is."""
+    below = {"when": {"context": {"lt": 100_000}}, "price": 1}
+    at_most = {"when": {"context": {"lte": 100_000}}, "price": 1.5}
+    block = {"text": {"input": {"price": 3, "unit": "token", "overrides": [below, at_most]}, "output": {"price": 15}}}
+    columns = RateColumns(
+        unit="token",
+        input_price_per_million=Decimal(3),
+        output_price_per_million=Decimal(15),
+        pricing_tiers=({TIER_THRESHOLD: 200_000, "input_price_per_million": 6.0},),
+    )
+
+    written = rates_with_columns(block, columns)
+
+    assert written["text"]["input"]["overrides"] == [
+        below,
+        at_most,
+        {"when": {"context": {"gte": 200_000}}, "price": Decimal("6.0")},
+    ]
+
+
+def test_an_audio_price_per_character_is_rewritten_beside_the_text_every_write() -> None:
+    """A block read from text keeps the audio price it holds per character equal to it, a written tier or not."""
+    audio: dict[str, Any] = {"audio": {"input": {"price": 40, "unit": "character"}}}
+    for rate in (Decimal(4), Decimal(5), Decimal(0)):
+        columns = RateColumns(unit="character", input_price_per_million=rate, output_price_per_million=Decimal(0))
+
+        written = rates_with_columns(audio, columns)
+
+        expected = {"price": float(rate), "unit": "character"}
+        assert written["text"]["input"] == written["audio"]["input"] == expected
+        audio = written
+
+
+def test_an_audio_price_per_second_beside_the_text_is_left_as_it_is() -> None:
+    block = {
+        "text": {"input": {"price": 3, "unit": "character"}},
+        "audio": {"input": {"price": 0.5, "unit": "second"}},
+    }
+    columns = RateColumns(unit="character", input_price_per_million=Decimal(4), output_price_per_million=Decimal(0))
+
+    written = rates_with_columns(block, columns)
+
+    assert written["text"]["input"] == {"price": Decimal(4), "unit": "character"}
+    assert written["audio"]["input"] == {"price": 0.5, "unit": "second"}

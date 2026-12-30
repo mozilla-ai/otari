@@ -208,14 +208,20 @@ def _written_slots(block: Mapping[str, Any], unit: PriceUnit) -> tuple[tuple[_Sl
     The unit's own slot is the one its meter reads. Videos read video output by
     the second, so a block whose columns are read from there is rewritten there
     instead. Audio priced per character is rewritten too, beside the text input
-    speech reads.
+    speech reads, whichever slot the columns are read from.
     """
     own = _SLOTS[unit]
     pricing, _ = parse_pricing(readable_rates(block), units=PRICE_UNITS, path="rates")
+    written = [own]
+    if unit == "character":
+        audio = pricing.modalities.get("audio")
+        speech = None if audio is None else audio.input
+        if speech is not None and speech.price is not None and _unit_of(speech) == "character":
+            written.append(_Slot("audio", "input", "output"))
     try:
         read = _column_slot(pricing)
     except ValueError:
-        return (own,), True
+        return tuple(written), True
     given, made = _prices_in(pricing, read)
     priced = given if given is not None and given.price is not None else made
     if _unit_of(priced) != unit:
@@ -224,7 +230,7 @@ def _written_slots(block: Mapping[str, Any], unit: PriceUnit) -> tuple[tuple[_Sl
         return (read,), True
     if (unit, read.modality) == ("character", "audio"):
         return (own, read), True
-    return (own,), True
+    return tuple(written), True
 
 
 def _merged_price(old: Mapping[str, Any] | None, fresh: Mapping[str, Any]) -> dict[str, Any]:
@@ -249,9 +255,24 @@ def _merged_price(old: Mapping[str, Any] | None, fresh: Mapping[str, Any]) -> di
     return merged
 
 
+# What a condition on context can say and a tier still be: from a size of it on.
+_TIER_OPERATORS = ("gt", "gte")
+
+
 def _on_context(override: Mapping[str, Any]) -> bool:
+    """A rule on the size of the context starting at a size, which is all a tier can say.
+
+    The columns keep no other operator: ``lt`` and ``lte`` say nothing a tier
+    holds, and an operand that is not a number is not a size.
+    """
     when = override.get("when")
-    return isinstance(when, Mapping) and set(when) == {"context"}
+    if not isinstance(when, Mapping) or set(when) != {"context"}:
+        return False
+    context = when["context"]
+    if not isinstance(context, Mapping) or len(context) != 1:
+        return False
+    ((operator, operand),) = context.items()
+    return operator in _TIER_OPERATORS and isinstance(operand, int | float) and not isinstance(operand, bool)
 
 
 _RATE_FIELDS = tuple(TIER_RATES.values())
