@@ -173,8 +173,8 @@ async def _until(condition: Callable[[], bool]) -> None:
         await asyncio.sleep(0.001)
 
 
-def _written() -> float:
-    return REGISTRY.get_sample_value("gateway_usage_log_rows_total", {"writer": "batch", "result": "written"}) or 0.0
+def _written(writer: str = "batch") -> float:
+    return REGISTRY.get_sample_value("gateway_usage_log_rows_total", {"writer": writer, "result": "written"}) or 0.0
 
 
 def _dropped(writer: str = "batch") -> float:
@@ -304,13 +304,46 @@ async def test_a_connection_lost_while_salvaging_drops_that_row_alone(monkeypatc
 
 @pytest.mark.asyncio
 @_UNREACHABLE
+async def test_an_inline_write_retries_transient_database_errors(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    store = _Store(failures=2, error=error)
+    _install(monkeypatch, store)
+    row = _rows(1)[0]
+    written = _written("single")
+    dropped = _dropped("single")
+
+    assert await SingleLogWriter(retries=3, retry_backoff=0).put(row) is True
+    assert store.commits == 3
+    assert store.written == [row]
+    assert _written("single") - written == 1
+    assert _dropped("single") - dropped == 0
+
+
+@pytest.mark.asyncio
+async def test_an_inline_write_does_not_retry_a_refused_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    row = _rows(1)[0]
+    store = _Store(poison=(row,))
+    _install(monkeypatch, store)
+    dropped = _dropped("single")
+
+    assert await SingleLogWriter(retries=3, retry_backoff=0).put(row) is False
+    assert store.commits == 1
+    assert store.written == []
+    assert _dropped("single") - dropped == 1
+
+
+@pytest.mark.asyncio
+@_UNREACHABLE
 async def test_an_inline_write_the_database_cannot_take_is_reported_as_dropped(
     monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
-    _install(monkeypatch, _Store(failures=1, error=error))
+    store = _Store(failures=100, error=error)
+    _install(monkeypatch, store)
     before = _dropped("single")
 
-    assert await SingleLogWriter().put(_rows(1)[0]) is False
+    assert await SingleLogWriter(retries=2, retry_backoff=0).put(_rows(1)[0]) is False
+    assert store.commits == 3
     assert _dropped("single") - before == 1
 
 
@@ -398,7 +431,42 @@ async def test_a_lasting_outage_is_waited_out_once_and_not_once_per_row(monkeypa
 async def test_the_single_writer_drops_a_row_when_its_rollback_fails_too(
     monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
-    _install(monkeypatch, _Store(failures=1, error=error))
+    store = _Store(failures=100, error=error)
+    _install(monkeypatch, store)
     monkeypatch.setattr(_FlakySession, "rollback", AsyncMock(side_effect=error))
 
-    assert await SingleLogWriter().put(_rows(1)[0]) is False
+    assert await SingleLogWriter(retries=1, retry_backoff=0).put(_rows(1)[0]) is False
+    assert store.commits == 2
+
+
+@pytest.mark.asyncio
+@_UNREACHABLE
+@pytest.mark.parametrize("lands", [False, True], ids=["lost", "landed"])
+async def test_an_inline_write_of_a_failed_commit_stores_the_row_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: Exception, lands: bool
+) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'single_writer.db'}")
+    async with engine.begin() as conn:
+        await conn.run_sync(SQLModel.metadata.create_all)
+    monkeypatch.setattr(_LosingSession, "failures", 1)
+    monkeypatch.setattr(_LosingSession, "lands", lands)
+    monkeypatch.setattr(_LosingSession, "error", error)
+    factory = async_sessionmaker(engine, class_=_LosingSession, expire_on_commit=False)
+
+    @asynccontextmanager
+    async def _session() -> AsyncIterator[AsyncSession]:
+        async with factory() as session:
+            yield session
+
+    monkeypatch.setattr(log_writer_module, "create_log_session", _session)
+    written = _written("single")
+
+    row = _rows(1)[0]
+    row.workspace_id, row.status = uuid.uuid4(), "success"
+
+    assert await SingleLogWriter(retry_backoff=0).put(row) is True
+
+    async with async_sessionmaker(engine)() as db:
+        stored = await db.scalar(select(func.count()).select_from(UsageLog))
+    await engine.dispose()
+    assert (stored, _written("single") - written) == (1, 1)

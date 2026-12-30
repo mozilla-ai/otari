@@ -1,12 +1,12 @@
 import asyncio
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from decimal import Decimal
 
 from fastapi import BackgroundTasks
 
-from gateway.core.database import DATABASE_IO_ERRORS, describe_database_error
+from gateway.core.database import DATA_ERRORS, DATABASE_IO_ERRORS, describe_database_error
 from gateway.core.settings.api_keys import ApiKeyConfig
 from gateway.core.settings.budgets import BudgetConfig
 from gateway.core.unit_of_work import UnitOfWork
@@ -79,6 +79,9 @@ from gateway.services.pricing import NO_FACTS
 from gateway.services.tenancy.authorization import WorkspaceAccess
 from gateway.services.tenancy.organization_service import OrganizationService
 from gateway.types.attempt import Attempt
+
+_MOVE_RETRIES = 3
+_MOVE_RETRY_BACKOFF = 0.05
 
 
 class BudgetService:
@@ -461,25 +464,19 @@ class BudgetService:
         ceiling_instance: str | None = None,
     ) -> None:
         if handle.row_unconfirmed:
-            async with self._uow:
-                await self._moves.confirm_row(handle)
-        move = await self._moves.plan(
-            handle, attempt, estimate_inputs=estimate_inputs, price_of=price_of, ceiling_instance=ceiling_instance
+            await self._retry_move_step(lambda: self._confirm_row(handle))
+        move = await self._retry_move_step(
+            lambda: self._moves.plan(
+                handle,
+                attempt,
+                estimate_inputs=estimate_inputs,
+                price_of=price_of,
+                ceiling_instance=ceiling_instance,
+            )
         )
         if move is None:
             return
-        try:
-            async with self._uow:
-                outcome = await self._moves.apply(handle, move)
-        except DATABASE_IO_ERRORS:
-            if not await self._move_landed(handle, move):
-                raise
-            outcome = MoveOutcome()
-        except asyncio.CancelledError:
-            # The commit may have landed before the cancellation, and the handle must then name the new holds.
-            if await asyncio.shield(self._move_landed(handle, move)):
-                self._moves.retarget(handle, move)
-            raise
+        outcome = await self._apply_move(handle, move)
         if outcome.refusal is not None:
             raise outcome.refusal
         if outcome.reclaimed:
@@ -489,6 +486,54 @@ class BudgetService:
                 handle.reservation_id,
             )
         self._moves.retarget(handle, move)
+
+    async def _confirm_row(self, handle: ReservationHandle) -> None:
+        async with self._uow:
+            await self._moves.confirm_row(handle)
+
+    async def _retry_move_step[T](self, step: Callable[[], Awaitable[T]]) -> T:
+        for retry in range(_MOVE_RETRIES + 1):
+            try:
+                return await step()
+            except DATA_ERRORS:
+                raise
+            except DATABASE_IO_ERRORS as exc:
+                if retry < _MOVE_RETRIES:
+                    logger.warning(
+                        "Reservation move step failed, retrying: %s",
+                        describe_database_error(exc),
+                    )
+                    await asyncio.sleep(_MOVE_RETRY_BACKOFF * 2**retry)
+                    continue
+                raise
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    async def _apply_move(self, handle: ReservationHandle, move: ReservationMove) -> MoveOutcome:
+        for retry in range(_MOVE_RETRIES + 1):
+            try:
+                async with self._uow:
+                    return await self._moves.apply(handle, move)
+            except DATA_ERRORS:
+                raise
+            except DATABASE_IO_ERRORS as exc:
+                landed = await self._move_landed(handle, move)
+                if landed is True:
+                    return MoveOutcome()
+                if landed is False and retry < _MOVE_RETRIES:
+                    logger.warning(
+                        "Reservation move failed for %s, retrying: %s",
+                        move.reservation_id,
+                        describe_database_error(exc),
+                    )
+                    await asyncio.sleep(_MOVE_RETRY_BACKOFF * 2**retry)
+                    continue
+                raise
+            except asyncio.CancelledError:
+                # The commit may have landed before the cancellation, and the handle must then name the new holds.
+                if await asyncio.shield(self._move_landed(handle, move)) is True:
+                    self._moves.retarget(handle, move)
+                raise
+        raise AssertionError("unreachable")  # pragma: no cover
 
     async def resolve_end_user(
         self, *, api_key: APIKey, external_id: str, requested_budget_id: str | None = None
@@ -594,7 +639,7 @@ class BudgetService:
         async with self._uow:
             return await self._organization.update_ceiling(user=user, ceiling_id=ceiling_id, request=request)
 
-    async def _move_landed(self, handle: ReservationHandle, move: ReservationMove) -> bool:
+    async def _move_landed(self, handle: ReservationHandle, move: ReservationMove) -> bool | None:
         try:
             async with self._uow:
                 return await self._moves.landed(handle, move)
@@ -604,7 +649,7 @@ class BudgetService:
                 move.reservation_id,
                 describe_database_error(exc),
             )
-            return False
+            return None
 
 
 __all__ = ["BudgetService"]

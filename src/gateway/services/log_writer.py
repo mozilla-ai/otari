@@ -63,20 +63,42 @@ class LogWriter(Protocol):
 
 
 class SingleLogWriter:
-    async def put(self, log: UsageLog) -> bool:
+    def __init__(self, retries: int = 3, retry_backoff: float = 0.1) -> None:
+        self._retries = retries
+        self._retry_backoff = retry_backoff
+
+    async def _write(self, log: UsageLog, *, again: bool = False) -> None:
         async with create_log_session() as db:
             try:
                 # The writer only logs, because the reservation reconcile path owns spend.
-                db.add(log)
-                await db.commit()
-                ROWS.labels(writer="single", result="written").inc()
-                return True
-            except DATABASE_IO_ERRORS as e:  # pragma: no cover - defensive logging
+                rows = await rows_to_insert_again(db, [log]) if again else [log]
+                if rows:
+                    db.add(rows[0])
+                    await db.commit()
+            except DATABASE_IO_ERRORS:
                 with contextlib.suppress(*DATABASE_IO_ERRORS):
                     await db.rollback()
+                raise
+
+    async def put(self, log: UsageLog) -> bool:
+        for attempt in range(self._retries + 1):
+            try:
+                await self._write(log, again=attempt > 0)
+            except DATA_ERRORS as e:
                 logger.error("SingleLogWriter failed: %s", e)
                 ROWS.labels(writer="single", result="dropped").inc()
                 return False
+            except DATABASE_IO_ERRORS as e:
+                if attempt < self._retries:
+                    logger.warning("SingleLogWriter failed, retrying: %s", e)
+                    await asyncio.sleep(self._retry_backoff * 2**attempt)
+                    continue
+                logger.error("SingleLogWriter failed: %s", e)
+                ROWS.labels(writer="single", result="dropped").inc()
+                return False
+            ROWS.labels(writer="single", result="written").inc()
+            return True
+        return False  # pragma: no cover - unreachable
 
     async def after_commit(self, logs: list[UsageLog]) -> None:
         ROWS.labels(writer="single", result="written").inc(len(logs))

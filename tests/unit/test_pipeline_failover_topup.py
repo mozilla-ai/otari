@@ -618,3 +618,113 @@ async def test_the_later_candidates_prices_are_read_in_one_batch(monkeypatch: py
     assert admitting is not None
     assert admitting[0].model == "priced"
     assert primed == [[("openai", "unpriced"), ("anthropic", "priced")]]
+
+
+class _NoopUow:
+    async def __aenter__(self) -> "_NoopUow":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+
+def _make_budget_service_with_moves(moves: Any) -> Any:
+    from gateway.services.budgets import _service as budget_service_module
+
+    service = object.__new__(budget_service_module.BudgetService)
+    service._uow = cast(Any, _NoopUow())
+    service._moves = moves
+    return service
+
+
+@pytest.mark.asyncio
+async def test_move_reservation_retries_transient_lock_error_and_retargets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A transient SQLite 'database is locked' during a fallback move retries instead of refusing the fallback."""
+    from gateway.services.budgets import _service as budget_service_module
+    from gateway.services.budgets._reservation_moves import MoveOutcome
+
+    monkeypatch.setattr(budget_service_module, "_MOVE_RETRY_BACKOFF", 0.0, raising=False)
+    move_obj = SimpleNamespace(reservation_id="res-1")
+    retargeted: list[Any] = []
+    calls = {"apply": 0, "landed": 0}
+
+    class _FlakyMoves:
+        async def plan(self, *_args: Any, **_kwargs: Any) -> Any:
+            return move_obj
+
+        async def apply(self, *_args: Any) -> MoveOutcome:
+            calls["apply"] += 1
+            if calls["apply"] <= 2:
+                raise OperationalError("UPDATE scoped_budgets", {}, Exception("database is locked"))
+            return MoveOutcome()
+
+        async def landed(self, *_args: Any) -> bool:
+            calls["landed"] += 1
+            return False
+
+        def retarget(self, _handle: Any, move: Any) -> None:
+            retargeted.append(move)
+
+    service = _make_budget_service_with_moves(_FlakyMoves())
+    handle = ReservationHandle(
+        user_id="user-1",
+        estimate=Decimal(1),
+        reserved=True,
+        strategy="for_update",
+        scope_ceilings=(),
+    )
+
+    async def _no_price(_i: str, _m: str) -> None:
+        return None
+
+    await service.move_reservation(
+        handle, _attempt(2, "deepseek", "deepseek-v4-flash"), estimate_inputs=None, price_of=_no_price
+    )
+
+    assert calls["apply"] == 3
+    assert calls["landed"] == 2
+    assert retargeted == [move_obj]
+
+
+@pytest.mark.asyncio
+async def test_move_reservation_stops_retrying_when_landed_check_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When _move_landed cannot reach the database, retrying could double-hold, so it re-raises."""
+    from gateway.services.budgets import _service as budget_service_module
+    from gateway.services.budgets._reservation_moves import MoveOutcome
+
+    monkeypatch.setattr(budget_service_module, "_MOVE_RETRY_BACKOFF", 0.0, raising=False)
+    move_obj = SimpleNamespace(reservation_id="res-1")
+    calls = {"apply": 0}
+
+    class _DownMoves:
+        async def plan(self, *_args: Any, **_kwargs: Any) -> Any:
+            return move_obj
+
+        async def apply(self, *_args: Any) -> MoveOutcome:
+            calls["apply"] += 1
+            raise OperationalError("UPDATE scoped_budgets", {}, Exception("connection lost"))
+
+        async def landed(self, *_args: Any) -> bool:
+            raise OperationalError("SELECT", {}, Exception("connection lost"))
+
+        def retarget(self, _handle: Any, _move: Any) -> None:
+            raise AssertionError("should not retarget")
+
+    service = _make_budget_service_with_moves(_DownMoves())
+    handle = ReservationHandle(
+        user_id="user-1",
+        estimate=Decimal(1),
+        reserved=True,
+        strategy="for_update",
+        scope_ceilings=(),
+    )
+
+    async def _no_price(_i: str, _m: str) -> None:
+        return None
+
+    with pytest.raises(OperationalError):
+        await service.move_reservation(
+            handle, _attempt(2, "deepseek", "deepseek-v4-flash"), estimate_inputs=None, price_of=_no_price
+        )
+
+    assert calls["apply"] == 1
