@@ -18,7 +18,7 @@ interface Props {
 /** A session's size at a glance, and on hover the tokens each model took. */
 export function TokenBlock({ row, ledger }: Props) {
   return (
-    <Tooltip placement="bottom" content={<ByModel {...{ row, ledger }} />}>
+    <Tooltip placement="bottom" content={<ByModel row={row} ledger={ledger} />}>
       {({ role: _, ...props }) => (
         // Over the row's own link, so it goes to the same place. That link is
         // the one the keyboard and a screen reader get, with these numbers in its name.

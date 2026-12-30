@@ -256,7 +256,7 @@ async def insert_ignoring_duplicates(
     values = _values_set_on(rows)
     postgres = dialect_name(db) == "postgresql"
     if postgres and lock_timeout_ms is not None:
-        await db.execute(text(f"SET LOCAL lock_timeout = {int(lock_timeout_ms)}"))
+        await limit_lock_waits(db, lock_timeout_ms)
     insert = postgresql_insert if postgres else sqlite_insert
     statement = insert(model).on_conflict_do_nothing(index_elements=list(conflict)).returning(returning)
     inserted = list((await db.execute(statement, values)).scalars().all())

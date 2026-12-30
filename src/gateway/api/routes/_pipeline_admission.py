@@ -1572,8 +1572,8 @@ class ReservationRoundGate:
                 "Tool-loop round not held: the request's reservation has no ledger row; sending it as the last"
             )
             return False
-        instance, model, deployment_paid, provider_type = serving
-        inputs = _with_candidate_limits(inputs, ctx.config, instance, model, ctx.organization_id, provider_type)
+        instance, model = serving.instance, serving.model
+        inputs = _with_candidate_limits(inputs, ctx.config, instance, model, ctx.organization_id, serving.provider_type)
         try:
             prices = (
                 ctx.prices
@@ -1582,7 +1582,7 @@ class ReservationRoundGate:
                     ctx.db, ctx.organization_id
                 )
             )
-            resolved = await prices.resolve(ctx.db, instance, model, deployment_paid=deployment_paid)
+            resolved = await prices.resolve(ctx.db, instance, model, deployment_paid=serving.deployment_paid)
             # ``bounded_output`` already applied the request's output limit once per choice; a
             # second clamp would hold one choice of an n-choice round.
             written = inputs.bounded_output(output_tokens)

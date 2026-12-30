@@ -509,11 +509,15 @@ def _move(caller: StoreCaller, target: ReindexTarget) -> WorkspaceMove:
     return WorkspaceMove(caller.audience, target.embedding_model, target.embedding_dimension)
 
 
+def _counted(standings: _Standings) -> dict[StoreMove, int]:
+    return {standing: sum(by_visibility.values()) for standing, by_visibility in standings.items()}
+
+
 def _is_under_way(standings: _Standings) -> bool:
     """Nothing is left to start, and stores are moving to the model or on it. How they stand is then all there is to
     say: the name may reach another model by now, or none.
     """
-    counts = {standing: sum(by_visibility.values()) for standing, by_visibility in standings.items()}
+    counts = _counted(standings)
     return counts[StoreMove.TO_MOVE] == 0 and counts[StoreMove.MOVING] + counts[StoreMove.ON_MODEL] > 0
 
 
@@ -595,7 +599,7 @@ def _shown(row: StandingStore, estimate: StoreMoveSize | None) -> WorkspaceReind
 
 
 def _counts_of(standings: _Standings) -> StoreStandings:
-    counts = {standing: sum(by_visibility.values()) for standing, by_visibility in standings.items()}
+    counts = _counted(standings)
     return StoreStandings(
         to_move=counts[StoreMove.TO_MOVE],
         moving=counts[StoreMove.MOVING],

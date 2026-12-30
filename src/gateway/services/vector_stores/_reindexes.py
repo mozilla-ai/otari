@@ -7,7 +7,6 @@ then its files and jobs.
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
 
 from gateway.exceptions.vector_stores_exceptions import (
     OldIndexGoneError,
@@ -187,7 +186,22 @@ async def roll_back_reindex(
 
 
 async def _begin(
-    repos: VectorStoreRepositories, store: VectorStore, payer: ReindexPayer, **target: Any
+    repos: VectorStoreRepositories,
+    store: VectorStore,
+    payer: ReindexPayer,
+    *,
+    to_index_version: int,
+    to_collection: str,
+    to_embedding_model: str,
+    to_embedding_target: str | None = None,
+    to_embedding_dimension: int | None = None,
+    to_dimension_requested: bool = False,
+    to_text_limit: int | None = None,
+    to_collection_attempted: bool = False,
+    status: VectorStoreReindexStatus = VectorStoreReindexStatus.QUEUED,
+    rolls_back: str | None = None,
+    skip_failed_files: bool = False,
+    estimated_cost: Decimal | None = None,
 ) -> VectorStoreReindex:
     run = await repos.reindexes.add(
         vector_store_id=store.id,
@@ -199,7 +213,18 @@ async def _begin(
         from_collection=store.collection_name,
         from_embedding_model=store.embedding_model,
         from_embedding_dimension=store.embedding_dimension,
-        **target,
+        rolls_back=rolls_back,
+        status=status,
+        to_index_version=to_index_version,
+        to_collection=to_collection,
+        to_collection_attempted=to_collection_attempted,
+        to_embedding_model=to_embedding_model,
+        to_embedding_target=to_embedding_target,
+        to_embedding_dimension=to_embedding_dimension,
+        to_dimension_requested=to_dimension_requested,
+        to_text_limit=to_text_limit,
+        skip_failed_files=skip_failed_files,
+        estimated_cost=estimated_cost,
     )
     # An instance of the version before re-indexes drops this index too when it deletes the store.
     await repos.stores.change(
