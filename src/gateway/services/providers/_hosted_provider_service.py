@@ -772,24 +772,31 @@ class HostedProviderService:
         defaults = await self.offers.defaults_for(provider, [*added, *offered], implementation=source.implementation)
 
         async with self.uow:
-            current = await self._provider_or_raise(provider)
+            current = await self._reread_or_raise(provider)
             # A provider replaced, repointed or set to serve unlisted models during the dial is not
             # held to a listing that is no longer its own.
-            if current.identity != dialed or current.credential(quiet=True) != credential:
+            current_credential = current.credential(quiet=True)
+            if (
+                current.identity != dialed
+                or current_credential is None
+                or current_credential.connection != credential.connection
+            ):
                 return HostedModelsRefreshPublic(added=[], repriced=[], count=len(offered), error=REMOVED_MID_SWEEP)
+            held = await self.models.names_for_provider(provider)
+            added = [model for model in added if model not in held]
             delisted = (
                 await self.offers.record_listing(provider, listed)
                 if listing_counts(discovery, serves_unlisted=current.serves_unlisted_models)
                 else NOT_DELISTED
             )
-            repriced = await self.offers.reseed(provider, defaults, serves_unlisted=source.serves_unlisted_models)
-            await self.offers.offer(provider, added, defaults, serves_unlisted=source.serves_unlisted_models)
+            repriced = await self.offers.reseed(provider, defaults, serves_unlisted=current.serves_unlisted_models)
+            await self.offers.offer(provider, added, defaults, serves_unlisted=current.serves_unlisted_models)
         return HostedModelsRefreshPublic(
             added=added,
             repriced=repriced,
             delisted=delisted.missing,
             switched_off=delisted.switched_off,
-            count=len(offered) + len(added),
+            count=len(held) + len(added),
         )
 
     async def available_models(self, provider: str) -> HostedAvailableModelsPublic:
@@ -1156,6 +1163,12 @@ class HostedProviderService:
 
     async def _provider_or_raise(self, provider: str) -> HostedSource:
         source = await self.sources.get(provider)
+        if source is None:
+            raise HostedProviderNotFoundError(provider)
+        return source
+
+    async def _reread_or_raise(self, provider: str) -> HostedSource:
+        source = await self.sources.reread(provider)
         if source is None:
             raise HostedProviderNotFoundError(provider)
         return source

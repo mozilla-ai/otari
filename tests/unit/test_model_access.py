@@ -562,9 +562,15 @@ def test_a_restricted_key_is_refused_a_model_its_list_excludes() -> None:
     assert key_model_refusal(["openai:*"], "openai:gpt-4o", selector="fast") is None
 
 
-def _narrow_anthropic(workspace_id: uuid.UUID, *, offered: dict[str, bool]) -> None:
-    org_store._org_model_restrictions[(workspace_id, "anthropic")] = [m for m, on in offered.items() if on]
-    org_store._org_key_offers[(workspace_id, "anthropic")] = KeyOffer(key_name="primary", offered=offered)
+def _narrow_anthropic(
+    workspace_id: uuid.UUID, *, offered: dict[str, bool], restricted: frozenset[str] | None = None
+) -> None:
+    org_store._org_model_restrictions[(workspace_id, "anthropic")] = [
+        model for model, on in offered.items() if on and (restricted is None or model in restricted)
+    ]
+    org_store._org_key_offers[(workspace_id, "anthropic")] = KeyOffer(
+        key_name="primary", offered=offered, restricted=restricted
+    )
 
 
 def test_an_undated_name_whose_dated_builds_are_all_off_is_not_serving(workspace_id: uuid.UUID) -> None:
@@ -618,6 +624,28 @@ def test_an_undated_name_with_every_dated_build_off_is_not_serving_and_names_the
     assert refusal is not None
     assert (refusal.code, refusal.status_code) == (MODEL_NOT_SERVING, 403)
     assert "as 'anthropic:claude-x-20250101', 'anthropic:claude-x-20250601' but not serving" in refusal.detail
+
+
+@pytest.mark.parametrize(
+    ("on", "restricted", "code", "named"),
+    [
+        (True, "claude-x-20250601", MODEL_NOT_FOUND, ["20250601"]),
+        (False, "claude-x-20250601", MODEL_NOT_SERVING, ["20250601"]),
+        (True, "claude-y", MODEL_NOT_FOUND, []),
+        (False, "claude-y", MODEL_NOT_FOUND, []),
+    ],
+)
+def test_an_undated_name_names_only_dated_builds_the_workspace_may_use(
+    workspace_id: uuid.UUID, on: bool, restricted: str, code: str, named: list[str]
+) -> None:
+    offered = {"claude-x-20250101": on, "claude-x-20250601": on}
+    _narrow_anthropic(workspace_id, offered=offered, restricted=frozenset({restricted}))
+    refusal = org_model_refusal(
+        workspace_id, "anthropic", "claude-x", selector="anthropic:claude-x", through_alias=False
+    )
+    assert refusal is not None
+    assert refusal.code == code
+    assert [date for date in ("20250101", "20250601") if date in refusal.detail] == named
 
 
 @pytest.mark.parametrize("alias", ["fast", "claude-x"])

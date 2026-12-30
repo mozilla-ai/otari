@@ -120,19 +120,25 @@ class OrgProviderKeyRepository(
         )
         return result.scalars().first()
 
-    async def lock(self, key_id: uuid.UUID) -> None:
+    async def lock(self, key_id: uuid.UUID) -> bool:
         """Taken before a rule counts this key's rows, so two changes cannot each count past the
         other's write. A no-op update takes SQLite's write lock, which has no row locks.
         """
         if dialect_name(self.db) == "sqlite":
-            await self.db.execute(
-                update(OrgProviderKey)
-                .where(col(OrgProviderKey.id) == key_id)
-                .values(id=col(OrgProviderKey.id))
-                .execution_options(synchronize_session=False)
+            touched = cast(
+                CursorResult[Any],
+                await self.db.execute(
+                    update(OrgProviderKey)
+                    .where(col(OrgProviderKey.id) == key_id)
+                    .values(id=col(OrgProviderKey.id))
+                    .execution_options(synchronize_session=False)
+                ),
             )
-            return
-        await self.db.execute(select(col(OrgProviderKey.id)).where(col(OrgProviderKey.id) == key_id).with_for_update())
+            return touched.rowcount == 1
+        locked = await self.db.execute(
+            select(col(OrgProviderKey.id)).where(col(OrgProviderKey.id) == key_id).with_for_update()
+        )
+        return locked.scalar_one_or_none() is not None
 
     async def get_by_org_provider_name(
         self,

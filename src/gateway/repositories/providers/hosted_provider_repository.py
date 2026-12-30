@@ -49,8 +49,11 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
         result = await self.db.execute(select(HostedProvider).where(HostedProvider.name == name))
         return result.scalar_one_or_none()
 
-    async def list_all(self) -> Sequence[HostedProvider]:
-        result = await self.db.execute(select(HostedProvider).order_by(HostedProvider.name).limit(_ALL_PROVIDERS))
+    async def list_all(self, *, fresh: bool = False) -> Sequence[HostedProvider]:
+        statement = select(HostedProvider).order_by(HostedProvider.name).limit(_ALL_PROVIDERS)
+        if fresh:
+            statement = statement.execution_options(populate_existing=True)
+        result = await self.db.execute(statement)
         return result.scalars().all()
 
     async def list_all_detached(self) -> list[HostedProvider] | None:

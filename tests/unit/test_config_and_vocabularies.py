@@ -87,8 +87,7 @@ def test_tool_workspace_default_environment_sets_it(field: str, monkeypatch: pyt
 def test_a_boolean_yaml_value_reaches_its_reader_through_an_empty_variable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, file_value: str, expected: str
 ) -> None:
-    """A variable set to nothing is unset to load_config, and its reader would refuse it at startup
-    rather than take the file's value."""
+    """A variable set to nothing is unset to load_config, so the file's value must reach its reader."""
     monkeypatch.chdir(tmp_path)
     config_file = tmp_path / "config.yml"
     config_file.write_text(f"{field}: {file_value}\n")

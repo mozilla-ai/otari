@@ -104,6 +104,11 @@ HOLDS_NOTHING_ON_SQLITE = {
         "Re-reads the key and hands the hold to a caller that writes it. Asks for the lock by keyword on "
         "refresh, so a scan for the method call alone misses it."
     ),
+    "repositories/pricing/organization_model_pricing_repository.py"
+    "::OrganizationModelPricingRepository.applicable_rows": (
+        "Locks only when asked. The caller that asks already holds SQLite's write lock through "
+        "OrgProviderKeyRepository.lock, which this body cannot show."
+    ),
     "repositories/budgets/reservation_repository.py::ReservationRepository.lock_active": (
         "Reads the reservation and reports whether it is active, leaving the settlement to its caller, so two "
         "callers can both read one active."

@@ -13,9 +13,10 @@ network.
 
 import asyncio
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from any_llm import LLMProvider
@@ -218,8 +219,6 @@ async def test_adding_a_provider_offers_its_models_in_one_call(
 async def test_a_new_key_survives_a_model_another_request_offered_mid_dial(
     async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The key commits before the offer runs, so a name another request offers
-    while the provider is dialed must not fail the call that just made the key."""
     organization = await _organization(async_db)
     organization_id = organization.id
     owner = await _member(async_db, organization, role="owner", full_name="Owner")
@@ -381,7 +380,15 @@ async def test_a_keys_row_counts_what_it_offers_and_what_serves(
     assert offer is not None
     assert offer.key_name == "primary"
     assert offer.offered == {"gpt-4o": True, "gpt-6-unreleased": False}
+    assert offer.restricted is None
     assert cached_org_key_offer(workspace.id, "anthropic") is None
+
+    await OrgProviderKeyService(async_db).add_model_restriction_for_user(
+        user=owner, workspace_id=workspace.id, key_id=key_id, model="gpt-6-unreleased"
+    )
+    narrowed = cached_org_key_offer(workspace.id, "openai")
+    assert narrowed is not None
+    assert narrowed.restricted == frozenset({"gpt-6-unreleased"})
 
 
 async def test_a_provider_that_will_not_say_offers_nothing_and_says_why(
@@ -423,9 +430,6 @@ async def test_a_refresh_never_unlists_a_model_the_provider_dropped(
 async def test_a_refresh_that_loses_the_race_to_an_offer_reports_what_it_landed(
     async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The offered names are read before the provider is dialed, so another
-    request can offer one of them in between; that one is no longer new to this
-    pass."""
     organization = await _organization(async_db)
     owner = await _member(async_db, organization, role="owner", full_name="Owner")
     key_id = await _key(async_db, owner)
@@ -1311,3 +1315,177 @@ async def test_discovery_refuses_a_key_whose_endpoint_credential_it_cannot_send(
     assert dialed is False
     assert available.models == []
     assert available.error is not None
+
+
+# --------------------------------------------------------------------------- #
+# Writes that overlap
+# --------------------------------------------------------------------------- #
+
+
+def _listing(*models: str) -> ProviderDiscovery:
+    return ProviderDiscovery(
+        provider="openai", models=[Model(id=model, object="model", created=0, owned_by="openai") for model in models]
+    )
+
+
+async def _in_another_session[T](
+    db: AsyncSession, owner: User, change: Callable[[OrgProviderModelService, User], Awaitable[T]]
+) -> T:
+    """Apply ``change`` as another request would, on a session of its own."""
+    async with AsyncSession(db.bind, expire_on_commit=False) as session:
+        user = await session.get_one(User, owner.id)
+        return await change(_service(session), user)
+
+
+@pytest.mark.parametrize(("other", "expected"), [("add", OrgProviderModelAlreadyOfferedError), ("refresh", type(None))])
+async def test_a_second_write_of_a_model_waits_for_the_refresh_offering_it(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, other: str, expected: type
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    key_id = await _key(async_db, owner)
+    _discovery(monkeypatch, "gpt-4o")
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10")})
+    second: list[asyncio.Task[object]] = []
+
+    async def _other(service: OrgProviderModelService, user: User) -> None:
+        if other == "add":
+            await service.add_model(user=user, key_id=key_id, model="gpt-4o")
+        else:
+            await service.refresh_models(user=user, key_id=key_id)
+
+    async def _refresh(service: OrgProviderModelService, user: User) -> None:
+        offer = service._offer
+
+        async def _start_the_other_then_offer(**kwargs: Any) -> Sequence[OrgProviderKeyModel]:
+            second.append(asyncio.create_task(_in_another_session(async_db, owner, _other)))
+            # Long enough for it to reach the key's lock, or its insert when nothing locks.
+            await asyncio.wait(second, timeout=1)
+            return await offer(**kwargs)
+
+        monkeypatch.setattr(service, "_offer", _start_the_other_then_offer)
+        await service.refresh_models(user=user, key_id=key_id)
+
+    await _in_another_session(async_db, owner, _refresh)
+    [outcome] = await asyncio.gather(*second, return_exceptions=True)
+
+    assert type(outcome) is expected
+    assert await _offered(async_db, key_id) == {"gpt-4o": True}
+
+
+@pytest.mark.parametrize(
+    ("write", "deleted_at"), [("refresh", "dial"), ("refresh", "lock"), ("add", "lock"), ("remove", "lock")]
+)
+async def test_a_write_on_a_key_deleted_under_it_is_not_found(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, write: str, deleted_at: str
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    key_id = await _key(async_db, owner)
+    _discovery(monkeypatch, "gpt-4o")
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10")})
+    offered = await _service(async_db).add_model(user=owner, key_id=key_id, model="gpt-4o-mini")
+
+    async def _delete(service: OrgProviderModelService, user: User) -> None:
+        await service.provider_keys.archive_key_for_user(user=user, key_id=key_id)
+        await service.delete_key(user=user, key_id=key_id)
+
+    async def _write(service: OrgProviderModelService, user: User) -> None:
+        lock, dial = service.keys.lock, service._dial
+
+        async def _delete_then_lock(locked: uuid.UUID) -> bool:
+            await _in_another_session(async_db, owner, _delete)
+            return await lock(locked)
+
+        async def _delete_then_dial(*args: Any, **kwargs: Any) -> ProviderDiscovery:
+            await _in_another_session(async_db, owner, _delete)
+            return await dial(*args, **kwargs)
+
+        if deleted_at == "lock":
+            monkeypatch.setattr(service.keys, "lock", _delete_then_lock)
+        else:
+            monkeypatch.setattr(service, "_dial", _delete_then_dial)
+        if write == "refresh":
+            await service.refresh_models(user=user, key_id=key_id)
+        elif write == "add":
+            await service.add_model(user=user, key_id=key_id, model="gpt-4o")
+        else:
+            await service.remove_model(user=user, key_id=key_id, model_id=offered.id)
+
+    with pytest.raises(OrgProviderKeyNotFoundError):
+        await _in_another_session(async_db, owner, _write)
+
+
+async def test_a_refresh_keeps_a_rate_an_admin_set_while_it_looked_up_defaults(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    key_id = await _key(async_db, owner)
+    _discovery(monkeypatch, "gpt-4o")
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10")})
+    await _service(async_db).refresh_models(user=owner, key_id=key_id)
+    [seeded] = await _organization_rates(async_db)
+    await async_db.commit()
+    _defaults(monkeypatch, {"gpt-4o": ("3", "12")})
+
+    async def _set_by_an_admin(service: OrgProviderModelService, user: User) -> None:
+        await service.org_pricing.replace_for_caller(
+            user,
+            seeded.id,
+            PricingOverrideInput(
+                input_price_per_million=7,
+                output_price_per_million=9,
+                cache_read_price_per_million=None,
+                cache_write_price_per_million=None,
+                pricing_tiers=[],
+                effective_from=seeded.effective_from,
+                effective_to=None,
+            ),
+        )
+        await service.org_pricing.db.commit()
+
+    async def _refresh(service: OrgProviderModelService, user: User) -> list[str]:
+        defaults_for = service._defaults_for
+
+        async def _change_then_look_up(prefix: str, models: Sequence[str]) -> dict[str, ModelPricing]:
+            await _in_another_session(async_db, owner, _set_by_an_admin)
+            return await defaults_for(prefix, models)
+
+        monkeypatch.setattr(service, "_defaults_for", _change_then_look_up)
+        return (await service.refresh_pricing(user=user, key_id=key_id)).repriced
+
+    assert await _in_another_session(async_db, owner, _refresh) == []
+    async_db.expire_all()
+    [rate] = await _organization_rates(async_db)
+    assert (rate.input_price_per_million, rate.output_price_per_million, rate.origin) == (Decimal(7), Decimal(9), "api")
+
+
+async def test_two_refreshes_at_once_both_count_what_the_key_offers(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    key_id = await _key(async_db, owner)
+    _defaults(monkeypatch, {"gpt-4o": ("2.5", "10"), "gpt-4o-mini": ("0.15", "0.6")})
+    faster: list[int] = []
+
+    async def _faster(service: OrgProviderModelService, user: User) -> int:
+        async def _dial(*_args: object, **_kwargs: object) -> ProviderDiscovery:
+            return _listing("gpt-4o")
+
+        monkeypatch.setattr(service, "_dial", _dial)
+        return (await service.refresh_models(user=user, key_id=key_id)).count
+
+    async def _slower(service: OrgProviderModelService, user: User) -> int:
+        async def _dial(*_args: object, **_kwargs: object) -> ProviderDiscovery:
+            faster.append(await _in_another_session(async_db, owner, _faster))
+            return _listing("gpt-4o", "gpt-4o-mini")
+
+        monkeypatch.setattr(service, "_dial", _dial)
+        return (await service.refresh_models(user=user, key_id=key_id)).count
+
+    slower = await _in_another_session(async_db, owner, _slower)
+
+    assert faster == [1]
+    assert slower == len(await _offered(async_db, key_id)) == 2

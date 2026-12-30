@@ -103,6 +103,8 @@ ORG_PROVIDER_CACHE_TTL_SECONDS = 30.0
 class KeyOffer:
     key_name: str
     offered: dict[str, bool] | None
+    restricted: frozenset[str] | None = None
+    """The workspace's own restriction, apart from which models are switched on."""
 
 
 _org_cache: dict[tuple[uuid.UUID, str], dict[str, Any]] = {}
@@ -277,7 +279,11 @@ async def refresh_org_provider_cache(db: AsyncSession) -> None:
             offered = enabled_models_by_key.get(active.id)
             if offered is None and restricted is None:
                 continue
-            new_offers[(workspace_id, provider)] = KeyOffer(key_name=active.name, offered=offered_by_key.get(active.id))
+            new_offers[(workspace_id, provider)] = KeyOffer(
+                key_name=active.name,
+                offered=offered_by_key.get(active.id),
+                restricted=None if restricted is None else frozenset(restricted),
+            )
             if offered is None:
                 new_restrictions[(workspace_id, provider)] = list(restricted or ())
             elif restricted is None:

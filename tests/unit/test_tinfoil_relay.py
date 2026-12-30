@@ -274,13 +274,11 @@ async def test_a_stream_is_relayed_byte_for_byte_and_its_trailer_read() -> None:
 
 @pytest.mark.asyncio
 async def test_a_header_h11_cannot_encode_is_a_relay_error_and_closes_the_connection() -> None:
-    """A caller's own header arrives latin-1 decoded, and a value outside ASCII makes
-    h11 raise on the way out. That is the same refusal as any other unframeable
-    request: an error the route handles rather than one it has never seen."""
-
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        closed.set()
-        if await asyncio.wait_for(reader.read(65536), timeout=10) == b"":
+        try:
+            if await asyncio.wait_for(reader.read(65536), timeout=5) == b"":
+                closed.set()
+        finally:
             writer.close()
 
     closed = asyncio.Event()
@@ -288,9 +286,11 @@ async def test_a_header_h11_cannot_encode_is_a_relay_error_and_closes_the_connec
     port = server.sockets[0].getsockname()[1]
     relay = TinfoilRelay(ssl_context=False, port=port, dial_address="127.0.0.1", verifier=VouchingVerifier())
     try:
-        with pytest.raises(TinfoilRelayError):
+        with pytest.raises(TinfoilRelayError) as refused:
             await relay.send(ENCLAVE, "chat/completions", [("Accept", "text/plain; charset=caf\u00e9")], CIPHERTEXT)
+        # The held traceback keeps the writer alive, so only an explicit close can end the stream here.
         await asyncio.wait_for(closed.wait(), timeout=10)
+        assert isinstance(refused.value.__cause__, UnicodeEncodeError)
     finally:
         server.close()
         await server.wait_closed()

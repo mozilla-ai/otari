@@ -125,12 +125,12 @@ class OrganizationPricingService:
         self.rows = OrganizationModelPricingRepository(db)
 
     async def rates_in_effect(
-        self, organization_id: uuid.UUID, model_keys: Collection[str], as_of: datetime
+        self, organization_id: uuid.UUID, model_keys: Collection[str], as_of: datetime, *, lock: bool = False
     ) -> dict[str, EffectiveRate]:
         """A key nothing prices is absent from the result, not present with an empty rate; the order
-        matches find_model_pricing.
+        matches find_model_pricing. lock is for the organization's own rows, the only ones written here.
         """
-        stored = await self.rows.applicable_rows(organization_id, model_keys, as_of)
+        stored = await self.rows.applicable_rows(organization_id, model_keys, as_of, lock=lock)
         deployment = await self.rows.deployment_rows(model_keys, as_of)
         effective: dict[str, EffectiveRate] = {}
         unpriced: list[str] = []

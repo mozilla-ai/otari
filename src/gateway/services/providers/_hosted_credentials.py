@@ -48,6 +48,13 @@ class ResolvedHostedProvider:
     data_location: str | None = None
     """Where the upstream keeps request data (a country code, ``EU`` or ``GLOBAL``), or None when undeclared."""
 
+    @property
+    def connection(self) -> tuple[str | None, str | None, str | None, str | None, dict[str, Any] | None]:
+        """What a listing depends on. A name or a declared data location says nothing about which
+        upstream answered.
+        """
+        return (self.implementation, self.region, self.api_key, self.api_base, self.client_args)
+
 
 def last4(api_key: str) -> str | None:
     return api_key[-4:] if len(api_key) > 4 else None

@@ -103,6 +103,21 @@ async def test_a_slug_is_refused_when_a_configured_instance_has_it(async_db: Asy
 
 
 @pytest.mark.asyncio
+# With no room for the number, the search for a free slug never ends and never yields to the loop.
+@pytest.mark.timeout(30)
+async def test_a_long_name_is_cut_so_a_numbered_slug_still_fits(async_db: AsyncSession) -> None:
+    _, admin = await _organization(async_db, "acme-slug-long")
+    keys = OrgProviderKeyService(async_db)
+    await keys.create_key_for_user(user=admin, request=_synthetic(name="a" * 64))
+
+    second = await keys.create_key_for_user(
+        user=admin, request=OrgProviderKeyCreateRequest(provider="openai", name="a" * 64 + " 2", api_base=_SYNTHETIC)
+    )
+
+    assert second.slug == "a" * 52 + "-2"
+
+
+@pytest.mark.asyncio
 async def test_two_keys_cannot_share_a_slug(async_db: AsyncSession) -> None:
     _, admin = await _organization(async_db, "acme-slug-taken")
     keys = OrgProviderKeyService(async_db)
