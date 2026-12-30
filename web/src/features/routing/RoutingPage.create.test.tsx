@@ -374,7 +374,7 @@ describe("Creating a routing policy", () => {
     await typeModel(user, /^backup 1$/i, "anthropic:claude-haiku-4-5")
 
     expect(
-      dialog().getByText("A policy with this name already exists."),
+      dialog().getByText("A policy or alias with this name already exists."),
     ).toBeVisible()
     expect(
       dialog().getByRole("button", { name: "Create policy" }),
@@ -403,7 +403,7 @@ describe("Creating a routing policy", () => {
     await user.clear(name)
     await user.type(name, "smart")
     expect(
-      dialog().getByText("A policy with this name already exists."),
+      dialog().getByText("A policy or alias with this name already exists."),
     ).toBeVisible()
     await submitDialog(user)
     expect(policyWrites(calls).map((write) => write.name)).toEqual([
@@ -448,7 +448,7 @@ describe("Creating a routing policy", () => {
     await pickUsers(user, ["bob"])
 
     expect(
-      dialog().queryByText("A policy with this name already exists."),
+      dialog().queryByText("A policy or alias with this name already exists."),
     ).toBeNull()
     await submitDialog(user)
     await waitFor(() =>

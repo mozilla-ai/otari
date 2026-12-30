@@ -162,8 +162,9 @@ export function CreatePolicyDialog({
         row.name === name.trim() &&
         (userIds === null
           ? (row.user_id ?? null) === null
-          : userIds.includes(row.user_id ?? "") &&
-            !landed.includes(scopeKey(row.name, row.user_id ?? ""))),
+          : row.user_id != null &&
+            userIds.includes(row.user_id) &&
+            !landed.includes(scopeKey(row.name, row.user_id))),
     )
   const nameProblem = nameProblemOf(name)
   // "Scoped, nobody chosen" would submit as a global policy, the opposite of
@@ -310,7 +311,7 @@ export function CreatePolicyDialog({
             value={name}
             onChange={setName}
             takenMessage={
-              isTaken ? "A policy with this name already exists." : ""
+              isTaken ? "A policy or alias with this name already exists." : ""
             }
             autoFocus
           />

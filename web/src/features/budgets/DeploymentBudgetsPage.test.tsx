@@ -887,6 +887,7 @@ describe("DeploymentBudgetsPage", () => {
     await screen.findByText(/Roster unavailable/)
     await pressRowAction(user, "Edit…", row)
     const name = await screen.findByLabelText("Name (optional)")
+    expect(screen.getByText(/had not loaded when this opened/)).toBeVisible()
 
     // The page reads the roster again when the network comes back.
     isRosterUp = true

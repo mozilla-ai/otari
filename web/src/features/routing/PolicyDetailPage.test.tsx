@@ -864,6 +864,26 @@ describe("PolicyDetailPage test section", () => {
     )
   })
 
+  it("asks the budget used for a tier-down that also names a key", async () => {
+    mockApi([
+      policy("api-authored", {
+        select: [
+          {
+            when: { budget_used_pct: { gte: 50 }, key_id: "key-1" },
+            target: "openai:gpt-5-nano",
+          },
+          { default: "openai:gpt-5-mini" },
+        ],
+      }),
+    ])
+    renderPolicy("api-authored")
+
+    const test = await section("Test")
+    expect(
+      test.getByRole("textbox", { name: /Budget used/ }),
+    ).toBeInTheDocument()
+  })
+
   it("compiles as a chosen key, so its allow-list decides the plan", async () => {
     const user = userEvent.setup()
     const { calls } = mockApi(undefined, undefined, [], {

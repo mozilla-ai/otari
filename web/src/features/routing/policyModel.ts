@@ -106,6 +106,11 @@ function isBudgetCondition(entry: PolicySpec["select"][number]): boolean {
   )
 }
 
+/** Whether any entry reads the budget used, alone or beside a key or a user. */
+export function asksBudgetUsed(spec: PolicySpec): boolean {
+  return spec.select.some((entry) => entry.when?.budget_used_pct != null)
+}
+
 /** The conditional entries the dashboard can word: "from 80% of budget". */
 export function findBudgetConditions(
   spec: PolicySpec,

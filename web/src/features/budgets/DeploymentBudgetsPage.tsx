@@ -1034,9 +1034,8 @@ function EditBudgetDialog({
   onClose: () => void
 }) {
   const updateBudget = useUpdateBudget()
-  // As the form found them, then as its own saves left them: a roster landing
-  // while it is open would list people it never showed, and saving would detach
-  // them all.
+  // As the form opened, then as its own saves left them: saving with a roster
+  // that landed later would detach people the form never showed.
   const [hadRoster] = useState(rosterReady)
   const [held, setHeld] = useState(() =>
     users
@@ -1066,7 +1065,9 @@ function EditBudgetDialog({
       assignmentNote={
         isOrganizationOwned(row)
           ? "This budget belongs to an organization, so people here cannot be held to it. Its limit and reset are still the deployment's to change."
-          : undefined
+          : hadRoster
+            ? undefined
+            : "The people on this budget had not loaded when this opened, so they stay as they are. Open it again to change them."
       }
       assignedUserIds={held}
       onSubmit={(body, userIds) => {
