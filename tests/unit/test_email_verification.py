@@ -5,6 +5,8 @@ gives. Mail is recorded rather than delivered, so a verification link is read
 from the message the deployment sent.
 """
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -416,6 +418,43 @@ def test_failed_verifications_are_throttled_before_the_password_is_checked(
         throttled = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
         assert throttled.status_code == 429
         assert checked == []
+
+
+def test_a_burst_of_guesses_at_one_link_spends_the_budget_once_each(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with TestClient(create_app(_config(tmp_path, dashboard_login_rate_limit_per_minute=3))) as client:
+        token = _signed_up(client, tmp_path, recorded_mail, email="ada@example.com")
+        checked: list[str] = []
+        real = getattr(user_service, "verify_password_async")  # noqa: B009
+
+        async def recording_verify(password: str, hashed: str) -> bool:
+            # Long enough for every guess sent at once to reach it before any is counted.
+            await asyncio.sleep(0.05)
+            checked.append(password)
+            return bool(await real(password, hashed))
+
+        monkeypatch.setattr(user_service, "verify_password_async", recording_verify)
+
+        def guess(_: int) -> int:
+            return client.post(
+                f"{API_ROOT}/auth/verify-email", json={"token": token, "password": "a-wrong-guess"}
+            ).status_code
+
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            statuses = list(pool.map(guess, range(10)))
+
+        assert sorted(statuses) == [400] * 3 + [429] * 7
+        assert len(checked) == 3
+
+
+def test_an_unknown_link_spends_the_budget_as_a_wrong_password_does(tmp_path: Path) -> None:
+    with TestClient(create_app(_config(tmp_path, dashboard_login_rate_limit_per_minute=2))) as client:
+        statuses = [
+            client.post(f"{API_ROOT}/auth/verify-email", json={"token": "not-a-link", "password": PASSWORD}).status_code
+            for _ in range(3)
+        ]
+    assert statuses == [400, 400, 429]
 
 
 def test_a_successful_verification_spends_none_of_the_failure_budget(

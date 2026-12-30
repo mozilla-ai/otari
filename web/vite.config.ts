@@ -5,6 +5,7 @@ import { tanstackRouter } from "@tanstack/router-plugin/vite"
 import react, { reactCompilerPreset } from "@vitejs/plugin-react"
 import { defineConfig } from "vitest/config"
 import { pwaManifest } from "./pwaManifest.ts"
+import { settingsIndex } from "./settingsIndex.ts"
 
 // The dashboard is served by the gateway at "/", so we build straight into the
 // Python package (src/gateway/static/dashboard). The output is gitignored, not
@@ -79,6 +80,11 @@ export default defineConfig({
     // static file in public/ is copied verbatim and pointed installs back at
     // the origin root when the bundle was built under a base path (#857).
     pwaManifest(),
+    settingsIndex({
+      routeDirectories: [
+        fileURLToPath(new URL("./src/routes", import.meta.url)),
+      ],
+    }),
     announceApiTarget,
   ],
   resolve: {

@@ -35,12 +35,22 @@ async def test_waits_double_to_the_longest_and_start_over_once_work_is_found(
 
 
 @pytest.mark.asyncio
-async def test_queued_work_ends_a_long_wait_and_puts_the_loop_back_on_the_short_poll() -> None:
+async def test_queued_work_ends_a_long_wait_and_puts_the_loop_back_on_the_short_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     poll = IdlePoll(1.0, 3600.0)
     poll._wait = 3600.0
+    entered = asyncio.Event()
+    real_wait = work_queued.wait
+
+    async def wait(seconds: float) -> None:
+        entered.set()
+        await real_wait(seconds)
+
+    monkeypatch.setattr(work_queued, "wait", wait)
     resting = asyncio.create_task(poll.rest(work_queued.raised))
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    assert not resting.done()
 
     work_queued.raise_()
 
@@ -74,7 +84,7 @@ async def test_work_queued_just_as_a_wait_runs_out_still_counts(monkeypatch: pyt
 
 
 class _Queue:
-    """Workers over one job, which is not due while ``due`` is false."""
+    """Workers over one job, not due while ``due`` is false; cleanup blocks so only ingestion's waits are seen."""
 
     def __init__(self) -> None:
         self.unfinished = self.due = False
@@ -93,37 +103,60 @@ class _Queue:
         return self.unfinished
 
     async def remove_once(self) -> bool:
+        await asyncio.Event().wait()
         return False
 
     async def any_unremoved(self) -> bool:
         return False
 
     async def sweep_kept(self) -> bool:
+        await asyncio.Event().wait()
         return False
 
 
 @pytest.mark.asyncio
-async def test_workers_look_less_often_only_while_nothing_is_unfinished() -> None:
+async def test_workers_look_less_often_only_while_nothing_is_unfinished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     queue = _Queue()
+    waits: list[float] = []
+    paused_growing = asyncio.Event()
+    resume_growing = asyncio.Event()
+    paused_unfinished = asyncio.Event()
+    resume_unfinished = asyncio.Event()
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 5:
+            paused_growing.set()
+            await resume_growing.wait()
+        elif len(waits) == 8:
+            paused_unfinished.set()
+            await resume_unfinished.wait()
+        else:
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(work_queued, "wait", wait)
     workers = asyncio.create_task(
         VectorStoreIngestion.run_workers(
             lambda: cast(VectorStoreIngestion, queue), concurrency=1, poll_interval=0.001, longest_wait=3600.0
         )
     )
     try:
-        await asyncio.sleep(0.5)
-        # Doubling from 1 ms, a loop has looked ten times by then; on the short poll, hundreds.
-        assert 1 <= queue.looks <= 12
+        async with asyncio.timeout(10):
+            await paused_growing.wait()
+        assert waits == [0.001, 0.002, 0.004, 0.008, 0.016]
 
         # A job waiting for its next try, which raises no signal when it comes due.
         queue.unfinished = True
-        work_queued.raise_()
-        before = queue.looks
+        resume_growing.set()
         async with asyncio.timeout(10):
-            while queue.looks < before + 20:
-                await asyncio.sleep(0.001)
+            await paused_unfinished.wait()
+        assert waits == [0.001, 0.002, 0.004, 0.008, 0.016, 0.001, 0.001, 0.001]
+
         queue.due = True
-        await asyncio.wait_for(queue.ingested.wait(), timeout=1)
+        resume_unfinished.set()
+        await asyncio.wait_for(queue.ingested.wait(), timeout=10)
     finally:
         workers.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -131,16 +164,27 @@ async def test_workers_look_less_often_only_while_nothing_is_unfinished() -> Non
 
 
 @pytest.mark.asyncio
-async def test_queued_work_does_not_shorten_a_wait_that_never_grows() -> None:
+async def test_queued_work_does_not_shorten_a_wait_that_never_grows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        asked.append(seconds)
+
+    monkeypatch.setattr(work_queued, "wait", wait)
     poll = IdlePoll(3600.0, 3600.0)
     resting = asyncio.create_task(poll.rest(work_queued.raised))
     await asyncio.sleep(0)
 
     work_queued.raise_()
-    done, _pending = await asyncio.wait([resting], timeout=0.05)
+    await asyncio.sleep(0)
 
-    assert not done
+    assert asked == []
+    assert not resting.done()
     resting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await resting
 
 
 @pytest.mark.asyncio

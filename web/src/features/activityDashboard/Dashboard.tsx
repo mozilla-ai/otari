@@ -23,6 +23,7 @@ import {
   picked,
   runningOf,
   sharesOf,
+  slowestOf,
   spentIn,
   whenSpent,
 } from "./ledger"
@@ -186,6 +187,7 @@ export function Dashboard({
             {...{ period, bins, curve, before, ahead, stop, now }}
             {...{ ledger, sessionsOf }}
             whole={total}
+            slowest={slowestOf(total, bins)}
             failedBefore={
               beforeNow
                 ? {

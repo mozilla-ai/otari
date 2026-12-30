@@ -55,6 +55,7 @@ class _Recorder:
     def __init__(self) -> None:
         self.usage_logged: list[dict[str, Any]] = []
         self.reserve_calls: list[dict[str, Any]] = []
+        self.increase_calls: list[dict[str, Any]] = []
         self.reconciled: list[float] = []
         # The handle each reconcile was asked to settle, so an empty one tells the side-call from the request.
         self.reconciled_handles: list[Any] = []
@@ -105,6 +106,7 @@ class _Recorder:
             )
 
         async def fake_increase(*args: Any, **kwargs: Any) -> None:
+            self.increase_calls.append(kwargs)
             if topup_status is not None:
                 raise HTTPException(status_code=topup_status, detail="budget exceeded")
 
@@ -173,6 +175,9 @@ async def _resolve(
     db: Any = None,
     log_writer: Any = None,
     session_principal: SessionPrincipal | None = None,
+    uow: Any = None,
+    code_execution_policies: Any = None,
+    tools: list[dict[str, Any]] | None = None,
 ) -> pipeline.RequestContext:
     app = SimpleNamespace(
         state=SimpleNamespace(
@@ -193,7 +198,7 @@ async def _resolve(
         raw_request=request,
         response=Response(),
         db=cast(AsyncSession, object() if db is None else db),
-        uow=cast(UnitOfWork, object()),
+        uow=cast(UnitOfWork, AsyncMock() if uow is None else uow),
         config=config,
         log_writer=cast(Any, object() if log_writer is None else log_writer),
         model="openai:gpt-4",
@@ -202,14 +207,16 @@ async def _resolve(
         estimate_max_output_tokens=None,
         master_key_user_required_detail="user required",
         user_forbidden_detail="forbidden",
-        code_execution_policies=cast(WorkspaceCodeExecutionPolicies, object()),
+        code_execution_policies=cast(
+            WorkspaceCodeExecutionPolicies, object() if code_execution_policies is None else code_execution_policies
+        ),
         model_provider=cast(ModelProviderPort, object()),
         normalize_messages=normalize,
         session_principal=session_principal,
         declared=pipeline.DeclaredTools(
             guardrails=None,
             guardrail_targets=tuple,
-            tools=None,
+            tools=tools,
             mcp_servers=None,
             mcp_server_ids=None,
             max_tool_iterations=None,
@@ -523,3 +530,71 @@ async def test_a_served_request_charges_its_describe_calls_once_when_their_row_i
     await pipeline.release_reservation(ctx)
     assert recorder.refunded == 1
     assert recorder.reconciled == [Decimal("0.0100")]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [asyncio.CancelledError(), OperationalError("SELECT", {}, Exception("down"))],
+    ids=["cancelled", "database"],
+)
+@pytest.mark.asyncio
+async def test_an_interrupted_code_execution_policy_read_gives_the_hold_back(
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+    monkeypatch.setenv("OTARI_SANDBOX_URL", "http://127.0.0.1:9999/sandbox")
+    uow = AsyncMock()
+    policies = SimpleNamespace(for_request=AsyncMock(side_effect=failure))
+
+    with pytest.raises(type(failure)):
+        await _resolve(_config(), uow=uow, code_execution_policies=policies, tools=[{"type": "otari_code_execution"}])
+
+    uow.abandon.assert_awaited_once()
+    assert recorder.refunded == 1
+
+
+@pytest.mark.parametrize(
+    ("failure", "raised"),
+    [
+        (asyncio.CancelledError(), asyncio.CancelledError),
+        (OperationalError("UPDATE", {}, Exception("down")), HTTPException),
+    ],
+    ids=["cancelled", "database"],
+)
+@pytest.mark.asyncio
+async def test_an_interrupted_attachment_top_up_gives_the_hold_back_on_a_usable_session(
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException, raised: type[BaseException]
+) -> None:
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+    monkeypatch.setattr(pipeline, "increase_reservation", AsyncMock(side_effect=failure))
+    uow = AsyncMock()
+
+    with pytest.raises(raised):
+        await _resolve(_config(), uow=uow)
+
+    uow.abandon.assert_awaited_once()
+    assert recorder.refunded == 1
+
+
+@pytest.mark.parametrize("price", [Decimal(5), Decimal(0)], ids=["charged-by-the-organization", "free"])
+@pytest.mark.asyncio
+async def test_the_attachment_top_up_judges_free_by_the_rate_the_request_pays(
+    monkeypatch: pytest.MonkeyPatch, price: Decimal
+) -> None:
+    recorder = _Recorder()
+    recorder.install(monkeypatch, topup_status=None)
+
+    async def organization_rate(*_args: Any, **_kwargs: Any) -> ResolvedPricing:
+        return ResolvedPricing(
+            ModelPricing(model_key="openai:gpt-4", input_price_per_million=price, output_price_per_million=price),
+            "organization",
+        )
+
+    monkeypatch.setattr(pricing_service, "resolve_model_pricing", organization_rate)
+
+    await _resolve(_config())
+
+    (topup,) = recorder.increase_calls
+    assert topup["model_is_free"] is (price == 0)

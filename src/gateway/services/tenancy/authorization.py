@@ -231,7 +231,10 @@ class WorkspaceAccess:
         await WorkspaceRepository(self._db).lock(workspace_id)
 
     async def workspace_managers(self, workspace: Workspace) -> list[User]:
-        user_ids = await WorkspaceMemberRepository(self._db).active_user_ids_with_roles(workspace.id, MANAGEMENT_ROLES)
+        # A suspended membership leaves its workspace row active, and reaches nothing.
+        seated = await WorkspaceMemberRepository(self._db).active_user_ids_with_roles(workspace.id, MANAGEMENT_ROLES)
+        still_seated = await self._organizations.members.active_user_ids(workspace.organization_id, seated)
+        user_ids = [user_id for user_id in seated if user_id in still_seated]
         user_ids += await self._organizations.members.active_user_ids_with_roles(
             workspace.organization_id, MANAGEMENT_ROLES
         )

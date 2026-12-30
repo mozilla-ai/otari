@@ -1905,8 +1905,7 @@ def _current_settings(manifest: dict[str, Any], key: str | None, *, store: KeySt
 
 
 def _moved_start(manifest: dict[str, Any], start: str, chat: picker.Catalog) -> str | None:
-    retired = manifest.get("model") == picker.RETIRED_START and picker.saved_start(manifest) is None
-    if not retired or start == picker.RETIRED_START:
+    if not picker.on_retired_start(manifest) or start == picker.RETIRED_START:
         return None
     back = f" To go back, run otari setup --model {picker.RETIRED_START}." if picker.RETIRED_START in chat else ""
     return (
@@ -2248,7 +2247,9 @@ def _uninstall_hint() -> str:
 @click.option("--url", help="The Otari API address. Default: the one the last setup used.")
 def logout(url: str | None) -> None:
     """Revoke the stored key and remove everything `otari setup` wrote."""
-    base = _resolve_url(url)
+    # The setup's own address comes before OTARI_URL, which names the gateway hooks report to.
+    saved = _read_manifest().get("url")
+    base = _resolve_url(url or saved)
     store = KeyStore(base)
     removed: list[Path] = []
     # Before the key is revoked: a waiter left running would mint a new one after this command.
@@ -2286,6 +2287,12 @@ def logout(url: str | None) -> None:
             click.echo(ui.dim("  It may still work. Revoke it at ") + ui.link(manage_url))
         if store.uses_keychain:
             click.echo(ui.dim(f"  Removed from {store.where}"))
+    elif saved:
+        keys_dir = _state_dir() / "keys"
+        earlier = sorted(keys_dir.glob("*.key")) if keys_dir.is_dir() else []
+        click.echo(ui.warn(f"No key was saved for {base}, so none was revoked."))
+        for path in earlier:
+            click.echo(ui.dim(f"  A key for another address is still saved in {_tilde(path) if _tty() else path}."))
     skill_records = _read_manifest().get("skills") or []
     candidates = [Path(name) for name in _read_manifest().get("files", [])] + [
         _manifest_path(),

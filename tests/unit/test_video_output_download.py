@@ -1,7 +1,8 @@
 """The video content fetch: a URL is pinned and refused when private, a Gemini Files URL keeps its key."""
 
 import asyncio
-from collections.abc import Iterator
+import gzip
+from collections.abc import AsyncIterator, Iterator
 from functools import partial
 from typing import Any
 from unittest.mock import patch
@@ -14,6 +15,8 @@ from any_llm.types.video import VideoOutput
 from google.genai._transformers import t_file_name
 
 from gateway.services.inference import VideoJobService
+from gateway.services.inference import _video_download as gateway_video
+from gateway.services.inference._video_download import VideoDownloadDeadlineExceeded, VideoOutputTooLargeError
 from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.web_retrieval_network import PinnedTransportError
 
@@ -54,7 +57,7 @@ class _Recorder(httpx.AsyncBaseTransport):
         _Recorder.origins.append((request.url.host, request.url.port))
         _Recorder.hosts.append(str(request.url.raw_host, "ascii"))
         if self.stub_connections:
-            return httpx.Response(200, content=b"mp4", request=request)
+            return httpx.Response(200, stream=_Body(b"mp4"), request=request)
         raise httpx.ConnectError("no connection is made in a test", request=request)
 
     async def aclose(self) -> None:
@@ -65,7 +68,15 @@ class _Stub(httpx.AsyncBaseTransport):
     """Answer every request without connecting anywhere."""
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=b"mp4", request=request)
+        return httpx.Response(200, stream=_Body(b"mp4"), request=request)
+
+
+class _Body(httpx.AsyncByteStream):
+    def __init__(self, content: bytes) -> None:
+        self._content = content
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield self._content
 
 
 @pytest.fixture
@@ -102,6 +113,71 @@ async def test_inline_data_that_is_not_base64_is_the_providers_failure(data: str
 @pytest.mark.asyncio
 async def test_inline_data_wrapped_over_lines_is_decoded() -> None:
     assert await _download(VideoOutput(b64_data="aGVs\nbG8=\n"), LLMProvider.OPENAI) == b"hello"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("data", "content"), [("aGVsbG8=", b"hello"), ("aGVs\nbG8=\n", b"hello"), ("aGVsbA==", b"hell")]
+)
+async def test_inline_data_up_to_the_limit_is_decoded(data: str, content: bytes) -> None:
+    with patch.object(gateway_video, "MAX_OUTPUT_BYTES", len(content)):
+        assert await _download(VideoOutput(b64_data=data), LLMProvider.OPENAI) == content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data", ["aGVsbG8=", "aGVsbG8h", "aGVs\nbG8h\n"])
+async def test_inline_data_past_the_limit_is_refused_before_it_is_decoded(data: str) -> None:
+    decode = patch("base64.b64decode", side_effect=AssertionError("decoded"))
+    with patch.object(gateway_video, "MAX_OUTPUT_BYTES", 4), decode:
+        with pytest.raises(VideoOutputTooLargeError, match="larger"):
+            await _download(VideoOutput(b64_data=data), LLMProvider.OPENAI)
+
+
+@pytest.mark.asyncio
+async def test_the_providers_own_download_is_held_to_the_limit() -> None:
+    async def fetch(*_args: Any, **_kwargs: Any) -> bytes:
+        return b"hello"
+
+    output = VideoOutput(url=_FILES_URL)
+    with patch("gateway.services.inference._video_download.adownload_video", new=fetch):
+        with patch.object(gateway_video, "MAX_OUTPUT_BYTES", 5):
+            assert await _download(output, LLMProvider.GEMINI) == b"hello"
+        with patch.object(gateway_video, "MAX_OUTPUT_BYTES", 4):
+            with pytest.raises(VideoOutputTooLargeError, match="larger"):
+                await _download(output, LLMProvider.GEMINI)
+
+
+@pytest.mark.asyncio
+async def test_a_download_past_its_total_deadline_says_so() -> None:
+    class _Never(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(5)
+            raise AssertionError("not cut off")
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Never(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with patch.object(httpx, "AsyncClient", make_client), patch.object(gateway_video, "_TOTAL_SECONDS", 0.05):
+        with pytest.raises(VideoDownloadDeadlineExceeded):
+            await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI)
+
+
+@pytest.mark.asyncio
+async def test_a_video_labelled_aws_chunked_is_served_as_sent() -> None:
+    class _Labelled(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            headers = {"content-encoding": "aws-chunked"}
+            return httpx.Response(200, headers=headers, stream=_Body(b"mp4"), request=request)
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Labelled(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with patch.object(httpx, "AsyncClient", make_client):
+        assert await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI) == b"mp4"
 
 
 @pytest.mark.asyncio
@@ -289,6 +365,179 @@ async def test_a_files_url_no_provider_download_serves_is_fetched_by_the_gateway
         assert await _download(VideoOutput(url=_FILES_URL), provider, api_base=api_base) == b"mp4"
 
     assert destinations.origins == [(_PUBLIC, None)]
+
+
+@pytest.mark.asyncio
+async def test_an_output_url_larger_than_a_video_can_be_is_not_read_whole() -> None:
+    read: list[int] = []
+
+    class _Endless(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=_TooLong(read), request=request)
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Endless(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with (
+        patch.object(httpx, "AsyncClient", make_client),
+        patch.object(gateway_video, "MAX_OUTPUT_BYTES", _CHUNK * 4),
+    ):
+        with pytest.raises(VideoOutputTooLargeError, match="larger"):
+            await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI)
+
+    assert 1 < len(read) < _CHUNKS
+
+
+@pytest.mark.asyncio
+async def test_a_gzip_answer_that_unpacks_past_the_limit_is_refused() -> None:
+    """The limit counts what a chunk decodes to, which a compressed answer can multiply."""
+    unpacked = gzip.compress(b"x" * 64 * 1024 * 1024)
+
+    class _Compressed(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=_Body(unpacked), headers={"content-encoding": "gzip"}, request=request)
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Compressed(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with (
+        patch.object(httpx, "AsyncClient", make_client),
+        patch.object(gateway_video, "MAX_OUTPUT_BYTES", 1_000),
+    ):
+        with pytest.raises(VideoOutputTooLargeError, match="larger"):
+            await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_with_two_encodings_is_refused() -> None:
+    class _Twice(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            packed = gzip.compress(gzip.compress(b"mp4"))
+            return httpx.Response(
+                200, stream=_Body(packed), headers={"content-encoding": "gzip, gzip"}, request=request
+            )
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Twice(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with patch.object(httpx, "AsyncClient", make_client):
+        with pytest.raises(ProviderError, match="an encoding Otari does not read"):
+            await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI)
+
+
+class _Trickle(httpx.AsyncByteStream):
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while True:
+            await asyncio.sleep(0.02)
+            yield b"-"
+
+
+@pytest.mark.asyncio
+async def test_a_video_that_outlasts_its_deadline_is_a_read_timeout() -> None:
+    class _Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=_Trickle(), request=request)
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Slow(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with (
+        patch.object(httpx, "AsyncClient", make_client),
+        patch.object(gateway_video, "_TOTAL_SECONDS", 0.2),
+    ):
+        with pytest.raises(httpx.ReadTimeout, match="longer than its deadline"):
+            await asyncio.wait_for(_download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI), 5.0)
+
+
+@pytest.mark.asyncio
+async def test_the_fetch_asks_for_no_content_encoding() -> None:
+    asked: list[httpx.Request] = []
+
+    class _Recording(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            asked.append(request)
+            return httpx.Response(200, stream=_Body(b"mp4"), request=request)
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Recording(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with patch.object(httpx, "AsyncClient", make_client):
+        assert await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI) == b"mp4"
+
+    assert asked[0].headers["accept-encoding"] == "identity"
+
+
+@pytest.mark.asyncio
+async def test_a_declared_length_past_the_limit_is_refused_before_the_body_is_read() -> None:
+    read: list[int] = []
+
+    class _Declared(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-length": str(gateway_video.MAX_OUTPUT_BYTES + 1)},
+                stream=_TooLong(read),
+                request=request,
+            )
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Declared(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    with patch.object(httpx, "AsyncClient", make_client):
+        with pytest.raises(ProviderError, match="larger"):
+            await _download(VideoOutput(url="https://cdn.example/v.mp4"), LLMProvider.OPENAI)
+
+    assert read == []
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_never_says_which_url_was_fetched() -> None:
+    """A signed output URL is a secret, so a failure names no part of it."""
+
+    real_client = httpx.AsyncClient
+
+    def make_client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=_Stub(), **{k: v for k, v in kwargs.items() if k != "transport"})
+
+    signed = "https://cdn.example/v.mp4?X-Goog-Signature=secret-token"
+
+    with (
+        patch.object(httpx, "AsyncClient", make_client),
+        patch.object(gateway_video, "MAX_OUTPUT_BYTES", 2),
+    ):
+        with pytest.raises(ProviderError) as raised:
+            await _download(VideoOutput(url=signed), LLMProvider.OPENAI)
+
+    assert "cdn.example" not in str(raised.value)
+    assert "secret-token" not in str(raised.value)
+
+
+_CHUNK = 1024 * 1024
+_CHUNKS = 10
+
+
+class _TooLong(httpx.AsyncByteStream):
+    """A body of well past the cap, which the download must stop reading part way."""
+
+    def __init__(self, read: list[int]) -> None:
+        self.read = read
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for _ in range(_CHUNKS):
+            self.read.append(1)
+            yield b"x" * _CHUNK
 
 
 async def _download(

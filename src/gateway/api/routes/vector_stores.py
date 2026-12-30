@@ -5,7 +5,7 @@ so the master key is refused. The workspace's owners and admins list, delete and
 
 import uuid
 from dataclasses import replace
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
@@ -14,13 +14,20 @@ from gateway.api.deps import (
     CallingKey,
     CurrentIdentity,
     PortSessionDep,
+    UnitOfWorkDep,
     get_config,
     get_log_writer,
     require_deployment_operator,
     verify_master_key,
 )
-from gateway.api.deps.vector_stores import VectorStoreSearchDep, VectorStoreServiceDep
+from gateway.api.deps.vector_stores import (
+    VectorStoreReindexesDep,
+    VectorStoreSearchDep,
+    VectorStoreServiceDep,
+    WorkspaceReindexesDep,
+)
 from gateway.api.key_scopes import key_scope, may_read_files
+from gateway.api.routes._vector_store_reindex import PassthroughReindexPayments
 from gateway.api.routes._vector_store_search import PassthroughQueryEmbedder
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.vector_stores_exceptions import VectorStoresDisabledError
@@ -29,6 +36,9 @@ from gateway.schemas.vector_stores import (
     ForgottenVectorStoreList,
     ForgottenVectorStorePublic,
     ManagedVectorStoreList,
+    ReindexStatus,
+    ReindexTarget,
+    StoreStanding,
     VectorDatabaseConnectionPublic,
     VectorDatabaseConnectionUpdate,
     VectorDatabaseConnectionWrite,
@@ -41,11 +51,20 @@ from gateway.schemas.vector_stores import (
     VectorStoreFileUpdateRequest,
     VectorStoreList,
     VectorStoreObject,
+    VectorStoreReindexCreateRequest,
+    VectorStoreReindexEstimate,
+    VectorStoreReindexFileList,
+    VectorStoreReindexList,
+    VectorStoreReindexObject,
+    VectorStoreReindexResumeRequest,
     VectorStoreSearchContent,
     VectorStoreSearchRequest,
     VectorStoreSearchResult,
     VectorStoreSearchResultsPage,
     VectorStoreUpdateRequest,
+    WorkspaceReindexEstimate,
+    WorkspaceReindexResume,
+    WorkspaceReindexStart,
 )
 from gateway.services.inference import client_country
 from gateway.services.log_writer import LogWriter
@@ -99,7 +118,7 @@ def _caller(api_key: APIKey) -> StoreCaller:
     )
 
 
-def _attaching_caller(api_key: APIKey, request: Request, config: GatewayConfig) -> StoreCaller:
+def _paying_caller(api_key: APIKey, request: Request, config: GatewayConfig) -> StoreCaller:
     client = request.client
     country = client_country(
         request.headers,
@@ -108,6 +127,31 @@ def _attaching_caller(api_key: APIKey, request: Request, config: GatewayConfig) 
         database=config.client_country_database,
     )
     return replace(_caller(api_key), client_country=country)
+
+
+def _reindex_payments(
+    api_key: CallingKey,
+    raw_request: Request,
+    response: Response,
+    db: PortSessionDep,
+    uow: UnitOfWorkDep,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    log_writer: Annotated[LogWriter, Depends(get_log_writer)],
+    budgets: BudgetServiceDep,
+) -> PassthroughReindexPayments:
+    return PassthroughReindexPayments(
+        raw_request=raw_request,
+        response=response,
+        api_key=api_key,
+        db=db,
+        uow=uow,
+        config=config,
+        log_writer=log_writer,
+        budgets=budgets,
+    )
+
+
+ReindexPaymentsDep = Annotated[PassthroughReindexPayments, Depends(_reindex_payments)]
 
 
 @router.post("", openapi_extra=_WRITE)
@@ -126,7 +170,7 @@ async def create_vector_store(
     deployment's. When its dimension is known the store's collection is created in the database at once.
     ``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.
     """
-    return await service.create_store(_attaching_caller(api_key, request, config), body)
+    return await service.create_store(_paying_caller(api_key, request, config), body)
 
 
 @router.get("", openapi_extra=_READ)
@@ -144,6 +188,145 @@ async def list_vector_stores(
     )
 
 
+# The routes under /reindexes come before those under /{vector_store_id}, which would match them.
+@router.post(
+    "/reindexes",
+    openapi_extra=_WRITE,
+    responses={
+        400: {"description": "The model does not resolve or makes no embeddings."},
+        402: {"description": "The model has no price where one is required, or the balance is too low."},
+        403: {
+            "description": (
+                "The key lacks files:read or inference:run, may not use the model, or a budget does not cover all the "
+                "stores left to move. Nothing was started."
+            )
+        },
+        429: {"description": "The key is over its rate limit. Retry-After gives the wait in seconds."},
+    },
+)
+async def create_workspace_reindex(
+    api_key: CallingKey,
+    reindexes: WorkspaceReindexesDep,
+    payments: ReindexPaymentsDep,
+    body: VectorStoreReindexCreateRequest,
+    request: Request,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+) -> WorkspaceReindexStart:
+    """Move every vector store the key reaches to another embedding model: the workspace's shared ones, and its user's
+    private ones.
+
+    Starts one re-index per store, as ``POST /vector_stores/{id}/reindexes`` does, all paid by this key. The start is
+    refused, and nothing begins, when the stores left to move do not fit the dollar and token limits that apply to the
+    key together. A store already on the model is left as it is, and so is one already being re-indexed, to this model
+    or another.
+
+    Calling again starts only what is left, so it is safe to repeat. With very many stores one call can end before all
+    are started: ``store_counts.to_move`` is then above zero, and the same call carries on. ``refusals`` says
+    why for each store that could not be started. When a call starts none and gives nothing but ``server_error``, retry
+    a few times, then stop. The answer has the first ``limit`` stores, newest first;
+    ``POST /vector_stores/reindexes/estimate`` gives the others, with ``after``.
+    """
+    return await reindexes.start(_paying_caller(api_key, request, config), body, payments, limit=limit)
+
+
+@router.post(
+    "/reindexes/estimate",
+    openapi_extra=_READ,
+    responses={
+        400: {"description": "The model does not resolve or makes no embeddings."},
+        403: {"description": "The key may not use the model."},
+        404: {"description": "The key reaches no such vector store as after or before names."},
+        429: {"description": "The key is over its rate limit. Retry-After gives the wait in seconds."},
+    },
+)
+async def estimate_workspace_reindex(
+    api_key: CallingKey,
+    reindexes: WorkspaceReindexesDep,
+    payments: ReindexPaymentsDep,
+    body: ReindexTarget,
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+    order: Order = "desc",
+    after: Cursor = None,
+    before: Cursor = None,
+    filter: Annotated[StoreStanding | None, Query(description="Only stores that stand this way.")] = None,
+) -> WorkspaceReindexEstimate:
+    """What moving every vector store the key reaches to this model would cost and take. Starts nothing and spends
+    nothing.
+
+    The totals are of the stores still to move, and ``data`` lists every store a page at a time, each with how it
+    stands. Asked again after a start, it says how many stores are on the model, moving, or still to move. The model is
+    checked for this key as at a start, budgets and balance aside, unless nothing is left to move and stores are on it
+    or moving to it.
+    """
+    return await reindexes.estimate(
+        _caller(api_key),
+        body,
+        PageRequest(limit=limit, order=order, after=after, before=before),
+        payments,
+        standing=filter,
+    )
+
+
+@router.post(
+    "/reindexes/resume",
+    openapi_extra=_WRITE,
+    responses={
+        402: {"description": "The balance is too low. Nothing was resumed."},
+        403: {
+            "description": (
+                "The key lacks files:read or inference:run, or a budget does not cover all that is left to embed. "
+                "Nothing was resumed."
+            )
+        },
+        429: {"description": "The key is over its rate limit. Retry-After gives the wait in seconds."},
+    },
+)
+async def resume_workspace_reindexes(
+    api_key: CallingKey,
+    reindexes: WorkspaceReindexesDep,
+    payments: ReindexPaymentsDep,
+    request: Request,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    body: VectorStoreReindexResumeRequest | None = None,
+) -> WorkspaceReindexResume:
+    """Carry on with every paused re-index of the stores the key reaches, whatever model each moves to.
+
+    Each is resumed as ``POST /vector_stores/{id}/reindexes/{reindex_id}/resume`` does, with the same options for all,
+    and this key pays from here on. The call is refused, and nothing resumes, when what they still have to embed does
+    not fit the dollar and token limits that apply to the key together. A re-index to a model the key may not use, or
+    that has no price where one is required, stays paused with the reason in ``data``, and the others go on.
+
+    Calling again resumes only what is paused then, so it is safe to repeat. With very many stores one call can end
+    before all are resumed: ``left`` is then above zero, and the same call carries on. Stop when ``left`` is zero or has
+    not fallen from one call to the next: some then pause again each time, and may cost each time. List them with
+    ``GET /vector_stores/reindexes?filter=paused`` and act on the ``error`` of each, for example by resuming that one
+    with ``skip_failed_files``.
+    """
+    return await reindexes.resume(
+        _paying_caller(api_key, request, config), body or VectorStoreReindexResumeRequest(), payments
+    )
+
+
+@router.get("/reindexes", openapi_extra=_READ)
+async def list_workspace_reindexes(
+    api_key: CallingKey,
+    reindexes: VectorStoreReindexesDep,
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+    order: Order = "desc",
+    after: Cursor = None,
+    before: Cursor = None,
+    filter: Annotated[ReindexStatus | None, Query(description="Only re-indexes at this status.")] = None,
+) -> VectorStoreReindexList:
+    """List the re-indexes of every vector store the key reaches, those that ended included.
+
+    ``filter=paused`` lists those that wait for somebody, each with why in ``error``.
+    """
+    return await reindexes.list_all_runs(
+        _caller(api_key), PageRequest(limit=limit, order=order, after=after, before=before), status=filter
+    )
+
+
 @router.get("/{vector_store_id}", openapi_extra=_READ)
 async def get_vector_store(
     api_key: CallingKey, service: VectorStoreServiceDep, vector_store_id: str
@@ -156,7 +339,8 @@ async def get_vector_store(
 async def modify_vector_store(
     api_key: CallingKey, service: VectorStoreServiceDep, vector_store_id: str, body: VectorStoreUpdateRequest
 ) -> VectorStoreObject:
-    """Change a vector store's name, metadata, expiry or visibility. Its embedding model cannot be changed (400).
+    """Change a vector store's name, metadata, expiry or visibility. Its embedding model is changed by
+    a re-index instead (400 here).
 
     Only the store's creator may change ``visibility``; anyone else may not (403), and nothing is changed. Sending
     the visibility the store already has changes nothing and is accepted from anyone who reaches it. A shared store
@@ -298,7 +482,7 @@ async def create_vector_store_file(
     Otari tries to delete its chunks, and attaching it again answers 409 like any failure that cannot pass. A file
     that fails this way part way through was already billed for the batches embedded before it.
     """
-    return await service.attach_file(_attaching_caller(api_key, request, config), vector_store_id, body)
+    return await service.attach_file(_paying_caller(api_key, request, config), vector_store_id, body)
 
 
 @router.get("/{vector_store_id}/files", openapi_extra=_READ)
@@ -362,6 +546,240 @@ async def delete_vector_store_file(
     return await service.remove_file(_caller(api_key), vector_store_id, file_id)
 
 
+_NO_SUCH_REINDEX: dict[int | str, dict[str, Any]] = {
+    404: {"description": "The key reaches no such vector store or re-index."}
+}
+_ESTIMATE_REFUSALS: dict[int | str, dict[str, Any]] = {
+    400: {"description": "The store already uses that model, or the model does not resolve or makes no embeddings."},
+    403: {"description": "The key may not use the model."},
+    404: {"description": "The key reaches no such vector store."},
+    409: {"description": "The store is being deleted."},
+    429: {"description": "The key is over its rate limit. Retry-After gives the wait in seconds."},
+}
+_REINDEX_REFUSALS: dict[int | str, dict[str, Any]] = {
+    400: {"description": "The store already uses that model, or the model does not resolve or makes no embeddings."},
+    402: {"description": "The model has no price where one is required, or the balance is too low."},
+    403: {
+        "description": (
+            "The key lacks files:read or inference:run, may not use the model, or a budget does not cover the whole "
+            "re-index."
+        )
+    },
+    404: {"description": "The key reaches no such vector store or re-index."},
+    409: {
+        "description": (
+            "The store is being deleted or re-indexed to another model, or the re-index is not in a state for this."
+        )
+    },
+    429: {"description": "The key is over its rate limit. Retry-After gives the wait in seconds."},
+}
+_ROLL_BACK_REFUSALS: dict[int | str, dict[str, Any]] = {
+    **_REINDEX_REFUSALS,
+    400: {"description": "The earlier model does not resolve any more, or makes no embeddings."},
+    403: {
+        "description": (
+            "The key lacks files:read or inference:run, may not use the earlier model, or a budget does not cover the "
+            "files added since, or making the earlier index where the store had no file before."
+        )
+    },
+    409: {
+        "description": (
+            "The re-index has not completed, its old index was deleted or its time is over, the store has changed "
+            "index again since or already uses the earlier model, another re-index is under way, or the store is being "
+            "deleted."
+        )
+    },
+}
+
+
+@router.post("/{vector_store_id}/reindexes", openapi_extra=_WRITE, responses=_REINDEX_REFUSALS)
+async def create_vector_store_reindex(
+    api_key: CallingKey,
+    reindexes: VectorStoreReindexesDep,
+    payments: ReindexPaymentsDep,
+    vector_store_id: str,
+    body: VectorStoreReindexCreateRequest,
+    request: Request,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+) -> VectorStoreReindexObject:
+    """Move a vector store to another embedding model while it stays searchable.
+
+    Workers embed every file again into a second index, and the store changes to it once all are there. Until then
+    searches use the old one, and nothing about the store changes. Any key that may change the store may start this.
+    It needs ``files:read`` and ``inference:run`` too (403 otherwise): this key pays for the embedding calls, each
+    billed as its own. The start is refused when the whole re-index, at about four bytes per token, does not fit the
+    dollar and token limits that apply to the key. A limit on requests is only checked for one more request: the
+    re-index makes many, and pauses when they run out.
+
+    A store is re-indexed once at a time. Asking again for the model it is already moving to answers that re-index as
+    it is, its ``skip_failed_files`` included; asking for another answers 409. A file that cannot be brought over
+    pauses the re-index, unless ``skip_failed_files`` allows for it. The old index is kept for
+    ``vector_store_reindex_kept_index_days`` after the change.
+    """
+    return await reindexes.start(_paying_caller(api_key, request, config), vector_store_id, body, payments)
+
+
+@router.post("/{vector_store_id}/reindexes/estimate", openapi_extra=_READ, responses=_ESTIMATE_REFUSALS)
+async def estimate_vector_store_reindex(
+    api_key: CallingKey,
+    reindexes: VectorStoreReindexesDep,
+    payments: ReindexPaymentsDep,
+    vector_store_id: str,
+    body: ReindexTarget,
+) -> VectorStoreReindexEstimate:
+    """What re-indexing a vector store to this model would cost and take. Starts nothing and spends nothing.
+
+    The model is checked for this key as at a start, budgets and balance aside, so the price of a re-index it
+    cannot afford is still answered. A model with no known price answers a null cost, where a deployment that requires
+    prices would refuse the start (402). For a re-index already under way with this model, answers what is left of it.
+    """
+    return await reindexes.estimate(_caller(api_key), vector_store_id, body, payments)
+
+
+@router.get("/{vector_store_id}/reindexes", openapi_extra=_READ, responses=_NO_SUCH_REINDEX)
+async def list_vector_store_reindexes(
+    api_key: CallingKey,
+    reindexes: VectorStoreReindexesDep,
+    vector_store_id: str,
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+    order: Order = "desc",
+    after: Cursor = None,
+    before: Cursor = None,
+) -> VectorStoreReindexList:
+    """List a vector store's re-indexes, those that ended included."""
+    return await reindexes.list_runs(
+        _caller(api_key), vector_store_id, PageRequest(limit=limit, order=order, after=after, before=before)
+    )
+
+
+@router.get("/{vector_store_id}/reindexes/{reindex_id}", openapi_extra=_READ, responses=_NO_SUCH_REINDEX)
+async def get_vector_store_reindex(
+    api_key: CallingKey, reindexes: VectorStoreReindexesDep, vector_store_id: str, reindex_id: str
+) -> VectorStoreReindexObject:
+    """Retrieve a re-index: how far it is, and why it is paused or failed."""
+    return await reindexes.get(_caller(api_key), vector_store_id, reindex_id)
+
+
+@router.get("/{vector_store_id}/reindexes/{reindex_id}/files", openapi_extra=_READ, responses=_NO_SUCH_REINDEX)
+async def list_vector_store_reindex_files(
+    api_key: CallingKey,
+    reindexes: VectorStoreReindexesDep,
+    vector_store_id: str,
+    reindex_id: str,
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+    order: Order = "desc",
+    after: Cursor = None,
+    before: Cursor = None,
+    filter: Annotated[
+        Literal["in_progress", "completed", "failed", "cancelled"] | None,
+        Query(description="Only files at this status in the re-index."),
+    ] = None,
+) -> VectorStoreReindexFileList:
+    """List the files of a re-index with how each fared, and for a failed one why.
+
+    ``filter=failed`` lists what a resume decides on: ``skipped`` tells the files already left out from the others.
+    """
+    return await reindexes.list_files(
+        _caller(api_key),
+        vector_store_id,
+        reindex_id,
+        PageRequest(limit=limit, order=order, after=after, before=before),
+        status=filter,
+    )
+
+
+@router.post("/{vector_store_id}/reindexes/{reindex_id}/resume", openapi_extra=_WRITE, responses=_REINDEX_REFUSALS)
+async def resume_vector_store_reindex(
+    api_key: CallingKey,
+    reindexes: VectorStoreReindexesDep,
+    payments: ReindexPaymentsDep,
+    vector_store_id: str,
+    reindex_id: str,
+    request: Request,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    body: VectorStoreReindexResumeRequest | None = None,
+) -> VectorStoreReindexObject:
+    """Carry on with a paused re-index. Files already brought over are not embedded again.
+
+    This key pays from here on, whoever started the re-index, and is checked as at the start, for the files still
+    left; with nothing left to embed, its budgets are not. Files that failed are tried again, or left out with
+    ``skip_failed_files``: the store then changes without them, and each shows as failed in it until it is attached
+    again. Files skipped by an earlier resume stay skipped, unless ``retry_skipped_files`` brings them back.
+    """
+    return await reindexes.resume(
+        _paying_caller(api_key, request, config),
+        vector_store_id,
+        reindex_id,
+        body or VectorStoreReindexResumeRequest(),
+        payments,
+    )
+
+
+@router.post(
+    "/{vector_store_id}/reindexes/{reindex_id}/cancel",
+    openapi_extra=_WRITE,
+    responses={
+        **_NO_SUCH_REINDEX,
+        409: {"description": "The re-index has completed or failed, or the store is being deleted."},
+    },
+)
+async def cancel_vector_store_reindex(
+    api_key: CallingKey, reindexes: VectorStoreReindexesDep, vector_store_id: str, reindex_id: str
+) -> VectorStoreReindexObject:
+    """Stop a re-index. The store keeps the model and index it has, and a worker deletes the unfinished one.
+
+    One that was taking the store back leaves the index it was going back to, for as long as that is kept, with the
+    files added to it so far. What was embedded stays billed. Cancelling twice changes nothing.
+    """
+    return await reindexes.cancel(_caller(api_key), vector_store_id, reindex_id)
+
+
+@router.post("/{vector_store_id}/reindexes/{reindex_id}/roll_back", openapi_extra=_WRITE, responses=_ROLL_BACK_REFUSALS)
+async def roll_back_vector_store_reindex(
+    api_key: CallingKey,
+    reindexes: VectorStoreReindexesDep,
+    payments: ReindexPaymentsDep,
+    vector_store_id: str,
+    reindex_id: str,
+    request: Request,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+) -> VectorStoreReindexObject:
+    """Take the store back to the model and index it had before a completed re-index, while that index is kept.
+
+    Answers a new re-index whose ``rolls_back`` is this one, to follow, resume or cancel as any other. Files added
+    since are embedded with the earlier model first, paid by the calling key; with none, the store changes at a
+    worker's next step. Files the re-index had left out are searchable again without being ingested again. The index
+    the store leaves is kept as long as the other was, so this can be rolled back too. Asking twice answers the same
+    re-index.
+    """
+    return await reindexes.roll_back(_paying_caller(api_key, request, config), vector_store_id, reindex_id, payments)
+
+
+@router.post(
+    "/{vector_store_id}/reindexes/{reindex_id}/delete_old_index",
+    openapi_extra=_WRITE,
+    responses={
+        **_NO_SUCH_REINDEX,
+        409: {
+            "description": (
+                "The re-index has not completed, the store went back to its old index, another re-index of it is under "
+                "way, or the store is being deleted."
+            )
+        },
+    },
+)
+async def delete_vector_store_reindex_old_index(
+    api_key: CallingKey, reindexes: VectorStoreReindexesDep, vector_store_id: str, reindex_id: str
+) -> VectorStoreReindexObject:
+    """Delete the index a completed re-index left, before its time. Answers without reaching the vector database.
+
+    A worker then drops the collection. A file still to be brought over from the old index, such as one that finished
+    ingesting while the store changed, fails in the store and can be attached again. While the store is re-indexed
+    again, the old index can still be needed, and this answers 409. Asking twice changes nothing.
+    """
+    return await reindexes.delete_old_index(_caller(api_key), vector_store_id, reindex_id)
+
+
 @connection_router.get("")
 async def get_vector_database_connection(
     service: VectorStoreServiceDep, current_identity: CurrentIdentity, workspace_id: uuid.UUID
@@ -380,7 +798,8 @@ async def put_vector_database_connection(
     """Connect the workspace's vector database, or replace the connection. Workspace owners and admins only.
 
     ``api_base`` must reach public addresses only. A connection that vector stores use cannot move to another
-    database; only its key and defaults can change.
+    database; only its key, its CA certificate and defaults can change. The password in a PostgreSQL ``api_base`` is
+    taken out of it and kept as ``api_key`` is.
     """
     return await service.put_connection(user=current_identity, workspace_id=workspace_id, request=body)
 

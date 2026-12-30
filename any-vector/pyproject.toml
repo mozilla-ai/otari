@@ -15,12 +15,16 @@ requires-python = ">=3.13"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dynamic = ["version"]
-# Databases are called over HTTP directly, with no vendor SDKs. The floors are
-# the gateway's: its httpx pin, and the pydantic its pydantic-settings needs.
+# Databases are called over HTTP directly, with no vendor SDKs; PostgreSQL speaks
+# its own protocol, so it takes a driver, in an extra. The floors are the
+# gateway's: its httpx pin, and the pydantic its pydantic-settings needs.
 dependencies = [
     "httpx>=0.28.1",
     "pydantic>=2.14.1",
 ]
+
+[project.optional-dependencies]
+pgvector = ["asyncpg>=0.32.0"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}

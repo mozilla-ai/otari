@@ -17,6 +17,10 @@ class UserAccess:
     async def live_lists(self) -> dict[str, AccessLists]:
         return await self._users.live_access_lists()
 
+    async def usable_lists(self, user_ids: Collection[str]) -> dict[str, AccessLists]:
+        """The lists of those of these users who may make requests."""
+        return await self._users.usable_access_lists(user_ids)
+
     async def budget_use(self, user_id: str) -> BudgetUse | None:
         return await self._users.budget_use(user_id)
 

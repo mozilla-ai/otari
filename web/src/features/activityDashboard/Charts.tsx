@@ -4,7 +4,7 @@ import { Bands } from "./Bands"
 import { Breakdown } from "./Breakdown"
 import { fillOf } from "./lanes"
 import { MOST, type Rows } from "./lastVisit"
-import type { Bin, Share } from "./ledger"
+import type { Bin, Share, Slowest } from "./ledger"
 import { FailedChart, TimeChart, TokensChart } from "./SmallCharts"
 import { SpendChart } from "./SpendChart"
 
@@ -16,6 +16,7 @@ type Spend = Omit<ComponentProps<typeof SpendChart>, "lit" | "pointing">
  */
 export function Charts({
   whole,
+  slowest,
   failedBefore,
   onPick,
   shares,
@@ -27,6 +28,7 @@ export function Charts({
   ...spend
 }: Spend & {
   whole: Bin
+  slowest: Slowest
   failedBefore: { name: string; failed: number } | null
   onPick: (bin: number) => void
   /** Of each model. */
@@ -89,7 +91,7 @@ export function Charts({
       small={
         <>
           <TokensChart {...small} />
-          <TimeChart {...small} />
+          <TimeChart {...small} slowest={slowest} />
           <FailedChart {...small} before={failedBefore} />
         </>
       }

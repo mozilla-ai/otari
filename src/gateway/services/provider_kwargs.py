@@ -804,6 +804,21 @@ def _capable_offering(
     return best
 
 
+def _capable_named_offering(
+    config: GatewayConfig,
+    model_selector: str,
+    capability: EndpointCapability,
+    user_id: str | None,
+    workspace_id: uuid.UUID | None,
+    allowlist: list[str] | None,
+) -> str | None:
+    named = resolve_catalog_offerings(model_selector, workspace_id=workspace_id)
+    if not named or _provider_can(config, named[0], capability, user_id, workspace_id):
+        return None
+    moved = _capable_offering(config, model_selector, named[0], capability, user_id, workspace_id, allowlist)
+    return moved if moved != named[0] else None
+
+
 def _resolve_selector(
     config: GatewayConfig,
     model_selector: str,
@@ -828,12 +843,7 @@ def _resolve_selector(
             alias = _capable_offering(config, model_selector, alias, capability, user_id, workspace_id, allowlist)
         elif alias is None and capability is not None:
             # ``provider/model`` of an offering reads as that offering, though it also spells the catalog id.
-            named = resolve_catalog_offerings(model_selector, workspace_id=workspace_id)
-            if named and not _provider_can(config, named[0], capability, user_id, workspace_id):
-                moved = _capable_offering(
-                    config, model_selector, named[0], capability, user_id, workspace_id, allowlist
-                )
-                alias = moved if moved != named[0] else None
+            alias = _capable_named_offering(config, model_selector, capability, user_id, workspace_id, allowlist)
     if (
         alias is None
         and (written := split_selector(model_selector)) is not None
@@ -926,13 +936,9 @@ def resolve_static_policy_target(
     if offering is None:
         if capability is not None:
             # A ``provider/model`` target reads as that offering, though it also spells the catalog id.
-            named = resolve_catalog_offerings(spec.default_target, workspace_id=workspace_id)
-            if named and not _provider_can(config, named[0], capability, user_id, workspace_id):
-                moved = _capable_offering(
-                    config, spec.default_target, named[0], capability, user_id, workspace_id, allowlist
-                )
-                if moved != named[0]:
-                    return moved
+            moved = _capable_named_offering(config, spec.default_target, capability, user_id, workspace_id, allowlist)
+            if moved is not None:
+                return moved
         return spec.default_target
     if workspace_id is not None:
         offering = _filtered_offering(config, spec.default_target, offering, workspace_id)

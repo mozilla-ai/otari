@@ -1,7 +1,8 @@
 """A browser recorder (MediaRecorder) writes no Duration, so the length is counted from block
-timestamps: first start to last end.
+timestamps: first start to last end. A Duration the file states is read only against them.
 """
 
+import errno
 import io
 import struct
 from decimal import Decimal
@@ -33,6 +34,10 @@ _WALKED = frozenset({_SEGMENT, _CLUSTER, _BLOCK_GROUP})
 
 class _MalformedError(Exception):
     pass
+
+
+class _OverBudgetError(Exception):
+    """Raised by the reader's operation bound, which a walk only sees through its reads."""
 
 
 class _Budget:
@@ -67,7 +72,13 @@ class _Cursor:
         if size <= left:
             self._at += size
             return
-        self._audio.seek(size - left, io.SEEK_CUR)
+        try:
+            self._audio.seek(size - left, io.SEEK_CUR)
+        except OSError as exc:
+            # A damaged size can lie past what the file system allows.
+            if exc.errno != errno.EINVAL:
+                raise
+            raise _MalformedError from exc
         self._buffer, self._at = b"", 0
 
     def vint(self, *, keep_marker: bool) -> tuple[int, int] | None:
@@ -125,10 +136,14 @@ def _info(body: bytes, budget: _Budget) -> tuple[int, Decimal | None]:
 
 
 def webm_seconds(audio: BinaryIO) -> Decimal | None:
+    walk = _Walk()
     try:
-        return _walk(_Cursor(audio, _Budget()))
-    except _MalformedError:
-        return None
+        return _walk(_Cursor(audio, _Budget()), walk)
+    except (_MalformedError, _OverBudgetError):
+        # Blocks counted by a walk cut short are a floor, so they only answer beside a stated length.
+        if walk.declared is None:
+            return None
+        return walk.seconds()
 
 
 class _Span:
@@ -141,31 +156,67 @@ class _Span:
         self.end = end if self.end is None else max(self.end, end)
 
 
-def _walk(cursor: _Cursor) -> Decimal | None:
-    scale = _DEFAULT_TIMESTAMP_SCALE
-    file = _Span()
-    # A Cluster's blocks are held until it ends since its Timestamp may follow them; a Block and its
-    # duration may come in either order.
-    cluster, cluster_start = _Span(), 0
+class _Walk:
+    """What a walk has read so far. The Info Duration may overstate or understate the blocks, so
+    the longer of the two is read.
+    """
+
+    def __init__(self) -> None:
+        self.scale: int | None = None
+        self.declared: Decimal | None = None
+        self.file = _Span()
+        # A Cluster's blocks are held until it ends since its Timestamp may follow them.
+        self.cluster = _Span()
+        self.cluster_start: int | None = None
+
+    def read_info(self, scale: int, duration: Decimal | None) -> None:
+        """Decoders differ on which Info they follow, so the largest of each is taken."""
+        self.scale = scale if self.scale is None else max(self.scale, scale)
+        if duration is not None:
+            stated = duration * scale / _NANOSECONDS
+            self.declared = stated if self.declared is None else max(self.declared, stated)
+
+    def fold(self) -> None:
+        cluster = self.cluster
+        if cluster.first is not None and cluster.end is not None:
+            start = self.cluster_start or 0
+            self.file.add(start + cluster.first, start + cluster.end)
+        self.cluster, self.cluster_start = _Span(), None
+
+    def seconds(self) -> Decimal | None:
+        # A file cut off in its last Cluster may have lost the Timestamp, without which its blocks
+        # would count from 0; a stated length answers for them.
+        if self.declared is not None and self.cluster_start is None:
+            self.cluster = _Span()
+        self.fold()
+        if self.file.first is None or self.file.end is None:
+            return self.declared
+        scale = self.scale or _DEFAULT_TIMESTAMP_SCALE
+        blocks = Decimal(self.file.end - self.file.first) * scale / _NANOSECONDS
+        return blocks if self.declared is None else max(self.declared, blocks)
+
+
+def _walk(cursor: _Cursor, walk: _Walk) -> Decimal | None:
+    # A Block and its duration may come in either order.
     group_offset: int | None = None
     group_duration: int | None = None
     while (header := cursor.header()) is not None:
         element_id, size = header
         if element_id in _WALKED:
             if element_id == _CLUSTER:
-                _fold(file, cluster, cluster_start)
-                cluster, cluster_start = _Span(), 0
+                walk.fold()
             elif element_id == _BLOCK_GROUP:
                 group_offset = group_duration = None
             continue
         if size is None:
             raise _MalformedError
         if element_id == _INFO:
-            scale, duration = _info(cursor.take(size), cursor.budget)
-            if duration is not None:
-                return duration * scale / _NANOSECONDS
+            walk.read_info(*_info(cursor.take(size), cursor.budget))
         elif element_id == _CLUSTER_TIMESTAMP:
-            cluster_start = _uint(cursor.take(size))
+            timestamp = cursor.take(size)
+            if len(timestamp) < size:
+                break
+            walk.cluster_start = _uint(timestamp)
         elif element_id in (_SIMPLE_BLOCK, _BLOCK):
             track = cursor.vint(keep_marker=False)
             if track is None:
@@ -180,21 +231,13 @@ def _walk(cursor: _Cursor) -> Decimal | None:
             offset = int.from_bytes(offset_bytes, "big", signed=True)
             if element_id == _BLOCK:
                 group_offset = offset
-                cluster.add(offset, offset + (group_duration or 0))
+                walk.cluster.add(offset, offset + (group_duration or 0))
             else:
-                cluster.add(offset, offset)
+                walk.cluster.add(offset, offset)
         elif element_id == _BLOCK_DURATION:
             group_duration = _uint(cursor.take(size))
             if group_offset is not None:
-                cluster.add(group_offset, group_offset + group_duration)
+                walk.cluster.add(group_offset, group_offset + group_duration)
         else:
             cursor.skip(size)
-    _fold(file, cluster, cluster_start)
-    if file.first is None or file.end is None:
-        return None
-    return (file.end - file.first) * scale / _NANOSECONDS
-
-
-def _fold(file: _Span, cluster: _Span, cluster_start: int) -> None:
-    if cluster.first is not None and cluster.end is not None:
-        file.add(cluster_start + cluster.first, cluster_start + cluster.end)
+    return walk.seconds()

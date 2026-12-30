@@ -248,16 +248,22 @@ from gateway.api.deps.usage_and_telemetry import (
     get_usage_service,
 )
 from gateway.api.deps.vector_stores import (
+    VectorStoreReindexesDep,
     VectorStoreSearchDep,
     VectorStoreServiceDep,
+    WorkspaceReindexesDep,
     build_file_search,
     build_vector_store_ingestion,
     created_vector_stores,
     file_removal_listener,
     get_vector_database_opener,
+    get_vector_store_reindexes,
     get_vector_store_search,
     get_vector_store_service,
+    get_workspace_reindexes,
     kept_database_secrets,
+    key_kept,
+    key_outside_budgets,
     vector_database_secrets,
 )
 from gateway.api.deps.videos import VideoJobServiceDep, build_video_job_service, get_video_job_service
@@ -947,11 +953,6 @@ def require_capability(capability: str) -> Callable[[EntitlementPort], Awaitable
     return _require
 
 
-def get_file_store(request: Request) -> FileStoragePort:
-    store: FileStoragePort = request.app.state.file_store
-    return store
-
-
 def get_file_service(
     request: Request,
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
@@ -1067,8 +1068,10 @@ def get_feedback_service() -> FeedbackService:
 
 
 __all__ = [
+    "VectorStoreReindexesDep",
     "VectorStoreSearchDep",
     "VectorStoreServiceDep",
+    "WorkspaceReindexesDep",
     "VideoJobServiceDep",
     "AUTH_FAILURES",
     "AccountDeletionServiceDep",
@@ -1224,7 +1227,6 @@ __all__ = [
     "get_federation_token_exchange",
     "get_feedback_delivery_port",
     "get_feedback_service",
-    "get_file_store",
     "get_growth_signal_port",
     "get_identity_provider_port",
     "get_identity_service",
@@ -1269,7 +1271,11 @@ __all__ = [
     "get_vector_database_opener",
     "build_vector_store_ingestion",
     "build_file_search",
+    "get_vector_store_reindexes",
     "get_vector_store_search",
+    "get_workspace_reindexes",
+    "key_kept",
+    "key_outside_budgets",
     "get_vector_store_service",
     "get_video_job_service",
     "get_user_access",

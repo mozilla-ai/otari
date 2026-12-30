@@ -54,6 +54,9 @@ import {
   navIndicatorClass,
   navRowClass,
 } from "@/app/nav/rowStyles"
+import { SettingsSearch } from "@/app/nav/SettingsSearch"
+import { settingsEntries } from "@/app/nav/settingsEntries"
+import { SETTINGS_INDEX } from "@/app/nav/settingsIndex"
 import { TeamBudget } from "@/app/nav/TeamBudget"
 import { TopBarActions } from "@/app/nav/TopBarActions"
 import type { NavItem, NavPath } from "@/app/nav/types"
@@ -85,6 +88,9 @@ import { StarPrompt } from "@/features/starPrompt/StarPrompt"
 import { UpdateCheckPrompt } from "@/features/updateCheck/UpdateCheckPrompt"
 import { UpdateNotice } from "@/features/updateCheck/UpdateNotice"
 import { useSessionCaller } from "@/shared/api/auth"
+import { useDeploymentOperator } from "@/shared/api/organizations"
+import { useSettings } from "@/shared/api/settings"
+import { revealSetting } from "@/shared/helpers/revealSetting"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useDocumentTitle } from "@/shared/hooks/useDocumentTitle"
@@ -517,7 +523,8 @@ export function AppShell() {
 }
 
 function AppShellChrome() {
-  const { feedback_enabled } = useDeployment()
+  const { feedback_enabled, passkeys_enabled } = useDeployment()
+  const { isOperator } = useDeploymentOperator()
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   // The rail's Create API key, which opens the dialog `CreateKeyHost` holds.
   const canCreateKey = useCanCreateKey()
@@ -660,6 +667,7 @@ function AppShellChrome() {
   // to a page. Mobile only, and only from the workspace rail: navigating would
   // close the drawer over the rail it opened.
   const [settingsLevel, setSettingsLevel] = useState(false)
+  const [settingsQuery, setSettingsQuery] = useState("")
 
   // Every control that leaves the drawer goes through this rather than lowering
   // the one flag it knows about, so the submenu cannot outlive the drawer that
@@ -688,6 +696,11 @@ function AppShellChrome() {
     DEPLOYMENT_NAV_SECTIONS,
     isRowShown,
   ).flatMap(({ items }) => items)
+  // Read once somebody is searching: only the gateway can list its config.
+  const gatewaySettings = useSettings(
+    settingsQuery.trim() !== "" &&
+      deploymentItems.some((item) => item.to === "/settings"),
+  )
   useWarmChunks(
     (showSettingsRail
       ? [...organizationItems, ...deploymentItems]
@@ -808,6 +821,8 @@ function AppShellChrome() {
     },
     [],
   )
+
+  const expandRail = useCallback(() => setCollapsed(false), [])
 
   // Collapse is a desktop-only affordance; on mobile the drawer always shows
   // the full-width, labeled nav.
@@ -1089,7 +1104,44 @@ function AppShellChrome() {
                 }}
               />
             ) : null}
+            {showSettingsRail ? (
+              <SettingsSearch
+                entries={settingsEntries({
+                  index: SETTINGS_INDEX,
+                  config: gatewaySettings.data?.config,
+                  workspaceId: managedWorkspaceId,
+                  organizationItems,
+                  deploymentItems,
+                  isVisible,
+                  isOperator,
+                  hasPasskeys: passkeys_enabled === true,
+                })}
+                query={settingsQuery}
+                onQueryChange={setSettingsQuery}
+                isCollapsed={effectiveCollapsed}
+                onExpand={expandRail}
+                isShortcutOn={!isMobile || mobileNavOpen}
+                onOpened={({ to, isRecorded }, arrived, setting) => {
+                  if (isRecorded) recordNavigation(to, pathname === to)
+                  closeMobileNav()
+                  // The result is gone with the search, so focus goes to the
+                  // page it opened. In the drawer, its toggle takes focus.
+                  if (!isMobile) mainRef.current?.focus()
+                  if (setting === undefined) return
+                  void arrived.then(() => {
+                    if (mainRef.current) revealSetting(mainRef.current, setting)
+                  })
+                }}
+              />
+            ) : null}
             <nav
+              // Hidden rather than unmounted, so a group opened by hand is
+              // still open when the search is cleared.
+              hidden={
+                showSettingsRail &&
+                !effectiveCollapsed &&
+                settingsQuery.trim() !== ""
+              }
               // Named so a screen-reader user can tell the rail from any other
               // navigation landmark on the page (a tab row, a pager).
               aria-label="Sidebar"

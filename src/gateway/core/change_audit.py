@@ -102,6 +102,11 @@ def _audited(mapper: Mapper[Any]) -> tuple[tuple[str, ...], tuple[str, ...], tup
     )
 
 
+def _all_audited(mapper: Mapper[Any]) -> tuple[str, ...]:
+    columns, secrets, urls = _audited(mapper)
+    return (*columns, *secrets, *urls)
+
+
 def _scope(mapper: Mapper[Any]) -> AuditScope | None:
     scope: AuditScope | None = getattr(mapper.class_, "__audit_scope__", None)
     return scope
@@ -399,8 +404,7 @@ def _snapshot_before_flush(session: Session, _flush_context: UOWTransaction, _in
     for obj in session.dirty:
         state = instance_state(obj)
         mapper = state.mapper
-        columns, secrets, urls = _audited(mapper)
-        all_audited = (*columns, *secrets, *urls)
+        all_audited = _all_audited(mapper)
         if not all_audited:
             continue
         pk = tuple(mapper.primary_key_from_instance(obj))
@@ -422,8 +426,7 @@ def _snapshot_before_flush(session: Session, _flush_context: UOWTransaction, _in
     for obj in session.deleted:
         state = instance_state(obj)
         mapper = state.mapper
-        columns, secrets, urls = _audited(mapper)
-        if not (*columns, *secrets, *urls):
+        if not _all_audited(mapper):
             continue
         scope = _scope(mapper)
         if scope is None or scope[0] == "organization" or scope[0] == "organization_workspace":
@@ -530,10 +533,7 @@ def _pk_batch_where(
                 attr = col_to_attr.get(raw_key, raw_key)
                 if attr not in pk_attrs:
                     touched.add(attr)
-    pk_filter = (
-        primary_key[0].in_([key[0] for key in keys]) if len(primary_key) == 1 else tuple_(*primary_key).in_(keys)
-    )
-    return pk_filter, touched
+    return _pk_in_filter(primary_key, keys), touched
 
 
 def _bulk(state: ORMExecuteState) -> Any:

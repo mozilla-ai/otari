@@ -62,9 +62,8 @@ class _Network:
         assert request.url.host == _GUARDRAILS_HOST, request.url
         body = json.loads(request.content)
         self.screened.append(body["input_text"])
-        return httpx.Response(
-            200, json={"profile": body["profile"], "result": {"valid": _INSTRUCTION not in body["input_text"]}}
-        )
+        answer = {"profile": body["profile"], "result": {"valid": _INSTRUCTION not in body["input_text"]}}
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(answer).encode()), request=request)
 
 
 @pytest.fixture

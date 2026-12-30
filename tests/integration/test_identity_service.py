@@ -5,6 +5,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -15,10 +16,12 @@ from gateway.core.config import GatewayConfig
 from gateway.core.email_domains import blocklist_entry
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import (
+    BootstrapHandoverRefusedError,
     OAuthAccountSignsInAnotherWayError,
     OAuthEmailNotVerifiedError,
     OAuthIdentityLinkConflictError,
     OAuthIdentityUnknownError,
+    PasswordLinkUnavailableError,
     SignInBlockedError,
     SsoIdentityNotAdmittedError,
     TermsNotAcceptedError,
@@ -119,6 +122,20 @@ def _verified(provider: str, email: str) -> ProviderIdentity:
         full_name=None,
         email_verified=EmailAssertion.VERIFIED,
     )
+
+
+async def _end_sessions(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """Start again from a signed-in account whose session a block then ends."""
+    await db.execute(sa_delete(DashboardSession).where(col(DashboardSession.user_id) == user_id))
+    await db.commit()
+
+
+async def _session_count(db: AsyncSession, user_id: uuid.UUID) -> int:
+    return (
+        await db.execute(
+            select(func.count()).select_from(DashboardSession).where(col(DashboardSession.user_id) == user_id)
+        )
+    ).scalar_one()
 
 
 async def _count(db: AsyncSession, model: type[SQLModel] | type[Base]) -> int:
@@ -527,6 +544,85 @@ async def test_blocking_the_address_a_provider_asserts_now_ends_the_session(
         select(func.count()).select_from(DashboardSession).where(col(DashboardSession.user_id) == signed_in.account.id)
     )
     assert sessions == 0
+
+
+@pytest.mark.parametrize("blocked", ["ada@acme.example", "acme.example"], ids=["address", "domain"])
+async def test_a_sign_in_that_presents_no_address_is_refused_when_a_linked_one_is_blocked(
+    async_db: AsyncSession, blocked: str
+) -> None:
+    """An account reached through a connection holds no address of its own and a passkey sign-in
+    presents none, so the addresses its links carry are the only ones a block can match.
+    """
+    organization = await create_organization(async_db, slug="acme")
+    await _add_connection(async_db, organization.id)
+    await _add_claim(async_db, organization.id, domain="acme.example")
+    service = _sso_service(async_db)
+    blocked_sign_in = await service.sign_in_with_oauth(_sso_identity(email="ada@acme.example", subject="ada-subject"))
+    await service.sign_in_with_oauth(_sso_identity(email="bob@acme.example", subject="bob-subject"))
+    actor = await create_member(async_db, organization, role="owner", full_name="The Operator")
+    actor.email = "ops@elsewhere.example"
+    async_db.add(actor)
+    await async_db.commit()
+
+    blocked_account = await async_db.get(User, blocked_sign_in.account.id)
+    assert blocked_account is not None and blocked_account.email is None
+    await _end_sessions(async_db, blocked_account.id)
+    blocked_id = blocked_account.id
+
+    await service.block_email(actor=actor, value=blocked, reason=None)
+
+    with pytest.raises(SignInBlockedError):
+        await service.start_session(blocked_account, asserted_email=None)
+    assert await _session_count(async_db, blocked_id) == 0
+
+
+async def test_a_blocked_linked_address_refuses_the_handover_and_a_password_link(async_db: AsyncSession) -> None:
+    """Either would leave an account that no sign-in accepts, its password included."""
+    organization = await create_organization(async_db, slug="acme")
+    await _add_connection(async_db, organization.id)
+    await _add_claim(async_db, organization.id, domain="acme.example")
+    service = _sso_service(async_db)
+    signed_in = await service.sign_in_with_oauth(_sso_identity(email="ada@acme.example", subject="ada-subject"))
+    account = await async_db.get(User, signed_in.account.id)
+    assert account is not None
+    account.email = "ada@personal.example"
+    account.is_superuser = True
+    account.hashed_password = "not-a-real-hash"
+    account.email_verified_at = account.email_proven_at = datetime.now(UTC)
+    await async_db.commit()
+
+    async with service._uow:
+        await service._require_handover_target(account)
+        await service._require_password_link_allowed(account)
+    await _block_address(async_db, "ada@acme.example")
+    async with service._uow:
+        with pytest.raises(BootstrapHandoverRefusedError, match="address is blocked"):
+            await service._require_handover_target(account)
+        with pytest.raises(PasswordLinkUnavailableError, match="address is blocked"):
+            await service._require_password_link_allowed(account)
+
+
+async def test_a_sign_in_that_presents_no_address_goes_through_when_no_linked_one_is_blocked(
+    async_db: AsyncSession,
+) -> None:
+    organization = await create_organization(async_db, slug="acme")
+    await _add_connection(async_db, organization.id)
+    await _add_claim(async_db, organization.id, domain="acme.example")
+    service = _sso_service(async_db)
+    await service.sign_in_with_oauth(_sso_identity(email="ada@acme.example", subject="ada-subject"))
+    other = await service.sign_in_with_oauth(_sso_identity(email="bob@acme.example", subject="bob-subject"))
+    actor = await create_member(async_db, organization, role="owner", full_name="The Operator")
+    actor.email = "ops@elsewhere.example"
+    async_db.add(actor)
+    await async_db.commit()
+    other_account = await async_db.get(User, other.account.id)
+    assert other_account is not None
+    await _end_sessions(async_db, other_account.id)
+
+    await service.block_email(actor=actor, value="ada@acme.example", reason=None)
+    await service.start_session(other_account, asserted_email=None)
+
+    assert await _session_count(async_db, other_account.id) == 1
 
 
 async def test_blocking_a_domain_ends_a_session_reached_through_a_connection(

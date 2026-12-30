@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -796,3 +797,32 @@ def test_count_and_delete_agree_on_budget_exempt_gateway_rows(
     db_session.expire_all()
     assert _get(db_session, "imp-1") is None
     assert _get(db_session, "gw-exempt") is not None
+
+
+@pytest.mark.parametrize(("method", "path"), [("DELETE", DELETE_PATH), ("POST", SET_PRICE_PATH)])
+@pytest.mark.parametrize(
+    "unsupported",
+    [{"status_code": 429}, {"tag": ["team:red"]}, {"request_group_id": ["req-1"]}],
+    ids=["status_code", "tag", "request_group_id"],
+)
+def test_a_bulk_change_refuses_a_filter_it_cannot_apply(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+    method: str,
+    path: str,
+    unsupported: dict[str, object],
+) -> None:
+    _make_log(db_session, log_id="imp-1", counts_toward_budget=False, cost=0.5)
+    db_session.commit()
+    body = {"by_filter": True, "input_price_per_million": 1, "output_price_per_million": 1, **unsupported}
+    if method == "DELETE":
+        body = {"by_filter": True, **unsupported}
+
+    response = client.request(method, path, json=body, headers=master_key_header)
+
+    assert response.status_code == 422, response.text
+    db_session.expire_all()
+    row = _get(db_session, "imp-1")
+    assert row is not None
+    assert float(row.cost or 0) == 0.5

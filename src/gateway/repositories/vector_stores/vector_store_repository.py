@@ -3,18 +3,19 @@ inside the workspace reaches which store.
 """
 
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, Select, and_, delete, false, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, Subquery, and_, delete, false, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from gateway.core.database import database_refusal
-from gateway.core.sql import dialect_name
+from gateway.core.sql import dialect_name, limit_lock_waits
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.vector_stores import VectorStore, VectorStoreVisibility
+from gateway.models.vector_stores import VectorStore, VectorStoreVisibility, collection_name_for
 from gateway.repositories.base_repository import BaseRepository
 
 UNIQUE_VIOLATION = frozenset({"23505", "SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY"})
@@ -25,6 +26,21 @@ _CREATOR_FK = "fk_vector_stores_created_by"
 class CallerGone(Exception):
     """The user or API key a row names was deleted after the request authenticated; raised so the service needs no
     database import."""
+
+
+@asynccontextmanager
+async def naming_the_caller(*constraints: str) -> AsyncIterator[None]:
+    """Around a write of a row whose foreign keys these are: says so when the key or user it names is gone. The
+    caller holds whatever else the row names.
+    """
+    try:
+        yield
+    except IntegrityError as exc:
+        code, constraint = database_refusal(exc)
+        # SQLite names no constraint.
+        if code in FOREIGN_KEY_VIOLATION and constraint in (*constraints, None):
+            raise CallerGone from exc
+        raise
 
 
 @dataclass(frozen=True)
@@ -93,9 +109,58 @@ class StoreAudience:
         return and_(in_workspace, reached)
 
 
+def stores_reached(audience: StoreAudience) -> Select[str]:
+    return select(VectorStore.id).where(audience.predicate())
+
+
+def stores_kept(audience: StoreAudience) -> Select[str]:
+    """Those ``audience`` reaches, without those being deleted."""
+    return stores_reached(audience).where(VectorStore.removing_at.is_(None))
+
+
+def stores_towards(audience: StoreAudience, model: str, dimension: int | None) -> Subquery:
+    """The stores ``audience`` reaches, those being deleted aside, each with whether it already is ``on_model`` with
+    that dimension: the model's own for None.
+    """
+    width = VectorStore.embedding_dimension
+    has_it = (
+        or_(VectorStore.embedding_dimension_requested.is_(False), width.is_(None))
+        if dimension is None
+        else width == dimension
+    )
+    return (
+        select(
+            VectorStore.id,
+            VectorStore.created_at,
+            VectorStore.name,
+            VectorStore.visibility,
+            VectorStore.embedding_model,
+            VectorStore.embedding_target,
+            width,
+            and_(VectorStore.embedding_model == model, has_it).label("on_model"),
+        )
+        .where(audience.predicate(), VectorStore.removing_at.is_(None))
+        .subquery()
+    )
+
+
+def stores_without_collection(connection_id: uuid.UUID) -> Select[str]:
+    return select(VectorStore.id).where(
+        VectorStore.connection_id == connection_id, VectorStore.collection_created.is_(False)
+    )
+
+
+def _another_name(store: VectorStore) -> str:
+    return f"{collection_name_for(store.id, store.index_version)}_{uuid.uuid4().hex[:8]}"
+
+
 class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, VectorStore)
+
+    async def limit_lock_waits(self, milliseconds: int) -> None:
+        """Of every statement left in this step, whatever it locks."""
+        await limit_lock_waits(self.db, milliseconds)
 
     async def add(self, **values: Any) -> VectorStore:
         row = VectorStore(**values)
@@ -193,13 +258,13 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         """The hold lets one of two forgets find the store gone, and makes a change of visibility and a
         read that depends on it take turns; on SQLite a no-match write takes the one write lock.
         """
+        return await self._exclusive(and_(VectorStore.id == store_id, audience.predicate()))
+
+    async def _exclusive(self, condition: ColumnElement[bool]) -> VectorStore | None:
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(VectorStore).where(false()))
         result = await self.db.execute(
-            select(VectorStore)
-            .where(VectorStore.id == store_id, audience.predicate())
-            .with_for_update()
-            .execution_options(populate_existing=True)
+            select(VectorStore).where(condition).with_for_update().execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
@@ -216,6 +281,12 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
             select(VectorStore).where(VectorStore.id == store_id).execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
+
+    async def by_id_locked(self, store_id: str) -> VectorStore | None:
+        """Waits for every worker holding the store (``by_id_held``), so none of them ends a file against an index
+        the store is leaving.
+        """
+        return await self._exclusive(VectorStore.id == store_id)
 
     async def by_id_held(self, store_id: str) -> VectorStore | None:
         return await self._shared(VectorStore.id == store_id)
@@ -237,13 +308,17 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         )
         return result.scalar_one_or_none()
 
-    async def record_collection(self, store_id: str, dimension: int) -> bool:
+    async def record_collection(self, store_id: str, collection: str, dimension: int) -> bool:
         """Conditional on no collection being recorded, so of two files that both created it, one
-        records it and the other reads the store again.
+        records it and the other reads the store again, and on the store not having moved off this one.
         """
         result = await self.db.execute(
             update(VectorStore)
-            .where(VectorStore.id == store_id, VectorStore.collection_created.is_(False))
+            .where(
+                VectorStore.id == store_id,
+                VectorStore.collection_name == collection,
+                VectorStore.collection_created.is_(False),
+            )
             .values(collection_created=True, embedding_dimension=dimension)
             .execution_options(synchronize_session=False)
         )
@@ -254,6 +329,81 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
             update(VectorStore)
             .where(VectorStore.id == store_id, VectorStore.embedding_target.is_(None))
             .values(embedding_target=target)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def settle_collection(
+        self, store_id: str, *, revision: int | None, region: str
+    ) -> tuple[VectorStore | None, str | None]:
+        """The store, with the name and region its collection is to be made under: those another file's worker chose,
+        unless the connection changed since. Then the store gets a new name, and the one given up is returned too."""
+        store = await self.by_id_locked(store_id)
+        if store is None or store.collection_created:
+            return store, None
+        given_up = None
+        if revision is not None and store.collection_revision != revision:
+            if store.collection_revision is not None:
+                given_up = store.collection_name
+                store.collection_name = _another_name(store)
+            store.collection_revision = revision
+            store.collection_region = region
+        elif store.collection_region is None:
+            store.collection_region = region
+        await self.db.flush()
+        return store, given_up
+
+    async def abandon_unrecorded(self, connection_id: uuid.UUID) -> list[tuple[VectorStore, str]]:
+        """Move every store off a collection a worker may have made but none recorded, before the connection's key
+        becomes one that may not reach it. Each store with the name it gave up. On SQLite a no-match write takes the
+        one write lock first."""
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStore).where(false()))
+        result = await self.db.execute(
+            select(VectorStore)
+            .where(
+                VectorStore.connection_id == connection_id,
+                VectorStore.collection_created.is_(False),
+                VectorStore.collection_revision.is_not(None),
+            )
+            .order_by(VectorStore.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        given_up = [(store, store.collection_name) for store in result.scalars()]
+        for store, _ in given_up:
+            self._move_off(store)
+        await self.db.flush()
+        return given_up
+
+    async def abandon_collection(self, store_id: str, name: str) -> bool:
+        """Move the store off a collection made with a former key, for good. False when the store has recorded it, so
+        it is the one in use."""
+        store = await self.by_id_locked(store_id)
+        if store is None or store.collection_name != name:
+            return True
+        if store.collection_created:
+            return False
+        self._move_off(store)
+        await self.db.flush()
+        return True
+
+    @staticmethod
+    def _move_off(store: VectorStore) -> None:
+        store.collection_name = _another_name(store)
+        store.collection_revision = store.collection_region = None
+
+    async def release_region(self, store_id: str, collection: str, region: str) -> None:
+        """The provider refused it, so nothing was made there and another may be chosen. The collection's name says the
+        refusal came from the account the store is still on."""
+        await self.db.execute(
+            update(VectorStore)
+            .where(
+                VectorStore.id == store_id,
+                VectorStore.collection_name == collection,
+                VectorStore.collection_region == region,
+                VectorStore.collection_created.is_(False),
+            )
+            .values(collection_region=None)
             .execution_options(synchronize_session=False)
         )
 
@@ -283,6 +433,29 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
             select(func.count()).select_from(VectorStore).where(VectorStore.connection_id == connection_id)
         )
         return int(result.scalar_one())
+
+    async def collections_on_connection(self, connection_id: uuid.UUID) -> list[str]:
+        """The collections recorded as created, the newest store's first."""
+        result = await self.db.execute(
+            select(VectorStore.collection_name)
+            .where(VectorStore.connection_id == connection_id, VectorStore.collection_created.is_(True))
+            .order_by(VectorStore.created_at.desc(), VectorStore.id)
+        )
+        return list(result.scalars())
+
+    async def collections_on_operator_database(self, identity: str, *, limit: int) -> list[str]:
+        """The oldest first: those made before a key was changed tell more than those made after."""
+        result = await self.db.execute(
+            select(VectorStore.collection_name)
+            .where(
+                VectorStore.connection_id.is_(None),
+                VectorStore.operator_database == identity,
+                VectorStore.collection_created.is_(True),
+            )
+            .order_by(VectorStore.created_at, VectorStore.id)
+            .limit(limit)
+        )
+        return list(result.scalars())
 
     async def rename_operator_database(self, old: str, new: str) -> int:
         named = VectorStore.connection_id.is_(None) & (VectorStore.operator_database == old)

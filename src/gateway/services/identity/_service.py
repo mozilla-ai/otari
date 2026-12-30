@@ -206,7 +206,7 @@ class IdentityService:
             # A write before the check, so on SQLite, where the lock is a no-op, this transaction holds the one
             # write lock when it reads the blocklist.
             await self._sessions.prune_expired(now)
-            presented = {email for email in (account.email, asserted_email) if email is not None}
+            presented = await self._addresses_of(account) | ({asserted_email} if asserted_email is not None else set())
             if presented and await self.blocked_among(presented):
                 logger.info("Refused a sign-in to account %s, whose address is blocked", account.id)
                 raise SignInBlockedError
@@ -226,6 +226,10 @@ class IdentityService:
 
     async def blocked_among(self, emails: Collection[str]) -> set[str]:
         return await self._blocklist.blocked_among(emails)
+
+    async def _addresses_of(self, account: User) -> set[str]:
+        linked = await self._links.asserted_addresses_of(account.id)
+        return {address for address in (account.email, *linked) if address is not None}
 
     async def list_blocked_emails(self, *, skip: int, limit: int) -> tuple[list[BlockedEmail], int]:
         async with self._uow:
@@ -380,7 +384,7 @@ class IdentityService:
                 "This account's email address was recorded by an organization, not proved by its owner; "
                 "its owner proves it by email first"
             )
-        if await self.blocked_among([target.email]):
+        if await self.blocked_among(await self._addresses_of(target)):
             raise BootstrapHandoverRefusedError("This account's address is blocked")
 
     async def issue_password_link(self, *, account_id: uuid.UUID, by_master_key: bool) -> PasswordLink:
@@ -431,7 +435,7 @@ class IdentityService:
             raise PasswordLinkUnavailableError("This account is deactivated. Reactivate it first.")
         if account.email is None:
             raise PasswordLinkUnavailableError("This account has no email address to sign in with.")
-        if await self.blocked_among([account.email]):
+        if await self.blocked_among(await self._addresses_of(account)):
             raise PasswordLinkUnavailableError("This account's address is blocked. Unblock it first.")
         if account.sign_in_means is SignInMeans.WITHOUT_PASSWORD:
             if account.oauth_provider is not None:

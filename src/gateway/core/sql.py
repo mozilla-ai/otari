@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, overload
 
 from sqlalchemy import (
     ColumnElement,
@@ -183,13 +183,25 @@ def contains_pattern(term: str) -> str:
     return f"%{escaped}%"
 
 
+@overload
+def utc_bound(value: datetime) -> datetime: ...
+@overload
+def utc_bound(value: None) -> None: ...
+@overload
+def utc_bound(value: datetime | None) -> datetime | None: ...
 def utc_bound(value: datetime | None) -> datetime | None:
-    """asyncpg reads a naive datetime as local, so an offset-less bound would select different rows
-    per deployment; it is pinned to UTC.
+    """asyncpg reads a naive datetime as local, and SQLite drops an offset, so every bound, and every
+    caller's time to be stored, is put in UTC.
     """
-    if value is None or value.tzinfo is not None:
-        return value
-    return value.replace(tzinfo=UTC)
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    try:
+        return value.astimezone(UTC)
+    except OverflowError:
+        # An offset can carry the first or last year past what a datetime holds.
+        return (datetime.min if value.year == 1 else datetime.max).replace(tzinfo=UTC)
 
 
 def utc_iso(value: datetime) -> str:
@@ -209,6 +221,12 @@ BucketGrain = Literal["hour", "day"]
 def dialect_name(db: AsyncSession) -> str:
     bind = db.get_bind()
     return bind.dialect.name
+
+
+async def limit_lock_waits(db: AsyncSession, milliseconds: int) -> None:
+    """For the rest of the transaction. Does nothing on SQLite, which has no lock on a row."""
+    if dialect_name(db) == "postgresql":
+        await db.execute(text(f"SET LOCAL lock_timeout = {int(milliseconds)}"))
 
 
 # The insert skips what already landed and the sender retries a refused batch, so giving up early on

@@ -420,10 +420,15 @@ async def test_a_sandbox_collaborator_joins_the_step_the_request_has_open(notes_
         assert await _committed_bodies() == ["request step"]
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [OperationalError("ROLLBACK", None, Exception("gone")), ConnectionResetError("reset")],
+    ids=["database", "connection-reset"],
+)
 @pytest.mark.asyncio
-async def test_abandoning_a_step_rolls_back_and_keeps_a_rollback_failure_to_the_log() -> None:
+async def test_abandoning_a_step_rolls_back_and_keeps_a_rollback_failure_to_the_log(failure: Exception) -> None:
     session = AsyncMock()
-    session.rollback.side_effect = OperationalError("ROLLBACK", None, Exception("gone"))
+    session.rollback.side_effect = failure
     uow = UnitOfWork(cast(AsyncSession, session))
 
     await uow.abandon()

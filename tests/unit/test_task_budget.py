@@ -823,6 +823,30 @@ def test_a_launch_reads_again_a_budget_that_is_old(work: tuple[Path, Path]) -> N
     assert _kept(home) == _BODY
 
 
+@pytest.mark.parametrize("kept_before", [False, True])
+def test_a_launch_read_that_began_before_a_budget_was_saved_does_not_replace_it(
+    work: tuple[Path, Path], kept_before: bool
+) -> None:
+    root, home = work
+    old = {**_BODY, "limit_usd": 3.0}
+    saved = {**_BODY, "limit_usd": 10.0}
+    if kept_before:
+        _state(home, 2.0, 5.0)
+        (state,) = budget_dir(_SERVER, home).glob("*.state")
+        _age(state, 60)
+
+    def get(url: str, **kwargs: Any) -> _Reply:
+        write_state(_SERVER, _CONTEXT, saved, home=home)
+        # A file's time can read earlier than the wall clock did when the read began.
+        (state,) = budget_dir(_SERVER, home).glob("*.state")
+        os.utime(state, ns=(0, state.stat().st_mtime_ns - 4_000_000))
+        return _Reply(200, old)
+
+    read_before_launch(root, _ON, home=home, get=get)
+
+    assert _kept(home) == saved
+
+
 @pytest.mark.parametrize("reply", [httpx.ConnectTimeout("slow"), _Reply(503), _Reply(429)])
 def test_a_launch_otari_cannot_answer_keeps_nothing_and_does_not_raise(work: tuple[Path, Path], reply: Any) -> None:
     root, home = work

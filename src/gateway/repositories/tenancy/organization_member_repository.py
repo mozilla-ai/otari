@@ -97,6 +97,19 @@ class OrganizationMemberRepository(
         role = result.scalar_one_or_none()
         return cast(OrganizationMemberRole, role) if role is not None else None
 
+    async def active_user_ids(self, organization_id: uuid.UUID, user_ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
+        """The subset of ``user_ids`` with a membership that is still active."""
+        if not user_ids:
+            return set()
+        result = await self.db.execute(
+            select(col(OrganizationMember.user_id)).where(
+                col(OrganizationMember.organization_id) == organization_id,
+                col(OrganizationMember.user_id).in_(list(user_ids)),
+                col(OrganizationMember.status) == "active",
+            )
+        )
+        return set(result.scalars().all())
+
     async def get_active_roles(
         self, organization_ids: Collection[uuid.UUID], user_ids: Collection[uuid.UUID]
     ) -> dict[tuple[uuid.UUID, uuid.UUID], str]:
@@ -149,22 +162,6 @@ class OrganizationMemberRepository(
                 col(OrganizationMember.organization_id) == organization_id,
             )
             .execution_options(populate_existing=refresh)
-        )
-        return result.scalars().first()
-
-    async def get_by_id_and_user(
-        self,
-        organization_member_id: uuid.UUID,
-        user_id: uuid.UUID,
-    ) -> OrganizationMember | None:
-        """Scoped by identity: another identity's member id resolves to nothing rather than being
-        read and checked in Python.
-        """
-        result = await self.db.execute(
-            select(OrganizationMember).where(
-                col(OrganizationMember.id) == organization_member_id,
-                col(OrganizationMember.user_id) == user_id,
-            )
         )
         return result.scalars().first()
 

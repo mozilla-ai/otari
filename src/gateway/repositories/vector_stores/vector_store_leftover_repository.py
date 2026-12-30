@@ -95,24 +95,32 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         self.db.add(VectorStoreLeftover(**values))
         await self.db.flush()
 
-    async def store_was_deleted(self, store_id: str) -> bool:
+    async def collections_named(self, store_id: str) -> set[str]:
+        """The collections of the store that a removal still waiting drops whole."""
         result = await self.db.execute(
-            select(VectorStoreLeftover.id)
-            .where(VectorStoreLeftover.vector_store_id == store_id, VectorStoreLeftover.file_id.is_(None))
-            .limit(1)
+            select(VectorStoreLeftover.collection_names).where(
+                VectorStoreLeftover.vector_store_id == store_id, VectorStoreLeftover.file_id.is_(None)
+            )
         )
-        return result.scalar_one_or_none() is not None
+        return {name for names in result.scalars() for name in names}
+
+    async def _exists(self, *where: ColumnElement[bool]) -> bool:
+        statement = select(VectorStoreLeftover.id).limit(1)
+        if where:
+            statement = statement.where(*where)
+        result = await self.db.execute(statement)
+        return result.first() is not None
+
+    async def drops_collection(self, store_id: str, collection: str) -> bool:
+        """Whether a removal still waiting drops this collection of the store, whole."""
+        return collection in await self.collections_named(store_id)
 
     async def any_due(self, now: datetime, *, busy: Collection[RemovalDatabase] = ()) -> bool:
-        result = await self.db.execute(
-            select(VectorStoreLeftover.id).where(VectorStoreLeftover.run_after <= now, *_elsewhere(busy)).limit(1)
-        )
-        return result.scalar_one_or_none() is not None
+        return await self._exists(VectorStoreLeftover.run_after <= now, *_elsewhere(busy))
 
     async def any_left(self) -> bool:
         """Whether any removal is still to be done, due or not."""
-        result = await self.db.execute(select(VectorStoreLeftover.id).limit(1))
-        return result.scalar_one_or_none() is not None
+        return await self._exists()
 
     async def backlog(self, now: datetime) -> tuple[int, datetime | None]:
         """How many records are due and since when the first has been."""
@@ -282,9 +290,9 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
 
     async def keep_database(
         self, connection: VectorDatabaseConnection, organization_id: uuid.UUID, *, address: str
-    ) -> None:
+    ) -> bool:
         """Copy what reaching the connection's database takes onto a kept record for the removals still waiting
-        on it there, if any, and point them at it; the connection may then go or move.
+        on it there, and point them at it; the connection may then go or move. Whether there were any.
 
         The records are locked in id order, as a worker records its claims, and the copy is written only once
         some record names it.
@@ -308,7 +316,7 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
             .execution_options(synchronize_session=False)
         )
         if named.first() is None:
-            return
+            return False
         self.db.add(
             VectorStoreRemovalDatabase(
                 id=kept_id,
@@ -318,10 +326,52 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
                 provider=connection.provider,
                 api_base=connection.api_base,
                 encrypted_api_key=connection.encrypted_api_key,
+                ca_certificate=connection.ca_certificate,
                 capabilities=connection.capabilities if connection.last_probe_ok else None,
             )
         )
         await self.db.flush()
+        return True
+
+    async def add_on_former_key(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        connection_id: uuid.UUID,
+        provider: str,
+        api_base: str,
+        encrypted_api_key: str | None,
+        ca_certificate: str | None,
+        **values: Any,
+    ) -> None:
+        """A record that reaches the database with a key its connection no longer holds."""
+        kept = VectorStoreRemovalDatabase(
+            id=uuid.uuid4(),
+            workspace_id=values["workspace_id"],
+            organization_id=organization_id,
+            connection_id=connection_id,
+            provider=provider,
+            api_base=api_base,
+            encrypted_api_key=encrypted_api_key,
+            ca_certificate=ca_certificate,
+        )
+        self.db.add(kept)
+        await self.add(
+            connection_id=connection_id, provider=provider, api_base=api_base, kept_database_id=kept.id, **values
+        )
+
+    async def collections_waiting_on(self, connection_id: uuid.UUID) -> list[str]:
+        """The collections that removals reaching the database through the connection have not deleted from yet."""
+        result = await self.db.execute(
+            select(VectorStoreLeftover.collection_names)
+            .where(
+                VectorStoreLeftover.connection_id == connection_id,
+                VectorStoreLeftover.kept_database_id.is_(None),
+                VectorStoreLeftover.deleted_once.is_(False),
+            )
+            .order_by(VectorStoreLeftover.removed_at.desc(), VectorStoreLeftover.id)
+        )
+        return list(dict.fromkeys(name for names in result.scalars() for name in names))
 
     async def kept_database(self, kept_id: uuid.UUID) -> VectorStoreRemovalDatabase | None:
         return await self.db.get(VectorStoreRemovalDatabase, kept_id)
@@ -341,8 +391,7 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
             )
             if locked.first() is None:
                 continue
-            named = select(VectorStoreLeftover.id).where(VectorStoreLeftover.kept_database_id == kept_id).limit(1)
-            if (await self.db.execute(named)).first() is None:
+            if not await self._exists(VectorStoreLeftover.kept_database_id == kept_id):
                 await self.db.execute(
                     delete(VectorStoreRemovalDatabase).where(VectorStoreRemovalDatabase.id == kept_id)
                 )
@@ -369,7 +418,7 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
                     VectorStoreRemovalDatabase.workspace_id.in_(list(workspace_ids)),
                 )
             )
-            .values(encrypted_api_key=None)
+            .values(encrypted_api_key=None, ca_certificate=None)
             .execution_options(synchronize_session=False)
         )
 
@@ -382,5 +431,4 @@ class VectorStoreLeftoverRepository(BaseRepository[VectorStoreLeftover, Never, N
         )
 
     async def names_creator(self, user_ids: Collection[str]) -> bool:
-        named = VectorStoreLeftover.created_by.in_(list(user_ids))
-        return (await self.db.execute(select(VectorStoreLeftover.id).where(named).limit(1))).first() is not None
+        return await self._exists(VectorStoreLeftover.created_by.in_(list(user_ids)))

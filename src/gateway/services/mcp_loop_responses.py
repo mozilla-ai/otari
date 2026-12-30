@@ -18,7 +18,7 @@ from openai.types.responses.response_output_item_added_event import ResponseOutp
 from openai.types.responses.response_output_item_done_event import ResponseOutputItemDoneEvent
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails, ResponseUsage
 
-from gateway.core.usage import fold_code_sessions
+from gateway.core.usage import fold_code_sessions, reported_responses_cache_read_tokens_of
 from gateway.log_config import logger
 from gateway.services._tool_loop import (
     INVALID_ARGUMENTS_ERROR,
@@ -75,6 +75,15 @@ __all__ = [
 ]
 
 
+def is_caller_run_call(item: Any) -> bool:
+    """A call item the caller executes; the gateway's tools are only ever ``function_call`` items."""
+    kind = getattr(item, "type", None)
+    if kind == "shell_call":
+        # A container reference marks a shell the provider runs itself.
+        return getattr(getattr(item, "environment", None), "type", None) != "container_reference"
+    return kind in ("custom_tool_call", "local_shell_call", "apply_patch_call", "computer_call")
+
+
 def _split_function_calls(
     output: list[Any],
     pool: ToolBackend,
@@ -83,6 +92,7 @@ def _split_function_calls(
     has_foreign = False
     for item in output:
         if getattr(item, "type", None) != "function_call":
+            has_foreign = has_foreign or is_caller_run_call(item)
             continue
         if not getattr(item, "namespace", None) and pool.owns_tool(item.name):
             owned.append(item)
@@ -184,6 +194,7 @@ def _round_usage(usage: Any) -> dict[str, int]:
 def _add_round_usage(acc: dict[str, Any], usage: Any) -> None:
     for name, count in _round_usage(usage).items():
         acc[name] += count
+    acc["cache_read_reported"] |= reported_responses_cache_read_tokens_of(usage.input_tokens_details) is not None
 
 
 def _output_detail_counts(counts: dict[str, Any]) -> dict[str, int]:
@@ -193,13 +204,25 @@ def _output_detail_counts(counts: dict[str, Any]) -> dict[str, int]:
     return details
 
 
-def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
-    input_details = usage.input_tokens_details or InputTokensDetails(cached_tokens=0, cache_write_tokens=0)
-    # A round's retention breakdown no longer adds up once earlier writes join it; bridged providers
-    # report ``cached_tokens`` alone.
-    writes_details = getattr(input_details, "cache_write_tokens_details", None)
-    if counts["cache_write_tokens"] != (getattr(input_details, "cache_write_tokens", 0) or 0):
+def _input_details_with_usage(details: Any, counts: dict[str, Any]) -> Any:
+    details = details or InputTokensDetails(cached_tokens=0, cache_write_tokens=0)
+    # A round's retention breakdown no longer adds up once earlier writes join it.
+    writes_details = getattr(details, "cache_write_tokens_details", None)
+    if counts["cache_write_tokens"] != (getattr(details, "cache_write_tokens", 0) or 0):
         writes_details = None
+    details = details.model_copy(
+        update={
+            "cached_tokens": counts["cached_tokens"],
+            "cache_write_tokens": counts["cache_write_tokens"],
+            "cache_write_tokens_details": writes_details,
+        }
+    )
+    if not counts["cache_read_reported"]:
+        details.model_fields_set.discard("cached_tokens")
+    return details
+
+
+def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
     output_details = usage.output_tokens_details or OutputTokensDetails(reasoning_tokens=0)
     # The SDK declares no ``tool_usage`` field, so it is an extra; rebuilding without the extras
     # dropped the provider's own search count.
@@ -207,13 +230,7 @@ def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
     return usage.model_copy(
         update={
             "input_tokens": counts["input_tokens"],
-            "input_tokens_details": input_details.model_copy(
-                update={
-                    "cached_tokens": counts["cached_tokens"],
-                    "cache_write_tokens": counts["cache_write_tokens"],
-                    "cache_write_tokens_details": writes_details,
-                }
-            ),
+            "input_tokens_details": _input_details_with_usage(usage.input_tokens_details, counts),
             "output_tokens": counts["output_tokens"],
             "output_tokens_details": output_details.model_copy(update=_output_detail_counts(counts)),
             "total_tokens": counts["total_tokens"],
@@ -225,9 +242,7 @@ def _with_usage(usage: Any, counts: dict[str, Any]) -> Any:
 def _usage_from_counts(counts: dict[str, Any]) -> Any:
     return ResponseUsage(
         input_tokens=counts["input_tokens"],
-        input_tokens_details=InputTokensDetails(
-            cached_tokens=counts["cached_tokens"], cache_write_tokens=counts["cache_write_tokens"]
-        ),
+        input_tokens_details=_input_details_with_usage(None, counts),
         output_tokens=counts["output_tokens"],
         output_tokens_details=OutputTokensDetails.model_validate(_output_detail_counts(counts)),
         total_tokens=counts["total_tokens"],
@@ -244,8 +259,9 @@ def _with_earlier_rounds_usage(event: Any, acc: dict[str, Any], final_searches: 
     usage = getattr(response_obj, "usage", None) if response_obj is not None else None
     if usage is None or not hasattr(usage, "model_copy") or response_obj is None:
         return event
-    final = _round_usage(usage)
-    new_usage = _with_usage(usage, {name: final[name] + acc[name] for name in _USAGE_COUNTS})
+    counts = {name: acc[name] for name in (*_USAGE_COUNTS, "cache_read_reported")}
+    _add_round_usage(counts, usage)
+    new_usage = _with_usage(usage, counts)
     if acc["provider_web_searches"]:
         new_usage = with_provider_web_searches(new_usage, final_searches + acc["provider_web_searches"])
     if acc["containers"]:
@@ -370,6 +386,7 @@ class _ResponsesStreamState:
         self.reasoning_items: dict[int, Any] = {}
         self.deferred_terminal: ResponseStreamEvent | None = None
         self.owned_specs: list[dict[str, Any]] = []
+        self.has_caller_call = False
         self.native_items: list[Any] = []
         # A ``function_call_output`` can never be sent for a call the gateway consumed, so its
         # events are swallowed.
@@ -377,6 +394,17 @@ class _ResponsesStreamState:
         # Each iteration numbers its output from 0 but the client sees one response, so forwarded
         # items are renumbered.
         self.visible_output_index: dict[int, int] = {}
+
+
+def _with_grown_extra_input(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """The SDK merges ``extra_body`` over the request body, so an ``input`` there has to grow with
+    the transcript.
+    """
+    extra_body = kwargs.get("extra_body")
+    if not extra_body or not isinstance(original := extra_body.get("input"), list):
+        return kwargs
+    appended = kwargs["input_data"][len(original) :]
+    return {**kwargs, "extra_body": {**extra_body, "input": [*original, *appended]}}
 
 
 class _ResponsesToolLoopStrategy:
@@ -407,12 +435,13 @@ class _ResponsesToolLoopStrategy:
         return openai_to_responses_tools(tools)
 
     async def call(self, kwargs: dict[str, Any]) -> Response:
-        result: Response = await call_responses(aresponses, kwargs, **self._call_options())
+        result: Response = await call_responses(aresponses, _with_grown_extra_input(kwargs), **self._call_options())
         return result
 
     def new_usage_accumulator(self) -> dict[str, Any]:
         return {
             **dict.fromkeys(_USAGE_COUNTS, 0),
+            "cache_read_reported": False,
             "provider_web_searches": 0,
             "containers": set(),
             "native_items": [],
@@ -512,7 +541,9 @@ class _ResponsesToolLoopStrategy:
             acc["compactions"].extend(_compaction_items(output))
 
     async def open_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ResponseStreamEvent]:
-        stream: AsyncIterator[ResponseStreamEvent] = await call_responses(aresponses, kwargs, **self._call_options())
+        stream: AsyncIterator[ResponseStreamEvent] = await call_responses(
+            aresponses, _with_grown_extra_input(kwargs), **self._call_options()
+        )
         return stream
 
     def new_stream_state(self) -> _ResponsesStreamState:
@@ -523,6 +554,7 @@ class _ResponsesToolLoopStrategy:
         # SDK's stream helper rejects repeats and restarts.
         return {
             **dict.fromkeys(_USAGE_COUNTS, 0),
+            "cache_read_reported": False,
             "provider_web_searches": 0,
             "containers": set(),
             "started": 0,
@@ -558,6 +590,8 @@ class _ResponsesToolLoopStrategy:
                 state.compaction_items[output_index] = item
             if item is not None and isinstance(output_index, int) and getattr(item, "type", None) == "reasoning":
                 state.reasoning_items[output_index] = item
+            if item is not None and is_caller_run_call(item):
+                state.has_caller_call = True
             if (
                 etype == "response.output_item.added"
                 and item is not None
@@ -631,7 +665,7 @@ class _ResponsesToolLoopStrategy:
             # the stream.
             return True
         owned_specs: list[dict[str, Any]] = []
-        has_foreign = False
+        has_foreign = state.has_caller_call
         for idx in sorted(state.function_calls):
             spec = state.function_calls[idx]
             if idx in state.hidden_output_indices and pool.owns_tool(spec["name"]):

@@ -9,9 +9,11 @@ if TYPE_CHECKING:
 
 def _providers() -> dict[str, type["AnyVector"]]:
     # Imported on first use: each provider subclasses AnyVector, whose module imports this one.
+    from any_vector.providers.pgvector import PgvectorProvider
+    from any_vector.providers.pinecone import PineconeProvider
     from any_vector.providers.qdrant import QdrantProvider
 
-    providers = (QdrantProvider,)
+    providers = (QdrantProvider, PgvectorProvider, PineconeProvider)
     return {provider.METADATA.name: provider for provider in providers}
 
 

@@ -1,21 +1,17 @@
 name: Otari Libs Live
 
 # The live tests of any-search and any-fetch against the real providers, keyed
-# from repository secrets, and against a SearXNG container this job starts; and
-# any-vector's suite against two Qdrant containers, the last release without
-# keyword scoring and the release the library was last checked on, in a job of
-# its own that needs no key, so a flaky search or fetch provider cannot hide
-# whether it passes. The
-# libraries call providers over plain HTTP with no vendor SDK, so nothing absorbs a change on a provider's side: an adapter
-# checks every field it reads and raises `unexpected_response` on a change, and
-# this run is how that change is noticed without anyone following each
-# provider's changelog. The tests check the data too (each test_live.py's
-# EXPECTED table), not only that a call succeeds.
+# from repository secrets, and against a SearXNG container; and any-vector's
+# suite against Qdrant and PostgreSQL containers, in a job of its own that needs
+# no key. The libraries call providers over plain HTTP with no vendor SDK, so
+# nothing absorbs a change on a provider's side: an adapter checks every field it
+# reads and raises `unexpected_response` on a change, and this run is how that
+# change is noticed. The tests check the data too (each test_live.py's EXPECTED
+# table), not only that a call succeeds.
 #
-# Weekly, so a change is noticed in a quiet week; GitHub notifies the person who
-# last changed the schedule of a failed scheduled run. Also on a pull request
-# that changes either library: a run costs a
-# few cents and the providers' answers are stable enough to block a merge on.
+# Weekly and on demand, everything runs; GitHub notifies the person who last
+# changed the schedule of a failed scheduled run. A pull request runs only the
+# live tests of the libraries it changes, or all of them when it changes this file.
 # A pull request from a fork gets no secrets, so its live tests skip, as they do
 # anywhere without a key, and a notice says so. A scheduled or manual run without
 # a key fails instead, so the weekly check cannot stop working unnoticed.
@@ -33,16 +29,51 @@ on:
   schedule:
     - cron: '0 7 * * 1'
 
-# One live run per ref at a time: two concurrent runs double the spend for no extra signal.
+# One live run per ref at a time: two concurrent runs double the spend for no extra signal. Only a pull request's is
+# cancelled for a newer one: the others may be using the Pinecone project.
 concurrency:
   group: otari-libs-live-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      search: ${{ steps.changes.outputs.search }}
+      fetch: ${{ steps.changes.outputs.fetch }}
+      vector: ${{ steps.changes.outputs.vector }}
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 2
+        persist-credentials: false
+
+    # A pull request's checkout is its merge commit, whose first parent is the base, so the difference is the pull
+    # request alone. If git cannot compare them, the live tests run.
+    - name: Find the libraries to test
+      id: changes
+      run: |
+        check() {
+          local library=$1 run=true
+          shift
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+            git diff --quiet HEAD^1 HEAD -- "$@" .github/workflows/otari-libs-live.yml; then
+            run=false
+          fi
+          echo "$library=$run" | tee -a "$GITHUB_OUTPUT"
+        }
+        check search any-search scripts/searxng
+        check fetch any-fetch
+        check vector any-vector
+
   libs-live:
+    needs: changes
+    if: needs.changes.outputs.search == 'true' || needs.changes.outputs.fetch == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -203,6 +234,7 @@ jobs:
     # docker-compose.yml mounts. The image is dated, so a new SearXNG reaches these tests through a
     # change to this file. A failed start fails only the SearXNG tests.
     - name: Start SearXNG
+      if: needs.changes.outputs.search == 'true'
       continue-on-error: true
       run: |
         docker run --detach --name searxng --publish 127.0.0.1:8080:8080 \
@@ -218,6 +250,7 @@ jobs:
 
     # One run per library, since the libraries have test files of the same names (Makefile, test-libs).
     - name: Live searches
+      if: needs.changes.outputs.search == 'true'
       env:
         ANY_SEARCH_LIVE: "1"
         BRAVE_API_KEY: ${{ secrets.BRAVE_API_KEY }}
@@ -239,6 +272,7 @@ jobs:
       run: uv run pytest -v -rs any-search/tests/test_live.py
 
     - name: Live fetches
+      if: needs.changes.outputs.fetch == 'true'
       env:
         ANY_FETCH_LIVE: "1"
         EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
@@ -249,6 +283,8 @@ jobs:
       run: uv run pytest -v -rs any-fetch/tests/test_live.py
 
   vector-live:
+    needs: changes
+    if: needs.changes.outputs.vector == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -294,3 +330,71 @@ jobs:
       env:
         ANY_VECTOR_QDRANT_URL: http://127.0.0.1:6334
       run: uv run pytest -v -rs any-vector/tests
+
+    # The oldest pgvector the library takes and the one it was last checked on. Both images are pinned.
+    - name: Start PostgreSQL with pgvector
+      id: pgvector
+      if: ${{ !cancelled() }}
+      run: |
+        docker run --detach --name pgvector-0-8-0 --publish 127.0.0.1:5432:5432 --env POSTGRES_PASSWORD=test docker.io/pgvector/pgvector:0.8.0-pg14
+        docker run --detach --name pgvector-0-8-2 --publish 127.0.0.1:5433:5432 --env POSTGRES_PASSWORD=test docker.io/pgvector/pgvector:0.8.2-pg17
+        for name in pgvector-0-8-0 pgvector-0-8-2; do
+          for _ in $(seq 1 60); do
+            # Over TCP: while the image sets itself up, its server answers on the socket only.
+            docker exec "$name" psql --host 127.0.0.1 --username postgres --command 'CREATE EXTENSION IF NOT EXISTS vector' && continue 2
+            sleep 1
+          done
+          docker logs "$name"
+          exit 1
+        done
+
+    - name: Live vector database, pgvector 0.8.0
+      if: ${{ !cancelled() && steps.pgvector.outcome == 'success' }}
+      env:
+        ANY_VECTOR_PGVECTOR_URL: postgresql://postgres@127.0.0.1:5432/postgres?sslmode=disable
+        ANY_VECTOR_PGVECTOR_PASSWORD: test
+      run: uv run pytest -v -rs any-vector/tests
+
+    - name: Live vector database, pgvector 0.8.2
+      if: ${{ !cancelled() && steps.pgvector.outcome == 'success' }}
+      env:
+        ANY_VECTOR_PGVECTOR_URL: postgresql://postgres@127.0.0.1:5433/postgres?sslmode=disable
+        ANY_VECTOR_PGVECTOR_PASSWORD: test
+      run: uv run pytest -v -rs any-vector/tests
+
+  # Not on pull requests. Runs share one project, which may hold only a few indexes, and each run deletes the ones
+  # it finds, so one runs at a time whatever its ref, and none is stopped midway. GitHub keeps one run waiting: a newer
+  # one takes its place, which is fine here. The repository holds no Pinecone key yet, so without one the job does
+  # nothing.
+  pinecone-live:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: otari-libs-live-pinecone
+      cancel-in-progress: false
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
+        python-version: 3.14
+        activate-environment: true
+
+    - name: Install dependencies
+      run: uv sync --dev --frozen
+
+    - name: Live vector database, Pinecone
+      env:
+        ANY_VECTOR_PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+      run: |
+        if [ -z "$ANY_VECTOR_PINECONE_API_KEY" ]; then
+          echo "::notice::The PINECONE_API_KEY secret is not available to this run; the Pinecone live tests skip."
+          exit 0
+        fi
+        uv run pytest -v -rs any-vector/tests -k pinecone

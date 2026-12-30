@@ -785,6 +785,8 @@ class OrganizationGuardrailDefinitionService:
         plain, secrets = _split_by_secret_flag(spec, request.create_kwargs)
 
         async with self._uow:
+            # Held across the count and the insert, so concurrent creates cannot pass the limit together.
+            await self._organizations.organizations.lock_settings(organization_id)
             if await self._definitions.count_in_organization(organization_id) >= MAX_DEFINITIONS_PER_ORGANIZATION:
                 raise OrganizationGuardrailDefinitionLimitReachedError(MAX_DEFINITIONS_PER_ORGANIZATION)
 

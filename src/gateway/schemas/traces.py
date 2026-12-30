@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from gateway.models.money import as_float
-from gateway.types.trace_activity import TraceActivity
+from gateway.types.trace_activity import TraceActivity, TraceActivityTools
 from gateway.types.trace_views import SearchCharge, TraceView, TurnView
 from gateway.types.traces import (
     BREAK_GLASS_REASON_MAX_LENGTH,
@@ -225,6 +225,40 @@ class TraceActivityPublic(_FromActivity):
     tasks: list[ActivityTaskPublic]
     sessions: ActivitySessionsPublic
     work: ActivityWorkPublic
+
+
+class ActivityToolPublic(_FromActivity):
+    name: str = Field(description="As its client names it, empty where it said none.")
+    server: str | None = Field(description="The MCP server it belongs to.")
+
+
+class ActivityToolSessionsPublic(_FromActivity):
+    """One entry per session that ran a tool."""
+
+    id: list[str]
+    workspace_id: list[uuid.UUID]
+
+
+class ActivityToolRunsPublic(_FromActivity):
+    """One entry per session and tool in each quarter of an hour, by time."""
+
+    session: list[int] = Field(description="Index into `sessions`.")
+    at: list[int] = Field(description="When the quarter began, in epoch milliseconds.")
+    tool: list[int] = Field(description="Index into `tools`.")
+    count: list[int] = Field(description="How many times it ran. A call that was blocked or refused is none.")
+
+
+class TraceActivityToolsPublic(_FromActivity):
+    """The tools the sessions of a window ran, by column."""
+
+    organization_id: uuid.UUID | None = Field(
+        description="The organization this answers for, or null where it is the whole deployment."
+    )
+    start: int = Field(description="The window served, in epoch milliseconds.")
+    end: int
+    tools: list[ActivityToolPublic]
+    sessions: ActivityToolSessionsPublic
+    runs: ActivityToolRunsPublic
 
 
 class SearchChargePublic(BaseModel):
@@ -602,6 +636,10 @@ def list_public(page: TracePage) -> TraceListPublic:
 
 def activity_public(activity: TraceActivity) -> TraceActivityPublic:
     return TraceActivityPublic.model_validate(activity)
+
+
+def activity_tools_public(tools: TraceActivityTools) -> TraceActivityToolsPublic:
+    return TraceActivityToolsPublic.model_validate(tools)
 
 
 def series_public(bucket: TraceBucketGrain, points: tuple[TraceBucket, ...]) -> TraceSeriesPublic:

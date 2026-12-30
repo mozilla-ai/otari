@@ -605,3 +605,21 @@ async def test_without_a_sandbox_nothing_is_claimed_and_nothing_runs_here() -> N
 
     with pytest.raises(CodeExecutionDeclarationError):
         await _declare([ANTHROPIC_DATED], sandbox=False, header="otari")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header", [None, "auto"])
+async def test_a_held_sandbox_resumes_under_an_auto_pin(header: str | None) -> None:
+    policy = ResolvedCodeExecutionPolicy(
+        enabled=True,
+        default_purpose_hint=None,
+        max_iterations=None,
+        exec_timeout_s=None,
+        image=None,
+        tools=None,
+        executor=CodeExecutor.AUTO,
+    )
+
+    declared = await _declare([dict(ANTHROPIC_DATED)], policy=policy, container_id="otari_cntr_1", header=header)
+
+    assert _claims(declared, ["anthropic"]) == [True]

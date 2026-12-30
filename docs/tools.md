@@ -356,7 +356,11 @@ separately. Otari adds the provider's searches to the row as `web_search` calls
 labeled `<provider>:web_search`, so the row and the budget carry what the
 provider will charge. Gemini 2.5 and earlier bill a grounded prompt once
 however many queries it ran, so a call there counts as one search; Gemini 3
-bills each query. They are priced at, in order:
+bills each query. A search on a model served through the
+[Tinfoil relay](private-inference-reference.md#holds-and-settlement) is billed once per request that
+searched, as `tinfoil:web_search`, whose list price is $0.05. Where nothing below prices it, that
+request is charged at least what Tinfoil reports. A model with no rate is charged what Tinfoil reports,
+search included, and its row carries no search. They are priced at, in order:
 
 1. the operator's `<provider>:web_search` row, such as `openai:web_search`;
 2. the `web_search` price the model's own rate carries, per 1,000 searches,

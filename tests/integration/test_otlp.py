@@ -12,6 +12,7 @@ import base64
 import gzip
 import json
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -638,6 +639,41 @@ def test_otlp_oversized_body_is_rejected(client: TestClient, master_key_header: 
         headers={**headers, "Content-Type": "application/json"},
     )
     assert resp.status_code == 413
+
+
+_TRACES_PATH = "/otlp/v1/traces"
+_METRICS_PATH = "/otlp/v1/metrics"
+
+
+def _chunks_past_the_ceiling() -> Iterator[bytes]:
+    for _ in range(9):
+        yield b"0" * (1024 * 1024)
+
+
+@pytest.mark.parametrize("declares_length", [True, False])
+@pytest.mark.parametrize("path", [_PATH, _TRACES_PATH, _METRICS_PATH])
+def test_an_otlp_upload_past_the_ceiling_is_refused_before_it_is_held_whole(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    declares_length: bool,
+) -> None:
+    headers = _exempt_key(client, master_key_header)
+    decoded: list[int] = []
+    decode = otlp_routes._decode_body
+
+    def record(body: bytes, content_encoding: str | None) -> bytes:
+        decoded.append(len(body))
+        return decode(body, content_encoding)
+
+    monkeypatch.setattr(otlp_routes, "_decode_body", record)
+    content = b"".join(_chunks_past_the_ceiling()) if declares_length else _chunks_past_the_ceiling()
+
+    resp = client.post(path, content=content, headers={**headers, "Content-Type": "application/json"})
+
+    assert resp.status_code == 413
+    assert decoded == []
 
 
 def test_otlp_rejected_events_reported_via_partial_success(

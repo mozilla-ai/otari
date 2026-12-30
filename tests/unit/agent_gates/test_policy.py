@@ -1,4 +1,7 @@
+import re
+import time
 from dataclasses import fields
+from typing import cast
 
 import pytest
 import yaml
@@ -594,6 +597,46 @@ def test_unhashable_yaml_mapping_key_is_rejected_not_a_500() -> None:
         parse_policy(policy, source="test.yml")
 
 
+@pytest.fixture(params=["pure", "installed"])
+def _either_loader(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if request.param == "pure":
+        monkeypatch.setattr(policy_module, "_fast_loader", policy_module._DuplicateKeyLoader)
+
+
+_LONG_BASE_60 = "1:" * 124_999 + "11"
+
+
+@pytest.mark.parametrize(
+    "number",
+    ["0x" + "f" * 4_000, _LONG_BASE_60, f'!!int "{_LONG_BASE_60}"', f'!!int {{=: "0x{"f" * 4_000}"}}'],
+    ids=["hex", "base-60", "quoted-tag", "value-key"],
+)
+@pytest.mark.usefixtures("_either_loader")
+def test_a_long_number_is_refused_quickly_and_not_repeated(number: str) -> None:
+    started = time.monotonic()
+    with pytest.raises(PolicyError, match="found a number longer than 64 characters") as refused:
+        parse_policy(f"schema_version: {number}\n", source="test.yml")
+
+    assert time.monotonic() - started < 1.0
+    assert len(str(refused.value)) < 500
+
+
+@pytest.mark.parametrize(
+    "document", ['a: "\\U00110000"\n', f"%YAML 1.{'1' * 5_000}\n---\na: 1\n"], ids=["character", "version"]
+)
+@pytest.mark.usefixtures("_either_loader")
+def test_a_document_either_loader_cannot_scan_is_a_policy_error(document: str) -> None:
+    with pytest.raises(PolicyError, match="not valid YAML"):
+        parse_policy(document, source="test.yml")
+
+
+@pytest.mark.usefixtures("_either_loader")
+def test_an_ordinary_number_still_reads() -> None:
+    document = policy_module._load_policy_document("priority: 10\n", "test.yml")
+
+    assert document == {"priority": 10}
+
+
 def test_a_duplicate_key_is_refused_by_whichever_loader_is_installed() -> None:
     """The fast loader and the readable one must agree on what they refuse.
 
@@ -610,6 +653,80 @@ def test_a_duplicate_key_is_refused_by_whichever_loader_is_installed() -> None:
         parse_policy(body, source="test.yml")
 
 
+@pytest.mark.parametrize("nested", ["[" * 200 + "]" * 200, "[" * 20_000])
+def test_a_document_nested_past_the_limit_is_refused(nested: str) -> None:
+    with pytest.raises(PolicyError, match="is nested more than"):
+        parse_policy("a: " + nested, source="test.yml")
+
+
+_COMMAND_GATE = "    type: command\n    runs: [pre_tool_use.command]\n    enforcement: required\n"
+
+
+def _shared_list_document(gates: int, phrases: int) -> str:
+    listed = "".join(f'      - "phrase {index}"\n' for index in range(phrases))
+    body = f'schema_version: "1.0"\npolicy:\n  id: x\ngates:\n  - id: g0\n{_COMMAND_GATE}'
+    body += f"    forbidden: &g\n{listed}    message: m\n"
+    for index in range(1, gates):
+        body += f"  - id: g{index}\n{_COMMAND_GATE}    forbidden: *g\n    message: m\n"
+    return body
+
+
+def test_gates_sharing_one_list_are_accepted() -> None:
+    policy = parse_policy(_shared_list_document(gates=30, phrases=10), source="test.yml")
+    assert len(policy.gates) == 30
+    assert len(cast("CommandGate", policy.gates[-1]).forbidden) == 10
+
+
+def test_a_document_whose_aliases_weigh_past_the_limit_is_refused_quickly() -> None:
+    body = _shared_list_document(gates=200, phrases=10_000)
+    started = time.monotonic()
+    with pytest.raises(PolicyError, match="aliases"):
+        parse_policy(body, source="test.yml")
+    assert time.monotonic() - started < 1.0
+
+
+def _chained_aliases_document(levels: int, phrases: int) -> str:
+    body = f'schema_version: "1.0"\npolicy:\n  id: x\ngates:\n  - id: g0\n{_COMMAND_GATE}'
+    body += "    forbidden: &g0\n" + "".join(f'      - "phrase {index}"\n' for index in range(phrases))
+    body += "    message: m\n"
+    for level in range(1, levels + 1):
+        body += f"  - id: g{level}\n{_COMMAND_GATE}    forbidden:\n"
+        if level < levels:
+            body += f"      - &g{level}\n" + "".join(f"        - *g{level - 1}\n" for _ in range(10))
+        else:
+            body += "".join(f"      - *g{level - 1}\n" for _ in range(10))
+        body += "    message: m\n"
+    return body
+
+
+def test_aliases_of_aliases_past_the_limit_are_refused() -> None:
+    with pytest.raises(PolicyError, match="aliases"):
+        parse_policy(_chained_aliases_document(levels=5, phrases=20), source="test.yml")
+
+
+def _aliased_text_document(aliases: int) -> str:
+    text = "y" * (policy_module._MAX_ALIASED_WEIGHT // 8)
+    return f'text: &t "{text}"\nrepeated: [{", ".join(["*t"] * aliases)}]\n'
+
+
+def test_a_repeated_text_weighs_what_it_repeats() -> None:
+    policy_module._load_policy_document(_aliased_text_document(aliases=7), "test.yml")
+    with pytest.raises(PolicyError, match="aliases"):
+        policy_module._load_policy_document(_aliased_text_document(aliases=8), "test.yml")
+
+
+def test_an_alias_does_not_change_what_its_anchor_weighs() -> None:
+    text = "y" * (policy_module._MAX_ALIASED_WEIGHT // 8)
+    pairs = "".join(f"pair_{index}: [*p, *p]\n" for index in range(3))
+    policy_module._load_policy_document(f'listed: &p ["{text}"]\n{pairs}', "test.yml")
+
+
+@pytest.mark.parametrize("broken", ["a: 2026-13-45", "a: !!bool x", "a: !!timestamp x", "a: !!float ''"])
+def test_a_document_the_loader_cannot_construct_is_refused_as_invalid_yaml(broken: str) -> None:
+    with pytest.raises(PolicyError, match="is not valid YAML"):
+        parse_policy(broken, source="test.yml")
+
+
 def test_a_yaml_error_keeps_the_offending_line_and_a_caret() -> None:
     """The snippet libyaml's own error marks do not carry, which is most of what makes one readable."""
     with pytest.raises(PolicyError) as excinfo:
@@ -617,6 +734,36 @@ def test_a_yaml_error_keeps_the_offending_line_and_a_caret() -> None:
     message = str(excinfo.value)
     assert "bad: indent" in message
     assert "^" in message
+
+
+def test_a_duplicate_key_error_shows_its_line_and_a_caret() -> None:
+    with pytest.raises(PolicyError) as excinfo:
+        parse_policy("b: 1\nb: 2\n", source="test.yml")
+    message = str(excinfo.value)
+    assert "duplicate key" in message
+    assert "line 2" in message
+    assert "b: 2" in message
+    assert re.search(r"\n *\^", message)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "%YAML 1.3\n---\na: 2026-13-45",
+        "%YAML 1.3\n---\n? [" + "x" * 5_000 + "]\n: 1",
+        "? [" + "x" * 5_000 + "]\n: 1",
+        "a: \ud800",
+    ],
+)
+def test_a_refused_document_is_described_in_a_short_message(broken: str) -> None:
+    with pytest.raises(PolicyError) as excinfo:
+        parse_policy(broken, source="test.yml")
+    assert len(str(excinfo.value)) < 1_000
+
+
+def test_an_unterminated_flow_sequence_is_refused() -> None:
+    with pytest.raises(PolicyError):
+        parse_policy("%YAML 1.3\n---\n" + "[" * 60, source="test.yml")
 
 
 def _accepting(accept_warnings: str) -> str:

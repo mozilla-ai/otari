@@ -22,6 +22,7 @@ from gateway.exceptions.guardrails_exceptions import (
     OrganizationGuardrailCheckFailedError,
     OrganizationGuardrailCredentialNeedsUrlError,
     OrganizationGuardrailCredentialRequiredError,
+    OrganizationGuardrailCredentialUnreadableError,
     OrganizationGuardrailDefinitionNotFoundError,
     OrganizationGuardrailKwargsUnreadableError,
     OrganizationGuardrailLimitReachedError,
@@ -60,6 +61,7 @@ from gateway.services.guardrail_catalog import reaches_service, refused_argument
 from gateway.services.guardrails import GuardrailsNotReachableError, require_base_url, run_input_guardrails
 from gateway.services.secret_box import (
     SecretBoxUnavailableError,
+    SecretDecryptionError,
     decrypt_mapping,
     decrypt_secret,
     encrypt_mapping,
@@ -83,6 +85,9 @@ _MAX_TEST_TEXT = 10_000
 
 # Sentinel for "this PATCH did not mention the field", which differs from "cleared it".
 _UNSET = object()
+
+# The values that make an edit stop or soften a mandate's checking.
+_STANDING_DOWN = {"enabled": False, "mode": "monitor", "on_unavailable": "monitor"}
 
 
 class OrganizationGuardrailCreate(BaseModel):
@@ -654,16 +659,6 @@ class OrganizationGuardrailService:
         """
         organization_id = await self._manageable_organization_id(user)
 
-        existing = (
-            await self.db.execute(
-                select(func.count())
-                .select_from(OrganizationGuardrail)
-                .where(OrganizationGuardrail.organization_id == organization_id)
-            )
-        ).scalar_one()
-        if existing >= MAX_GUARDRAILS_PER_ORGANIZATION:
-            raise OrganizationGuardrailLimitReachedError(MAX_GUARDRAILS_PER_ORGANIZATION)
-
         url = _blank_to_none(request.url)
         credential = _blank_to_none(request.credential)
         _require_single_backend(url, credential is not None, request.definition_id)
@@ -678,6 +673,19 @@ class OrganizationGuardrailService:
         workspace_ids = await self._require_workspaces_in_organization(
             organization_id, [] if request.applies_to_all_workspaces else request.workspace_ids
         )
+
+        # Held from the count to the commit, and taken after the network checks above.
+        await self.organizations.organizations.lock_settings(organization_id)
+        existing = (
+            await self.db.execute(
+                select(func.count())
+                .select_from(OrganizationGuardrail)
+                .where(OrganizationGuardrail.organization_id == organization_id)
+            )
+        ).scalar_one()
+        if existing >= MAX_GUARDRAILS_PER_ORGANIZATION:
+            await self.db.rollback()
+            raise OrganizationGuardrailLimitReachedError(MAX_GUARDRAILS_PER_ORGANIZATION)
 
         guardrail = OrganizationGuardrail(
             organization_id=organization_id,
@@ -772,7 +780,7 @@ class OrganizationGuardrailService:
         if (moves or reprofiles) and stored_arguments is None and guardrail.encrypted_validate_kwargs is not None:
             logger.warning("Organization guardrail edit refused reason=arguments_unreadable id=%s", guardrail.id)
             raise OrganizationGuardrailArgumentsUnreadableError
-        if effective_url is not None:
+        if effective_url is not None and not await self._only_stands_down(guardrail, request, stored_arguments):
             await _validate_url(effective_url, has_credential=effective_has_credential)
         if new_definition_id is not _UNSET and new_definition_id is not None:
             await self._require_definition_in_organization(organization_id, new_definition_id)
@@ -853,6 +861,47 @@ class OrganizationGuardrailService:
         await self.db.refresh(guardrail)
         return await self._public(guardrail)
 
+    async def _only_stands_down(
+        self,
+        guardrail: OrganizationGuardrail,
+        request: OrganizationGuardrailUpdate,
+        stored_arguments: dict[str, Any] | None,
+    ) -> bool:
+        """Standing a mandate down has to work while its endpoint is broken, so it skips the address
+        check. Everything else sent must repeat what is stored, as a form saving every field does.
+        """
+        asked = {name: getattr(request, name) for name in request.model_fields_set}
+        if not any(asked.get(name) == value for name, value in _STANDING_DOWN.items()):
+            return False
+        # A null leaves these three alone.
+        for name in ("url", "credential", "workspace_ids"):
+            if name in asked and asked[name] is None:
+                del asked[name]
+        for name in ("url", "credential"):
+            if name in asked:
+                asked[name] = _blank_to_none(asked[name])
+        if "on" in asked:
+            asked["on"] = set(asked["on"])
+        if "workspace_ids" in asked:
+            asked["workspace_ids"] = set(asked["workspace_ids"])
+        if "validate_kwargs" in asked:
+            asked["validate_kwargs"] = restore_redacted_values(request.validate_kwargs, stored_arguments) or {}
+        stored: dict[str, Any] = {
+            "profile": guardrail.profile,
+            "url": guardrail.url,
+            # The ciphertext, so any credential sent again counts as a change.
+            "credential": guardrail.encrypted_credential,
+            "definition_id": guardrail.definition_id,
+            "mode": guardrail.mode,
+            "on": set(guardrail.on),
+            "on_unavailable": guardrail.on_unavailable,
+            "validate_kwargs": stored_arguments if guardrail.encrypted_validate_kwargs is not None else {},
+            "enabled": guardrail.enabled,
+            "applies_to_all_workspaces": guardrail.applies_to_all_workspaces,
+            "workspace_ids": set((await self._scope_ids([guardrail.id]))[guardrail.id]),
+        }
+        return all(value in (stored[name], _STANDING_DOWN.get(name, stored[name])) for name, value in asked.items())
+
     async def test_guardrail(
         self,
         *,
@@ -872,7 +921,11 @@ class OrganizationGuardrailService:
         if url is None and not default_url:
             raise OrganizationGuardrailNoEndpointError()
         profile = guardrail.profile
-        credential = decrypt_secret(guardrail.encrypted_credential) if guardrail.encrypted_credential else None
+        try:
+            credential = decrypt_secret(guardrail.encrypted_credential) if guardrail.encrypted_credential else None
+        except (SecretBoxUnavailableError, SecretDecryptionError):
+            logger.warning("Organization guardrail test refused reason=credential_unreadable id=%s", guardrail.id)
+            raise OrganizationGuardrailCredentialUnreadableError from None
         stored_kwargs = readable_mapping(guardrail.encrypted_validate_kwargs)
         if (
             "validate_kwargs" in request.model_fields_set
@@ -881,6 +934,13 @@ class OrganizationGuardrailService:
         ):
             logger.warning("Organization guardrail test refused reason=stored_secrets_elsewhere id=%s", guardrail.id)
             raise OrganizationGuardrailCredentialRequiredError
+        if (
+            "validate_kwargs" not in request.model_fields_set
+            and stored_kwargs is None
+            and guardrail.encrypted_validate_kwargs is not None
+        ):
+            logger.warning("Organization guardrail test refused reason=arguments_unreadable id=%s", guardrail.id)
+            raise OrganizationGuardrailArgumentsUnreadableError
         validate_kwargs = (
             restore_redacted_values(request.validate_kwargs, stored_kwargs)
             if "validate_kwargs" in request.model_fields_set

@@ -55,10 +55,24 @@ def test_naive_bound_is_pinned_to_utc() -> None:
     assert utc_bound(datetime(2026, 8, 12, 8, 0)) == datetime(2026, 8, 12, 8, 0, tzinfo=UTC)
 
 
-def test_aware_bound_is_left_alone() -> None:
-    offset = timezone(timedelta(hours=-4))
-    aware = datetime(2026, 8, 12, 8, 0, tzinfo=offset)
-    assert utc_bound(aware) is aware
+@pytest.mark.parametrize("hours", [-4, 0, 5])
+def test_an_aware_bound_keeps_its_instant_in_utc(hours: int) -> None:
+    """SQLite stores a bound's wall clock and drops the offset, so only a UTC one names the right rows."""
+    aware = datetime(2026, 8, 12, 8, 0, tzinfo=timezone(timedelta(hours=hours)))
+    bound = utc_bound(aware)
+    assert bound is not None
+    assert (bound, bound.utcoffset()) == (aware, timedelta(0))
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (datetime.min.replace(tzinfo=timezone(timedelta(hours=5))), datetime.min.replace(tzinfo=UTC)),
+        (datetime.max.replace(tzinfo=timezone(timedelta(hours=-5))), datetime.max.replace(tzinfo=UTC)),
+    ],
+)
+def test_a_bound_past_the_calendar_in_utc_stops_at_its_end(value: datetime, expected: datetime) -> None:
+    assert utc_bound(value) == expected
 
 
 def test_missing_bound_stays_missing() -> None:

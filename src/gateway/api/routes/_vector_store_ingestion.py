@@ -8,6 +8,7 @@ import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -42,18 +43,24 @@ from gateway.core.error_codes import BUDGET_EXCEEDED, COUNTRY_NOT_SUPPORTED, INS
 from gateway.exceptions import TenancyError
 from gateway.inflight import get_registry, release_scope
 from gateway.log_config import logger
+from gateway.models.vector_stores import VectorStoreReindexReason
 from gateway.services.api_keys import key_refusal
 from gateway.services.catalog import EMBEDDING
 from gateway.services.inference import EMBEDDINGS_BILLING, upstream_exception_chain, upstream_exception_shape
 from gateway.services.model_access import resolve_request_allowlist
+from gateway.services.pricing_service import model_context_window
 from gateway.services.provider_kwargs import ResolvedProvider, resolve_provider_selector
 from gateway.services.vector_stores import (
     ActingKey,
     EmbeddingInputTooLongError,
     EmbeddingTargetMovedError,
+    IngestionRateLimitedError,
     IngestionRefusedError,
     IngestionRetryableError,
+    ReindexSlots,
+    TextRefusedError,
     VectorStoreIngestion,
+    VectorStoreReindexing,
 )
 from gateway.types.key_scope import KeyScope
 
@@ -111,11 +118,20 @@ def _dimensions_refused(exc: Exception) -> bool:
     return code in _DIMENSIONS_STATUSES and any("dimension" in str(current).lower() for current in chain)
 
 
+def _rate_limited(exc: Exception) -> bool:
+    _kind, code = upstream_exception_shape(exc)
+    return code == status.HTTP_429_TOO_MANY_REQUESTS or any(
+        isinstance(current, RateLimitError) for current in upstream_exception_chain(exc)
+    )
+
+
 def _provider_error(dimensions: int | None) -> Callable[[Exception], HTTPException | None]:
 
     def mapped(exc: Exception) -> HTTPException | None:
         if dimensions is not None and _dimensions_refused(exc):
             return _DimensionsRefused()
+        if _rate_limited(exc):
+            return HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="The provider limits the rate.")
         return _input_too_long(exc)
 
     return mapped
@@ -156,11 +172,14 @@ def _refusal(exc: HTTPException, country: str | None) -> Exception:
             "server_error",
             "The embedding model does not take the embedding_dimension this store was created with. Create the "
             "store without embedding_dimension, or with a model that takes it.",
+            reason=VectorStoreReindexReason.EMBEDDING_DIMENSION,
         )
     if code == status.HTTP_429_TOO_MANY_REQUESTS:
-        return IngestionRetryableError("The embedding calls were rate limited.")
+        return IngestionRateLimitedError()
     if code >= status.HTTP_500_INTERNAL_SERVER_ERROR or code == status.HTTP_408_REQUEST_TIMEOUT:
-        return IngestionRetryableError("The embedding model could not be reached.")
+        return IngestionRetryableError(
+            "The embedding model could not be reached.", reason=VectorStoreReindexReason.EMBEDDING_MODEL
+        )
     reason = error_code_of(exc.headers)
     logger.warning(
         "Ingestion's embedding call was refused (%s, %s): %s",
@@ -173,24 +192,47 @@ def _refusal(exc: HTTPException, country: str | None) -> Exception:
             "server_error",
             "The embedding calls were refused: a budget that applies to this key is spent.",
             resumable=True,
+            reason=VectorStoreReindexReason.BUDGET,
         )
     if reason == INSUFFICIENT_FUNDS:
         return IngestionRefusedError(
-            "server_error", "The embedding calls were refused: the balance is too low.", resumable=True
+            "server_error",
+            "The embedding calls were refused: the balance is too low.",
+            resumable=True,
+            reason=VectorStoreReindexReason.BUDGET,
         )
     if reason == COUNTRY_NOT_SUPPORTED and country is None:
         return IngestionRefusedError(
             "server_error",
             "The embedding call was refused, since the country this file was attached from was not known and "
             "a provider's country list refuses that.",
+            reason=VectorStoreReindexReason.ACCESS,
         )
     if reason == COUNTRY_NOT_SUPPORTED:
         return IngestionRefusedError(
-            "server_error", "The embedding call was refused for the country this file was attached from."
+            "server_error",
+            "The embedding call was refused for the country this file was attached from.",
+            reason=VectorStoreReindexReason.ACCESS,
         )
     if code == status.HTTP_424_FAILED_DEPENDENCY:
-        return IngestionRefusedError("server_error", "The embedding model's credentials were rejected.")
-    return IngestionRefusedError("server_error", f"The embedding call was refused (HTTP {code}).")
+        return IngestionRefusedError(
+            "server_error",
+            "The embedding model's credentials were rejected.",
+            reason=VectorStoreReindexReason.EMBEDDING_MODEL,
+        )
+    # The provider refused these inputs rather than the caller: a content filter does, for one file's text.
+    message = f"The embedding call was refused (HTTP {code})."
+    if code in (
+        status.HTTP_400_BAD_REQUEST,
+        status.HTTP_413_CONTENT_TOO_LARGE,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+    ):
+        return TextRefusedError("server_error", message)
+    return IngestionRefusedError("server_error", message, reason=VectorStoreReindexReason.EMBEDDING_MODEL)
+
+
+def _key_refused(message: str) -> IngestionRefusedError:
+    return IngestionRefusedError("server_error", message, reason=VectorStoreReindexReason.API_KEY)
 
 
 class GatewayEmbedder:
@@ -202,28 +244,21 @@ class GatewayEmbedder:
         self, db: Any, api_key_id: str | None, workspace_id: uuid.UUID, user_id: str | None = None
     ) -> APIKey:
         if api_key_id is None:
-            raise IngestionRefusedError("server_error", "The API key that attached this file was deleted.")
+            raise _key_refused("The API key that attached this file was deleted.")
         key = await get_api_key_service(get_unit_of_work(db)).key(api_key_id)
         if key is None:
-            raise IngestionRefusedError("server_error", "The API key that attached this file was deleted.")
+            raise _key_refused("The API key that attached this file was deleted.")
         refusal = key_refusal(key, datetime.now(UTC))
         if refusal is not None:
-            raise IngestionRefusedError(
-                "server_error", f"The API key that attached this file is unusable: {refusal[1]}."
-            )
+            raise _key_refused(f"The API key that attached this file is unusable: {refusal[1]}.")
         if key.user_id is None or key.workspace_id != workspace_id:
-            raise IngestionRefusedError("server_error", "The API key that attached this file cannot act for it.")
+            raise _key_refused("The API key that attached this file cannot act for it.")
         if user_id is not None and key.user_id != user_id:
             # A key declared in the configuration keeps its id when its owner changes.
-            raise IngestionRefusedError(
-                "server_error", "The API key that attached this file now belongs to another user."
-            )
+            raise _key_refused("The API key that attached this file now belongs to another user.")
         missing = [scope for scope in _ATTACH_SCOPES if scope not in key.scopes]
         if missing:
-            raise IngestionRefusedError(
-                "server_error",
-                f"The API key that attached this file no longer holds the {missing[0].value} scope.",
-            )
+            raise _key_refused(f"The API key that attached this file no longer holds the {missing[0].value} scope.")
         return key
 
     async def identify(self, api_key_id: str | None, workspace_id: uuid.UUID, user_id: str | None) -> ActingKey:
@@ -254,6 +289,13 @@ class GatewayEmbedder:
             return None
         return f"{resolved.instance}:{resolved.model}"
 
+    def text_limit(self, target: str) -> int | None:
+        try:
+            resolved = resolve_provider_selector(self._config, target, capability=EMBEDDING)
+        except (ValueError, AnyLLMError):
+            return None
+        return model_context_window(resolved.provider.value, resolved.model)
+
     async def embed(
         self,
         acting: ActingKey,
@@ -263,6 +305,7 @@ class GatewayEmbedder:
         dimensions: int | None = None,
         *,
         before_sending: Callable[[], Awaitable[None]],
+        billed: Callable[[Decimal | None], Awaitable[None]],
     ) -> list[list[float]]:
         request = _request_for(self._app, country)
         try:
@@ -294,6 +337,8 @@ class GatewayEmbedder:
                         enforce_require_pricing=True,
                         billing=EMBEDDINGS_BILLING,
                         capability=EMBEDDING,
+                        # Shielded there with the charge, so a cancelled call that was charged is reported too.
+                        on_served=lambda served: billed(served.cost),
                     )
                 except _TargetMoved:
                     raise EmbeddingTargetMovedError from None
@@ -304,14 +349,19 @@ class GatewayEmbedder:
                 except TenancyError as exc:
                     logger.warning("Ingestion's embedding call was refused: %s", str(exc)[:_DETAIL_CHARS])
                     raise IngestionRefusedError(
-                        "server_error", "The embedding call was refused by the workspace's access rules."
+                        "server_error",
+                        "The embedding call was refused by the workspace's access rules.",
+                        reason=VectorStoreReindexReason.ACCESS,
                     ) from None
         finally:
             release_scope(get_registry(request), request.scope)
         data = sorted(outcome.result.data, key=lambda item: item.index)
         if [item.index for item in data] != list(range(len(inputs))):
             # A duplicate or missing index would store a chunk under another input's vector.
-            raise IngestionRetryableError("The embedding model answered with vectors that do not match its inputs.")
+            raise IngestionRetryableError(
+                "The embedding model answered with vectors that do not match its inputs.",
+                reason=VectorStoreReindexReason.EMBEDDING_MODEL,
+            )
         return [list(item.embedding) for item in data]
 
 
@@ -367,8 +417,14 @@ async def run_vector_store_ingestion(config: GatewayConfig, app: Starlette | Non
         logger.warning("Vector store ingestion needs the app it serves; it is not running.")
         return
     poll_interval = config.vector_store_ingestion_poll_interval_sec
+    slots = ReindexSlots(config.vector_store_ingestion_concurrency)
+
+    def build() -> VectorStoreReindexing:
+        return build_vector_store_ingestion(app, config, GatewayEmbedder(app, config), slots=slots)
+
     await VectorStoreIngestion.run_workers(
-        lambda: build_vector_store_ingestion(app, config, GatewayEmbedder(app, config)),
+        build,
+        steering=build,
         concurrency=config.vector_store_ingestion_concurrency,
         poll_interval=poll_interval,
         # Work is queued through the API, so a process that serves none never learns of it but by looking.

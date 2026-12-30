@@ -49,6 +49,7 @@ from any_vector import (
     ProviderTimeoutError,
     WriteNotConfirmedError,
 )
+from any_vector import ProviderError as VectorDatabaseError
 from gateway import main
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps import build_vector_store_ingestion
@@ -67,9 +68,11 @@ from gateway.models.vector_stores import (
     VectorStore,
     VectorStoreChunk,
     VectorStoreFile,
+    VectorStoreFilePublication,
     VectorStoreJob,
     VectorStoreJobStatus,
     VectorStoreLeftover,
+    VectorStoreReindex,
 )
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
@@ -152,7 +155,8 @@ class Embeddings:
         # The indexes the next call answers with in place of 0..n-1, as a faulty provider might.
         self.indexes: list[int] | None = None
         # Faults the next calls answer with, one per call, as a faulty provider might: "empty" (the first vector
-        # empty), "ragged" (the last vector one value short), "nan" (a value not a number), or None (none).
+        # empty), "ragged" (the last vector one value short), "nan" (a value not a number), "null" (a value missing),
+        # or None (none).
         self.faults: list[str | None] = []
 
     async def __call__(self, **kwargs: Any) -> CreateEmbeddingResponse:
@@ -189,6 +193,8 @@ class Embeddings:
             data[-1] = Embedding(embedding=data[-1].embedding[:-1], index=indexes[-1], object="embedding")
         elif fault == "nan":
             data[0] = Embedding(embedding=[math.nan, *data[0].embedding[1:]], index=indexes[0], object="embedding")
+        elif fault == "null":
+            data[0].embedding[0] = cast(float, None)
         return CreateEmbeddingResponse(
             data=data, model="text-embedding-3-small", object="list", usage=Usage(prompt_tokens=10, total_tokens=10)
         )
@@ -2186,6 +2192,7 @@ def test_each_point_holds_its_own_texts_vector(
         ("empty", "The embedding model answered with an empty vector."),
         ("ragged", "The embedding model answered with vectors of different widths."),
         ("nan", "The embedding model answered with a vector that is not finite."),
+        ("null", "The embedding model answered with a vector that is not finite."),
     ],
 )
 def test_a_malformed_batch_writes_and_pins_nothing(
@@ -4916,10 +4923,10 @@ def test_a_claim_lost_while_an_embedding_call_is_admitted_sends_nothing(
             await asyncio.to_thread(_take_over, test_db, file_id)
         return handle
 
-    async def in_trouble(self: VectorStoreIngestion, claim: Any) -> None:
+    async def in_trouble(self: VectorStoreIngestion, claim: Any, target: Any) -> None:
         if reserved:
             raise TimeoutError
-        await still_current(self, claim)
+        await still_current(self, claim, target)
 
     async def noted(db: Any, handle: Any, *args: Any, **kwargs: Any) -> Any:
         refunded.append(handle)
@@ -5030,12 +5037,12 @@ def test_a_claim_check_in_trouble_is_not_a_write_in_doubt(
         monkeypatch.setattr(_ingestion, "OPERATION_SECONDS", 0.5)
     still_current = VectorStoreIngestion._still_current
 
-    async def in_trouble(self: VectorStoreIngestion, claim: Any) -> None:
+    async def in_trouble(self: VectorStoreIngestion, claim: Any, target: Any) -> None:
         if fake_db.state.creates:
             if check == "fails":
                 raise TimeoutError
             await asyncio.sleep(0.8)
-        await still_current(self, claim)
+        await still_current(self, claim, target)
 
     monkeypatch.setattr(VectorStoreIngestion, "_still_current", in_trouble)
     gateway_logger.addHandler(caplog.handler)
@@ -5371,3 +5378,348 @@ def test_a_managers_delete_of_a_private_store_stops_its_running_job(
     assert (left.vector_store_id, left.collection_names) == (ready, [f"otari_{ready}_v1"])
     run_removals(client, fake_db)
     assert f"otari_{ready}_v1" not in fake_db.state.collections
+
+
+# A store with a second index: what is written to one is never cleaned up in the other.
+
+
+def _name_in(test_db: Session, store_id: str, version: int) -> str:
+    """The store's collection in this index, with whatever its present one's name has after the version."""
+    present = test_db.execute(select(VectorStore.collection_name).where(VectorStore.id == store_id)).scalar_one()
+    return re.sub(r"_v\d+", f"_v{version}", present)
+
+
+def _record_run(test_db: Session, store_id: str, version: int) -> None:
+    """Every index after the first has the run that built it, which names its collection."""
+    named = select(VectorStoreReindex.id).where(
+        VectorStoreReindex.vector_store_id == store_id, VectorStoreReindex.to_index_version == version
+    )
+    if version == 1 or test_db.execute(named).first() is not None:
+        return
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None
+    test_db.add(
+        VectorStoreReindex(
+            vector_store_id=store_id,
+            workspace_id=store.workspace_id,
+            status="completed",
+            from_index_version=1,
+            from_collection=_name_in(test_db, store_id, 1),
+            from_embedding_model=store.embedding_model,
+            to_index_version=version,
+            to_collection=_name_in(test_db, store_id, version),
+            to_embedding_model=store.embedding_model,
+            old_index_removed_at=datetime.now(UTC),
+        )
+    )
+    test_db.commit()
+
+
+def _rename_collection(test_db: Session, databases: FakeDatabases, store_id: str) -> None:
+    """As a key change before the store's first collection leaves it."""
+    old = f"otari_{store_id}_v1"
+    databases.state.collections[f"{old}_1a2b3c4d"] = databases.state.collections.pop(old)
+    databases.state.dimensions[f"{old}_1a2b3c4d"] = databases.state.dimensions.pop(old)
+    test_db.execute(update(VectorStore).values(collection_name=f"{old}_1a2b3c4d"))
+    test_db.commit()
+
+
+def _other_index(
+    test_db: Session, databases: FakeDatabases, store_id: str, file_id: str, *, version: int, points: int = 2
+) -> uuid.UUID:
+    """Chunks of the file in another of the store's indexes, recorded as ingestion records them."""
+    _record_run(test_db, store_id, version)
+    generation = uuid.uuid4()
+    name = _name_in(test_db, store_id, version)
+    collection = databases.state.collections.setdefault(name, {})
+    databases.state.dimensions.setdefault(name, _DIMENSION)
+    for ordinal in range(points):
+        point_id = VectorStoreIngestion.chunk_id(store_id, file_id, generation, version, ordinal)
+        collection[point_id] = Point(
+            id=point_id,
+            vector=_vector_of(point_id),
+            text="other index",
+            metadata={"file_id": file_id, "ingestion_id": str(generation), "chunk_index": ordinal},
+        )
+        test_db.add(
+            VectorStoreChunk(
+                vector_store_id=store_id,
+                file_id=file_id,
+                index_version=version,
+                chunk_id=point_id,
+                ordinal=ordinal,
+                generation=generation,
+            )
+        )
+    test_db.commit()
+    return generation
+
+
+def _move_store(test_db: Session, databases: FakeDatabases, store_id: str, version: int) -> None:
+    """Make another index the store's current one, as a finished re-index would."""
+    _record_run(test_db, store_id, version)
+    name = _name_in(test_db, store_id, version)
+    databases.state.collections.setdefault(name, {})
+    databases.state.dimensions.setdefault(name, _DIMENSION)
+    test_db.execute(
+        update(VectorStore)
+        .where(VectorStore.id == store_id)
+        .values(index_version=version, collection_name=name, collection_created=True)
+    )
+    test_db.commit()
+
+
+def _publications(test_db: Session, file_id: str) -> list[tuple[int, uuid.UUID, int, int]]:
+    test_db.expire_all()
+    rows = test_db.execute(
+        select(VectorStoreFilePublication)
+        .where(VectorStoreFilePublication.file_id == file_id)
+        .order_by(VectorStoreFilePublication.index_version)
+    ).scalars()
+    return [(row.index_version, row.generation, row.chunk_count, row.usage_bytes) for row in rows]
+
+
+def test_a_completed_file_is_recorded_for_the_index_it_was_written_to(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    assert _publications(test_db, file_id) == []
+    # Whatever this index was recorded as serving before is replaced.
+    test_db.add(
+        VectorStoreFilePublication(
+            vector_store_id=ready,
+            file_id=file_id,
+            index_version=1,
+            generation=uuid.uuid4(),
+            chunk_count=9,
+            usage_bytes=9,
+        )
+    )
+    test_db.commit()
+    assert _run(client, _worker(client, fake_db)) is True
+
+    row = test_db.get(VectorStoreFile, (ready, file_id))
+    assert row is not None and row.published_generation is not None
+    assert _publications(test_db, file_id) == [(1, row.published_generation, row.chunk_count, row.usage_bytes)]
+
+    assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    assert _publications(test_db, file_id) == []
+
+
+@pytest.mark.parametrize("by_filter", [True, False])
+def test_completing_a_file_leaves_its_chunks_in_the_stores_other_index_alone(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    by_filter: bool,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    other = _other_index(test_db, fake_db, ready, file_id, version=2)
+    test_db.add(
+        VectorStoreFilePublication(
+            vector_store_id=ready, file_id=file_id, index_version=2, generation=other, chunk_count=2, usage_bytes=20
+        )
+    )
+    test_db.commit()
+    superseded = _other_index(test_db, fake_db, ready, file_id, version=1)
+    if not by_filter:
+        fake_db.state.capabilities -= {Capability.DELETE_BY_FILTER}
+    # Read from the server, not from what the connection recorded when it was tested.
+    test_db.execute(sql("UPDATE vector_database_connections SET capabilities = NULL"))
+    test_db.commit()
+
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert len(fake_db.state.collections[f"otari_{ready}_v2"]) == 2
+    kept = {point.metadata["ingestion_id"] for point in _points(fake_db, ready).values()}
+    assert str(superseded) not in kept and len(kept) == 1
+    assert [version for version, *_ in _publications(test_db, file_id)] == [1, 2]
+
+
+@pytest.mark.parametrize("renamed", [False, True])
+@pytest.mark.parametrize("by_filter", [True, False])
+def test_a_failed_files_chunks_are_deleted_from_each_index_that_holds_them(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    by_filter: bool,
+    renamed: bool,
+) -> None:
+    """A file part way into one index when the store moved to the next, where it then fails for good."""
+    if renamed:
+        _rename_collection(test_db, fake_db, ready)
+    file_id = _attach(client, api_key_header, ready)
+    _other_index(test_db, fake_db, ready, file_id, version=1)
+    # Another index serves this one, so it stands.
+    served = _other_index(test_db, fake_db, ready, file_id, version=3)
+    test_db.add(
+        VectorStoreFilePublication(
+            vector_store_id=ready, file_id=file_id, index_version=3, generation=served, chunk_count=2, usage_bytes=20
+        )
+    )
+    _move_store(test_db, fake_db, ready, 2)
+    if not by_filter:
+        fake_db.state.capabilities -= {Capability.DELETE_BY_FILTER}
+    test_db.execute(sql("UPDATE vector_database_connections SET capabilities = NULL"))
+    test_db.commit()
+    embeddings.error = ProviderError("refused", provider_name="openai", status_code=400)
+
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert _file(client, api_key_header, ready, file_id)["status"] == "failed"
+    test_db.expire_all()
+    held = {version: len(fake_db.state.collections[_name_in(test_db, ready, version)]) for version in (1, 2, 3)}
+    assert held == {1: 0, 2: 0, 3: 2}
+    assert len(fake_db.state.collections) == 3
+
+
+def test_a_worker_that_loses_its_claim_while_failing_leaves_the_files_next_attachment_alone(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    drop_checkpoint = VectorStoreIngestion._drop_checkpoint
+    later: list[uuid.UUID] = []
+
+    def attach_again() -> None:
+        assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+        again = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
+        assert again.status_code == 200, again.text
+        later.append(_other_index(test_db, fake_db, ready, file_id, version=1))
+
+    async def then_attach_again(self: VectorStoreIngestion, claim: Any) -> uuid.UUID:
+        dropped = await drop_checkpoint(self, claim)
+        await asyncio.to_thread(attach_again)
+        return dropped
+
+    monkeypatch.setattr(VectorStoreIngestion, "_drop_checkpoint", then_attach_again)
+    embeddings.error = ProviderError("refused", provider_name="openai", status_code=400)
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert {point.metadata["ingestion_id"] for point in _points(fake_db, ready).values()} == {str(later[0])}
+
+
+@pytest.mark.parametrize("old_index_gone", [False, True])
+def test_kept_chunks_are_swept_from_the_index_they_were_written_to(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    old_index_gone: bool,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 0.0}, headers=master_key_header)
+    budget_id = budget.json()["budget_id"]
+
+    def refuse_from_now_on() -> None:
+        test_db.execute(update(_user_table()).where(_user_table().c.user_id == "default").values(budget_id=budget_id))
+        test_db.commit()
+
+    embeddings.before = refuse_from_now_on
+    clock = Clock()
+    worker = _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)
+    assert _run(client, worker) is True
+    assert len(_points(fake_db, ready)) == 1
+    _move_store(test_db, fake_db, ready, 2)
+    _other_index(test_db, fake_db, ready, file_id, version=2)
+    if old_index_gone:
+        del fake_db.state.collections[f"otari_{ready}_v1"]
+
+    clock.now += timedelta(days=8)
+    assert _sweep(client, worker) is True
+
+    assert _points(fake_db, ready) == {}
+    assert fake_db.state.collections[f"otari_{ready}_v2"] == {}
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    # A collection missing under a store that remains is not proof its chunks are gone, so the sweep comes back.
+    assert (job.kept_until is None) is not old_index_gone
+
+
+def test_a_database_that_stops_answering_after_a_missing_index_holds_back_the_other_kept_files(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    clock = Clock()
+    first, _worker_of_first, lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, ready, test_db, clock
+    )
+    lift()
+    other = _store(client, api_key_header)
+    second, _worker_of_second, _lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, other, test_db, clock
+    )
+    for store_id, file_id in ((ready, first), (other, second)):
+        _move_store(test_db, fake_db, store_id, 2)
+        _other_index(test_db, fake_db, store_id, file_id, version=2)
+        # Its chunks go first, by index version, and a missing collection is that index's own trouble.
+        del fake_db.state.collections[f"otari_{store_id}_v1"]
+
+    def unreachable() -> None:
+        raise VectorDatabaseError("fake", None, "network")
+
+    fake_db.state.before_delete = unreachable
+    worker = _worker(client, fake_db, clock=clock)
+    clock.now += timedelta(days=8)
+    assert _sweep(client, worker) is True
+    assert _sweep(client, worker) is False
+
+
+@pytest.mark.parametrize(("dropping", "dropped"), [(1, True), (3, False)])
+def test_a_forgotten_stores_collection_is_dropped_only_if_a_removal_names_that_one(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    test_db: Session,
+    dropping: int,
+    dropped: bool,
+) -> None:
+    """A store that has dropped one of its indexes and is then forgotten was not deleted: its other collection
+    stays, as forgetting promises."""
+    _connect(client, master_key_header, workspace_id, None)
+    store_id = _store(client, api_key_header)
+    _attach(client, api_key_header, store_id)
+
+    def forget_store() -> None:
+        test_db.execute(delete(VectorStore).where(VectorStore.id == store_id))
+        test_db.add(
+            VectorStoreLeftover(
+                workspace_id=uuid.UUID(workspace_id),
+                vector_store_id=store_id,
+                collection_names=[f"otari_{store_id}_v{dropping}"],
+                generations=[],
+            )
+        )
+        test_db.commit()
+
+    fake_db.state.after_create = forget_store
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert (f"otari_{store_id}_v1" not in fake_db.state.collections) is dropped

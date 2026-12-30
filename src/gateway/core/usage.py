@@ -6,10 +6,14 @@ import math
 from typing import Any
 
 from any_llm.types.completion import CompletionUsage
+from openai.types.responses.response_usage import InputTokensDetails
+from openresponses_types.types import InputTokensDetails as OpenResponsesInputTokensDetails
+from pydantic import Field
 
 
 class GatewayUsage(CompletionUsage):
     cache_read_tokens: int = 0
+    cache_read_tokens_reported: bool = Field(default=True, exclude=True)
     cache_write_tokens: int = 0
     cache_write_1h_tokens: int = 0
     cache_tokens_in_prompt: bool = True
@@ -75,6 +79,7 @@ class GatewayUsage(CompletionUsage):
         """An explicit 0 is honored and does not trigger the fallback to what ``usage`` already
         carries.
         """
+        cache_read_tokens_reported = cache_read_tokens is not None or cache_read_tokens_reported_of(usage)
         if cache_read_tokens is None:
             cache_read_tokens = cache_read_tokens_of(usage)
         if cache_write_tokens is None:
@@ -95,6 +100,7 @@ class GatewayUsage(CompletionUsage):
             completion_tokens_details=usage.completion_tokens_details,
             prompt_tokens_details=usage.prompt_tokens_details,
             cache_read_tokens=cache_read_tokens,
+            cache_read_tokens_reported=cache_read_tokens_reported,
             cache_write_tokens=cache_write_tokens,
             cache_write_1h_tokens=cache_write_1h_tokens,
             cache_tokens_in_prompt=cache_tokens_in_prompt,
@@ -121,6 +127,29 @@ def cache_read_tokens_of(usage: CompletionUsage) -> int:
     if usage.prompt_tokens_details is not None:
         return usage.prompt_tokens_details.cached_tokens or 0
     return 0
+
+
+def cache_read_tokens_reported_of(usage: CompletionUsage) -> bool:
+    """Whether the provider actually reported a cache-read count, rather than omitting it."""
+    if isinstance(usage, GatewayUsage):
+        return usage.cache_read_tokens_reported
+    details = usage.prompt_tokens_details
+    return details is not None and details.cached_tokens is not None
+
+
+def reported_cache_read_tokens_of(usage: CompletionUsage) -> int | None:
+    """The cache-read count for tracing, or None when the provider did not report one."""
+    return cache_read_tokens_of(usage) if cache_read_tokens_reported_of(usage) else None
+
+
+def reported_responses_cache_read_tokens_of(
+    details: InputTokensDetails | OpenResponsesInputTokensDetails | None,
+) -> int | None:
+    # The Responses SDK requires a numeric cached_tokens field on the wire.
+    # Synthesized defaults keep the field unset internally.
+    if details is None or "cached_tokens" not in details.model_fields_set:
+        return None
+    return details.cached_tokens
 
 
 def cache_write_tokens_of(usage: CompletionUsage) -> int:

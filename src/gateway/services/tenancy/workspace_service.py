@@ -252,6 +252,8 @@ class WorkspaceService:
                 if clash is not None:
                     raise WorkspaceAlreadyExistsError(new_name)
 
+        # Read now: a rollback expires the row, and an async session cannot reload it on access.
+        attempted_name = str(update_data.get("name", workspace.name))
         try:
             async with self._uow:
                 await self.workspaces.lock(workspace.id)
@@ -267,7 +269,7 @@ class WorkspaceService:
                         raise WorkspaceAlreadyExistsError(update_data["name"])
                 updated = await self.workspaces.update_workspace(current, update_data)
         except IntegrityError:
-            raise WorkspaceAlreadyExistsError(str(update_data.get("name", workspace.name))) from None
+            raise WorkspaceAlreadyExistsError(attempted_name) from None
         if narrows and stop_content is not None:
             await stop_content(workspace.id)
         return WorkspacePublic.model_validate(updated)

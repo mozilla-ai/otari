@@ -15,9 +15,9 @@ from gateway.core.metered_pricing import (
     ChargeLine,
     Direction,
     billable_usage_of,
-    calculate_metered_cost,
+    effective_rates,
     meter_cost,
-    price_billable_usage,
+    price_at_rates,
     price_request,
     priced_per_request,
     quantize_cost,
@@ -129,23 +129,27 @@ def estimate_settles(rate: ModelPricing | None) -> bool:
 
 def price_completion(
     rate: ModelPricing, usage: CompletionUsage | None, *, succeeded: bool, facts: PriceFacts = NO_FACTS
-) -> tuple[Decimal, dict[str, int], list[ChargeLine]] | None:
+) -> tuple[Decimal, dict[str, int], list[ChargeLine], dict[str, Decimal]] | None:
     """A per-request rate settles nothing for a failed call; any other rate the token meters read
     settles reported usage, failed calls included.
     """
-    context = billable_usage_of(usage).total_input_tokens if usage is not None else facts.context
+    tokens = billable_usage_of(usage) if usage is not None else None
+    context = tokens.total_input_tokens if tokens is not None else facts.context
+    token_rates: dict[str, Decimal] = {}
     applied = apply_rules(rate, replace(facts, context=context))
     rate = applied.rate
     if priced_per_request(rate):
         priced = price_request(rate) if succeeded else None
-    elif usage is None or not has_completion_meter(rate):
+    elif tokens is None or not has_completion_meter(rate):
         priced = None
     else:
-        priced = calculate_metered_cost(rate, usage)
+        rates = effective_rates(rate, tokens.total_input_tokens)
+        priced = price_at_rates(rates, tokens)
+        token_rates = rates.token_rates(tokens)
     if priced is None:
         return None
     cost, meters, lines = priced
-    return cost, meters, applied.explain(lines)
+    return cost, meters, applied.explain(lines), token_rates
 
 
 def can_price(
@@ -219,8 +223,9 @@ def _charge_tokens(rate: ModelPricing, _: dict[str, int], tokens: BillableUsage 
         return None
     if tokens is None or (tokens.total_input_tokens <= 0 and tokens.completion_tokens <= 0):
         return UsageCharge(Decimal(0), {}, []) if _free(rate, input_rate) else None
-    cost, meters, lines = price_billable_usage(rate, tokens)
-    return UsageCharge(cost, meters, lines)
+    rates = effective_rates(rate, tokens.total_input_tokens)
+    cost, meters, lines = price_at_rates(rates, tokens)
+    return UsageCharge(cost, meters, lines, rates.token_rates(tokens))
 
 
 def _free(rate: ModelPricing, input_rate: Decimal) -> bool:

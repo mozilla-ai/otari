@@ -39,6 +39,11 @@ NETWORK_DEADLINE_SECONDS = 5.0
 MAX_PINNED_POOLS = 100
 _MAX_DECODE_CHUNK_BYTES = 64 * 1024
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_DECODABLE_CODINGS = frozenset({"gzip", "x-gzip", "deflate"})
+# The IANA content codings, less identity.
+_REGISTERED_CODINGS = _DECODABLE_CODINGS | frozenset(
+    {"aes128gcm", "br", "compress", "dcb", "dcz", "exi", "pack200-gzip", "x-compress", "zstd"}
+)
 
 T = TypeVar("T")
 PoolKey: TypeAlias = tuple[str, str, int, str]
@@ -130,7 +135,7 @@ def blocked_address_reason(address: IPAddress) -> str | None:
         return "link-local"
     if address.is_multicast:
         return "multicast"
-    if address.is_private:
+    if address.is_private or (isinstance(address, ipaddress.IPv6Address) and address.is_site_local):
         return "private"
     if address.is_reserved:
         return "reserved"
@@ -626,23 +631,29 @@ async def _iter_bounded_decoded_chunks(
     *,
     chunk_size: int,
 ) -> AsyncIterator[bytes]:
+    # Any other name says nothing about the bytes, which httpx too reads as they are.
     encodings = [
-        encoding.strip().lower()
+        name
         for value in response.headers.get_list("content-encoding")
         for encoding in value.split(",")
-        if encoding.strip()
+        if (name := encoding.strip().lower()) in _REGISTERED_CODINGS
     ]
-    if not encodings or encodings == ["identity"]:
+    if not encodings:
         async for raw_chunk in response.aiter_raw(chunk_size=chunk_size):
             yield raw_chunk
         return
-    if len(encodings) != 1 or encodings[0] not in {"gzip", "x-gzip", "deflate"}:
-        raise ContentDecodingError("response uses an unsupported content encoding")
+    if len(encodings) != 1 or encodings[0] not in _DECODABLE_CODINGS:
+        # A body with no bytes is empty whatever it is labelled.
+        async for _ in response.aiter_raw(chunk_size=chunk_size):
+            raise ContentDecodingError("response uses an unsupported content encoding")
+        return
 
     encoding = encodings[0]
+    received = False
     decompressor = zlib.decompressobj(zlib.MAX_WBITS | 16 if encoding in {"gzip", "x-gzip"} else zlib.MAX_WBITS)
     can_retry_raw_deflate = encoding == "deflate"
     async for raw_chunk in response.aiter_raw(chunk_size=chunk_size):
+        received = True
         pending = raw_chunk
         while pending:
             try:
@@ -660,7 +671,7 @@ async def _iter_bounded_decoded_chunks(
             pending = decompressor.unconsumed_tail
             if decoded:
                 yield decoded
-    if not decompressor.eof or decompressor.unused_data:
+    if received and (not decompressor.eof or decompressor.unused_data):
         raise ContentDecodingError("response content encoding is incomplete or has trailing data")
 
 

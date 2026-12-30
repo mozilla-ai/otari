@@ -4,18 +4,26 @@ plaintext.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
+from datetime import datetime
 from decimal import Decimal
 from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 from gateway.core.metered_pricing import billable_usage
 from gateway.log_config import logger
-from gateway.ports.billing_port import NO_TOOLS
+from gateway.ports.billing_port import NO_TOOLS, ToolUse
+from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE
 from gateway.services.inference._deployment_funding import DeploymentCharge
-from gateway.services.pricing import price_usage
+from gateway.services.pricing import ModelSearchRate, PriceFacts, ToolCharges, model_search_rate, price_usage
 from gateway.services.pricing_service import ResolvedPricing, pricing_provenance
+from gateway.services.tool_usage import ToolUsageTally
+from gateway.types.tool_charges import LabelCalls
+
+PriceToolCalls = Callable[[Sequence[LabelCalls], datetime, ModelSearchRate | None], Awaitable[ToolCharges]]
+
+_PROVIDER = "tinfoil"
 
 if TYPE_CHECKING:
     from gateway.models.usage import UsageLog
@@ -40,6 +48,7 @@ class TinfoilSettlement:
         refund: Callable[[], Awaitable[None]],
         savepoint: Callable[[], AbstractAsyncContextManager[object]],
         discard: Callable[[], Awaitable[None]],
+        price_tools: PriceToolCalls,
         label: str,
         hold: Decimal,
         hold_tokens: int,
@@ -55,15 +64,16 @@ class TinfoilSettlement:
         self._hold_tokens = hold_tokens
         self._log_writer = log_writer
         self._discard = discard
+        self._price_tools = price_tools
         self.settled = False
 
-    async def charge(self, cost: Decimal | None, *, tokens: int) -> None:
+    async def charge(self, cost: Decimal | None, *, tokens: int, tools: Mapping[str, ToolUse] = NO_TOOLS) -> None:
         if self.settled:
             return
         if self._deployment_charge is not None:
             await self._deployment_charge.settle(
                 cost,
-                tools=NO_TOOLS,
+                tools=tools,
                 model=self._model,
                 description=self._label,
                 expects_cost=True,
@@ -93,13 +103,13 @@ class TinfoilSettlement:
         """
         refunds = _refunds(upstream)
         try:
-            row, cost, tokens = self._decide(
+            row, cost, tokens, tools = await self._decide(
                 upstream, refunds=refunds, usage_row=usage_row, pricing_found=pricing_found
             )
             if refunds:
                 await self.refund()
             else:
-                await self.charge(cost, tokens=tokens)
+                await self.charge(cost, tokens=tokens, tools=tools)
         except Exception as exc:
             if self.settled:
                 logger.error("Settled a Tinfoil request for %s, then failed (%s)", self._label, type(exc).__name__)
@@ -133,14 +143,14 @@ class TinfoilSettlement:
                 "Settled a Tinfoil request for %s, then failed to record it (%s)", self._label, type(exc).__name__
             )
 
-    def _decide(
+    async def _decide(
         self,
         upstream: RelayedResponse,
         *,
         refunds: bool,
         usage_row: Callable[..., UsageLog],
         pricing_found: ResolvedPricing | None,
-    ) -> tuple[UsageLog, Decimal | None, int]:
+    ) -> tuple[UsageLog, Decimal | None, int, Mapping[str, ToolUse]]:
         usage = upstream.usage
         sealed = upstream.sealed
         status_code = upstream.status_code
@@ -154,7 +164,7 @@ class TinfoilSettlement:
                 ),
                 status_code=status_code,
             )
-            return row, None, 0
+            return row, None, 0, NO_TOOLS
         if usage is None:
             logger.warning("Tinfoil reported no usage for %s (%s); charging the reservation", self._label, status_code)
             # An answer the enclave did not encrypt was never relayed, so the client was not served.
@@ -165,7 +175,7 @@ class TinfoilSettlement:
                 error_message="Tinfoil reported no usage; charged the reservation",
                 status_code=status_code,
             )
-            return row, self._hold, self._hold_tokens
+            return row, self._hold, self._hold_tokens, NO_TOOLS
         if usage.model is not None and usage.model != self._model:
             # The enclave refuses a body naming another model than the header, so the admitted
             # model's rate cannot be trusted here.
@@ -178,9 +188,108 @@ class TinfoilSettlement:
                 error_message="Tinfoil reported usage for another model; charged the reservation",
                 status_code=status_code,
             )
-            return row, self._hold, self._hold_tokens
-        cost, row = _priced_row(usage, pricing_found, usage_row, status_code)
-        return row, cost, usage.total_tokens
+            return row, self._hold, self._hold_tokens, NO_TOOLS
+        cost, row, tools = await self._priced_row(usage, pricing_found, usage_row, status_code)
+        return row, cost, usage.total_tokens, tools
+
+    async def _priced_row(
+        self,
+        usage: TinfoilUsage,
+        pricing_found: ResolvedPricing | None,
+        usage_row: Callable[..., UsageLog],
+        status_code: int,
+    ) -> tuple[Decimal | None, UsageLog, Mapping[str, ToolUse]]:
+        """Tinfoil bills a request that searched once, however many searches the model ran."""
+        pricing = pricing_found.pricing if pricing_found is not None else None
+        tokens = billable_usage(
+            input_tokens=usage.prompt_tokens,
+            output_tokens=usage.completion_tokens,
+            cache_tokens_included=True,
+            cache_read_tokens=usage.cached_prompt_tokens,
+        )
+        charge = price_usage(pricing, tokens=tokens, units={})
+        row = usage_row(
+            "success",
+            prompt_tokens=usage.prompt_tokens,
+            completion_tokens=usage.completion_tokens,
+            total_tokens=usage.total_tokens,
+            cache_read_tokens=usage.cached_prompt_tokens,
+            status_code=status_code,
+        )
+        row.cache_tokens_in_prompt = True
+        cost: Decimal | None
+        token_rates = charge.token_rates if charge is not None else {}
+        paid_tools: Mapping[str, ToolUse] = NO_TOOLS
+        if charge is None:
+            cost = usage.cost_usd
+        else:
+            cost = charge.cost + (usage.other_cost_usd or Decimal(0))
+            row.billing_meters, row.pricing_breakdown = dict(charge.meters) or None, list(charge.lines) or None
+            if usage.web_search_calls:
+                searched = await self._price_search(
+                    row, pricing_found, facts=PriceFacts(context=tokens.total_input_tokens)
+                )
+                if searched is None:
+                    # Tinfoil counts the search only in its own total, so an unpriced one is charged at
+                    # least that.
+                    if usage.cost_usd is not None and usage.cost_usd > cost:
+                        cost, token_rates = usage.cost_usd, {}
+                else:
+                    cost += searched[0]
+                    paid_tools = searched[1]
+        if cost is not None:
+            row.cost = cost
+            row.calculated_at = row.timestamp
+            row.token_rates = dict(token_rates)
+            if row.tool_cost is None and not (charge is not None and usage.web_search_calls):
+                # A search whose price lookup failed leaves the tool part unknown.
+                row.tool_cost = Decimal(0)
+            if self._deployment_charge is not None:
+                row.deployment_paid_cost = cost
+        if charge is not None and pricing_found is not None:
+            row.pricing_source, row.pricing_reference, row.pricing_effective_at = pricing_provenance(pricing_found)
+        return cost, row, paid_tools
+
+    async def _price_search(
+        self, row: UsageLog, pricing_found: ResolvedPricing | None, *, facts: PriceFacts
+    ) -> tuple[Decimal, Mapping[str, ToolUse]] | None:
+        """``None`` when nothing prices the search or the lookup failed. Never raises: the response is
+        already served.
+        """
+        tally = ToolUsageTally()
+        tally.record_provider_searches(
+            _PROVIDER, 1, deployment_paid=self._deployment_charge is not None, per_request=True
+        )
+        meters = tally.meters()
+        row.billing_meters = {**(row.billing_meters or {}), TOOL_METER_NAMESPACE: meters}
+        try:
+            charges = await self._price_tools(
+                tally.label_calls(),
+                row.timestamp,
+                model_search_rate(pricing_found.pricing, pricing_found.source, facts=facts)
+                if pricing_found is not None
+                else None,
+            )
+        except Exception as exc:
+            logger.error("Could not price Tinfoil's web search for %s (%s)", self._label, type(exc).__name__)
+            # Nothing is staged yet, and a savepoint could not recover a lost connection.
+            await self._discard()
+            return None
+        for tool_name, unit_rate in charges.unit_rates.items():
+            if tool_name in meters:
+                meters[tool_name]["unit_rate"] = float(unit_rate)
+        row.pricing_breakdown = [*(row.pricing_breakdown or []), *charges.lines]
+        row.tool_cost = charges.total
+        if charges.unpriced:
+            logger.warning(
+                "Tinfoil's web search for %s has no price and no default; charging at least what Tinfoil reports",
+                self._label,
+            )
+            return None
+        tools = {
+            name: ToolUse(calls=calls, amount=amount) for name, (calls, amount) in charges.deployment_paid_tools.items()
+        }
+        return charges.total, tools
 
 
 def _refunds(upstream: RelayedResponse) -> bool:
@@ -190,47 +299,3 @@ def _refunds(upstream: RelayedResponse) -> bool:
     refused = HTTPStatus.BAD_REQUEST <= status_code < HTTPStatus.INTERNAL_SERVER_ERROR
     never_decrypted = status_code >= HTTPStatus.INTERNAL_SERVER_ERROR and not upstream.sealed
     return refused or never_decrypted
-
-
-def _priced_row(
-    usage: TinfoilUsage,
-    pricing_found: ResolvedPricing | None,
-    usage_row: Callable[..., UsageLog],
-    status_code: int,
-) -> tuple[Decimal | None, UsageLog]:
-    pricing = pricing_found.pricing if pricing_found is not None else None
-    charge = price_usage(
-        pricing,
-        tokens=billable_usage(
-            input_tokens=usage.prompt_tokens,
-            output_tokens=usage.completion_tokens,
-            cache_tokens_included=True,
-            cache_read_tokens=usage.cached_prompt_tokens,
-        ),
-        units={},
-    )
-    cost: Decimal | None
-    if charge is not None:
-        cost = charge.cost + (usage.other_cost_usd or Decimal(0))
-        # Tinfoil counts web searches only in its own total, so a searching request is charged at
-        # least that.
-        if usage.web_search_calls and usage.cost_usd is not None:
-            cost = max(cost, usage.cost_usd)
-    else:
-        cost = usage.cost_usd
-    row = usage_row(
-        "success",
-        prompt_tokens=usage.prompt_tokens,
-        completion_tokens=usage.completion_tokens,
-        total_tokens=usage.total_tokens,
-        cache_read_tokens=usage.cached_prompt_tokens,
-        status_code=status_code,
-    )
-    if cost is not None:
-        row.cost = cost
-        row.calculated_at = row.timestamp
-    if charge is not None and pricing_found is not None:
-        row.pricing_source, row.pricing_reference, row.pricing_effective_at = pricing_provenance(pricing_found)
-        if charge.meters:
-            row.billing_meters, row.pricing_breakdown = dict(charge.meters), charge.lines
-    return cost, row

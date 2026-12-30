@@ -6,7 +6,7 @@ from sqlalchemy import ColumnElement, delete, false, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.core.sql import dialect_name
+from gateway.core.sql import dialect_name, utc_bound
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.users import User
 from gateway.repositories.base_repository import BaseRepository
@@ -43,7 +43,7 @@ class EndUserRepository(BaseRepository[User, Never, Never]):
             select(User)
             .where(
                 *_live_end_users(owner_user_id, external_id=external_id, budget_id=budget_id, blocked=blocked),
-                *([User.created_at < created_before] if created_before is not None else []),
+                *([User.created_at < utc_bound(created_before)] if created_before is not None else []),
             )
             .order_by(User.created_at, User.user_id)
             .offset(skip)

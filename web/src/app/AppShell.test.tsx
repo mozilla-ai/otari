@@ -2355,3 +2355,195 @@ describe("the settings rail", () => {
     expect(screen.getByRole("button", { name: /^Account:/ })).toHaveFocus()
   })
 })
+
+describe("AppShell settings search", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    window.localStorage.clear()
+  })
+
+  const field = () =>
+    screen.findByRole("combobox", { name: "Search all settings" })
+  const groups = () =>
+    screen.queryByRole("navigation", { name: "Sidebar" }) !== null
+
+  it("takes / on a settings page, and Enter opens the first result", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), { url: "/settings" })
+    await screen.findByRole("link", { name: "Members & roles" })
+
+    await user.keyboard("/")
+    expect(await field()).toHaveFocus()
+
+    await user.keyboard("members")
+    expect(groups()).toBe(false)
+    expect(
+      screen.getByRole("option", { name: /^Members & roles/ }),
+    ).toHaveAttribute("aria-selected", "true")
+
+    await user.keyboard("{Enter}")
+    expect(await screen.findByText("MEMBERS PAGE")).toBeInTheDocument()
+    expect(await field()).toHaveValue("")
+    expect(groups()).toBe(true)
+    expect(screen.getByRole("main")).toHaveFocus()
+  })
+
+  it("reaches a page of the shut Deployment group", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), { url: "/organization/members" })
+    await screen.findByRole("button", { name: "Deployment" })
+
+    await user.type(await field(), "blocked emails")
+    const result = screen.getByRole("option", { name: /^Blocked emails/ })
+    expect(result).toHaveAttribute("href", "/admin/accounts")
+  })
+
+  it.each([
+    ["desktop", false],
+    ["phone", true],
+  ])("outlines a clicked setting on its page, on a %s", async (_, isPhone) => {
+    mockMatchMedia(isPhone)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), {
+      url: "/account",
+      page: <h2>Dashboard password</h2>,
+    })
+    if (isPhone)
+      await user.click(screen.getByRole("button", { name: "Open navigation" }))
+    await user.type(await field(), "password")
+    await user.click(
+      screen.getByRole("option", { name: /^Dashboard password/ }),
+    )
+    await waitFor(() =>
+      expect(document.querySelector("[data-found]")).toHaveTextContent(
+        "Dashboard password",
+      ),
+    )
+    expect(
+      isPhone
+        ? screen.getByRole("button", { name: "Open navigation" })
+        : screen.getByRole("main"),
+    ).toHaveFocus()
+  })
+
+  it("finds the running gateway's config, and says how many it found", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), {
+      url: "/organization/members",
+      settings: {
+        ...SETTINGS_WITH_PRICING,
+        config: [
+          {
+            key: "forwarded_allow_ips",
+            description: "Proxies uvicorn trusts",
+          } as GatewaySettings["config"][number],
+        ],
+      },
+    })
+    await screen.findByRole("button", { name: "Deployment" })
+    await user.type(await field(), "uvicorn")
+    expect(
+      await screen.findByRole("option", { name: /^forwarded_allow_ips/ }),
+    ).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByText("1 result")).toBeInTheDocument()
+  })
+
+  it("moves the choice with the arrows, around the ends", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), { url: "/settings" })
+    await screen.findByRole("link", { name: "Members & roles" })
+
+    await user.type(await field(), "web search")
+    const options = screen.getAllByRole("option")
+    expect(options.length).toBeGreaterThan(1)
+    expect(screen.getByText(`${options.length} results`)).toBeInTheDocument()
+
+    await user.keyboard("{ArrowUp}")
+    const last = screen.getAllByRole("option").at(-1)
+    expect(last).toHaveAttribute("aria-selected", "true")
+    expect(await field()).toHaveAttribute("aria-activedescendant", last?.id)
+
+    await user.keyboard("{ArrowDown}")
+    expect(screen.getAllByRole("option")[0]).toHaveAttribute(
+      "aria-selected",
+      "true",
+    )
+  })
+
+  it("finds no operator page for someone who operates nothing", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), {
+      url: "/organization/members",
+      operator: false,
+    })
+    await screen.findByRole("link", { name: "Members & roles" })
+
+    await user.type(await field(), "blocked emails")
+    expect(screen.queryByRole("option")).toBeNull()
+    expect(screen.getByText("No settings found")).toBeInTheDocument()
+
+    await user.keyboard("{Escape}")
+    expect(await field()).toHaveValue("")
+    expect(groups()).toBe(true)
+  })
+
+  it("leaves / alone in a dialog", async () => {
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), {
+      url: "/settings",
+      page: (
+        <div role="dialog" aria-label="Edit">
+          <button type="button">Inside</button>
+        </div>
+      ),
+    })
+    await field()
+    await user.click(screen.getByRole("button", { name: "Inside" }))
+    await user.keyboard("/")
+    expect(screen.getByRole("button", { name: "Inside" })).toHaveFocus()
+  })
+
+  it("is not on the workspace rail", async () => {
+    mockMatchMedia(false)
+    await renderShell()
+    await screen.findByRole("link", { name: "API keys" })
+    expect(
+      screen.queryByRole("combobox", { name: "Search all settings" }),
+    ).toBeNull()
+  })
+
+  it("opens a collapsed rail from its icon and takes focus", async () => {
+    window.localStorage.setItem("otari.dashboard.sidebarCollapsed", "1")
+    mockMatchMedia(false)
+    const user = userEvent.setup()
+    await renderShell(bootstrap(), { url: "/settings" })
+
+    await user.click(
+      await screen.findByRole("button", { name: "Search all settings" }),
+    )
+    expect(await field()).toHaveFocus()
+  })
+
+  it("on a phone clears on Escape before the drawer closes a level", async () => {
+    mockMatchMedia(true)
+    const user = userEvent.setup()
+    await renderShell()
+    await user.click(screen.getByRole("button", { name: "Open navigation" }))
+    await screen.findByRole("link", { name: "API keys" })
+    await openSettingsLevel(user)
+
+    await user.type(await field(), "memb")
+    await user.keyboard("{Escape}")
+    expect(await field()).toHaveValue("")
+
+    await user.keyboard("{Escape}")
+    expect(await screen.findByRole("link", { name: "API keys" })).toBeVisible()
+  })
+})

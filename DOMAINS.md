@@ -183,13 +183,14 @@ Vector stores in OpenAI's shapes, whose chunk text and vectors live in a
 database the tenant runs, reached through `any-vector`. This domain keeps the
 bookkeeping only: each workspace's database connection (its key encrypted as a
 provider key is), the stores, the files attached to them, the chunk ids written
-for each file and index version, and the ingestion jobs a worker claims. It
-never stores document text or a vector.
+for each file and index version, the generation of a file each index serves, and
+the ingestion jobs a worker claims. It never stores document text or a vector.
 
 A connection's `api_base` is a tenant's, so it is held to public addresses and
 dialed through the providers domain's pinned transport (a subclass of it that
-also admits PUT, which vector databases write with); the database an operator
-configures may be private. Attaching a file asks the files domain, through
+also admits PUT, which vector databases write with), or, for PostgreSQL, through
+connection pools that resolve and check the host for every new connection and
+verify its certificate; the database an operator configures may be private. Attaching a file asks the files domain, through
 `FileService`, whether the caller may read it. Removing a file from a store, or
 deleting the store, drops the rows at once and leaves a record in
 `vector_store_leftovers`, with no foreign keys, of the generations, chunk ids or
@@ -209,6 +210,14 @@ private to the user who created it unless that user shares it with the
 workspace. The workspace's managers can list and delete any store, private ones
 included, through routes that show none of a private one's files. Account deletion, in the identity domain, clears the creator through
 an interface it defines (`CreatedRecords`) and leaves the store private.
+
+A re-index moves a store to another embedding model through a second index the
+ingestion workers fill while the first keeps serving searches. Whether the
+calling key may pay for one is asked through an interface the route supplies
+(`ReindexPayments`), and how many of the workspace's keys may search the new
+model through the api-keys domain's `ApiKeyService`. Moving a whole workspace
+starts one such run per store and records nothing of its own. Going back to the
+index a re-index left is a re-index of its own, aimed at that index.
 
 Search embeds the query through an interface the caller supplies
 (`QueryEmbedder`), so the route, or a model's tool, decides how it is billed. It

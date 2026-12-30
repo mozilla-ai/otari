@@ -2,7 +2,7 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Index, String, UniqueConstraint, Uuid, event, false, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -33,6 +33,9 @@ SIDE_CALL_ENDPOINTS = (FILE_SEARCH_EMBEDDING_ENDPOINT,)
 
 
 class UsageLog(Base):
+    # Settlement passes the full rates to the log writer in memory, including meters with no charge line.
+    token_rates = cast(dict[str, Decimal] | None, None)
+
     __tablename__ = "usage_logs"
     __table_args__ = (
         Index("ix_usage_logs_user_id_timestamp", "user_id", "timestamp"),

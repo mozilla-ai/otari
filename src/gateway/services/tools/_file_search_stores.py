@@ -30,6 +30,7 @@ from gateway.exceptions.vector_stores_exceptions import (
     VectorStoreModelUnavailableError,
     VectorStoreNotFoundError,
     VectorStoreSearchRefusedError,
+    WorkspacePostgresDisabledError,
 )
 from gateway.log_config import logger
 from gateway.schemas.vector_stores import SearchFilter, ShownAttributes, ShownText
@@ -64,6 +65,7 @@ _FAILURE_TAGS: tuple[tuple[type[Exception], str], ...] = (
     (VectorStoreSearchRefusedError, "search_refused"),
     (VectorStoreIndexMismatchError, "index_mismatch"),
     (VectorDatabaseTimeoutError, "database_timeout"),
+    (WorkspacePostgresDisabledError, "database_not_allowed"),
     (VectorDatabaseUnavailableError, "database_unavailable"),
 )
 # A store the call's deadline ran out before it reached.

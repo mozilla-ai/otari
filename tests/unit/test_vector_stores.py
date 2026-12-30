@@ -16,7 +16,7 @@ from any_vector import (
     ProviderTimeoutError,
     WriteNotConfirmedError,
 )
-from gateway.core.settings.vector_stores import VectorStoreSettings
+from gateway.core.settings.vector_stores import VectorStoreSettings, hosted_provider_at
 from gateway.exceptions.vector_stores_exceptions import VectorDatabaseSettingRefusedError
 from gateway.schemas.vector_stores import (
     AutoChunkingStrategy,
@@ -137,7 +137,19 @@ def test_the_resolved_database_never_prints_its_key_or_url() -> None:
 def test_the_operator_provider_must_be_one_any_vector_knows() -> None:
     assert VectorStoreSettings(vector_store_database_provider="qdrant").vector_store_database_provider == "qdrant"
     with pytest.raises(ValidationError, match="must be one of"):
-        VectorStoreSettings(vector_store_database_provider="pinecone")
+        VectorStoreSettings(vector_store_database_provider="another")
+
+
+def test_the_operator_region_must_be_one_the_provider_has() -> None:
+    settings = VectorStoreSettings(
+        vector_store_database_provider="pinecone",
+        vector_store_database_name="ours",
+        vector_store_database_region="gcp/europe-west4",
+    )
+    assert settings.vector_store_database_region == "gcp/europe-west4"
+    for provider, region in (("qdrant", "aws/us-east-1"), ("pinecone", "europe-west4")):
+        with pytest.raises(ValidationError, match="vector_store_database_region was refused"):
+            VectorStoreSettings(vector_store_database_provider=provider, vector_store_database_region=region)
 
 
 def test_ipv6_addresses_keep_their_brackets_in_the_identity() -> None:
@@ -159,7 +171,11 @@ def test_the_operator_url_may_not_carry_a_query_or_fragment() -> None:
     ("key", "shown"), [("abcd", None), ("x" * 19, None), ("x" * 16 + "wxyz", "wxyz"), (None, None)]
 )
 def test_a_short_key_shows_no_suffix(key: str | None, shown: str | None) -> None:
-    assert _last4(key) == shown
+    assert _last4("qdrant", key) == shown
+
+
+def test_a_password_shows_no_suffix_however_long() -> None:
+    assert _last4("pgvector", "x" * 40) is None
 
 
 def test_the_operator_defaults_have_the_create_requests_bounds() -> None:
@@ -274,3 +290,50 @@ def test_an_empty_database_key_is_still_no_key() -> None:
 )
 def test_an_address_is_compared_in_one_spelling(written: str, compared: str) -> None:
     assert comparable_address(written) == compared
+
+
+@pytest.mark.parametrize("scheme", ["http", "HTTP"])
+def test_the_deployments_pinecone_address_must_use_https(scheme: str) -> None:
+    with pytest.raises(ValidationError, match="must use https for pinecone"):
+        VectorStoreSettings(
+            vector_store_database_provider="pinecone",
+            vector_store_database_url=f"{scheme}://api.pinecone.io",
+            vector_store_database_name="ours",
+        )
+    kept = VectorStoreSettings(
+        vector_store_database_provider="qdrant", vector_store_database_url=f"{scheme}://qdrant.internal:6333"
+    )
+    assert kept.vector_store_database_url == f"{scheme}://qdrant.internal:6333"
+
+
+@pytest.mark.parametrize(
+    ("provider", "url"),
+    [
+        ("qdrant", "https://api.pinecone.io"),
+        ("qdrant", "http://API.Pinecone.io.:6333/path"),
+        ("qdrant", "https://api\u3002pinecone\u3002io"),
+        ("qdrant", "https://api\uff0epinecone\uff0eio"),
+        ("pgvector", "postgresql://otari@api.pinecone.io/app"),
+    ],
+)
+def test_the_deployments_address_of_a_hosted_provider_needs_that_provider(provider: str, url: str) -> None:
+    with pytest.raises(ValidationError, match="set vector_store_database_provider to pinecone"):
+        VectorStoreSettings(
+            vector_store_database_provider=provider, vector_store_database_url=url, vector_store_database_api_key="k"
+        )
+
+
+def test_every_provider_with_an_address_of_its_own_is_known_by_it() -> None:
+    for provider in AnyVector.get_supported_providers():
+        fixed = AnyVector.get_provider_metadata(provider).default_api_base
+        if fixed is not None:
+            assert hosted_provider_at(fixed) == provider
+    assert hosted_provider_at("https://api.pinecone.io.example.com") is None
+
+
+def test_a_deployment_address_whose_host_is_no_name_is_refused() -> None:
+    with pytest.raises(ValidationError, match="the host is not a valid name"):
+        VectorStoreSettings(
+            vector_store_database_provider="qdrant", vector_store_database_url="https://api\u3002\u3002example"
+        )
+    assert hosted_provider_at("https://b\u00fccher.example") is None

@@ -1,5 +1,6 @@
 """The MCP access rules: tool patterns, who decides on a server, and admission."""
 
+import asyncio
 import uuid
 from typing import Any, cast
 
@@ -7,7 +8,7 @@ import pytest
 
 from gateway.core.error_codes import REQUEST_MCP_SERVERS_DISALLOWED
 from gateway.exceptions.tools_exceptions import McpServerDeclarationError
-from gateway.models.mcp import McpServerConfig, ResolvedMcpServer
+from gateway.models.mcp import AttachedTimeBudget, McpServerConfig, ResolvedMcpServer
 from gateway.services.model_access import (
     MAX_MCP_TOOL_PATTERNS,
     McpAccess,
@@ -17,7 +18,7 @@ from gateway.services.model_access import (
     validate_mcp_tool_patterns,
 )
 from gateway.services.tenancy.workspace_mcp_server_service import RequestMcpServers, WorkspaceMcpServers
-from gateway.services.tools import admit_mcp_servers
+from gateway.services.tools import _mcp_admission, admit_mcp_servers
 from gateway.services.tools._mcp_admission import INLINE_MCP_SERVER_REFUSED_DETAIL
 from gateway.services.tools._mcp_sign_in import McpSignInNeeded, McpSignInReason
 
@@ -282,3 +283,25 @@ async def test_an_attached_server_whose_url_fails_its_check_is_left_out() -> Non
 
     assert admitted.servers is not None
     assert [server.name for server in admitted.servers] == ["fine"]
+
+
+@pytest.mark.asyncio
+async def test_attached_url_checks_that_run_together_charge_the_shared_budget_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def slow_check(url: str, **_kwargs: object) -> None:
+        await asyncio.sleep(3600 if "hangs" in url else 0.2)
+
+    monkeypatch.setattr(_mcp_admission, "validate_mcp_url", slow_check)
+    budget = AttachedTimeBudget(1.0)
+    servers = [
+        McpServerConfig(name=name, url=f"https://{name}.example.com/mcp", attached=True, attached_budget=budget)
+        for name in ("one", "two", "three")
+    ]
+
+    assert await _mcp_admission._safe_attached(servers, uuid.uuid4()) == servers
+    assert budget.left() > 0.6
+
+    hanging = McpServerConfig(name="hangs", url="https://hangs.example.com/mcp", attached=True, attached_budget=budget)
+    assert await _mcp_admission._safe_attached([*servers, hanging], uuid.uuid4()) == servers
+    assert budget.left() == 0.0

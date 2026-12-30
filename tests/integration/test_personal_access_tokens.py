@@ -9,7 +9,7 @@ from typing import Any, cast
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlmodel import col
@@ -18,8 +18,9 @@ from gateway.api.deps.auth import build_personal_access_token_service
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import PersonalAccessTokenSessionEndedError
-from gateway.models.identity import BlockedEmail, PersonalAccessToken
+from gateway.models.identity import BlockedEmail, EmailAssertion, OAuthIdentityLink, PersonalAccessToken
 from gateway.models.tenancy import OrganizationMember, User
+from gateway.repositories.identity import blocked_email_repository
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 from gateway.services.model_discovery_service import get_model_cache
 
@@ -228,6 +229,30 @@ def test_a_blocked_address_is_never_given_a_token(
     assert "blocked" in refused.json()["detail"]
 
 
+def test_a_blocked_address_carried_by_a_link_is_never_given_a_token(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """An account reached through a connection holds no address of its own, so its link is read."""
+    with db_session_factory() as db:
+        db.execute(update(User).where(col(User.id) == world.users["alpha_member"]).values(email=None))
+        db.add(
+            OAuthIdentityLink(
+                provider="acme-oidc",
+                subject="member-subject",
+                user_id=world.users["alpha_member"],
+                asserted_email="member@alpha.test",
+                email_assertion=EmailAssertion.VERIFIED,
+            )
+        )
+        db.commit()
+    with db_session_factory() as db:
+        db.add(BlockedEmail(pattern="member@alpha.test", reason=None, created_by_user_id=None))
+        db.commit()
+    refused = client.post(_TOKENS, json={"name": "blocked"}, headers=_session(world, "alpha_member"))
+    assert refused.status_code == 403, refused.text
+    assert "blocked" in refused.json()["detail"]
+
+
 @pytest.mark.asyncio
 async def test_a_session_that_ended_cannot_make_a_token(async_db: AsyncSession, world: _World) -> None:
     """The creation re-reads the session it authenticated with, so a cleanup cannot be outrun."""
@@ -236,6 +261,45 @@ async def test_a_session_that_ended_cannot_make_a_token(async_db: AsyncSession, 
     service = build_personal_access_token_service(UnitOfWork(async_db))
     with pytest.raises(PersonalAccessTokenSessionEndedError):
         await service.create(owner, name="late", lifetime=timedelta(days=1), session_token="not-a-live-session")
+
+
+@pytest.mark.asyncio
+async def test_no_address_can_be_blocked_while_a_token_is_being_made(
+    async_db: AsyncSession, world: _World, db_session_factory: Callable[[], Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The account holds no address of its own, so only the one its link carries is checked."""
+    with db_session_factory() as db:
+        db.execute(update(User).where(col(User.id) == world.users["alpha_member"]).values(email=None))
+        db.add(
+            OAuthIdentityLink(
+                provider="acme-oidc",
+                subject="member-subject",
+                user_id=world.users["alpha_member"],
+                asserted_email="member@alpha.test",
+                email_assertion=EmailAssertion.VERIFIED,
+            )
+        )
+        db.commit()
+    owner = await async_db.get(User, world.users["alpha_member"])
+    assert owner is not None and owner.email is None
+    service = build_personal_access_token_service(UnitOfWork(async_db))
+    add = service.tokens.add
+    could_block: list[bool] = []
+
+    async def add_while_another_blocks(**values: Any) -> PersonalAccessToken:
+        with db_session_factory() as other:
+            could_block.append(
+                bool(
+                    other.scalar(
+                        select(func.pg_try_advisory_xact_lock(blocked_email_repository._BLOCKLIST_LOCK_CLASS, 0))
+                    )
+                )
+            )
+        return await add(**values)
+
+    monkeypatch.setattr(service.tokens, "add", add_while_another_blocks)
+    await service.create(owner, name="held", lifetime=timedelta(days=1))
+    assert could_block == [False]
 
 
 def test_an_ended_token_makes_room_for_a_new_one(

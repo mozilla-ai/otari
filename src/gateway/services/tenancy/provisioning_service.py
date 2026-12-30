@@ -152,6 +152,13 @@ async def _provision(
                 created_by_user_id=None,
             )
 
+        # The default organization usually exists already, so no unique key separates two first
+        # requests: the lock does, and the second finds the first one's marker.
+        await organizations.lock_settings(organization.id)
+        winner = await load_bootstrap_identity(db)
+        if winner is not None:
+            return winner
+
         operator = await UserRepository(db).create_local_identity(
             full_name=OPERATOR_FULL_NAME,
             active_organization_id=organization.id,

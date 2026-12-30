@@ -27,6 +27,7 @@ from gateway.types.traces import (
     TraceWrite,
     is_endpoint,
     is_identifier,
+    rate_attributes,
 )
 
 _ABSORBED = "absorbed"
@@ -59,6 +60,7 @@ class LlmCall:
     routing_reason: str | None = None
     routing_move: str | None = None
     first_choice_cost: Decimal | None = None
+    token_rates: Mapping[str, Decimal] = field(default_factory=dict)
     rates: Mapping[str, float] = field(default_factory=dict)
     """This offering's list rates per million tokens, by meter (``input``, ``output``, ``cache_read``,
     ``cache_write``)."""
@@ -214,6 +216,7 @@ class RequestTrace:
             attributes["otari.routing.move"] = move
         if call.first_choice_cost is not None:
             attributes["otari.routing.first_choice_cost"] = float(call.first_choice_cost)
+        attributes.update(rate_attributes(call.token_rates))
         for meter, rate in call.rates.items():
             attributes[f"otari.routing.rate.{meter}"] = rate
         for meter, rate in call.first_choice_rates.items():

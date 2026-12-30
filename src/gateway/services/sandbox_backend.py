@@ -251,6 +251,8 @@ class SandboxBackend:
         # A loop drains this right after each awaited call, which keeps native result blocks paired
         # with their calls.
         self._executions: list[CodeExecution] = []
+        # True once the sandbox has run a command, which is when a run is owed for.
+        self.ran = False
         # What a call produced is whatever differs from this listing afterwards.
         self._workspace: dict[str, tuple[int, float | None]] = {}
         # Kept across resumes, so the same sandbox has one name for as long as it lives.
@@ -498,6 +500,7 @@ class SandboxBackend:
                 span.record_exception(recorded)
                 span.set_status(trace.StatusCode.ERROR, str(recorded))
                 raise
+            self.ran = True
 
             produced, file_ids = await self._collect_outputs(block)
             result = _flatten_result_block(block, file_ids, produced)

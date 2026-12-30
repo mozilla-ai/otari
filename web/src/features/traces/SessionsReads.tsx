@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { readRememberedRange } from "@/features/observe/rememberedRange"
-import { DEFAULT_PAGE_SIZE } from "@/features/traces/SessionsPage"
+import { DEFAULT_PAGE_SIZE } from "@/features/traces/sessionsModel"
 import { useTeamUsers } from "@/features/users/teamUsers"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {

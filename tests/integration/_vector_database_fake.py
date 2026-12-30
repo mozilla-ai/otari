@@ -83,6 +83,8 @@ class FakeState:
     before_create: Callable[[], None | Awaitable[None]] | None = None
     # Runs, and is awaited when it returns an awaitable, before each delete: a stalled or interleaved cleanup.
     before_delete: Callable[[], None | Awaitable[None]] | None = None
+    # Runs before each collection is dropped, so a test can make the drop fail.
+    before_drop: Callable[[], None] | None = None
     # Runs while the database is asked what it can do, so a test can change the connection mid-test.
     while_probing: Callable[[], None] | None = None
     # Runs once a file's chunks are deleted, so a test can act before the attachment's row is removed.
@@ -144,6 +146,9 @@ class FakeVectorDatabase(AnyVector):
             raise NotFoundError("fake", 404)
         return self._state.collections[name]
 
+    def _checked_address(self, api_base: str) -> str:
+        return api_base
+
     async def _discover_capabilities(self) -> frozenset[Capability]:
         self._reach()
         if self._state.discovery_not_found:
@@ -200,6 +205,8 @@ class FakeVectorDatabase(AnyVector):
 
     async def _drop_collection(self, name: str) -> bool:
         self._reach()
+        if self._state.before_drop is not None:
+            self._state.before_drop()
         self._state.dimensions.pop(name, None)
         self._state.distances.pop(name, None)
         self._state.indexes.pop(name, None)

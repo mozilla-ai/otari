@@ -674,5 +674,5 @@ ANY_SEARCH_LIVE=1 uv run pytest any-search/tests/test_live.py
 
 It checks the data as well as the call, against what its `EXPECTED` table says each provider must
 return, which a production provider joins as it joins the conformance scenarios. CI runs it weekly,
-on demand, and on a pull request that changes either library
+on demand, and on a pull request that changes this library
 (`.github/workflows/otari-libs-live.yml`), with the keys from repository secrets.

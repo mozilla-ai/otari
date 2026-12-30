@@ -162,8 +162,8 @@ export interface Bin {
   output: number
   /** Milliseconds a model was at work. */
   time: number
-  typical: number | null
-  slowest: number | null
+  /** How long each call that did not fail took, in tenths of a second, the quickest first. */
+  took: Float64Array
   failed: number
   /** Cost by model lane. */
   byModel: Map<number, number>
@@ -171,12 +171,6 @@ export interface Bin {
 
 /** The server counts how long a call took in tenths of a second. */
 const TENTH = 100
-
-const quantile = (sorted: Float64Array, share: number) =>
-  sorted.length
-    ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))] *
-      TENTH
-    : null
 
 /** Everything that ran from `start` to `end`. */
 export function binOf(
@@ -193,8 +187,7 @@ export function binOf(
     fresh: 0,
     output: 0,
     time: 0,
-    typical: null,
-    slowest: null,
+    took: new Float64Array(),
     failed: 0,
     byModel: new Map(),
   }
@@ -214,10 +207,33 @@ export function binOf(
     const lane = modelOf[row]
     bin.byModel.set(lane, (bin.byModel.get(lane) ?? 0) + cost)
   }
-  const sorted = Float64Array.from(lengths.flat()).sort()
-  bin.typical = quantile(sorted, 0.5)
-  bin.slowest = quantile(sorted, 0.9)
+  bin.took = Float64Array.from(lengths.flat()).sort()
   return bin
+}
+
+/** How long the slowest tenth of a stretch's calls took, in milliseconds. */
+export interface Slowest {
+  whole: number
+  /** Of that, what each bin had. */
+  bins: number[]
+}
+
+/** The tenth is of the whole stretch, so a day of quick calls has none of it. */
+export function slowestOf({ took }: Bin, bins: Bin[]): Slowest {
+  const count = Math.floor(took.length / 10)
+  if (!count) return { whole: 0, bins: bins.map(() => 0) }
+  const cut = took[took.length - count]
+  const above = took.length - 1 - took.lastIndexOf(cut)
+  const level = took.lastIndexOf(cut) - took.indexOf(cut) + 1
+  // Calls as long as the last one let in share what room is left.
+  const share = (count - above) / level
+  const slow = bins.map((bin) => {
+    let sum = 0
+    for (let i = bin.took.length - 1; i >= 0 && bin.took[i] >= cut; i--)
+      sum += bin.took[i] * (bin.took[i] === cut ? share : 1)
+    return Math.min(bin.time, sum * TENTH)
+  })
+  return { whole: slow.reduce((sum, one) => sum + one, 0), bins: slow }
 }
 
 export const newTokens = ({ fresh, output }: Bin) => fresh + output

@@ -1,3 +1,4 @@
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
 from types import TracebackType
@@ -22,9 +23,14 @@ from any_vector._types import (
     check_collection,
     check_key,
 )
+from any_vector.postgres import PostgresPools
 
 DEFAULT_TIMEOUT = 30.0
 """Seconds per request when the caller names no timeout."""
+
+DEFAULT_LABEL = "any-vector"
+_LABEL = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+_MAX_LABEL = 16
 
 _FILTER: TypeAdapter[Filter] = TypeAdapter(Filter)
 _IDS: TypeAdapter[list[RecordId]] = TypeAdapter(list[RecordId])
@@ -61,20 +67,39 @@ class AnyVector(ABC):
         api_base: str | None = None,
         api_key: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
-        client: httpx.AsyncClient | None = None,
+        client: httpx.AsyncClient | PostgresPools | None = None,
         capabilities: Iterable[Capability | str] | None = None,
+        ca_certificate: str | None = None,
+        region: str | None = None,
+        label: str = DEFAULT_LABEL,
     ) -> None:
         name = self.METADATA.name
+        api_base = api_base or self.METADATA.default_api_base
         if not api_base:
             raise MissingSettingError(name, "api_base")
-        if not is_web_url(api_base):
-            raise ValueError("api_base must be an http or https URL with a host")
+        self._api_base = self._checked_address(api_base)
         if self.METADATA.requires_api_key and not api_key:
             raise MissingSettingError(name, "api_key")
-        self._api_base = api_base.rstrip("/")
+        if len(label) > _MAX_LABEL or not _LABEL.fullmatch(label):
+            raise ValueError(f"label is at most {_MAX_LABEL} lowercase letters, digits and hyphens")
+        self._label = label
+        self._region = None if region is None else self.check_region(region)
         self._api_key = api_key or None
+        self._timeout = timeout
         self._declared = None if capabilities is None else frozenset(Capability(c) for c in capabilities)
-        self._http = ProviderHttp(name, client, timeout)
+        self._connect(client, ca_certificate)
+
+    def _checked_address(self, api_base: str) -> str:
+        if not is_web_url(api_base):
+            raise ValueError("api_base must be an http or https URL with a host")
+        return api_base.rstrip("/")
+
+    def _connect(self, client: httpx.AsyncClient | PostgresPools | None, ca_certificate: str | None) -> None:
+        if isinstance(client, PostgresPools):
+            raise ValueError(f"{self.METADATA.name} is reached over HTTP, not through PostgresPools")
+        if ca_certificate is not None:
+            raise ValueError(f"{self.METADATA.name} takes no ca_certificate; give the client one")
+        self._http = ProviderHttp(self.METADATA.name, client, self._timeout)
 
     @classmethod
     def create(cls, provider: str, **kwargs: Any) -> "AnyVector":
@@ -94,6 +119,11 @@ class AnyVector(ABC):
     @classmethod
     def get_provider_metadata(cls, provider: str) -> ProviderMetadata:
         return _registry.get_provider_metadata(provider)
+
+    @classmethod
+    def check_region(cls, region: str) -> str:
+        """The region, or a ``ValueError`` for one no database of this provider could be in."""
+        raise ValueError(f"{cls.METADATA.name} takes no region")
 
     @property
     def metadata(self) -> ProviderMetadata:
@@ -159,13 +189,19 @@ class AnyVector(ABC):
     async def drop_collection(self, name: str) -> bool:
         return await self._drop_collection(check_collection(name))
 
-    async def upsert(self, collection: str, points: Sequence[Point]) -> None:
+    async def upsert(self, collection: str, points: Sequence[Point]) -> str | None:
         """A timeout can report failure for a write the database applied; retrying the whole call is
         safe.
+
+        Returns a marker for ``is_searchable`` where reads lag writes, and None where the next read
+        sees the write. ``delete`` and ``delete_where`` do the same.
         """
         points = [Point.model_validate(point) for point in points]
-        if points:
-            await self._upsert(check_collection(collection), points)
+        return await self._upsert(check_collection(collection), points) if points else None
+
+    async def is_searchable(self, collection: str, marker: str) -> bool:
+        """Whether searches now see the write ``marker`` came from, and every earlier one to the collection."""
+        return await self._is_searchable(check_collection(collection), marker)
 
     async def fetch(self, collection: str, ids: Sequence[str]) -> list[Record]:
         ids = _ids(ids)
@@ -173,15 +209,14 @@ class AnyVector(ABC):
             return []
         return await self._fetch(check_collection(collection), ids)
 
-    async def delete(self, collection: str, ids: Sequence[str]) -> None:
+    async def delete(self, collection: str, ids: Sequence[str]) -> str | None:
         ids = _ids(ids)
-        if ids:
-            await self._delete(check_collection(collection), ids)
+        return await self._delete(check_collection(collection), ids) if ids else None
 
-    async def delete_where(self, collection: str, filter: Filter) -> None:
+    async def delete_where(self, collection: str, filter: Filter) -> str | None:
         name, valid = check_collection(collection), _FILTER.validate_python(filter)
         await self._require(Capability.DELETE_BY_FILTER)
-        await self._delete_where(name, valid)
+        return await self._delete_where(name, valid)
 
     async def count(self, collection: str, filter: Filter | None = None) -> int:
         name = check_collection(collection)
@@ -245,16 +280,19 @@ class AnyVector(ABC):
     async def _drop_collection(self, name: str) -> bool: ...
 
     @abstractmethod
-    async def _upsert(self, collection: str, points: list[Point]) -> None: ...
+    async def _upsert(self, collection: str, points: list[Point]) -> str | None: ...
+
+    async def _is_searchable(self, collection: str, marker: str) -> bool:
+        return True
 
     @abstractmethod
     async def _fetch(self, collection: str, ids: list[str]) -> list[Record]: ...
 
     @abstractmethod
-    async def _delete(self, collection: str, ids: list[str]) -> None: ...
+    async def _delete(self, collection: str, ids: list[str]) -> str | None: ...
 
     @abstractmethod
-    async def _delete_where(self, collection: str, filter: Filter) -> None: ...
+    async def _delete_where(self, collection: str, filter: Filter) -> str | None: ...
 
     @abstractmethod
     async def _count(self, collection: str, filter: Filter | None) -> int: ...

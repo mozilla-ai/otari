@@ -5,7 +5,7 @@ from typing import Any
 from gateway.auth.models import hash_key, key_suffix
 from gateway.core.settings.api_keys import ApiKeyConfig
 from gateway.exceptions.api_keys_exceptions import DeclaredKeySecretInUseError
-from gateway.models.api_keys import APIKey
+from gateway.models.api_keys import APIKey, DisabledReason
 from gateway.repositories.api_keys import ApiKeyRepository
 
 
@@ -73,6 +73,11 @@ async def apply_declared_key(
             "key_suffix": key_suffix(secret),
             "last_used_at": None,
         }
+    if key.disabled_reason is DisabledReason.REVOKED and key.key_hash == key_hash:
+        # A revoked secret stays off, and the row keeps the reason no caller may clear.
+        changes.pop("is_active")
+    else:
+        changes["disabled_reason"] = None
     key = await keys.update(key, changes)
     return key.id, True
 

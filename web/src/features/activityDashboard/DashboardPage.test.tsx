@@ -1,11 +1,15 @@
-import { act, screen, waitFor } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { OrganizationMember, TraceActivity } from "@/client"
+import type {
+  OrganizationMember,
+  TraceActivity,
+  TraceActivityTools,
+} from "@/client"
 import { API_ROOT } from "@/shared/api/client"
 import { jsonResponse, operatorContext, renderPage } from "@/tests/activity"
 import { organizationMember, SURFACES, usageTotals } from "@/tests/fixtures"
-import { testActivity } from "@/tests/traceActivity"
+import { testActivity, testTools } from "@/tests/traceActivity"
 import { DashboardPage } from "./DashboardPage"
 import { DAY } from "./time"
 
@@ -18,11 +22,16 @@ interface Api {
   /** Answers each read in turn, the last one repeating. */
   answers?: (TraceActivity | Error | "never")[]
   members?: OrganizationMember[] | "refused"
+  tools?: TraceActivityTools | "never" | "refused"
 }
 
 const ME = organizationMember({ organization_member_id: "om-1" })
 
-function api({ answers = [recorded()], members = [ME] }: Api = {}) {
+function api({
+  answers = [recorded()],
+  members = [ME],
+  tools = testTools(),
+}: Api = {}) {
   const reads: string[] = []
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input)
@@ -34,6 +43,12 @@ function api({ answers = [recorded()], members = [ME] }: Api = {}) {
       return next instanceof Error
         ? jsonResponse({ detail: next.message }, 500)
         : jsonResponse(next)
+    }
+    if (path.endsWith("/traces/activity/tools")) {
+      if (tools === "never") return new Promise<Response>(() => {})
+      return tools === "refused"
+        ? jsonResponse({ detail: "No" }, 500)
+        : jsonResponse(tools)
     }
     if (path === "/organizations/me") return operatorContext()
     if (path === "/organizations/me/members") {
@@ -228,6 +243,37 @@ describe("DashboardPage", () => {
     expect(failed).toHaveTextContent("Out of1Share100")
   })
 
+  it("adds up most calls and the slowest to the model time, of a day too", async () => {
+    const at = Date.now() - 1000
+    const minutes = (...all: number[]) => all.map((one) => one * 60_000)
+    api({
+      answers: [
+        testActivity({
+          sessions: [
+            {
+              id: "now",
+              calls: minutes(1, 1, 1, 1, 1, 1, 1, 1, 20).map((ms) => ({
+                at,
+                ms,
+              })),
+            },
+            { id: "then", calls: [{ at: at - DAY, ms: 120_000 }] },
+          ],
+        }),
+      ],
+    })
+    show()
+    await chart()
+    await userEvent.click(screen.getByText("7 days"))
+    const time = screen.getByRole("region", { name: "Model time" })
+    const line = await chart()
+    expect(time).toHaveTextContent("Model time30mMost calls10mSlowest 10%20m")
+    line.focus()
+    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}{Enter}")
+    act(() => line.blur())
+    expect(time).toHaveTextContent("Model time2mMost calls2mSlowest 10%None")
+  })
+
   it("goes through the sessions of a day by key, dearest first", async () => {
     const at = Date.now() - 1000
     api({
@@ -251,6 +297,143 @@ describe("DashboardPage", () => {
     expect(line.ariaValueText).toMatch(/^web, .+: \$1\.00/)
     await userEvent.keyboard("{ArrowDown}{ArrowDown}")
     expect(line.ariaValueText).toMatch(/: \$5\.00, \$5\.00 so far$/)
+  })
+
+  it("draws the time of an attempt that counts as no call", async () => {
+    const attempt = { at: Date.now() - 3_600_000, ms: 90_000, recovered: true }
+    api({
+      answers: [testActivity({ sessions: [{ id: "a", calls: [attempt] }] })],
+    })
+    show()
+    await chart()
+    const time = screen.getByRole("region", { name: "Model time" })
+    expect(time).toHaveTextContent("Model time2m")
+    expect(time.querySelector("circle")).not.toBeNull()
+  })
+
+  describe("the list of sessions", () => {
+    const at = new Date(2026, 5, 17, 14, 20).getTime()
+    const sessions = [
+      { id: "a", calls: [{ at, cost: 1, task: "acme/web@fix-login" }] },
+      { id: "b", calls: [{ at: at - 1, cost: 1, task: "acme/web@main" }] },
+      { id: "c", calls: [{ at: at - 2, cost: 1 }] },
+      { id: "d", calls: [{ at: at - 3, failed: true }] },
+    ]
+    const rows = async () => {
+      await chart()
+      const today = screen.getByRole("list", { name: "Today" })
+      return within(today).getAllByRole("listitem")
+    }
+
+    it("names each by its branch and what it did, or by what it did", async () => {
+      api({
+        answers: [testActivity({ sessions })],
+        tools: testTools([
+          { session: "a", tool: "Bash", at, count: 12 },
+          { session: "a", tool: "Edit", at },
+          { session: "b", tool: "Read", at },
+          // Yesterday's are said of yesterday.
+          { session: "c", tool: "Bash", at: at - DAY },
+          { session: "c", workspace: "other", tool: "Bash", at },
+        ]),
+      })
+      show()
+      const [a, b, c, d] = await rows()
+      await waitFor(() =>
+        expect(a).toHaveTextContent("fix-login1 edit, 12 commands"),
+      )
+      expect(b).toHaveTextContent("1 read")
+      expect(c).toHaveTextContent("Answered")
+      // It got no answer, so that is not said of it.
+      expect(d).toHaveTextContent("Claude Code")
+      expect(d).toHaveTextContent("1 failed")
+    })
+
+    it("does not say what was done where that was not read", async () => {
+      api({ answers: [testActivity({ sessions })], tools: "refused" })
+      show()
+      const [a, b] = await rows()
+      expect(a).toHaveTextContent("fix-login")
+      await waitFor(() => expect(b).toHaveTextContent("Claude Code"))
+    })
+
+    it("does not say what was done on a day the answer begins in", async () => {
+      const calls = [{ at: at - DAY, cost: 1 }]
+      const yesterday = ["e", "f"].map((id) => ({ id, calls }))
+      const runs = [
+        { session: "a", tool: "Read", at },
+        { session: "e", tool: "Read", at: at - DAY },
+      ]
+      api({
+        answers: [testActivity({ sessions: [...sessions, ...yesterday] })],
+        tools: testTools(runs, at - DAY - 1),
+      })
+      show()
+      const [a, , c] = await rows()
+      await waitFor(() => expect(a).toHaveTextContent("fix-login1 read"))
+      expect(c).toHaveTextContent("Answered")
+      const before = screen.getByRole("list", { name: "Yesterday" })
+      const [e, f] = within(before).getAllByRole("listitem")
+      expect(e).not.toHaveTextContent("1 read")
+      expect(f).not.toHaveTextContent("Answered")
+    })
+
+    it("asks for no tools where nothing ran in the view", async () => {
+      const yesterday = [{ id: "a", calls: [{ at: at - DAY, cost: 1 }] }]
+      api({ answers: [testActivity({ sessions: yesterday })] })
+      show()
+      await chart()
+      const asked = () =>
+        vi
+          .mocked(fetch)
+          .mock.calls.filter(([url]) => String(url).includes("/activity/tools"))
+      await waitFor(() => expect(asked()).toHaveLength(1))
+      await userEvent.click(screen.getByRole("radio", { name: "Today" }))
+      expect(await screen.findByText("Nothing ran in this view.")).toBeVisible()
+      expect(asked()).toHaveLength(1)
+    })
+
+    it("waits to name one that only what it did can name", async () => {
+      api({ answers: [testActivity({ sessions })], tools: "never" })
+      show()
+      const [a, b] = await rows()
+      expect(a).toHaveTextContent("fix-login")
+      expect(b).not.toHaveTextContent("Claude Code")
+      expect(b).not.toHaveTextContent("Answered")
+    })
+
+    it("opens in Traces, and tells the tokens of each model", async () => {
+      const calls = [
+        { at, cost: 5, model: "big", in: 200_000, out: 0 },
+        { at, cost: 1, model: "small", in: 3_000_000, out: 0 },
+      ].map((call) => ({ ...call, task: "acme/web@fix-login" }))
+      api({ answers: [testActivity({ sessions: [{ id: "a", calls }] })] })
+      show()
+      const [row] = await rows()
+      const link = within(row).getByRole("link", {
+        name: /^fix-login, web, Claude Code, .+3\.2M tokens, small 3\.0M, big 200K, \$6\.00, open in Traces$/,
+      })
+      expect(link).toHaveAttribute(
+        "href",
+        expect.stringMatching(/traces\?peek=a&peek_workspace=main$/),
+      )
+      expect(row).toHaveTextContent("3.2M")
+      expect(row).toHaveTextContent("big+1")
+    })
+
+    it("shows twelve of the first day, and the rest on asking", async () => {
+      const many = Array.from({ length: 14 }, (_, i) => ({
+        id: `s${i}`,
+        calls: [{ at: at - i, cost: 1 }],
+      }))
+      api({ answers: [testActivity({ sessions: many })] })
+      show()
+      expect(await rows()).toHaveLength(12)
+      await userEvent.click(
+        screen.getByRole("button", { name: "Show 2 more from today" }),
+      )
+      expect(await rows()).toHaveLength(14)
+    })
   })
 
   it("says why it did not load, and reads it again on asking", async () => {

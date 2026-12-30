@@ -64,7 +64,6 @@ from gateway.core.error_codes import (
 from gateway.core.settings.tools import effective_web_search_max_calls
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions import TenancyError
-from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
 from gateway.exceptions.budget_exceptions import (
     SpendCeilingExceededError,
 )
@@ -409,14 +408,11 @@ def domain_error(adapter: FormatAdapter[Any, Any], exc: TenancyError) -> HTTPExc
     if exc.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR:
         logger.error("Request failed: %s", exc.message)
         return adapter.error(exc.status_code, "Internal server error", ErrorKind.API)
-    headers = error_headers(exc.error_code) if exc.error_code is not None else {}
-    if isinstance(exc, KeyScopeMissingError):
-        headers = {**headers, **exc.headers}
     return adapter.error(
         exc.status_code,
         exc.message,
         _DOMAIN_ERROR_KINDS.get(exc.status_code, ErrorKind.INVALID_REQUEST),
-        headers=headers or None,
+        headers=exc.headers,
     )
 
 
@@ -510,6 +506,10 @@ class RequestContext:
         # Splits ``Server-Timing`` into the gateway's time and the provider's.
         self.dispatched_at: float | None = None
         self.serving: tuple[str, str, bool, str] | None = None
+        # The plan position of a walk's candidate, whose instance name the plan may not share.
+        self.serving_position: int | None = None
+        # Set once `release_reservation` has settled the hold, so a second call settles nothing.
+        self.reservation_released = False
         # The implementation served, which a hosted alternate region's instance name is not.
         self.served_provider_type: str | None = None
         self.request_extras: dict[str, Any] = {}
@@ -589,11 +589,18 @@ def _served_on_sponsored_terms(ctx: RequestContext) -> bool:
 
 
 def _mark_dispatched(
-    ctx: RequestContext, instance: str, model: str, *, deployment_paid: bool, provider_type: str | None = None
+    ctx: RequestContext,
+    instance: str,
+    model: str,
+    *,
+    deployment_paid: bool,
+    provider_type: str | None = None,
+    position: int | None = None,
 ) -> None:
     """A hosted alternate region's instance name is not the implementation models.dev lists, so the
     single-attempt path records the resolved one.
     """
+    ctx.serving_position = position
     ctx.serving = (
         instance,
         model,
@@ -1344,11 +1351,18 @@ def _attribution_for(ctx: RequestContext, attempt: Attempt, *, absorbed: bool = 
 
 
 def _failure_attribution(ctx: RequestContext, stopped_on: Attempt | None = None) -> RoutingAttribution | None:
-    """Defaulting to the end of the plan would blame a provider never called, in a row that feeds
-    the by-provider breakdown and the error taxonomy.
+    """Defaults to the candidate last sent: the end of the plan would blame a provider never called,
+    in a row that feeds the by-provider breakdown and the error taxonomy.
     """
     if ctx.plan is None:
         return None
+    if stopped_on is None and ctx.serving is not None:
+        sent = ctx.serving[:2]
+        position = ctx.serving_position
+        stopped_on = next(
+            (a for a in ctx.plan.attempts if (a.position == position if position else (a.instance, a.model) == sent)),
+            None,
+        )
     return _attribution_for(ctx, stopped_on or ctx.plan.attempts[-1])
 
 

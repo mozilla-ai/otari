@@ -28,6 +28,7 @@ from gateway.models.vector_stores import (
     VectorStoreJob,
     VectorStoreJobStatus,
     VectorStoreLeftover,
+    VectorStoreReindex,
 )
 from gateway.repositories.vector_stores import RemovalDatabase
 from gateway.repositories.vector_stores.vector_store_chunk_repository import VectorStoreChunkRepository
@@ -44,7 +45,8 @@ _LEASE = timedelta(minutes=5)
 async def engine(tmp_path: Path) -> AsyncIterator[AsyncEngine]:
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'jobs.db'}", connect_args={"timeout": 30})
     async with engine.begin() as connection:
-        await connection.run_sync(lambda sync: VectorStoreJob.__table__.create(sync))  # type: ignore[attr-defined]
+        for table in (VectorStoreJob.__table__, VectorStoreReindex.__table__):
+            await connection.run_sync(table.create)  # type: ignore[attr-defined]
     yield engine
     await engine.dispose()
 

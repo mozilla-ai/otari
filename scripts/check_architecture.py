@@ -66,8 +66,8 @@ Enforces:
     A class in models/ is an ORM model when it passes table=True or assigns __tablename__ or __table__.
 24. Libraries: nothing under any-search/, any-fetch/ or any-vector/, tests
     and scripts included, imports the gateway, SQLAlchemy, SQLModel, FastAPI,
-    uvicorn or another of the libraries, so each runs on its own with httpx
-    and pydantic. A
+    uvicorn or another of the libraries, so each runs on its own with httpx,
+    pydantic and, for PostgreSQL, asyncpg. A
     library keeps its tests and scripts inside its directory rather than
     under tests/ or src/, so each directory is a root of its own, mapped to
     its rule. Entry-point discovery is banned there as under gateway/.
@@ -1911,6 +1911,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/vector_stores/vector_store_file_repository.py",
         "baseline": (),
     },
+    "gateway.models.vector_stores.VectorStoreFilePublication": {
+        "repository": "gateway/repositories/vector_stores/vector_store_file_repository.py",
+        "baseline": (),
+    },
     "gateway.models.vector_stores.ForgottenVectorStore": {
         "repository": "gateway/repositories/vector_stores/forgotten_vector_store_repository.py",
         "baseline": (),
@@ -1921,6 +1925,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     },
     "gateway.models.vector_stores.VectorStoreRemovalDatabase": {
         "repository": "gateway/repositories/vector_stores/vector_store_leftover_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.vector_stores.VectorStoreReindex": {
+        "repository": "gateway/repositories/vector_stores/vector_store_reindex_repository.py",
         "baseline": (),
     },
     "gateway.models.vector_stores.VectorStoreJob": {

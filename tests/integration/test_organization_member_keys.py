@@ -26,6 +26,7 @@ import pytest
 from any_llm.types.completion import ChatCompletion, ChatCompletionMessage, Choice, CompletionUsage
 from fastapi import status
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
@@ -775,6 +776,33 @@ def test_a_member_updates_rotates_and_revokes_their_own_key(client: TestClient, 
     code, listed = _request(client, world, "alpha_member", "GET", _PREFIX)
     assert code == status.HTTP_200_OK
     assert created["id"] not in {row["id"] for row in listed}
+
+
+def test_a_member_rotation_clears_a_use_recorded_after_it_read_the_key(
+    client: TestClient,
+    world: _World,
+    db_session_factory: Callable[[], Session],
+) -> None:
+    code, created = _create(client, world, "alpha_member", {"key_name": "racing"})
+    assert code == status.HTTP_200_OK, created
+    session = db_session_factory()
+    try:
+
+        def use_the_old_secret_then_hash(raw: str) -> str:
+            session.execute(update(APIKey).where(APIKey.id == created["id"]).values(last_used_at=datetime.now(UTC)))
+            session.commit()
+            return hash_key(raw)
+
+        with patch("gateway.api.routes.organization_keys.hash_key", use_the_old_secret_then_hash):
+            code, rotated = _request(client, world, "alpha_member", "POST", f"{_PREFIX}/{created['id']}/rotate")
+
+        assert code == status.HTTP_200_OK, rotated
+        session.expire_all()
+        row = session.get(APIKey, created["id"])
+        assert row is not None
+        assert row.last_used_at is None
+    finally:
+        session.close()
 
 
 def test_an_update_with_null_clears_the_name_and_the_expiry(client: TestClient, world: _World) -> None:
