@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/859318bfa193479c5db335b6c1e4c3e22be3be2c/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/3324c818668e79c882dd3b794c7432ce5d8422fb/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -754,6 +754,8 @@ How a video is billed:
 - A key reads only the jobs its user started in its workspace. Another user's
   job, and an unknown id, are 404. The master key reads any job, and is the
   only key that reads a job whose workspace was deleted since.
+- A video larger than 256 MiB cannot be downloaded through Otari: the content
+  endpoint answers 502 saying so.
 
 Which providers serve video is any-llm's to say: Gemini, Together and DeepInfra
 in the release Otari pins. A provider without it is refused with 422 before it
