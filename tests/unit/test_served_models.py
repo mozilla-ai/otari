@@ -206,6 +206,13 @@ async def test_a_server_that_will_not_say_reports_nothing(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
+async def test_a_model_info_nested_too_deeply_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    _route_http(monkeypatch, lambda _request: httpx.Response(200, content=b"[" * 60_000))
+
+    assert await read_engine_settings([_sglang(root="r")], api_base="http://box/v1", api_key=None) is None
+
+
+@pytest.mark.asyncio
 async def test_an_oversized_model_info_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """An organization's key points at a server its tenant runs, so its answer is bounded."""
     padding = "x" * (_served._MAX_MODEL_INFO_BYTES + 1)

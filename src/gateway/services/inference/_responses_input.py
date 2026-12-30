@@ -77,6 +77,7 @@ def strip_gateway_minted_items(input_data: Any) -> Any:
             _is_gateway_minted(item, kind, prefix) or _is_gateway_minted(item, "item_reference", prefix)
             for kind, prefix in (
                 ("web_search_call", WEB_SEARCH_CALL_ID_PREFIX),
+                ("code_interpreter_call", CODE_INTERPRETER_CALL_ID_PREFIX),
                 ("file_search_call", ResponsesFileSearchRendering.CALL_ID_PREFIX),
                 ("reasoning", REASONING_ITEM_ID_PREFIX),
             )

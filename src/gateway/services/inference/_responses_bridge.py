@@ -29,6 +29,8 @@ from openai.types.responses import (
     ResponseOutputItemDoneEvent,
     ResponseReasoningTextDeltaEvent,
     ResponseReasoningTextDoneEvent,
+    ResponseRefusalDeltaEvent,
+    ResponseRefusalDoneEvent,
     ResponseTextDeltaEvent,
     ResponseTextDoneEvent,
 )
@@ -135,6 +137,8 @@ _STREAM_EVENTS: dict[str, type[BaseModel]] = {
     "response.content_part.done": ResponseContentPartDoneEvent,
     "response.output_text.delta": ResponseTextDeltaEvent,
     "response.output_text.done": ResponseTextDoneEvent,
+    "response.refusal.delta": ResponseRefusalDeltaEvent,
+    "response.refusal.done": ResponseRefusalDoneEvent,
     "response.reasoning_text.delta": ResponseReasoningTextDeltaEvent,
     "response.reasoning_text.done": ResponseReasoningTextDoneEvent,
     "response.function_call_arguments.delta": ResponseFunctionCallArgumentsDeltaEvent,
@@ -836,7 +840,7 @@ class _StreamTranslator:
         self.reasoning: tuple[int, str] | None = None
         self.reasoning_text = ""
         self.text: tuple[int, str] | None = None
-        self.text_value = ""
+        self.text_parts: list[dict[str, Any]] = []
         self.tool_calls: dict[int, _ToolCallState] = {}
         self.finish_reason: str | None = None
         self.usage: Any = None
@@ -884,9 +888,10 @@ class _StreamTranslator:
             reasoning = getattr(delta, "reasoning", None)
             if reasoning is not None and reasoning.content:
                 events.extend(self._reasoning_delta(reasoning.content))
-            text = (delta.content or "") + (delta.refusal or "")
-            if text:
-                events.extend(self._text_delta(text))
+            if delta.content:
+                events.extend(self._text_delta("output_text", delta.content))
+            if delta.refusal:
+                events.extend(self._text_delta("refusal", delta.refusal))
             for call in delta.tool_calls or []:
                 events.extend(self._tool_call_delta(call))
             if choice.finish_reason:
@@ -952,47 +957,59 @@ class _StreamTranslator:
             return []
         index, item_id = self.reasoning
         self.reasoning = None
-        item = _reasoning_item(item_id, self.reasoning_text, "completed")
+        text, self.reasoning_text = self.reasoning_text, ""
+        item = _reasoning_item(item_id, text, "completed")
         self.output[index] = item
-        part = {"type": "reasoning_text", "text": self.reasoning_text}
+        part = {"type": "reasoning_text", "text": text}
         return [
             self._event(
                 "response.reasoning_text.done",
                 item_id=item_id,
                 output_index=index,
                 content_index=0,
-                text=self.reasoning_text,
+                text=text,
             ),
             self._event("response.content_part.done", item_id=item_id, output_index=index, content_index=0, part=part),
             self._event("response.output_item.done", output_index=index, item=item),
         ]
 
-    def _text_delta(self, delta: str) -> list[ResponseStreamEvent]:
+    def _text_delta(self, kind: str, delta: str) -> list[ResponseStreamEvent]:
+        """``kind`` is the content part's type, ``output_text`` or ``refusal``."""
         events = self._close_reasoning()
         if self.text is None:
             item_id = _new_id("msg")
             index, added = self._open_item(_message_item(item_id, None, "in_progress"))
             self.text = (index, item_id)
-            events += [
-                added,
+            self.text_parts = []
+            events.append(added)
+        index, item_id = self.text
+        field = "refusal" if kind == "refusal" else "text"
+        extras: dict[str, Any] = {} if kind == "refusal" else {"logprobs": []}
+        content_index = next((i for i, part in enumerate(self.text_parts) if part["type"] == kind), None)
+        if content_index is None:
+            content_index = len(self.text_parts)
+            part = {"type": kind, field: "", **extras}
+            if kind == "output_text":
+                part["annotations"] = []
+            self.text_parts.append(part)
+            events.append(
                 self._event(
                     "response.content_part.added",
                     item_id=item_id,
                     output_index=index,
-                    content_index=0,
-                    part={"type": "output_text", "text": "", "annotations": [], "logprobs": []},
-                ),
-            ]
-        index, item_id = self.text
-        self.text_value += delta
+                    content_index=content_index,
+                    part=dict(part),
+                )
+            )
+        self.text_parts[content_index][field] += delta
         events.append(
             self._event(
-                "response.output_text.delta",
+                f"response.{kind}.delta",
                 item_id=item_id,
                 output_index=index,
-                content_index=0,
+                content_index=content_index,
                 delta=delta,
-                logprobs=[],
+                **extras,
             )
         )
         return events
@@ -1002,26 +1019,34 @@ class _StreamTranslator:
             return []
         index, item_id = self.text
         self.text = None
-        item = _message_item(item_id, self.text_value, "completed")
+        item = {**_message_item(item_id, None, "completed"), "content": self.text_parts}
         self.output[index] = item
-        return [
-            self._event(
-                "response.output_text.done",
-                item_id=item_id,
-                output_index=index,
-                content_index=0,
-                text=self.text_value,
-                logprobs=[],
-            ),
-            self._event(
-                "response.content_part.done",
-                item_id=item_id,
-                output_index=index,
-                content_index=0,
-                part=item["content"][0],
-            ),
-            self._event("response.output_item.done", output_index=index, item=item),
-        ]
+        events: list[ResponseStreamEvent] = []
+        for content_index, part in enumerate(self.text_parts):
+            kind = part["type"]
+            done: dict[str, Any] = (
+                {"refusal": part["refusal"]} if kind == "refusal" else {"text": part["text"], "logprobs": []}
+            )
+            events.append(
+                self._event(
+                    f"response.{kind}.done",
+                    item_id=item_id,
+                    output_index=index,
+                    content_index=content_index,
+                    **done,
+                )
+            )
+            events.append(
+                self._event(
+                    "response.content_part.done",
+                    item_id=item_id,
+                    output_index=index,
+                    content_index=content_index,
+                    part=part,
+                )
+            )
+        events.append(self._event("response.output_item.done", output_index=index, item=item))
+        return events
 
     def _tool_call_delta(self, call: Any) -> list[ResponseStreamEvent]:
         state = self.tool_calls.setdefault(call.index, _ToolCallState())

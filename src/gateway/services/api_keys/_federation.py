@@ -80,7 +80,7 @@ def unverified_issuer(token: str) -> str | None:
     try:
         header = _b64_json(header_segment)
         payload = _b64_json(payload_segment)
-    except (ValueError, binascii.Error, UnicodeError):
+    except (ValueError, binascii.Error, UnicodeError, RecursionError):
         return None
     if not isinstance(header, dict) or not isinstance(payload, dict) or "alg" not in header:
         return None

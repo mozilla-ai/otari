@@ -27,6 +27,7 @@ from gateway.services.inference import (
 )
 from gateway.services.mcp_loop_responses import responses_tool_loop, responses_tool_loop_stream
 from gateway.services.tools import ToolUseBudget, provider_web_searches
+from gateway.services.tools._code_execution_responses import CODE_INTERPRETER_CALL_ID_PREFIX
 from gateway.services.tools._file_search_responses import FILE_SEARCH_CALL_ID_PREFIX
 from gateway.services.tools._web_search_responses import WEB_SEARCH_CALL_ID_PREFIX
 from gateway.streaming import IncompleteStreamError, cut_round_of
@@ -534,16 +535,19 @@ def test_echoed_bridge_reasoning_is_stripped_but_a_providers_own_survives() -> N
     assert result == [message, own, own_reference]
 
 
-@pytest.mark.parametrize("prefix", [FILE_SEARCH_CALL_ID_PREFIX, WEB_SEARCH_CALL_ID_PREFIX])
+@pytest.mark.parametrize(
+    "prefix", [FILE_SEARCH_CALL_ID_PREFIX, WEB_SEARCH_CALL_ID_PREFIX, CODE_INTERPRETER_CALL_ID_PREFIX]
+)
 def test_a_reference_to_a_gateway_run_search_is_stripped_with_the_item(prefix: str) -> None:
     # No provider stored the gateway's own search items, so a reference to one would name nothing.
     kind = "file_search_call" if prefix == FILE_SEARCH_CALL_ID_PREFIX else "web_search_call"
-    minted = {"type": kind, "id": f"{prefix}abc", "status": "completed"}
+    # A code interpreter item itself is kept as a message, so only its reference is dropped here.
+    items = [] if prefix == CODE_INTERPRETER_CALL_ID_PREFIX else [{"type": kind, "id": f"{prefix}abc"}]
     minted_reference = {"type": "item_reference", "id": f"{prefix}abc"}
     own_reference = {"type": "item_reference", "id": "fs_68a1b2c3"}
     message = {"role": "user", "content": "hi"}
 
-    result = strip_gateway_minted_items([message, minted, minted_reference, own_reference])
+    result = strip_gateway_minted_items([message, *items, minted_reference, own_reference])
 
     assert result == [message, own_reference]
 
@@ -1626,3 +1630,48 @@ async def test_allowed_tools_uses_chat_names_without_expanding_the_allowlist() -
         "type": "allowed_tools",
         "allowed_tools": {"mode": "auto", "tools": [{"type": "function", "function": {"name": "crm__lookup"}}]},
     }
+
+
+def _lookup_call(index: int) -> dict[str, Any]:
+    function = {"name": "lookup", "arguments": "{}"}
+    return {"tool_calls": [{"index": index, "id": f"call_{index}", "type": "function", "function": function}]}
+
+
+@pytest.mark.asyncio
+async def test_streamed_items_after_a_closed_one_do_not_repeat_its_text() -> None:
+    events = await _stream(
+        {},
+        [
+            _chunk({"reasoning": "R1"}),
+            _chunk({"content": "A"}),
+            _chunk(_lookup_call(0)),
+            _chunk({"reasoning": "R2"}),
+            _chunk({"content": "B"}),
+            _chunk({}, finish_reason="stop"),
+        ],
+    )
+
+    done = [
+        event.text for event in events if event.type in ("response.output_text.done", "response.reasoning_text.done")
+    ]
+    assert done == ["R1", "A", "R2", "B"]
+    final = [item.content[0].text for item in events[-1].response.output if item.type != "function_call"]
+    assert final == ["R1", "A", "R2", "B"]
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_refusal_is_a_refusal_part() -> None:
+    events = await _stream(
+        {},
+        [_chunk({"content": "So. "}), _chunk({"refusal": "I "}), _chunk({"refusal": "cannot."}, finish_reason="stop")],
+    )
+
+    assert [(e.content_index, e.delta) for e in events if e.type == "response.refusal.delta"] == [
+        (1, "I "),
+        (1, "cannot."),
+    ]
+    assert [e.refusal for e in events if e.type == "response.refusal.done"] == ["I cannot."]
+    [message] = events[-1].response.output
+    assert [part.type for part in message.content] == ["output_text", "refusal"]
+    assert message.content[0].text == "So. "
+    assert message.content[1].refusal == "I cannot."

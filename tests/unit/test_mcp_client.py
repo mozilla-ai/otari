@@ -21,6 +21,7 @@ from mcp.types import (
     EmbeddedResource,
     ListToolsResult,
     PaginatedRequestParams,
+    ResourceLink,
     TextContent,
     TextResourceContents,
     Tool,
@@ -1180,3 +1181,9 @@ async def test_the_pool_stops_paging_on_a_repeated_cursor(monkeypatch: pytest.Mo
     async with MCPClientPool([McpServerConfig(name="tools", url="https://93.184.216.34/mcp")]) as pool:
         assert [tool["function"]["name"] for tool in pool.openai_tools] == ["list_issues", "get_repo"]
     assert asked == [None, "2"]
+
+
+def test_a_resource_link_reaches_the_model_with_its_uri() -> None:
+    link = ResourceLink(type="resource_link", uri="repo://o/r/a.py", name="a.py")
+
+    assert _result_text(CallToolResult(content=[link])) == "[resource_link uri=repo://o/r/a.py name=a.py]"
