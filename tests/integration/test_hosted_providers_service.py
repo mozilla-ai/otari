@@ -31,6 +31,7 @@ from gateway.exceptions.providers_exceptions import (
     HostedProviderAlreadyExistsError,
     HostedProviderClientArgsRequiredError,
     HostedProviderClientArgsUnreadableError,
+    HostedProviderFollowingRegionClientArgsError,
     HostedProviderKeyRequiredError,
     HostedProviderNotFoundError,
     HostedProviderRegionClientArgsRequiredError,
@@ -481,7 +482,7 @@ async def test_a_move_is_refused_while_stored_extras_cannot_be_read(
 
     await async_db.execute(update(HostedProviderRegion).values(encrypted_client_args="not-a-sealed-box"))
     await async_db.commit()
-    with pytest.raises(HostedProviderRegionClientArgsRequiredError):
+    with pytest.raises(HostedProviderFollowingRegionClientArgsError):
         await service.update_provider("openai", move)
     with pytest.raises(HostedProviderClientArgsUnreadableError):
         await service.update_region("openai", "eu", region_move)
@@ -568,7 +569,7 @@ async def test_a_region_that_follows_the_provider_keeps_its_secret_extras_from_a
         HostedProviderRegionCreateRequest(slug="eu", label="EU", primary_slug="de", client_args=_stored_extras()),
     )
     move = HostedProviderUpdateRequest(api_base="https://other.example/v1", api_key="sk-live-moved-4321")
-    with pytest.raises(HostedProviderRegionClientArgsRequiredError):
+    with pytest.raises(HostedProviderFollowingRegionClientArgsError):
         await service.update_provider("openai", move)
 
     await service.update_region("openai", "eu", HostedProviderRegionUpdateRequest(client_args={"region": "eu"}))

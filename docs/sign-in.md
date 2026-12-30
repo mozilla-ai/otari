@@ -234,10 +234,10 @@ can sign up with an address they do not hold:
 - The verification page asks for the password. A wrong one is refused without
   spending the link; an unknown, expired or spent link gets a different
   message that says nothing about the password.
-- Wrong passwords are throttled per client address; a right one is never held
-  back. An attempt counts while it is being answered, so a burst of attempts
-  from one address cannot all pass together, and one that succeeds is given
-  back.
+- Wrong passwords are throttled per client address; a right one uses up no
+  attempt. An attempt counts while it is being answered, so a burst of attempts
+  from one address cannot all pass together, and a right password sent in the
+  middle of one can be asked to try again.
 - Signing up again before verifying changes nothing: the first password is the
   one the link takes. An owner who never signed up, or forgot that password,
   uses "Forgot your password?" instead.

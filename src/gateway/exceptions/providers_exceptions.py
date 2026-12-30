@@ -344,6 +344,17 @@ class HostedProviderRegionClientArgsRequiredError(TenancyValidationError):
         )
 
 
+class HostedProviderFollowingRegionClientArgsError(TenancyValidationError):
+    """A region without an endpoint of its own, whose client arguments the provider's move would carry along."""
+
+    def __init__(self, slug: str) -> None:
+        super().__init__(
+            f"Region '{slug}' would be sent secret client arguments for an endpoint it was not entered for; give the "
+            "region its own endpoint and key, or clear its secret client arguments, before moving the provider's "
+            "endpoint"
+        )
+
+
 class HostedProviderLastRegionError(TenancyValidationError):
     def __init__(self) -> None:
         super().__init__("A provider with regions keeps at least one switched on; switch the provider off instead")
@@ -418,6 +429,7 @@ __all__ = [
     "HostedProviderClientArgsRequiredError",
     "HostedProviderInvalidNameError",
     "HostedProviderKeyRequiredError",
+    "HostedProviderFollowingRegionClientArgsError",
     "HostedProviderRegionClientArgsRequiredError",
     "HostedProviderUnknownOrganizationError",
     "HostedProviderUnknownProviderError",

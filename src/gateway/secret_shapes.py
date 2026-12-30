@@ -16,7 +16,7 @@ _FIELD_NAME = (
     r"|(?:aws[_-]?)?secret[_-]?(?:access[_-]?)?key|secret|password)"
 )
 # A ``${VAR}`` reference names where a credential comes from rather than holding one, so it stays.
-_NOT_A_REFERENCE = r"(?!\\?[\"']?\$\{\w+\}\\?[\"']?(?:[\s,;&}\])]|$))"
+_NOT_A_REFERENCE = r"(?!(?:(?P<quote>\\?[\"'])\$\{\w+\}(?P=quote)|\$\{\w+\}[.:`\"']?)(?:[\s,;&}\])]|$))"
 # Up to the closing quote, or the end of the line when none closes it, with anything attached to it.
 _QUOTED_VALUE = (
     r"(?:\"(?:[^\"\\\n]|\\.)*+\"?|'(?:[^'\\\n]|\\.)*+'?"
@@ -36,7 +36,7 @@ CREDENTIAL_SHAPES: tuple[re.Pattern[str], ...] = (
     # Keys whose prefix is the word itself (Mailgun's ``key-``). Hyphen only and a
     # digit required, so prose such as ``key-rotation-schedule`` stays readable. The search for the
     # digit is bounded, or a long line of ``key-`` would be read again from every one of them.
-    re.compile(r"\bkey-(?=[A-Za-z0-9._-]{0,64}\d)[A-Za-z0-9._-]{8,}", re.IGNORECASE),
+    re.compile(r"\bkey-(?=[A-Za-z0-9._-]{0,256}\d)[A-Za-z0-9._-]{8,}", re.IGNORECASE),
     # Google API keys, which carry a fixed prefix and no separator.
     re.compile(r"\bAIza[A-Za-z0-9._-]{10,}"),
     # GitHub tokens: OAuth, personal, user-to-server, server-to-server, refresh,

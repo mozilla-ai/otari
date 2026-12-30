@@ -75,6 +75,8 @@ MARKED_VALUES = {
     "JSON inside JSON": (r"{\"password\": \"x1 y2\", \"n\": 1}", r"{\"[redacted], \"n\": 1}"),
     "a bare value in JSON": ('{"token": 12345678,"code":"x"}', '{"[redacted],"code":"x"}'),
     "text after a reference": ('password="${DB}hunter2" next', "[redacted] next"),
+    "a comma after a quoted reference": ('password="${DB},hunter2" next', "[redacted] next"),
+    "a semicolon after a quoted reference": ("password='${DB};hunter2' next", "[redacted] next"),
     "a reference with a default": ("password=${DB:-hunter2} next", "[redacted] next"),
     "a client secret": ("client_secret=abc def", "[redacted] def"),
     "a camel case name": ('{"refreshToken": "abc"}', '{"[redacted]}'),
@@ -96,6 +98,9 @@ def test_a_marked_value_is_masked_up_to_its_end(field: tuple[str, str]) -> None:
         "password='${SMTP_PASSWORD}'",
         "password: ${SMTP_PASSWORD}",
         "password=${SMTP_PASSWORD}",
+        r"{\"password\": \"${SMTP_PASSWORD}\"}",
+        "nothing is set for password: ${SMTP_PASSWORD}.",
+        "`password: ${SMTP_PASSWORD}`",
     ],
 )
 def test_a_reference_to_a_variable_is_kept_quoted_or_not(text: str) -> None:

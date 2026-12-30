@@ -10,6 +10,7 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.providers_exceptions import (
     HostedProviderApiKeyMissingError,
     HostedProviderClientArgsUnreadableError,
+    HostedProviderFollowingRegionClientArgsError,
     HostedProviderInvalidRegionSlugError,
     HostedProviderKeyRequiredError,
     HostedProviderLastRegionError,
@@ -126,7 +127,7 @@ def _holds_secret_extras(region: HostedProviderRegion) -> bool:
 def ensure_regions_follow(row: HostedProvider, regions: Sequence[HostedProviderRegion], *, moved: bool) -> None:
     for region in regions:
         if moved and region.api_base is None and _holds_secret_extras(region):
-            raise HostedProviderRegionClientArgsRequiredError(region.slug)
+            raise HostedProviderFollowingRegionClientArgsError(region.slug)
         if region.encrypted_api_key is not None:
             if moved and region.api_base is None:
                 raise HostedProviderRegionKeyRequiredError(region.slug)
