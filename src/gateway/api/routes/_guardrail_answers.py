@@ -182,6 +182,7 @@ class _ResponsesCalls:
         self._provider_keys: set[tuple[str, Any]] = set()
         self._provider_call_ids: set[str] = set()
         self._final: list[_Call] = []
+        self._replaced = 0
 
     def read(self, event: Any) -> None:
         kind = getattr(event, "type", None)
@@ -209,7 +210,8 @@ class _ResponsesCalls:
             self._started.pop(key, None)
             self._deltas.pop(key, None)
         elif key in self._started:
-            unfinished = ("unfinished", len(self._started))
+            unfinished = ("unfinished", self._replaced)
+            self._replaced += 1
             self._started[unfinished] = self._started.pop(key)
             self._deltas[unfinished] = self._deltas.pop(key, {})
         if _is_provider_run(item):

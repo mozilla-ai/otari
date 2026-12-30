@@ -279,9 +279,11 @@ def test_a_webm_file_out_of_file_operations_is_measured_by_its_duration(
 class _FileOnDisk(io.BytesIO):
     """ext4 refuses to seek past its largest file size; an in-memory file does not."""
 
+    error = errno.EINVAL
+
     def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
         if offset >= 2**44:
-            raise OSError(errno.EINVAL, "Invalid argument")
+            raise OSError(self.error, "refused")
         return super().seek(offset, whence)
 
 
@@ -290,3 +292,11 @@ def test_a_damaged_element_size_past_what_a_file_allows_is_measured_by_the_state
     recording = webm(_recording(1), duration=60_000.0, unknown_sizes=True)
 
     assert audio_seconds(_FileOnDisk(recording + damaged)) == Decimal("60")
+
+
+def test_a_file_that_cannot_be_read_is_not_measured_by_the_stated_length() -> None:
+    audio = _FileOnDisk(webm(_recording(1), duration=60_000.0) + b"\xec\x01" + (2**55).to_bytes(7, "big"))
+    audio.error = errno.EIO
+
+    with pytest.raises(OSError, match="refused"):
+        audio_seconds(audio)

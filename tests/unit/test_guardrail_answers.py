@@ -1027,6 +1027,18 @@ async def test_a_held_responses_stream_keeps_an_unfinished_call_whose_place_is_r
 
 
 @pytest.mark.asyncio
+async def test_a_held_responses_stream_keeps_every_unfinished_call_whose_place_is_reused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contained = _shell_in_a_container().model_dump(mode="json")
+    calls = [_added(i, _call(f"echo {i}", call_id=f"call_{i}")) for i in range(2)]
+
+    seen = await _checked_in_stream(monkeypatch, *calls, _added(0, contained), _added(1, contained))
+
+    assert seen == ["echo 0", "echo 1"]
+
+
+@pytest.mark.asyncio
 async def test_a_held_responses_stream_tells_calls_with_no_place_apart_by_item_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2,6 +2,7 @@
 timestamps: first start to last end. A Duration the file states is read only against them.
 """
 
+import errno
 import io
 import struct
 from decimal import Decimal
@@ -73,7 +74,10 @@ class _Cursor:
             return
         try:
             self._audio.seek(size - left, io.SEEK_CUR)
-        except OSError as exc:  # A damaged size can lie past what the file system allows.
+        except OSError as exc:
+            # A damaged size can lie past what the file system allows.
+            if exc.errno != errno.EINVAL:
+                raise
             raise _MalformedError from exc
         self._buffer, self._at = b"", 0
 
