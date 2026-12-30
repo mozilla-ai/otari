@@ -42,12 +42,13 @@ async def hosted_credential_for(
     workspace_id: uuid.UUID | None,
     provider: str,
     model: str | None,
+    accepted_work: bool = False,
 ) -> HostedCredential | None:
     """The workspace's own rule is applied before the port is asked, because the port decides for
     the organization alone.
     """
     # Read before the port is awaited, so the rule and the locations come from one cache snapshot.
-    ensure_workspace_may_use_hosted(workspace_id, provider, model)
+    ensure_workspace_may_use_hosted(workspace_id, provider, model, accepted_work=accepted_work)
     allowed = workspace_allowed_data_locations(workspace_id)
     credential = await port.resolve_hosted_credential(
         organization_id=organization_to_serve(organization_id),
@@ -55,7 +56,11 @@ async def hosted_credential_for(
         provider=provider,
         model=model,
     )
-    return None if credential is None else narrow_to_workspace_locations(credential, allowed, workspace_id, provider)
+    return (
+        None
+        if credential is None
+        else narrow_to_workspace_locations(credential, allowed, workspace_id, provider, accepted_work=accepted_work)
+    )
 
 
 class UnknownHostedUpstreamError(ValueError): ...
@@ -105,6 +110,7 @@ async def serve_on_hosted_provider(
     any_model: bool = False,
     country_gate: CountryGate | None = None,
     tinfoil_relay: bool = False,
+    accepted_work: bool = False,
 ) -> ResolvedProvider | None:
     """A candidate a declared credential serves is never asked about; this is the last rung of the
     credential ladder.
@@ -117,6 +123,7 @@ async def serve_on_hosted_provider(
         workspace_id=workspace_id,
         provider=resolved.instance,
         model=None if any_model else resolved.model,
+        accepted_work=accepted_work,
     )
     if credential is None or not hosted_lookup(resolved.provider).accepts(
         credential.response_provider, resolved.instance

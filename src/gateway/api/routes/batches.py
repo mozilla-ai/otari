@@ -75,6 +75,7 @@ from gateway.services.batch_service import (
 from gateway.services.budgets import (
     BudgetScopeRequest,
     ReservationHandle,
+    clamp_output_tokens,
     estimate_cost,
     reconcile_reservation,
     refund_reservation,
@@ -177,6 +178,14 @@ BATCH_HOLD = timedelta(hours=50)
 _BATCH_UNBILLED_FIELDS = frozenset({"model", "max_tokens", "max_completion_tokens", "max_output_tokens", "metadata"})
 
 
+def _batch_choices(body: dict[str, Any]) -> int:
+    """``n`` choices share the cap, so the line may write that many times the tokens one allows."""
+    choices = body.get("n")
+    if isinstance(choices, bool) or not isinstance(choices, int):
+        return 1
+    return max(choices, 1)
+
+
 def batch_estimate(
     pricing: ModelPricing | None,
     items: list[BatchRequestItem],
@@ -190,14 +199,17 @@ def batch_estimate(
         body = item.body
         billed = {name: value for name, value in body.items() if name not in _BATCH_UNBILLED_FIELDS}
         caps = (body.get(name) for name in ("max_completion_tokens", "max_tokens", "max_output_tokens"))
-        declared = next((cap for cap in caps if cap is not None), None)
+        declared: object = next((cap for cap in caps if cap is not None), None)
+        per_choice: int = (
+            declared if isinstance(declared, int) and not isinstance(declared, bool) and declared >= 0 else unset
+        )
+        # The product of the choices is held as it is, so it is not capped a second time per choice.
         total += estimate_cost(
             pricing,
             prompt_chars=len(json.dumps(billed, default=str)),
-            max_output_tokens=declared if isinstance(declared, int) and declared >= 0 else unset,
+            max_output_tokens=clamp_output_tokens(per_choice, model_output_limit) * _batch_choices(body),
             default_output_tokens=default_output_tokens,
             facts=PriceFacts(batch=True),
-            output_token_limit=model_output_limit,
         )
     return total
 
@@ -795,6 +807,7 @@ async def retrieve_batch(
         ),
         organization_id=organization_id,
         workspace_id=workspace_id,
+        accepted_work=True,
     )
 
     batch = await _retrieve_batch_or_502(provider_enum, batch_id, provider, provider_kwargs)
@@ -831,6 +844,7 @@ async def cancel_batch(
         ),
         organization_id=organization_id,
         workspace_id=workspace_id,
+        accepted_work=True,
     )
 
     existing = await _retrieve_batch_or_502(provider_enum, batch_id, provider, provider_kwargs)
@@ -897,6 +911,7 @@ async def list_batches(
         ),
         organization_id=organization_id,
         workspace_id=workspace_id,
+        accepted_work=True,
     )
 
     def _visible(batch: Batch, records: dict[str, BatchRecord]) -> bool:
@@ -996,6 +1011,7 @@ async def retrieve_batch_results(
         ),
         organization_id=origin_organization_id,
         workspace_id=origin_workspace_id,
+        accepted_work=True,
     )
 
     deployment_paid = funded_by_deployment(record, current=deployment_paid)

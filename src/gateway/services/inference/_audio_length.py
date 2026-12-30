@@ -3,17 +3,13 @@ from typing import BinaryIO, cast
 
 from tinytag import TinyTag, TinyTagException
 
-from gateway.services.inference._webm_length import webm_seconds
+from gateway.services.inference._webm_length import _OverBudgetError, webm_seconds
 
 _EBML_MAGIC = b"\x1a\x45\xdf\xa3"
 
 # A crafted file could make the parser hunt for a frame header byte by byte; the operation bound
 # stops that.
 MAX_FILE_OPERATIONS = 100_000
-
-
-class _OverBudgetError(Exception):
-    pass
 
 
 class _BoundedReader:

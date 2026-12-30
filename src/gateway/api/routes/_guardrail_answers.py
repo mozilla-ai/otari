@@ -10,15 +10,47 @@ from any_llm.types.completion import CompletionUsage
 from gateway.api.routes._guardrail_targets import AnswerPart
 from gateway.api.routes._guardrails import RequestGuardrails
 from gateway.exceptions.guardrails_exceptions import AnswerRefused
+from gateway.services.mcp_loop_responses import is_caller_run_call
 from gateway.streaming import close_stream_quietly, merge_stream_usage
 
-_RESPONSES_CALLS = {"function_call": "arguments", "custom_tool_call": "input"}
+# The field of a caller-run item that carries what the client runs.
+_RESPONSES_CALLS: dict[str, str] = {
+    "function_call": "arguments",
+    "custom_tool_call": "input",
+    "computer_call": "action",
+    "local_shell_call": "action",
+    "apply_patch_call": "operation",
+    "shell_call": "action",
+}
+
+
+def _as_json(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_as_json(element) for element in value]
+    dumped = getattr(value, "model_dump", None)
+    return value if dumped is None else dumped(mode="json", exclude_none=True, exclude_unset=True)
 
 
 def _call_arguments(item: Any) -> str | None:
-    field = _RESPONSES_CALLS.get(getattr(item, "type", None) or "")
-    arguments = getattr(item, field, None) if field is not None else None
-    return arguments if isinstance(arguments, str) else None
+    kind = getattr(item, "type", None)
+    if kind != "function_call" and not is_caller_run_call(item):
+        return None
+    field = _RESPONSES_CALLS.get(kind or "")
+    if field is None:
+        return None
+    arguments = getattr(item, field, None)
+    if kind == "computer_call" and getattr(item, "actions", None):
+        arguments = item.actions
+    if isinstance(arguments, str):
+        return arguments
+    if arguments is None or isinstance(arguments, (bool, int, float)):
+        return None
+    return json.dumps(_as_json(arguments), ensure_ascii=False)
+
+
+def _call_name(item: Any) -> str:
+    name = getattr(item, "name", None)
+    return name if isinstance(name, str) and name else str(getattr(item, "type", None) or "")
 
 
 def answer_parts(dialect: str, result: Any) -> list[AnswerPart]:
@@ -28,10 +60,16 @@ def answer_parts(dialect: str, result: Any) -> list[AnswerPart]:
             message = choice.message
             if isinstance(message.content, str) and message.content:
                 parts.append(AnswerPart("text", message.content))
+            if isinstance(message.refusal, str) and message.refusal:
+                parts.append(AnswerPart("text", message.refusal))
             for call in message.tool_calls or []:
                 function = getattr(call, "function", None)
                 if function is not None and isinstance(function.arguments, str):
                     parts.append(AnswerPart("tool_call", function.arguments, tool=function.name))
+                    continue
+                custom = getattr(call, "custom", None)
+                if custom is not None and isinstance(custom.input, str):
+                    parts.append(AnswerPart("tool_call", custom.input, tool=custom.name))
     elif dialect == "messages":
         for block in getattr(result, "content", None) or []:
             kind = getattr(block, "type", None)
@@ -43,13 +81,13 @@ def answer_parts(dialect: str, result: Any) -> list[AnswerPart]:
         for item in getattr(result, "output", None) or []:
             kind = getattr(item, "type", None)
             if kind == "message":
-                parts.extend(
-                    AnswerPart("text", content.text)
-                    for content in item.content or []
-                    if getattr(content, "type", None) == "output_text" and content.text
-                )
+                for content in item.content or []:
+                    if getattr(content, "type", None) == "output_text" and content.text:
+                        parts.append(AnswerPart("text", content.text))
+                    elif getattr(content, "type", None) == "refusal" and content.refusal:
+                        parts.append(AnswerPart("text", content.refusal))
             elif (arguments := _call_arguments(item)) is not None:
-                parts.append(AnswerPart("tool_call", arguments, tool=item.name))
+                parts.append(AnswerPart("tool_call", arguments, tool=_call_name(item)))
     return parts
 
 
@@ -73,6 +111,9 @@ def _deltas(dialect: str, event: Any) -> list[_Delta]:
                 continue
             if isinstance(delta.content, str) and delta.content:
                 deltas.append(_Delta(("text", choice.index), delta.content))
+            refusal = getattr(delta, "refusal", None)
+            if isinstance(refusal, str) and refusal:
+                deltas.append(_Delta(("refusal", choice.index), refusal))
             for call in delta.tool_calls or []:
                 function = call.function
                 if function is not None and isinstance(function.arguments, str) and function.arguments:
@@ -107,8 +148,12 @@ def _tool_names(dialect: str, event: Any) -> list[tuple[tuple[Any, ...], str]]:
             return [(("call", event.index), block.name)]
     else:
         item = getattr(event, "item", None)
-        if item is not None and item.type in _RESPONSES_CALLS and event.type == "response.output_item.added":
-            return [(("call", item.id), item.name)]
+        if (
+            item is not None
+            and getattr(event, "type", None) == "response.output_item.added"
+            and (getattr(item, "type", None) == "function_call" or is_caller_run_call(item))
+        ):
+            return [(("call", item.id), _call_name(item))]
     return []
 
 
@@ -120,7 +165,7 @@ def _complete_call(dialect: str, event: Any) -> tuple[tuple[Any, ...], str, str]
     if dialect != "responses" or item is None or getattr(event, "type", None) != "response.output_item.done":
         return None
     arguments = _call_arguments(item)
-    return None if arguments is None else (("call", item.id), item.name, arguments)
+    return None if arguments is None else (("call", item.id), _call_name(item), arguments)
 
 
 def _provider_call(dialect: str, event: Any) -> tuple[Any, ...] | None:

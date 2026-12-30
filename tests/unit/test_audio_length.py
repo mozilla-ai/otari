@@ -7,7 +7,7 @@ from decimal import Decimal
 import pytest
 
 from _webm_support import element, webm
-from gateway.services.inference import _webm_length, audio_seconds
+from gateway.services.inference import _audio_length, _webm_length, audio_seconds
 from gateway.services.inference._audio_length import MAX_FILE_OPERATIONS
 from gateway.services.inference._webm_length import MAX_ELEMENTS
 
@@ -78,6 +78,22 @@ def test_a_browser_recording_with_no_duration_measures_its_blocks() -> None:
     audio = webm(_recording(6), unknown_sizes=True)
 
     assert audio_seconds(io.BytesIO(audio)) == Decimal("5.98")
+
+
+def test_a_webm_duration_shorter_than_its_blocks_counts_its_blocks() -> None:
+    audio = webm(_recording(6), duration=1.0)
+
+    assert audio_seconds(io.BytesIO(audio)) == Decimal("5.98")
+
+
+def test_a_webm_duration_longer_than_its_blocks_is_measured() -> None:
+    audio = webm(_recording(1), duration=7_000.0)
+
+    assert audio_seconds(io.BytesIO(audio)) == Decimal("7")
+
+
+def test_a_webm_duration_with_no_blocks_is_measured() -> None:
+    assert audio_seconds(io.BytesIO(webm(duration=7_000.0))) == Decimal("7")
 
 
 def test_a_webm_file_with_sized_clusters_and_no_duration_measures_its_blocks() -> None:
@@ -167,3 +183,42 @@ def test_a_long_browser_recording_is_measured_within_the_budget() -> None:
     audio = webm(_recording(90 * 60), unknown_sizes=True)
 
     assert audio_seconds(io.BytesIO(audio)) == Decimal("5399.98")
+
+
+def test_a_webm_file_over_its_element_budget_is_measured_by_its_duration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The budget runs out in the last block, after the blocks before it were counted."""
+    monkeypatch.setattr(_webm_length, "MAX_ELEMENTS", 55)
+    states = webm(_recording(1), duration=30_000.0)
+
+    assert audio_seconds(io.BytesIO(states)) == Decimal("30")
+    monkeypatch.setattr(_webm_length, "MAX_ELEMENTS", 40)
+    assert audio_seconds(io.BytesIO(states)) == Decimal("30")
+
+
+def test_a_webm_file_over_its_element_budget_measures_nothing_without_a_duration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_webm_length, "MAX_ELEMENTS", 40)
+
+    assert audio_seconds(io.BytesIO(webm(_recording(1)))) is None
+
+
+def test_a_malformed_element_after_the_clusters_is_measured_by_the_duration_it_states() -> None:
+    broken = element(0x1654AE6B, b"", unknown_size=True)
+
+    assert audio_seconds(io.BytesIO(webm(_recording(1), duration=30_000.0) + broken)) == Decimal("30")
+    assert audio_seconds(io.BytesIO(webm(_recording(1)) + broken)) is None
+
+
+def test_a_webm_file_out_of_file_operations_is_measured_by_its_duration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The blocks and the Void elements after them add up to more bytes than the reader reads in one go."""
+    monkeypatch.setattr(_audio_length, "MAX_FILE_OPERATIONS", 10)
+    tails = element(0xEC, b"") * 50_000
+
+    assert audio_seconds(io.BytesIO(webm(_recording(1), duration=30_000.0) + tails)) == Decimal("30")
+    # The reader takes in two reads what a short file holds, so a second file lies beyond them.
+    assert audio_seconds(io.BytesIO(webm(_recording(1)) * 200)) is None

@@ -331,6 +331,7 @@ async def _retrieve(
             config, raw_request, db, organization_id, api_key=api_key, accepted_work=True
         ),
         workspace_id=workspace_id,
+        accepted_work=True,
     )
     # The provider call can outlast a completion and billing opens its own transaction, so the
     # connection goes back to the pool here.

@@ -119,7 +119,12 @@ def workspace_allowed_data_locations(workspace_id: uuid.UUID | None) -> frozense
 
 
 def narrow_to_workspace_locations(
-    credential: HostedCredential, allowed: frozenset[str] | None, workspace_id: uuid.UUID | None, provider: str
+    credential: HostedCredential,
+    allowed: frozenset[str] | None,
+    workspace_id: uuid.UUID | None,
+    provider: str,
+    *,
+    accepted_work: bool = False,
 ) -> HostedCredential:
     if allowed is None:
         return credential
@@ -127,6 +132,8 @@ def narrow_to_workspace_locations(
         candidate for candidate in credential.candidates() if data_location_admitted(candidate.data_location, allowed)
     ]
     if not kept:
+        if accepted_work:
+            return credential
         raise WorkspaceHostedAccessDeniedError(
             f"No region of hosted provider '{provider}' keeps data where this workspace allows", workspace_id
         )
@@ -306,9 +313,16 @@ def cached_workspace_hosted_rule(workspace_id: uuid.UUID, provider: str) -> Work
     return _rules.get(workspace_id, {}).get(provider)
 
 
-def ensure_workspace_may_use_hosted(workspace_id: uuid.UUID | None, provider: str, model: str | None) -> None:
-    """``model`` is None for a call on work the provider already accepted. The filters let it
-    through, or a block saved meanwhile would leave a finished batch unread and unbilled.
+def ensure_workspace_may_use_hosted(
+    workspace_id: uuid.UUID | None,
+    provider: str,
+    model: str | None,
+    *,
+    accepted_work: bool = False,
+) -> None:
+    """``accepted_work`` is a call on a batch or video already accepted by the provider: it passes
+    the workspace's own rule and requirements, so that work is still read and billed after the
+    workspace changes them, while a new submission is refused.
     """
     if workspace_id is None:
         return
@@ -330,6 +344,8 @@ def ensure_workspace_may_use_hosted(workspace_id: uuid.UUID | None, provider: st
             workspace_id,
             refusal=filtered,
         )
+    if accepted_work:
+        return
     if workspace_requires_zero_data_retention(workspace_id) and not hosted_zero_data_retention(provider):
         raise WorkspaceHostedAccessDeniedError(
             f"Hosted provider '{provider}' is not declared zero data retention, which this workspace requires",

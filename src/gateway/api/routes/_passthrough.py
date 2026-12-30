@@ -212,9 +212,13 @@ async def resolve_provider_by_name(
     organization_id: uuid.UUID | None,
     country_gate: CountryGate | None,
     workspace_id: uuid.UUID | None = None,
+    accepted_work: bool = False,
 ) -> tuple[LLMProvider, dict[str, Any], bool]:
     """A lifecycle call passes the job's stored workspace, so credentials resolve from the
     organization that created the job.
+
+    ``accepted_work`` marks a call on work a provider already accepted, such as a batch's status or
+    its results, so a workspace rule changed since submission does not strand it.
     """
     try:
         ensure_provider_country(config, country_gate, provider)
@@ -245,6 +249,7 @@ async def resolve_provider_by_name(
             workspace_id=workspace_id,
             any_model=True,
             country_gate=country_gate,
+            accepted_work=accepted_work,
         )
     except HostedAccessDeniedError as exc:
         raise HTTPException(

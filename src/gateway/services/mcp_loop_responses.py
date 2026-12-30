@@ -75,7 +75,7 @@ __all__ = [
 ]
 
 
-def _is_caller_run_call(item: Any) -> bool:
+def is_caller_run_call(item: Any) -> bool:
     """A call item the caller executes; the gateway's tools are only ever ``function_call`` items."""
     kind = getattr(item, "type", None)
     if kind == "shell_call":
@@ -92,7 +92,7 @@ def _split_function_calls(
     has_foreign = False
     for item in output:
         if getattr(item, "type", None) != "function_call":
-            has_foreign = has_foreign or _is_caller_run_call(item)
+            has_foreign = has_foreign or is_caller_run_call(item)
             continue
         if not getattr(item, "namespace", None) and pool.owns_tool(item.name):
             owned.append(item)
@@ -590,7 +590,7 @@ class _ResponsesToolLoopStrategy:
                 state.compaction_items[output_index] = item
             if item is not None and isinstance(output_index, int) and getattr(item, "type", None) == "reasoning":
                 state.reasoning_items[output_index] = item
-            if item is not None and _is_caller_run_call(item):
+            if item is not None and is_caller_run_call(item):
                 state.has_caller_call = True
             if (
                 etype == "response.output_item.added"

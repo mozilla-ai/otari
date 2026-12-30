@@ -88,6 +88,7 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Batch
             organization_id=organization_id,
             country_gate=None,
             workspace_id=record.workspace_id,
+            accepted_work=True,
         )
         deployment_paid = funded_by_deployment(record, current=deployment_paid)
         exempt = await created_exempt(session, record)

@@ -16,6 +16,7 @@ import itertools
 import json
 import logging
 import sys
+import uuid
 from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -72,6 +73,7 @@ from gateway.core.error_codes import (
     BILLING_URL_HEADER,
     ERROR_CODE_HEADER,
     INSUFFICIENT_FUNDS,
+    MODEL_NOT_ALLOWED,
     PRICING_REQUIRED,
     RATE_LIMIT_RULE_HEADER,
     RATE_LIMITED,
@@ -2952,3 +2954,94 @@ def test_a_failed_decision_gives_its_hold_back_uncharged(billed_decisions: tuple
     assert [entry[0] for entry in probe.HOLDS] == ["hold", "release"]
     assert probe.HELD["amount"] == 0
     assert probe.LEDGER == []
+
+
+def _switched_off(client: TestClient, workspace_id: str) -> None:
+    response = client.put(
+        f"{API_ROOT}/workspaces/{workspace_id}/hosted-providers/openai",
+        json={"enabled": False},
+        headers=MASTER,
+    )
+    assert response.status_code == status.HTTP_200_OK, response.text
+
+
+def _workspace_key(client: TestClient) -> tuple[dict[str, Any], str]:
+    key = _key(client)
+    workspaces = client.get(f"{API_ROOT}/workspaces", headers=MASTER)
+    assert workspaces.status_code == status.HTTP_200_OK, workspaces.text
+    [workspace] = workspaces.json()["data"]
+    return key, workspace["id"]
+
+
+def test_a_batch_accepted_before_its_workspace_switched_the_provider_off_is_still_read_and_charged(
+    billed: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = billed
+    _price(client, "openai:gpt-4o")
+    key, workspace_id = _workspace_key(client)
+
+    created, _ = _create_batch(client, key, "batch_accepted")
+    assert created.status_code == status.HTTP_200_OK, created.text
+    with db_session_factory() as db:
+        recorded = db.execute(select(BatchRecord.workspace_id).where(BatchRecord.id == "batch_accepted"))
+        assert recorded.scalar_one() == uuid.UUID(workspace_id)
+
+    _switched_off(client, workspace_id)
+    with (
+        patch("gateway.api.routes.batches.AnyLLM.get_provider_class", return_value=_SupportsBatch),
+        patch("gateway.api.routes.batches.aretrieve_batch", new=AsyncMock(return_value=_batch("batch_accepted"))),
+    ):
+        retrieved = client.get(f"{API_ROOT}/batches/batch_accepted?provider=openai", headers=_auth(key))
+
+    assert retrieved.status_code == status.HTTP_200_OK, retrieved.text
+
+    with (
+        patch(
+            "gateway.api.routes.batches.aretrieve_batch",
+            new=AsyncMock(return_value=_batch("batch_accepted", "completed")),
+        ),
+        patch("gateway.api.routes.batches.aretrieve_batch_results", new=AsyncMock(return_value=_batch_results())),
+    ):
+        read = client.get(f"{API_ROOT}/batches/batch_accepted/results?provider=openai", headers=_auth(key))
+
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert _charges(probe)[-1] == COST
+    assert probe.HELD["amount"] == 0
+
+    refused, create = _create_batch(client, key, "batch_after_the_switch")
+    assert refused.status_code == status.HTTP_403_FORBIDDEN, refused.text
+    assert refused.headers[ERROR_CODE_HEADER] == MODEL_NOT_ALLOWED
+    create.assert_not_called()
+
+
+def test_a_deployment_paid_video_accepted_before_its_workspace_switched_the_provider_off_is_still_read_and_charged(
+    billed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = billed
+    _price_video(client)
+    key, workspace_id = _workspace_key(client)
+
+    started, _ = _start_video(client, key, "video_accepted")
+    assert started.status_code == status.HTTP_200_OK, started.text
+    assert probe.HELD["amount"] == VIDEO_ESTIMATE
+
+    _switched_off(client, workspace_id)
+    with patch("gateway.api.routes.videos.aretrieve_video", new=AsyncMock(return_value=_video("video_accepted"))):
+        retrieved = client.get(f"{API_ROOT}/videos/video_accepted", headers=_auth(key))
+
+    assert retrieved.status_code == status.HTTP_200_OK, retrieved.text
+
+    with patch(
+        "gateway.api.routes.videos.aretrieve_video",
+        new=AsyncMock(return_value=_video("video_accepted", "completed", seconds=8)),
+    ):
+        read = client.get(f"{API_ROOT}/videos/video_accepted", headers=_auth(key))
+
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert _charges(probe)[-1] == VIDEO_ESTIMATE
+    assert probe.HELD["amount"] == 0
+
+    refused, start = _start_video(client, key, "video_after_the_switch")
+    assert refused.status_code == status.HTTP_403_FORBIDDEN, refused.text
+    assert refused.headers[ERROR_CODE_HEADER] == MODEL_NOT_ALLOWED
+    start.assert_not_called()

@@ -1,5 +1,6 @@
 import logging
 import uuid
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -342,3 +343,53 @@ def test_a_batch_line_with_a_null_output_cap_holds_the_cap_it_does_name() -> Non
     line = BatchRequestItem(custom_id="a", body={"max_completion_tokens": None, "max_tokens": 100_000})
 
     assert batch_estimate(_per_token_pricing(), [line], default_output_tokens=10) >= 100_000
+
+
+def _output_price() -> Decimal:
+    return Decimal(str(_per_token_pricing().output_price_per_million)) / 1_000_000
+
+
+@pytest.mark.parametrize("choices", [1, 2, 8, 100])
+def test_a_batch_line_holds_the_output_of_every_choice_it_asks_for(choices: int) -> None:
+    """The line's own prompt is held once, so the choices' output is what grows. The prompt it
+    writes for ``n`` itself is counted too, at most a few characters.
+    """
+    one = BatchRequestItem(custom_id="a", body={"max_tokens": 4_000})
+    some = BatchRequestItem(custom_id="a", body={"max_tokens": 4_000, "n": choices})
+    pricing = _per_token_pricing()
+    output_price = _output_price()
+
+    grew = batch_estimate(pricing, [some], default_output_tokens=0) - batch_estimate(
+        pricing, [one], default_output_tokens=0
+    )
+    choices_only = (choices - 1) * 4_000 * output_price
+
+    assert choices_only <= grew < choices_only + (len(str(choices)) + 6) * output_price
+
+
+def test_a_batch_line_holds_every_choice_capped_at_the_models_output_limit() -> None:
+    uncapped = BatchRequestItem(custom_id="a", body={"max_tokens": 8_000})
+    capped = BatchRequestItem(custom_id="a", body={"max_tokens": 16_000, "n": 2})
+    pricing = _per_token_pricing()
+    output_price = _output_price()
+
+    grew = batch_estimate(pricing, [capped], default_output_tokens=0, model_output_limit=8_000) - batch_estimate(
+        pricing, [uncapped], default_output_tokens=0, model_output_limit=8_000
+    )
+
+    assert 8_000 * output_price <= grew < 8_000 * output_price + 8 * output_price
+
+
+@pytest.mark.parametrize("choices", [None, "missing", 0, True, "8", -3])
+def test_a_batch_line_asking_for_no_usable_number_of_choices_holds_one(choices: object) -> None:
+    body: dict[str, object] = {"max_tokens": 4_000}
+    if choices != "missing":
+        body["n"] = choices
+    some = BatchRequestItem(custom_id="a", body=body)
+    one = BatchRequestItem(custom_id="a", body={"max_tokens": 4_000})
+    pricing = _per_token_pricing()
+    one_choice = batch_estimate(pricing, [one], default_output_tokens=0)
+
+    # Only the characters ``n`` itself adds to the prompt may differ.
+    held = batch_estimate(pricing, [some], default_output_tokens=0)
+    assert one_choice <= held <= one_choice + 4 * _output_price()

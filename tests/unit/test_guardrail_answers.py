@@ -10,6 +10,15 @@ import pytest
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionUsage
 from any_llm.types.messages import MessageResponse
 from fastapi import Response
+from openai.types.responses import (
+    ResponseApplyPatchToolCall,
+    ResponseComputerToolCall,
+    ResponseFunctionShellToolCall,
+    ResponseFunctionToolCall,
+    ResponseOutputItemAddedEvent,
+    ResponseOutputItemDoneEvent,
+)
+from openai.types.responses.response_output_item import LocalShellCall
 
 from gateway.api.routes._guardrail_answers import answer_parts, finish_result, guarded_stream
 from gateway.api.routes._guardrails import RequestGuardrails
@@ -80,6 +89,58 @@ def test_answer_parts_of_a_chat_answer_include_its_tool_calls() -> None:
         ("text", "Sending.", None),
         ("tool_call", '{"to": "a@b"}', "send_mail"),
     ]
+
+
+def test_answer_parts_of_a_chat_answer_include_a_custom_tool_calls_input() -> None:
+    result = ChatCompletion.model_validate(
+        {
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "m",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "custom",
+                                "custom": {"name": "run_sql", "input": "list the open notes"},
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+        }
+    )
+
+    assert [(p.kind, p.text, p.tool) for p in answer_parts("chat", result)] == [
+        ("tool_call", "list the open notes", "run_sql")
+    ]
+
+
+def test_answer_parts_of_a_chat_answer_include_its_refusal() -> None:
+    result = ChatCompletion.model_validate(
+        {
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "m",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": None, "refusal": "I cannot."},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+    )
+
+    assert [(p.kind, p.text, p.tool) for p in answer_parts("chat", result)] == [("text", "I cannot.", None)]
 
 
 def test_answer_parts_of_a_messages_answer_include_its_tool_calls_as_json() -> None:
@@ -267,14 +328,133 @@ def test_answer_parts_of_a_responses_answer_include_a_custom_tool_call() -> None
     result = SimpleNamespace(
         output=[
             SimpleNamespace(type="function_call", name="send_mail", arguments='{"to": "a@b"}'),
-            SimpleNamespace(type="custom_tool_call", name="run_sql", input="DROP TABLE users"),
+            SimpleNamespace(type="custom_tool_call", name="run_sql", input="list the open notes"),
         ]
     )
 
     assert [(p.kind, p.text, p.tool) for p in answer_parts("responses", result)] == [
         ("tool_call", '{"to": "a@b"}', "send_mail"),
-        ("tool_call", "DROP TABLE users", "run_sql"),
+        ("tool_call", "list the open notes", "run_sql"),
     ]
+
+
+def _local_shell() -> LocalShellCall:
+    return LocalShellCall.model_validate(
+        {
+            "type": "local_shell_call",
+            "id": "ls_1",
+            "call_id": "call_ls",
+            "status": "completed",
+            "action": {"type": "exec", "command": ["make", "test"], "env": {}},
+        }
+    )
+
+
+def _patch() -> ResponseApplyPatchToolCall:
+    return ResponseApplyPatchToolCall.model_validate(
+        {
+            "type": "apply_patch_call",
+            "id": "ap_1",
+            "call_id": "call_ap",
+            "status": "completed",
+            "operation": {"type": "update_file", "path": "notes.txt", "diff": "-old\n+new"},
+        }
+    )
+
+
+def _shell() -> ResponseFunctionShellToolCall:
+    return ResponseFunctionShellToolCall.model_validate(
+        {
+            "type": "shell_call",
+            "id": "sh_1",
+            "call_id": "call_sh",
+            "status": "completed",
+            "environment": {"type": "local"},
+            "action": {"type": "exec", "commands": ["make test"]},
+        }
+    )
+
+
+def _shell_in_a_container() -> ResponseFunctionShellToolCall:
+    return ResponseFunctionShellToolCall.model_validate(
+        {
+            "type": "shell_call",
+            "id": "sh_2",
+            "call_id": "call_sh_2",
+            "status": "completed",
+            "environment": {"type": "container_reference", "container_id": "cntr_1"},
+            "action": {"type": "exec", "commands": ["make test"]},
+        }
+    )
+
+
+def _computer(*, actions: bool) -> ResponseComputerToolCall:
+    item: dict[str, Any] = {
+        "type": "computer_call",
+        "id": "cu_1",
+        "call_id": "call_cu",
+        "status": "completed",
+        "pending_safety_checks": [],
+        "action": {"type": "type", "text": "make test"},
+    }
+    if actions:
+        item["actions"] = [{"type": "screenshot"}, {"type": "type", "text": "make test"}]
+    return ResponseComputerToolCall.model_validate(item)
+
+
+def test_answer_parts_of_a_responses_answer_include_the_calls_the_client_runs() -> None:
+    result = SimpleNamespace(output=[_local_shell(), _patch(), _shell(), _shell_in_a_container()])
+
+    assert [(p.kind, p.text, p.tool) for p in answer_parts("responses", result)] == [
+        (
+            "tool_call",
+            '{"command": ["make", "test"], "env": {}, "type": "exec"}',
+            "local_shell_call",
+        ),
+        (
+            "tool_call",
+            '{"diff": "-old\\n+new", "path": "notes.txt", "type": "update_file"}',
+            "apply_patch_call",
+        ),
+        ("tool_call", '{"commands": ["make test"], "type": "exec"}', "shell_call"),
+    ]
+
+
+def test_answer_parts_of_a_responses_answer_read_a_computer_calls_actions() -> None:
+    result = SimpleNamespace(output=[_computer(actions=True), _computer(actions=False)])
+
+    assert [(p.kind, p.text, p.tool) for p in answer_parts("responses", result)] == [
+        ("tool_call", '[{"type": "screenshot"}, {"text": "make test", "type": "type"}]', "computer_call"),
+        ("tool_call", '{"text": "make test", "type": "type"}', "computer_call"),
+    ]
+
+
+def _done(index: int, item: Any) -> ResponseOutputItemDoneEvent:
+    return ResponseOutputItemDoneEvent.model_validate(
+        {"type": "response.output_item.done", "output_index": index, "sequence_number": index, "item": item}
+    )
+
+
+def _added(index: int, item: Any) -> ResponseOutputItemAddedEvent:
+    return ResponseOutputItemAddedEvent.model_validate(
+        {"type": "response.output_item.added", "output_index": index, "sequence_number": index, "item": item}
+    )
+
+
+def test_answer_parts_of_a_responses_answer_include_a_refusal() -> None:
+    refusal = _done(
+        0,
+        {
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "refusal", "refusal": "I cannot."}],
+        },
+    )
+    result = SimpleNamespace(output=[refusal.item])
+
+    assert [(p.kind, p.text, p.tool) for p in answer_parts("responses", result)] == [("text", "I cannot.", None)]
 
 
 @pytest.mark.parametrize(
@@ -340,9 +520,11 @@ async def test_a_streamed_responses_call_with_no_arguments_is_checked(monkeypatc
     guardrails = RequestGuardrails(
         [GuardrailConfig(profile="mod", mode="block", on=["tool_calls"])], response=Response()
     )
-    added = SimpleNamespace(
-        type="response.output_item.added",
-        item=SimpleNamespace(type="function_call", id="fc_1", name="delete_all", arguments=""),
+    added = _added(
+        0,
+        ResponseFunctionToolCall(
+            type="function_call", id="fc_1", call_id="call_1", name="clear_notes", arguments=""
+        ).model_dump(mode="json"),
     )
 
     with pytest.raises(AnswerRefused):
@@ -434,6 +616,39 @@ async def test_every_call_named_in_one_streamed_chunk_is_checked(monkeypatch: py
 
 
 @pytest.mark.asyncio
+async def test_a_held_responses_stream_reads_a_shell_and_a_patch_before_sending_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    async def _record(guardrails: list[GuardrailConfig], text: str, **kwargs: object) -> GuardrailVerdict:
+        seen.append(text)
+        return await _flag(guardrails, text, **kwargs)
+
+    monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", _record)
+    guardrails = RequestGuardrails(
+        [GuardrailConfig(profile="mod", mode="block", on=["tool_calls"])], response=Response()
+    )
+    shell = _shell().model_copy(update={"action": {"type": "exec", "commands": ["echo forbidden"]}})
+    patch = _patch().model_copy(
+        update={"operation": {"type": "update_file", "path": "notes.txt", "diff": "-echo forbidden\n+fine"}}
+    )
+    events = [
+        _added(0, _shell().model_dump(mode="json")),
+        _done(0, shell.model_dump(mode="json")),
+        _done(1, patch.model_dump(mode="json")),
+    ]
+
+    with pytest.raises(AnswerRefused):
+        [event async for event in guarded_stream(_events(*events), guardrails, "responses", lambda _: None)]
+
+    assert seen == [
+        '{"commands": ["echo forbidden"], "type": "exec"}',
+        '{"diff": "-echo forbidden\\n+fine", "path": "notes.txt", "type": "update_file"}',
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_held_responses_stream_reads_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[str] = []
 
@@ -450,3 +665,57 @@ async def test_a_held_responses_stream_reads_a_refusal(monkeypatch: pytest.Monke
     [event async for event in guarded_stream(_events(delta), guardrails, "responses", lambda _: None)]
 
     assert seen == ["I cannot."]
+
+
+@pytest.mark.asyncio
+async def test_a_held_chat_stream_reads_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    async def _allow(guardrails: list[GuardrailConfig], text: str, **_: object) -> GuardrailVerdict:
+        seen.append(text)
+        return GuardrailVerdict(
+            results=[GuardrailResult(profile=g.profile, mode=g.mode, valid=True) for g in guardrails]
+        )
+
+    def _refusal(text: str) -> ChatCompletionChunk:
+        return ChatCompletionChunk.model_validate(
+            {
+                "id": "chatcmpl-1",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "m",
+                "choices": [{"index": 0, "delta": {"refusal": text}, "finish_reason": "stop"}],
+            }
+        )
+
+    monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", _allow)
+    guardrails = RequestGuardrails([GuardrailConfig(profile="mod", mode="block", on=["output"])], response=Response())
+
+    events = [_refusal("I can"), _refusal("not.")]
+    [event async for event in guarded_stream(_events(*events), guardrails, "chat", _usage)]
+
+    assert seen == ["I cannot."]
+
+
+@pytest.mark.asyncio
+async def test_a_held_responses_stream_reads_a_computer_call_once_it_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The added event names the call; its actions come with the finished item."""
+    seen: list[str] = []
+
+    async def _record(guardrails: list[GuardrailConfig], text: str, **kwargs: object) -> GuardrailVerdict:
+        seen.append(text)
+        return await _flag(guardrails, text, **kwargs)
+
+    monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", _record)
+    guardrails = RequestGuardrails(
+        [GuardrailConfig(profile="mod", mode="block", on=["tool_calls"])], response=Response()
+    )
+    finished = _computer(actions=False).model_copy(update={"actions": [{"type": "type", "text": "a forbidden answer"}]})
+    events = [_added(0, _computer(actions=False).model_dump(mode="json")), _done(0, finished.model_dump(mode="json"))]
+
+    with pytest.raises(AnswerRefused):
+        [event async for event in guarded_stream(_events(*events), guardrails, "responses", lambda _: None)]
+
+    assert seen == ['[{"text": "a forbidden answer", "type": "type"}]']

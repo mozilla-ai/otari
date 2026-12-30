@@ -76,6 +76,7 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Video
                 organization_id=organization_id,
                 country_gate=None,
                 workspace_id=record.workspace_id,
+                accepted_work=True,
             )
         await release_session(session)
         if job is None:
