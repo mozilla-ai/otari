@@ -63,9 +63,10 @@ async def create_moderation(
     """OpenAI-compatible moderations endpoint.
 
     Authentication modes:
-    - Master key + user field: Use specified user (must exist)
-    - API key + user field: Use specified user (must exist)
-    - API key without user field: Use the shared "default" user
+    - Master key: the ``user`` field is required and may name any existing user.
+    - API key: usage and spend bind to the key's own user; a ``user`` naming a
+      different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
+    - Service key: a ``user`` field names one of the key owner's end users.
     """
 
     # Moderations is exempt from require_pricing: a free rate settles at $0, a per-request rate

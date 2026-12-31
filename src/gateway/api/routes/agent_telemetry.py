@@ -349,7 +349,8 @@ async def agent_telemetry_summary(
     Outcome metrics are stored exactly as the agent reported them, so a
     cumulative counter is converted to a window increment here, at read time,
     diffed per series generation: a re-exported total adds nothing, and a counter
-    reset never reads as negative work. Master-key only.
+    reset never reads as negative work. Deployment operator only: the master key
+    or an operator's dashboard session.
     """
     start, end = resolve_window(start_date, end_date)
     scope = _scope(start_date=start, end_date=end, user_id=user_id, api_key_id=api_key_id, session_label=session_label)
@@ -468,7 +469,8 @@ async def count_agent_telemetry(
 
     The filter set mirrors the purge endpoint's, so this sizes exactly what a
     "delete all N matching" would remove. Behavioral and metric rows are counted
-    together: neither this nor the purge distinguishes them. Master-key only.
+    together: neither this nor the purge distinguishes them. Deployment operator
+    only: the master key or an operator's dashboard session.
     """
     scope = _scope(start_date=start_date, end_date=end_date, user_id=user_id, api_key_id=api_key_id, name=name)
     return AgentTelemetryCount(total=await storage.count(filters=scope))
@@ -490,7 +492,8 @@ async def agent_telemetry_series(
     Mirrors `/api/v1/usage/series`: same window bounds and bucket-grid cap, the top
     groups as their own series with the remainder folded into a reconciling
     ``other``, and sparse points (populated cells only). Counts rows, not spend,
-    so it charts telemetry volume rather than cost. Master-key only.
+    so it charts telemetry volume rather than cost. Deployment operator only:
+    the master key or an operator's dashboard session.
     """
     start, end = resolve_window(start_date, end_date)
     step = timedelta(hours=1) if bucket == "hour" else timedelta(days=1)
@@ -540,6 +543,6 @@ async def delete_agent_telemetry_rows(
     Target either an explicit selection (`ids`) or everything matching a filter
     (`by_filter: true` plus optional `user_id` / `api_key_id` / `name` / date
     range). A selection matching zero rows succeeds with `deleted: 0`.
-    Master-key only.
+    Deployment operator only: the master key or an operator's dashboard session.
     """
     return await delete_agent_telemetry(request, storage=storage)

@@ -186,6 +186,19 @@ def test_documented_status_codes_are_the_spec_status_codes(doc: str, spec: dict[
     assert documented == declared
 
 
+def test_every_session_operation_declares_the_unknown_session_response(spec: dict[str, Any]) -> None:
+    """An addressed session can be gone by the time any operation reaches it, upload included."""
+    missing = [
+        operation["operationId"]
+        for path, path_item in spec["paths"].items()
+        for method in _HTTP_METHODS
+        if (operation := path_item.get(method)) is not None
+        and "{session_id}" in path
+        and "404" not in operation["responses"]
+    ]
+    assert not missing, f"operation(s) with no 404 declared: {missing}"
+
+
 def test_every_operation_declares_the_unauthorized_response(spec: dict[str, Any]) -> None:
     """The credential is a deployment property, so any operation can answer 401.
 

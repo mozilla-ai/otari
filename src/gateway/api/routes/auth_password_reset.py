@@ -99,8 +99,7 @@ async def confirm_reset(
 ) -> None:
     """Complete a password reset, or choose a first password. Single-use: the token stops working after this.
 
-    Not throttled with the address-bearing routes, for the reason the
-    verification route gives: the token is the proof.
+    Not throttled with the address-bearing routes: the token is the proof.
     """
     claimed = await reset_password(
         db,

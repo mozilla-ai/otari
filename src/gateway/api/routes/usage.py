@@ -435,7 +435,8 @@ async def delete_usage_rows(
     ``status`` / date range / ``priced``). Only imported rows
     (``counts_toward_budget = false``) are ever removed: enforced gateway rows and
     the spend ledger (``users.spend``) are untouched, so a delete can never desync a
-    budget. Master-key only.
+    budget. Deployment operator only: the master key or an operator's dashboard
+    session.
     """
     return await delete_usage(db, request, workspace_ids=workspace_ids)
 
@@ -453,7 +454,8 @@ async def set_usage_price_rows(
     from each row's own token counts at the supplied ``input`` / ``output`` /
     ``cache_read`` / ``cache_write`` per-1M rates (manual rates, not a recompute from
     configured pricing). Only imported rows (``counts_toward_budget = false``) are
-    touched, so ``users.spend`` is never affected. Master-key only.
+    touched, so ``users.spend`` is never affected. Deployment operator only: the
+    master key or an operator's dashboard session.
     """
     return await set_usage_price(db, request, workspace_ids=workspace_ids)
 

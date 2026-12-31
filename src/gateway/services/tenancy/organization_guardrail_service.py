@@ -280,9 +280,8 @@ class OrganizationGuardrailPublic(BaseModel):
 
     ``validate_kwargs`` is the second place a credential lives on this row, and
     the one with no column of its own: a guardrail class can take a vendor key
-    as a parameter, so the form offers a box for it and whatever is typed there
-    is stored as plain JSON. It is masked the way
-    ``org_provider_keys.client_args`` is, by the *name* of the entry rather than
+    as a parameter, so the form offers a box for it. Whatever is typed there is
+    encrypted at rest and masked on read, by the *name* of the entry rather than
     by what the guardrail catalog says about it, so the mask still applies when
     the guardrails service is down and no catalog can be read.
     """
