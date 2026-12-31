@@ -369,7 +369,8 @@ def _pi_on(candidates: dict[str, str], previous: dict[str, Any] | None) -> dict[
     except (SetupError, OSError):
         # Nothing is recorded until this returns, and a later `on` skips what is already listed.
         for extension in added:
-            _tool(["pi", "remove", extension])
+            if _tool(["pi", "remove", extension]).returncode != 0:
+                click.echo(f"Could not remove {extension} from pi. Run: pi remove {extension}", err=True)
         raise
     return {"installed": installed, "updated_pi_otari": updated, "candidates": candidates}
 
@@ -446,7 +447,8 @@ def routing_off_all(say: Any) -> list[str]:
             for command in _removal_commands(tool, entry):
                 say(f"  Finish it with: {command}")
             continue
-        off.append(_LABELS.get(tool, tool))
+        if shutil.which(_BINARIES[tool]) is not None:
+            off.append(_LABELS.get(tool, tool))
     if recorded:
         with state_lock():
             update_manifest(routing=None)
@@ -579,7 +581,8 @@ def routing_off(tools: tuple[str, ...]) -> None:
     for tool in targets:
         if _teardown(tool, recorded[tool], click.echo):
             del recorded[tool]
-            cleared.append(tool)
+            if shutil.which(_BINARIES[tool]) is not None:
+                cleared.append(tool)
     with state_lock():
         update_manifest(routing=recorded or None)
     if cleared:

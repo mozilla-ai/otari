@@ -144,18 +144,20 @@ def canonicalize_web_url(value: str, *, max_length: int = MAX_WEB_URL_LENGTH) ->
 
     try:
         parsed = httpx.URL(value)
+        # HTTPX decodes a punycode host only when it is read.
+        hostname = parsed.host
     except (httpx.InvalidURL, TypeError, ValueError) as exc:
         raise WebURLValidationError("URL is malformed") from exc
 
     scheme = parsed.scheme.lower()
     if scheme not in _ALLOWED_SCHEMES:
         raise WebURLValidationError("URL must use http or https")
-    if not parsed.is_absolute_url or not parsed.host:
+    if not parsed.is_absolute_url or not hostname:
         raise WebURLValidationError("URL must be absolute and include a hostname")
     if parsed.userinfo:
         raise WebURLValidationError("URL user information is not allowed")
 
-    host = canonicalize_host(parsed.host)
+    host = canonicalize_host(hostname)
     try:
         explicit_or_default_port = parsed.port
     except httpx.InvalidURL as exc:

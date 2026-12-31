@@ -312,6 +312,9 @@ def test_stop_event_collects_classic_function_call_commands(
                     }
                 ),
                 _response_item({"type": "function_call", "name": "wait", "arguments": json.dumps({"cell_id": "1"})}),
+                _response_item(
+                    {"type": "function_call", "name": "exec_command", "arguments": json.dumps({"cmd": "make test"})}
+                ),
             ]
         )
         + "\n",
@@ -327,7 +330,7 @@ def test_stop_event_collects_classic_function_call_commands(
     payload = {"hook_event_name": "Stop", "cwd": str(repo), "transcript_path": str(transcript)}
     result = _invoke(payload)
     assert result.exit_code == 0, result.output
-    assert captured["commands"] == ["git status", "ls -la"]
+    assert captured["commands"] == ["git status", "ls -la", "make test"]
 
 
 def test_stop_event_skips_a_function_call_whose_arguments_is_not_a_json_string(

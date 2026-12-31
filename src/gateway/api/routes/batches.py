@@ -16,7 +16,7 @@ from any_llm.api import acancel_batch, acreate_batch, alist_batches, aretrieve_b
 from any_llm.exceptions import AnyLLMError, BatchNotCompleteError, MissingApiKeyError, UnsupportedParameterError
 from any_llm.types.batch import Batch, BatchResult
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
@@ -180,12 +180,15 @@ _BATCH_UNBILLED_FIELDS = frozenset({"model", "max_tokens", "max_completion_token
 
 # A caller names the cap and the choices, so their product needs a bound that keeps the price computable.
 _MAX_LINE_OUTPUT_TOKENS = 2**31 - 1
+_CHOICES = TypeAdapter(int)
 
 
 def _batch_choices(body: dict[str, Any]) -> int:
     """``n`` choices share the cap, so the line may write that many times the tokens one allows."""
-    choices = body.get("n")
-    if isinstance(choices, bool) or not isinstance(choices, int):
+    try:
+        # A provider may read ``8.0`` or ``"8"`` as eight.
+        choices = _CHOICES.validate_python(body.get("n"))
+    except ValidationError:
         return 1
     return max(choices, 1)
 

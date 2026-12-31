@@ -645,7 +645,7 @@ def test_searchable_files_are_recorded_per_index_while_a_worker_is_mid_file_on_p
 
 @pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
 def test_a_searchable_file_being_removed_does_not_deadlock_the_publications_revision_on_postgresql(
-    test_db: Session, postgres_url: str, direction: str
+    test_db: Session, postgres_url: str, direction: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A removal locks the file's row, then deletes it. The revision waits for it rather than each for the other."""
     engine = cast(Engine, test_db.get_bind())
@@ -656,6 +656,9 @@ def test_a_searchable_file_being_removed_does_not_deadlock_the_publications_revi
     test_db.commit()
     workspace_id = workspace.id
     test_db.close()
+    # A statement that cannot get its lock fails, on this thread and the migration's, rather than hanging.
+    monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=60s")
+    engine.dispose()
     config = _alembic_config(postgres_url)
     before = cast(str, ScriptDirectory.from_config(config).get_revision(_PUBLICATIONS_REVISION).down_revision)
     failures: list[BaseException] = []
@@ -669,6 +672,7 @@ def test_a_searchable_file_being_removed_does_not_deadlock_the_publications_revi
         except BaseException as exc:  # noqa: BLE001 - reported by the test's own thread
             failures.append(exc)
 
+    migration = threading.Thread(target=migrate, daemon=True)
     try:
         command.downgrade(config, before)
         with engine.begin() as connection:
@@ -689,20 +693,22 @@ def test_a_searchable_file_being_removed_does_not_deadlock_the_publications_revi
                 )
         if direction == "downgrade":
             command.upgrade(config, _PUBLICATIONS_REVISION)
-        migration = threading.Thread(target=migrate)
         with engine.begin() as removal:
             removal.execute(text("SELECT 1 FROM vector_store_files WHERE file_id = 'going' FOR UPDATE"))
             migration.start()
             asyncio.run(until_a_session_waits_on_a_lock(lambda: Session(engine)))
             removal.execute(text("DELETE FROM vector_store_files WHERE file_id = 'going'"))
-        migration.join(timeout=60)
-        assert not migration.is_alive()
+        migration.join(timeout=90)
         assert failures == []
         if direction == "upgrade":
             with engine.connect() as connection:
                 recorded = connection.execute(text("SELECT file_id FROM vector_store_file_publications")).scalars()
                 assert list(recorded) == ["staying"]
     finally:
+        # Alembic's context is process-wide, so the cleanup cannot run beside a migration.
+        if migration.ident is not None:
+            migration.join(timeout=90)
+        assert not migration.is_alive(), "the migration did not finish, so the schema is left as it is"
         with engine.begin() as connection:
             connection.execute(text("DELETE FROM vector_stores WHERE id = 'vs_pub'"))
         command.upgrade(config, "head")

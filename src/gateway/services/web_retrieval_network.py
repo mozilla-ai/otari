@@ -643,7 +643,7 @@ async def _iter_bounded_decoded_chunks(
             yield raw_chunk
         return
     if len(encodings) != 1 or encodings[0] not in _DECODABLE_CODINGS:
-        # A body with no bytes is empty whatever it is labelled.
+        # A body with no bytes is empty whatever it is labeled.
         async for _ in response.aiter_raw(chunk_size=chunk_size):
             raise ContentDecodingError("response uses an unsupported content encoding")
         return

@@ -668,7 +668,7 @@ def _hook_collect_codex_transcript_commands(transcript_path: Path) -> list[str] 
                 continue
             if not isinstance(arguments, dict):
                 continue
-            command = arguments.get("command")
+            command = arguments.get("command", arguments.get("cmd"))
             if isinstance(command, list):
                 command = " ".join(str(part) for part in command)
             if isinstance(command, str) and command:
@@ -1198,6 +1198,18 @@ def _hook_resolve_judge_cli(candidates: tuple[str, ...]) -> tuple[str, str] | No
         if binary:
             return name, binary
     return None
+
+
+def _judge_dry_run_from_env() -> bool:
+    """Read here, not by Click, which exits 2 on a bad value and harnesses read that as block."""
+    raw = os.environ.get("OTARI_HOOK_JUDGE_DRY_RUN")
+    if not raw:
+        return False
+    try:
+        return bool(click.BOOL.convert(raw, None, None))
+    except click.BadParameter:
+        click.echo(f"OTARI_HOOK_JUDGE_DRY_RUN={raw!r} is not true or false, so it is ignored.", err=True)
+        return False
 
 
 def _parse_judge_cli(ctx: click.Context, param: click.Parameter, value: str | None) -> tuple[str, ...] | None:
@@ -1792,7 +1804,6 @@ class _HookGroup(click.Group):
 )
 @click.option(
     "--judge-dry-run",
-    envvar="OTARI_HOOK_JUDGE_DRY_RUN",
     is_flag=True,
     default=False,
     help=(
@@ -2036,7 +2047,7 @@ def hook(
             _JudgedChange(repo_root=root, changed_paths=paths, transcript_path=transcript_path),
             _JudgeSettings(
                 model=judge_model,
-                dry_run=judge_dry_run,
+                dry_run=judge_dry_run or _judge_dry_run_from_env(),
                 harness=harness,
                 cli_override=judge_backends,
                 max_gates=max_gates,

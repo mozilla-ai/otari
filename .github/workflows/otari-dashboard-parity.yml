@@ -21,6 +21,8 @@ on:
       # The gateway that serves the bundle and answers every request these flows
       # make, tenancy, auth, usage and the deployment bootstrap included.
       - 'src/gateway/**'
+      - 'alembic/**'
+      - 'alembic.ini'
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
@@ -35,6 +37,8 @@ on:
     paths:
       - 'web/**'
       - 'src/gateway/**'
+      - 'alembic/**'
+      - 'alembic.ini'
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'

@@ -317,6 +317,19 @@ def test_a_plugin_that_cannot_take_its_key_is_not_left_installed(
     assert "routing" not in _manifest(home)
 
 
+def test_a_pi_on_that_cannot_roll_back_names_what_is_left(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    first, second = otari_routing.PI_EXTENSIONS[:2]
+    tools.failing.update({f"pi install {second}", f"pi remove {first}"})
+    serve(Gateway())
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "pi"])
+
+    assert result.exit_code != 0
+    assert f"Run: pi remove {first}" in result.output
+
+
 def test_a_second_on_that_fails_leaves_the_working_plugin_alone(
     home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
 ) -> None:
@@ -719,6 +732,7 @@ def test_logout_still_revokes_when_pi_was_uninstalled(
     assert result.exit_code == 0, result.output
     assert gateway.revoked == [KEY]
     assert "pi is not installed" in result.output
+    assert "Subagent routing is off in" not in result.output
     assert not any(argv[0] == "pi" for argv in tools.argvs())
     assert not (home / ".config" / "otari" / "setup.json").exists()
 
@@ -750,6 +764,7 @@ def test_logout_still_revokes_when_claude_code_was_uninstalled(
     assert result.exit_code == 0, result.output
     assert gateway.revoked == [KEY]
     assert "Claude Code is not installed" in result.output
+    assert "Subagent routing is off in" not in result.output
 
 
 def test_off_skips_a_tool_that_is_no_longer_installed(
@@ -763,6 +778,7 @@ def test_off_skips_a_tool_that_is_no_longer_installed(
 
     assert result.exit_code == 0, result.output
     assert "pi is not installed" in result.output
+    assert "Subagent routing is off in" not in result.output
     assert "routing" not in _manifest(home)
 
 
