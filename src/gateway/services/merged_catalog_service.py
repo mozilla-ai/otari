@@ -1005,6 +1005,7 @@ class ViewerPrice(NamedTuple):
 
 
 def viewer_price(
+    config: GatewayConfig,
     obj: ModelObject,
     overrides: dict[str, list[OverridePeriod]],
     *,
@@ -1015,7 +1016,7 @@ def viewer_price(
     """Order matches settlement (find_model_pricing): organization override, deployment row,
     models.dev default; the last two are already in obj.
     """
-    override = resolve_organization_override(overrides, pricing_key_forms(obj.id), as_of)
+    override = resolve_organization_override(overrides, pricing_key_forms(normalize_pricing_key(config, obj.id)), as_of)
     if override is not None:
         return ViewerPrice(pricing_info(override), "organization", obj.id)
     if obj.pricing is not None and obj.pricing_source == "configured":

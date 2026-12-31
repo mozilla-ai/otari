@@ -332,27 +332,35 @@ def test_the_schema_leaves_the_modalities_untyped_and_the_model_does_not() -> No
         RatesDocument.model_validate({"text": {"price": 3}})
 
 
-def test_columns_moved_alone_keep_the_other_prices_of_the_block() -> None:
+@pytest.mark.parametrize("input_rate", [Decimal(3), Decimal("3.000000000000001")], ids=["exact", "float-noise"])
+def test_columns_moved_alone_keep_the_other_prices_of_the_block(input_rate: Decimal) -> None:
     block = {
         "text": {"input": {"price": 2.5}, "output": {"price": 10}},
         "web_search": {"price": 10},
         "image": {"input": {"price": 0.003, "unit": "image"}},
     }
-    columns = RateColumns(unit="token", input_price_per_million=Decimal(3), output_price_per_million=Decimal(15))
+    columns = RateColumns(unit="token", input_price_per_million=input_rate, output_price_per_million=Decimal(15))
 
     merged = rates_with_columns(block, columns)
 
-    assert merged["text"]["input"]["price"] == Decimal(3)
+    assert merged["text"]["input"]["price"] == input_rate
     assert merged["web_search"] == {"price": 10}
     assert merged["image"] == {"input": {"price": 0.003, "unit": "image"}}
     assert list(merged) == ["text", "web_search", "image"]
 
 
-def test_columns_moved_to_another_slot_stand_alone() -> None:
-    block = {"text": {"input": {"price": 2.5}, "output": {"price": 10}}, "web_search": {"price": 10}}
+def test_a_change_of_unit_keeps_only_the_price_per_search() -> None:
+    block = {
+        "text": {"input": {"price": 2.5}, "output": {"price": 10}},
+        "audio": {"input": {"price": 40}},
+        "web_search": {"price": 10},
+    }
     columns = RateColumns(unit="image", input_price_per_million=Decimal(40000), output_price_per_million=Decimal(0))
 
-    assert rates_with_columns(block, columns) == {"image": {"output": {"price": Decimal("0.04"), "unit": "image"}}}
+    assert rates_with_columns(block, columns) == {
+        "web_search": {"price": 10},
+        "image": {"output": {"price": Decimal("0.04"), "unit": "image"}},
+    }
     assert rates_with_columns(None, columns) == rates_from_columns(columns)
 
 
@@ -570,3 +578,87 @@ def test_a_rule_on_a_condition_models_dev_does_not_allow_is_refused(when: dict[s
     for document in (override, multiplier):
         with pytest.raises(ValidationError, match=reason.replace("[", r"\[").replace("]", r"\]")):
             RatesDocument.model_validate(document)
+
+
+def test_a_stored_price_in_a_unit_not_known_here_is_left_off_the_wire() -> None:
+    block = {
+        "text": {"input": {"price": 3}, "output": {"price": 15}},
+        "audio": {"input": {"price": 0.4, "unit": "hour"}},
+        "video": {"input": {"price": 0.1, "unit": "second"}, "output": {"price": 2, "unit": "hour"}},
+        "web_search": {"price": 1, "unit": "hour"},
+    }
+
+    assert stored_rates(block).document() == {
+        "text": {"input": {"price": 3}, "output": {"price": 15}},
+        "video": {"input": {"price": 0.1, "unit": "second"}},
+    }
+    assert block["audio"] == {"input": {"price": 0.4, "unit": "hour"}}
+    with pytest.raises(ValidationError):
+        RatesDocument.model_validate(block)
+
+
+@pytest.mark.parametrize("output", [Decimal(0), Decimal(7)], ids=["no-output-rate", "output-rate"])
+def test_a_column_write_rewrites_the_slot_the_columns_were_read_from(output: Decimal) -> None:
+    block = {"video": {"output": {"price": 0.1, "unit": "second"}}, "web_search": {"price": 10}}
+    columns = RateColumns(unit="second", input_price_per_million=Decimal(200_000), output_price_per_million=output)
+
+    assert rates_with_columns(block, columns) == {
+        "video": {"output": {"price": Decimal("0.2"), "unit": "second"}},
+        "web_search": {"price": 10},
+    }
+
+
+def test_audio_per_character_is_rewritten_beside_the_text_input_speech_reads() -> None:
+    block = {"audio": {"input": {"price": 40, "unit": "character"}}}
+    columns = RateColumns(unit="character", input_price_per_million=Decimal(4), output_price_per_million=Decimal(0))
+
+    written = rates_with_columns(block, columns)
+
+    assert written["audio"]["input"] == written["text"]["input"] == {"price": Decimal(4), "unit": "character"}
+
+
+def test_a_rule_from_a_size_of_the_context_down_is_kept_beside_the_tiers() -> None:
+    """A tier says from a size on, so a rule that says up to one is not one, and is kept as it is."""
+    below = {"when": {"context": {"lt": 100_000}}, "price": 1}
+    at_most = {"when": {"context": {"lte": 100_000}}, "price": 1.5}
+    block = {"text": {"input": {"price": 3, "unit": "token", "overrides": [below, at_most]}, "output": {"price": 15}}}
+    columns = RateColumns(
+        unit="token",
+        input_price_per_million=Decimal(3),
+        output_price_per_million=Decimal(15),
+        pricing_tiers=({TIER_THRESHOLD: 200_000, "input_price_per_million": 6.0},),
+    )
+
+    written = rates_with_columns(block, columns)
+
+    assert written["text"]["input"]["overrides"] == [
+        below,
+        at_most,
+        {"when": {"context": {"gte": 200_000}}, "price": Decimal("6.0")},
+    ]
+
+
+def test_an_audio_price_per_character_is_rewritten_beside_the_text_every_write() -> None:
+    """A block read from text keeps the audio price it holds per character equal to it, a written tier or not."""
+    audio: dict[str, Any] = {"audio": {"input": {"price": 40, "unit": "character"}}}
+    for rate in (Decimal(4), Decimal(5), Decimal(0)):
+        columns = RateColumns(unit="character", input_price_per_million=rate, output_price_per_million=Decimal(0))
+
+        written = rates_with_columns(audio, columns)
+
+        expected = {"price": float(rate), "unit": "character"}
+        assert written["text"]["input"] == written["audio"]["input"] == expected
+        audio = written
+
+
+def test_an_audio_price_per_second_beside_the_text_is_left_as_it_is() -> None:
+    block = {
+        "text": {"input": {"price": 3, "unit": "character"}},
+        "audio": {"input": {"price": 0.5, "unit": "second"}},
+    }
+    columns = RateColumns(unit="character", input_price_per_million=Decimal(4), output_price_per_million=Decimal(0))
+
+    written = rates_with_columns(block, columns)
+
+    assert written["text"]["input"] == {"price": Decimal(4), "unit": "character"}
+    assert written["audio"]["input"] == {"price": 0.5, "unit": "second"}

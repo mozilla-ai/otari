@@ -308,7 +308,8 @@ async def confirm_price_refresh(
 
     global _applied_updated_at
     add_accepted_generation(PriceGeneration(effective_at=accepted_at, index=index), history_pruned=pruned)
-    _applied_updated_at = await _active_updated_at(session)
+    # Another worker may have accepted a snapshot not loaded here, so the next tick reloads the history.
+    _applied_updated_at = None
     return True
 
 
@@ -554,7 +555,7 @@ async def refresh_price_snapshot(session: AsyncSession) -> None:
     if active_row is None:
         return
     await _apply_persisted_snapshots(session, active_row)
-    logger.info("Applied updated %s pricing snapshot accepted on another worker", MODELS_DEV_SOURCE)
+    logger.info("Applied updated %s pricing snapshot from the database", MODELS_DEV_SOURCE)
 
 
 async def run_price_snapshot_refresher(interval: float = PRICE_SNAPSHOT_REFRESH_TTL_SECONDS) -> None:

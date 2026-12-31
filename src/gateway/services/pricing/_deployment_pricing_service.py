@@ -11,17 +11,24 @@ from typing import Any
 
 from gateway.core.metered_pricing import quantize_rate
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.money import to_usd, to_usd_or_none
-from gateway.models.pricing import API_ORIGIN, LISTED_ORIGIN, SEED_ORIGIN, ModelPricing, PriceRow, rates_of
+from gateway.models.money import to_usd
+from gateway.models.pricing import (
+    API_ORIGIN,
+    CACHE_RATE_FIELDS,
+    LISTED_ORIGIN,
+    REPRICE_KEEPS,
+    SEED_ORIGIN,
+    ModelPricing,
+    PriceRow,
+    apply_columns,
+    price_write,
+    rates_of,
+)
 from gateway.repositories.pricing import ModelPricingRepository, OrganizationModelPricingRepository
 from gateway.types.price_rates import dump_rates, load_rates
 from gateway.types.price_unit import PriceUnit
 
-_CACHE_RATE_FIELDS = (
-    "cache_read_price_per_million",
-    "cache_write_price_per_million",
-)
-_RATE_FIELDS = ("input_price_per_million", "output_price_per_million", *_CACHE_RATE_FIELDS)
+_RATE_FIELDS = ("input_price_per_million", "output_price_per_million", *CACHE_RATE_FIELDS)
 
 
 def _resolve_defaults(
@@ -176,45 +183,45 @@ class DeploymentPricingService:
         cache_rates: Mapping[str, float | None],
         unit: PriceUnit | None = None,
     ) -> ModelPricing:
-        """Tiers carry forward only from an operator's version: tier rates are absolute, so new base
-        rates over a seed drop the seed's tiers.
-        """
-        unknown = set(cache_rates) - set(_CACHE_RATE_FIELDS)
+        """A new version over the one in force; what it leaves unsaid follows :func:`price_write`."""
+        unknown = set(cache_rates) - set(CACHE_RATE_FIELDS)
         if unknown:
             msg = f"not a cache rate: {sorted(unknown)}"
             raise ValueError(msg)
         effective_at = datetime.now(UTC)
         async with self.uow:
-            latest = (await self.pricing.latest_versions([model_key])).get(model_key)
-
-            def cache_rate(field: str) -> Decimal | None:
-                if field in cache_rates:
-                    return to_usd_or_none(cache_rates[field])
-                inherited: Decimal | None = getattr(latest, field) if latest is not None else None
-                return inherited
-
-            tiers = list(latest.pricing_tiers or []) if latest is not None and latest.origin != SEED_ORIGIN else []
+            latest = (await self.pricing.latest_versions([model_key], as_of=effective_at)).get(model_key)
+            if unit is None:
+                unit = latest.unit if latest is not None else None
+                if unit is None:
+                    # A rate nobody has metered yet is in the unit of its first version.
+                    scheduled = await self.pricing.earliest_scheduled(model_key, as_of=effective_at)
+                    unit = scheduled.unit if scheduled is not None else None
+            columns, rates = price_write(
+                latest,
+                unit=unit or "token",
+                input_price_per_million=to_usd(input_price_per_million),
+                output_price_per_million=to_usd(output_price_per_million),
+                stated=cache_rates,
+                from_any_origin=REPRICE_KEEPS,
+            )
             version = latest if latest is not None and latest.effective_at == effective_at else None
             if version is None:
                 version = self.pricing.add_version(
                     model_key,
                     effective_at,
-                    input_price_per_million=to_usd(input_price_per_million),
-                    output_price_per_million=to_usd(output_price_per_million),
-                    cache_read_price_per_million=cache_rate("cache_read_price_per_million"),
-                    cache_write_price_per_million=cache_rate("cache_write_price_per_million"),
-                    pricing_tiers=tiers,
-                    unit=unit or (latest.unit if latest is not None else "token"),
+                    input_price_per_million=columns.input_price_per_million,
+                    output_price_per_million=columns.output_price_per_million,
+                    cache_read_price_per_million=columns.cache_read_price_per_million,
+                    cache_write_price_per_million=columns.cache_write_price_per_million,
+                    pricing_tiers=[dict(tier) for tier in columns.pricing_tiers],
+                    unit=columns.unit,
                     origin=API_ORIGIN,
+                    rates=rates,
                 )
             else:
-                version.input_price_per_million = to_usd(input_price_per_million)
-                version.output_price_per_million = to_usd(output_price_per_million)
-                version.cache_read_price_per_million = cache_rate("cache_read_price_per_million")
-                version.cache_write_price_per_million = cache_rate("cache_write_price_per_million")
-                version.pricing_tiers = tiers
-                if unit is not None:
-                    version.unit = unit
+                apply_columns(version, columns)
+                version.rates = rates
                 version.origin = API_ORIGIN
             await self.pricing.flush()
             return version

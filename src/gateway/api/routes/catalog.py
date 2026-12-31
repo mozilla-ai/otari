@@ -87,6 +87,7 @@ from gateway.services.pricing_service import (
     normalize_effective_at,
     pricing_key_forms,
 )
+from gateway.services.provider_kwargs import normalize_pricing_key
 from gateway.services.providers import (
     HostedProviderService,
     catalog_before_filters,
@@ -385,7 +386,9 @@ async def _group(
     organization_id = await viewer_organization(db, caller, session_identity)
     overrides = (
         await load_organization_override_index(
-            db, organization_id, (key for obj in real for key in pricing_key_forms(obj.id))
+            db,
+            organization_id,
+            (form for obj in real for form in pricing_key_forms(normalize_pricing_key(config, obj.id))),
         )
         if organization_id is not None
         else {}
@@ -414,7 +417,9 @@ async def _group(
         declared = zero_retention.declared(instance, credential.value)
         seeds.append(seed)
 
-        pricing, source, reference = viewer_price(obj, overrides, instance=instance, model_id=model_id, as_of=now)
+        pricing, source, reference = viewer_price(
+            config, obj, overrides, instance=instance, model_id=model_id, as_of=now
+        )
 
         offerings[obj.id] = _Offering(
             wire=CatalogOffering(

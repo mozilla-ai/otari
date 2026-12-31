@@ -6989,6 +6989,12 @@ export interface paths {
          * Set Pricing
          * @description Set or update pricing for a model.
          *
+         *     An omitted cache rate or ``pricing_tiers`` keeps the value of the version in
+         *     force at ``effective_at`` while ``unit`` is unchanged, whoever set it; an
+         *     explicit null clears it. Without ``rates``, every other price of the block
+         *     is kept only where an operator set that version, in the same unit; a web
+         *     search price is per search and stays through a change of unit.
+         *
          *     Rejects an alias or a routing policy: pricing, budgets, and usage all key on
          *     the model a request resolves to, so a row stored under either name would
          *     never be read.
@@ -7139,6 +7145,11 @@ export interface paths {
         /**
          * Delete Pricing
          * @description Delete pricing entries for a model, or for a search or fetch instance.
+         *
+         *     A model can be priced under ``provider:model`` and under the older
+         *     ``provider/model``. The older spelling deletes the rows stored under exactly
+         *     that spelling where there are any, and otherwise both, as a lookup falls
+         *     through from one to the other. The current spelling deletes both.
          */
         delete: operations["pricing-delete_pricing"];
         options?: never;
@@ -17410,11 +17421,11 @@ export interface components {
          * @description Reprice an offered model, toggle whether it is served, or both.
          *
          *     A price is the input/output pair or nothing: sending the pair writes a new
-         *     pricing version, and the cache rates then follow ``POST /pricing``'s own
-         *     semantics (a field the caller omits inherits the most recent stored value,
-         *     an explicit null clears it). An omitted ``unit`` carries the stored one
-         *     forward. ``enabled`` travels alone freely, so a toggle never re-sends rates
-         *     it did not change.
+         *     pricing version. A cache rate the caller omits keeps the value in force
+         *     while ``unit`` is unchanged, whoever set it (a scheduled price lends
+         *     nothing), and an explicit null clears it. An omitted ``unit`` carries the
+         *     stored one forward. ``enabled`` travels alone freely, so a toggle never
+         *     re-sends rates it did not change.
          * @example {
          *       "enabled": false
          *     }
@@ -22022,12 +22033,19 @@ export interface components {
          *     only reading that cannot surprise.
          *
          *     A full replacement rather than a patch: every rate field is present in the
-         *     body and an omitted optional rate is cleared, so the stored row is exactly
-         *     what was sent. That is the opposite of ``POST /api/v1/pricing``, which inherits an
-         *     omitted cache rate from the model's previous version, and deliberately so:
-         *     that surface versions a catalog where each write adds a row, while this one
-         *     edits a single row in place and an inheriting patch would make the result
-         *     depend on what happened to be stored before.
+         *     body and an omitted optional rate is cleared. That is the opposite of
+         *     ``POST /api/v1/pricing``, which keeps an omitted cache rate from the version
+         *     in force in the same unit, and deliberately so: that surface versions a
+         *     catalog where each write adds a row, while this one edits a single row in
+         *     place and an inheriting patch would make the result depend on what happened
+         *     to be stored before.
+         *
+         *     The exception is a price in ``rates`` that no rate field holds (web search,
+         *     another modality, reasoning, a multiplier): omitting ``rates`` keeps it
+         *     while ``unit`` is unchanged (a web search price, being per search, through a
+         *     change of unit too), and sending ``rates`` replaces the whole block. A row
+         *     nobody has edited since the catalog seeded it drops them once an edit moves
+         *     a rate field.
          *
          *     ``model_key`` is absent because it is immutable. Repointing an override at
          *     another model is retiring one and creating another, which is two requests.

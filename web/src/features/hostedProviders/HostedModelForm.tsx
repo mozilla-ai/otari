@@ -112,9 +112,6 @@ export function HostedModelForm({
 
   const { isDirty } = useDirtySnapshot(draft)
   const { parsed } = readDraft(draft)
-  // This form sends rate columns, which the gateway stores per second on audio
-  // input, so a model priced per second of video is not repriced here: the
-  // save would move its price off the slot video billing reads.
   // The unit of the price this editor opened on: the region's own where it
   // sets one.
   const pricedPerSecond =

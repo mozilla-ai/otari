@@ -29,8 +29,18 @@ from gateway.core.settings.pricing import (
 )
 from gateway.core.surface import Surface
 from gateway.models.api_keys import APIKey
-from gateway.models.money import USDRate, as_float, to_usd, to_usd_or_none
-from gateway.models.pricing import API_ORIGIN, MODEL_KIND, ModelPricing, PricingKind, rates_of
+from gateway.models.money import USDRate, as_float, to_usd
+from gateway.models.pricing import (
+    API_ORIGIN,
+    CACHE_RATE_FIELDS,
+    MODEL_KIND,
+    SET_PRICE_KEEPS,
+    ModelPricing,
+    PricingKind,
+    apply_columns,
+    price_write,
+    rates_of,
+)
 from gateway.models.pricing_schemas import PRICING_KIND_DESCRIPTION, PricedKind, PricingTier, StoredPricingTier
 from gateway.models.tenancy import User as TenancyUser
 from gateway.services.alias_service import all_alias_names, resolve_effective_alias
@@ -50,10 +60,10 @@ from gateway.services.pricing_service import (
     default_model_pricing,
     default_pricing_enabled,
     default_pricing_reference,
-    latest_price_version,
     normalize_effective_at,
     price_history,
     price_in_effect,
+    price_rows_under_every_key,
     price_version_at,
     priced_model_count,
     pricing_versions_page,
@@ -321,6 +331,30 @@ def _candidates(model_key: str, kind: PricingKind, withheld: frozenset[str] = fr
     return candidates
 
 
+def _keys_that_price(model_key: str, kind: PricingKind) -> list[str]:
+    """Every key whose row would still price this model, a named instance's included.
+
+    A region instance's parent keys are another instance's, so they are left alone.
+    """
+    keys = _candidates(model_key, kind)
+    if kind != MODEL_KIND:
+        return keys
+    for key in list(keys):
+        if (split := split_selector(key)) is not None and (slash_form := f"{split[0]}/{split[1]}") not in keys:
+            keys.append(slash_form)
+    return keys
+
+
+def _old_spelling(model_key: str, kind: PricingKind) -> str | None:
+    """``model_key`` where it is a model's older ``provider/model`` spelling, which a row may sit under."""
+    if kind != MODEL_KIND:
+        return None
+    split = split_selector(model_key)
+    if split is None or model_key != f"{split[0]}/{split[1]}":
+        return None
+    return model_key
+
+
 @operator_router.get("/refresh/pending", response_model=PricingRefreshPreviewResponse)
 async def get_pending_pricing_refresh(
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -452,6 +486,12 @@ async def set_pricing(
 ) -> PricingResponse:
     """Set or update pricing for a model.
 
+    An omitted cache rate or ``pricing_tiers`` keeps the value of the version in
+    force at ``effective_at`` while ``unit`` is unchanged, whoever set it; an
+    explicit null clears it. Without ``rates``, every other price of the block
+    is kept only where an operator set that version, in the same unit; a web
+    search price is per search and stays through a change of unit.
+
     Rejects an alias or a routing policy: pricing, budgets, and usage all key on
     the model a request resolves to, so a row stored under either name would
     never be read.
@@ -478,59 +518,34 @@ async def set_pricing(
     )
     effective_at = normalize_effective_at(request.effective_at)
 
-    # A field the client omits inherits the model's latest stored cache rate, since each POST adds a
-    # version; an explicit null clears it.
-    cache_read_set = "cache_read_price_per_million" in request.model_fields_set
-    cache_write_set = "cache_write_price_per_million" in request.model_fields_set
-    tiers_set = "pricing_tiers" in request.model_fields_set
-    latest: ModelPricing | None = None
-    if not (cache_read_set and cache_write_set and tiers_set):
-        latest = await latest_price_version(db, normalized_key, request.row_kind)
+    pricing = await price_version_at(db, [normalized_key], effective_at, request.row_kind)
+    previous = pricing or await price_in_effect(
+        db, _keys_that_price(normalized_key, request.row_kind), effective_at, request.row_kind
+    )
+    stated: dict[str, Any] = {
+        name: getattr(request, name) for name in CACHE_RATE_FIELDS if name in request.model_fields_set
+    }
+    if "pricing_tiers" in request.model_fields_set:
+        stated["pricing_tiers"] = [tier.model_dump(exclude_none=True) for tier in request.pricing_tiers or []]
     # The request carries JSON floats and the columns are exact, so the to_usd conversion is
     # explicit.
-    cache_read = to_usd_or_none(
-        request.cache_read_price_per_million
-        if cache_read_set
-        else (latest.cache_read_price_per_million if latest else None)
+    columns, rates = price_write(
+        previous,
+        unit=request.unit,
+        input_price_per_million=to_usd(request.input_price_per_million),
+        output_price_per_million=to_usd(request.output_price_per_million),
+        stated=stated,
+        from_any_origin=SET_PRICE_KEEPS,
     )
-    cache_write = to_usd_or_none(
-        request.cache_write_price_per_million
-        if cache_write_set
-        else (latest.cache_write_price_per_million if latest else None)
-    )
-    pricing_tiers = (
-        [tier.model_dump(exclude_none=True) for tier in request.pricing_tiers]
-        if request.pricing_tiers is not None
-        else ([] if tiers_set else (latest.pricing_tiers if latest else []))
-    )
+    if request.rates is not None:
+        rates = request.rates.document()
 
-    pricing = await price_version_at(db, [normalized_key], effective_at, request.row_kind)
-
-    if pricing:
-        pricing.input_price_per_million = to_usd(request.input_price_per_million)
-        pricing.output_price_per_million = to_usd(request.output_price_per_million)
-        pricing.cache_read_price_per_million = cache_read
-        pricing.cache_write_price_per_million = cache_write
-        pricing.pricing_tiers = pricing_tiers
-        pricing.unit = request.unit
-        pricing.origin = API_ORIGIN
-        if request.rates is not None:
-            pricing.rates = request.rates.document()
-    else:
-        pricing = ModelPricing(
-            kind=request.row_kind,
-            model_key=normalized_key,
-            effective_at=effective_at,
-            input_price_per_million=to_usd(request.input_price_per_million),
-            output_price_per_million=to_usd(request.output_price_per_million),
-            cache_read_price_per_million=cache_read,
-            cache_write_price_per_million=cache_write,
-            pricing_tiers=pricing_tiers,
-            unit=request.unit,
-            origin=API_ORIGIN,
-            rates=None if request.rates is None else request.rates.document(),
-        )
+    if pricing is None:
+        pricing = ModelPricing(kind=request.row_kind, model_key=normalized_key, effective_at=effective_at)
         db.add(pricing)
+    apply_columns(pricing, columns)
+    pricing.origin = API_ORIGIN
+    pricing.rates = rates
 
     try:
         await db.commit()
@@ -662,15 +677,24 @@ async def delete_pricing(
     ] = None,
     kind: _KindQuery = MODEL_KIND,
 ) -> None:
-    """Delete pricing entries for a model, or for a search or fetch instance."""
+    """Delete pricing entries for a model, or for a search or fetch instance.
 
-    candidates = _candidates(model_key, kind)
-    targets: list[ModelPricing] = []
+    A model can be priced under ``provider:model`` and under the older
+    ``provider/model``. The older spelling deletes the rows stored under exactly
+    that spelling where there are any, and otherwise both, as a lookup falls
+    through from one to the other. The current spelling deletes both.
+    """
+
+    keys = _keys_that_price(model_key, kind)
+    old = _old_spelling(model_key, kind)
+    if old is not None:
+        alone = await price_rows_under_every_key(db, [model_key], kind, effective_at=effective_at)
+        if alone:
+            keys = [model_key]
 
     if effective_at is not None:
         normalized_effective_at = normalize_effective_at(effective_at)
-        if version := await price_version_at(db, candidates, normalized_effective_at, kind):
-            targets = [version]
+        targets = await price_rows_under_every_key(db, keys, kind, effective_at=normalized_effective_at)
         if not targets:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -679,7 +703,7 @@ async def delete_pricing(
                 ),
             )
     else:
-        targets = await price_history(db, candidates, kind)
+        targets = await price_rows_under_every_key(db, keys, kind)
         if not targets:
             raise _pricing_not_found(model_key)
 

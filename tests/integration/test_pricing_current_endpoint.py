@@ -198,3 +198,77 @@ def test_the_window_is_bounded_like_every_other_list_route(
 
     assert client.get(f"{API_ROOT}/pricing/current?limit=1001", headers=master_key_header).status_code == 422
     assert client.get(f"{API_ROOT}/pricing/current?skip=-1", headers=master_key_header).status_code == 422
+
+
+def test_deleting_a_model_deletes_both_of_its_spellings(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    """A row left under the other spelling would start pricing the model again."""
+    now = datetime.now(UTC)
+    _price(client, master_key_header, "openai:gpt-4o", rate=3, effective_at=now - timedelta(days=1))
+    db_session.add(
+        ModelPricing(
+            model_key="openai/gpt-4o",
+            effective_at=now - timedelta(days=2),
+            input_price_per_million=Decimal(99),
+            output_price_per_million=Decimal(99),
+        )
+    )
+    db_session.commit()
+
+    deleted = client.delete(f"{API_ROOT}/pricing/openai:gpt-4o", headers=master_key_header)
+
+    assert deleted.status_code == 204, deleted.text
+    assert client.get(f"{API_ROOT}/pricing", headers=master_key_header).json() == []
+
+
+@pytest.mark.parametrize("at_one_instant", [False, True], ids=["every-version", "one-version"])
+@pytest.mark.parametrize(
+    ("deleted", "gone", "kept"),
+    [
+        pytest.param(
+            "my-inst:llama",
+            ["my-inst:llama", "my-inst/llama"],
+            ["my-inst:llama2", "other:llama"],
+            id="named-instance",
+        ),
+        pytest.param(
+            "my-inst@eu:llama",
+            ["my-inst@eu:llama", "my-inst@eu/llama"],
+            ["my-inst:llama", "my-inst/llama"],
+            id="region-leaves-the-parent",
+        ),
+    ],
+)
+def test_deleting_an_instances_model_takes_the_rows_that_price_it_and_no_others(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+    deleted: str,
+    gone: list[str],
+    kept: list[str],
+    at_one_instant: bool,
+) -> None:
+    effective_at = datetime(2020, 1, 1, tzinfo=UTC)
+    for model_key in [*gone, *kept]:
+        db_session.add(
+            ModelPricing(
+                model_key=model_key,
+                effective_at=effective_at,
+                input_price_per_million=Decimal(1),
+                output_price_per_million=Decimal(1),
+            )
+        )
+    db_session.commit()
+
+    response = client.delete(
+        f"{API_ROOT}/pricing/{deleted}",
+        params={"effective_at": effective_at.isoformat()} if at_one_instant else {},
+        headers=master_key_header,
+    )
+
+    assert response.status_code == 204, response.text
+    listed = client.get(f"{API_ROOT}/pricing", headers=master_key_header).json()
+    assert sorted(row["model_key"] for row in listed) == sorted(kept)

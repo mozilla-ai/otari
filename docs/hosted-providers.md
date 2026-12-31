@@ -511,8 +511,8 @@ Some limits of the form:
 
 - An override that prices seconds of both audio and video shows its audio rates;
   change its video price through the API.
-- An edit in the same unit keeps the override's context tiers and rules, which
-  the form does not show.
+- An edit in the same unit keeps the override's context tiers, and the rules of
+  an override somebody set, which the form does not show.
 - The hosted model form stores per-million fields only, so it does not offer
   seconds of video and cannot reprice a per-second model.
 

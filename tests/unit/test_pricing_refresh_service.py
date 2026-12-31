@@ -368,6 +368,35 @@ async def test_refresher_applies_a_snapshot_accepted_on_another_worker(
 
 
 @pytest.mark.asyncio
+async def test_a_confirm_does_not_hide_a_snapshot_another_worker_accepted_first(
+    session: AsyncSession, upstream: dict[str, Any]
+) -> None:
+    await _accept_baseline(session, upstream)
+    # A sibling's accept, which this process has not ticked over yet.
+    session.add(
+        PricingSnapshotHistory(
+            source=refresh.MODELS_DEV_SOURCE,
+            accepted_at=datetime.now(UTC),
+            accepted_by="sibling",
+            model_count=1,
+            snapshot=_raw(input_rate=3),
+        )
+    )
+    active = await session.get(PricingSnapshot, refresh.MODELS_DEV_SOURCE)
+    assert active is not None
+    active.snapshot = _raw(input_rate=3)
+    await session.commit()
+    upstream["catalog"] = _catalog(input_rate=5)
+    await refresh.prepare_price_refresh(session)
+    await refresh.confirm_price_refresh(session)
+
+    await refresh.refresh_price_snapshot(session)
+
+    prices = [g.index.get("test", "model") for g in active_generations()[1:]]
+    assert [str(price.input) for price in prices if price is not None] == ["1", "3", "5"]
+
+
+@pytest.mark.asyncio
 async def test_an_invalid_persisted_snapshot_leaves_the_bundled_prices(session: AsyncSession) -> None:
     session.add(PricingSnapshot(source=refresh.MODELS_DEV_SOURCE, snapshot="{}"))
     await session.commit()
