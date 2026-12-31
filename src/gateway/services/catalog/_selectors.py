@@ -212,6 +212,36 @@ def _pinned_plus_spelling(index: SelectorIndex, view: OrganizationSelectors | No
     return None if alias is None else f"{instance}:{alias}"
 
 
+def dashed_catalog_id(spelling: str, *, workspace_id: uuid.UUID | None = None) -> str | None:
+    """The one catalog id ``spelling`` names with dashes for its dots. The caller rules out a prefix
+    the request can be sent to, since that provider may serve the id as written.
+    """
+    index = _index
+    view = _organization_view(index, workspace_id, None)
+    lowered = spelling.lower()
+    _vendor, slash, name = lowered.partition("/")
+    if not slash or ":" in lowered or lowered in index.models or lowered in index.plus:
+        return None
+    if view is not None and (lowered in view.models or lowered in view.plus):
+        return None
+    candidates = [
+        catalog_id
+        for catalog_id in _bare_candidates(
+            index.dashed, view.dashed if view is not None else None, name.replace(".", "-")
+        )
+        if _reads_with_dashes(lowered, catalog_id)
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _reads_with_dashes(spelling: str, catalog_id: str) -> bool:
+    """A dash may stand for a dot but not the reverse, since ``qwen3-1.7b`` is not ``qwen3.1-7b``."""
+    return len(spelling) == len(catalog_id) and all(
+        written == listed or (written == "-" and listed == ".")
+        for written, listed in zip(spelling, catalog_id.lower(), strict=True)
+    )
+
+
 def _catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str:
     if "/" in spelling or ":" in spelling or spelling in index.models or (view is not None and spelling in view.models):
         return spelling

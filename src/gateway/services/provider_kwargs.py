@@ -31,6 +31,7 @@ from gateway.log_config import logger
 from gateway.services.alias_service import resolve_effective_alias
 from gateway.services.catalog import (
     EndpointCapability,
+    dashed_catalog_id,
     provider_supports,
     resolve_catalog_offerings,
     resolve_catalog_selector,
@@ -683,6 +684,23 @@ def _resolve_owned_endpoint(
     return (name, endpoint, model) if endpoint is not None else None
 
 
+def _catalog_spelling(
+    config: GatewayConfig, model_selector: str, user_id: str | None, workspace_id: uuid.UUID | None
+) -> str:
+    """``z-ai/glm-5-4`` names ``z-ai/glm-5.4``, unless ``z-ai`` is somewhere the request can be sent."""
+    split = split_selector(model_selector)
+    if split is None or (dotted := dashed_catalog_id(model_selector, workspace_id=workspace_id)) is None:
+        return model_selector
+    prefix = split[0]
+    addressed = (
+        prefix.lower() in _PROVIDER_NAMES.union(name.lower() for name in config.providers)
+        or _hosted_names(prefix) is not None
+        or org_key_slug_provider(prefix, workspace_id) is not None
+        or _resolve_owned_endpoint(config, split, user_id, workspace_id) is not None
+    )
+    return model_selector if addressed else dotted
+
+
 def resolve_catalog_fallback(
     config: GatewayConfig,
     model_selector: str,
@@ -695,7 +713,8 @@ def resolve_catalog_fallback(
     """
     if claimed_target(config, model_selector, user_id, workspace_id) is not None:
         return ()
-    return resolve_catalog_offerings(model_selector, workspace_id=workspace_id)
+    spelling = _catalog_spelling(config, model_selector, user_id, workspace_id)
+    return resolve_catalog_offerings(spelling, workspace_id=workspace_id)
 
 
 def claimed_target(
@@ -836,14 +855,15 @@ def _resolve_selector(
     if alias is None:
         # Consulted last and only for a selector naming no offering, so nothing sent verbatim is
         # rewritten; relabeled like an alias, priced on the target.
-        alias = resolve_catalog_selector(model_selector, workspace_id=workspace_id)
+        spelling = _catalog_spelling(config, model_selector, user_id, workspace_id)
+        alias = resolve_catalog_selector(spelling, workspace_id=workspace_id)
         if alias is not None and workspace_id is not None:
-            alias = _filtered_offering(config, model_selector, alias, workspace_id)
+            alias = _filtered_offering(config, spelling, alias, workspace_id)
         if alias is not None and capability is not None:
-            alias = _capable_offering(config, model_selector, alias, capability, user_id, workspace_id, allowlist)
+            alias = _capable_offering(config, spelling, alias, capability, user_id, workspace_id, allowlist)
         elif alias is None and capability is not None:
             # ``provider/model`` of an offering reads as that offering, though it also spells the catalog id.
-            alias = _capable_named_offering(config, model_selector, capability, user_id, workspace_id, allowlist)
+            alias = _capable_named_offering(config, spelling, capability, user_id, workspace_id, allowlist)
     if (
         alias is None
         and (written := split_selector(model_selector)) is not None
