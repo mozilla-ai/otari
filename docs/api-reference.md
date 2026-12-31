@@ -464,7 +464,10 @@ To tag a request with a free-form end-user ID, put it in `metadata`
   See [A stream the client leaves](budget-enforcement.md#a-stream-the-client-leaves).
 - A stream the client abandoned on a model that does not reason, without a
   gateway tool loop, is closed at once. Without reported usage, and on a model priced per token, it writes no
-  usage row under the `fail` and `allow_free` policies. Under `estimate` (the
+  usage row under the `fail` and `allow_free` policies, unless a Responses
+  stream completed a provider code execution container before the client left:
+  that container session is tool work, so the stream writes a usage row for
+  it, without estimating model tokens. Under `estimate` (the
   default of `stream_missing_usage_policy`) it writes an `incomplete` row
   billed on an estimate from the request and the output streamed so far (text,
   tool-call arguments and reasoning).

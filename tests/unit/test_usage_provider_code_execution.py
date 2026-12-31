@@ -194,3 +194,138 @@ def test_the_request_marks_its_tally_by_the_web_tools_it_forwards(forwarded: lis
     )
 
     assert tool_ctx.tally.provider_code_execution_free is free
+
+
+def test_provider_stream_code_containers_counts_only_completed_provider_items() -> None:
+    from gateway.services.tools import CODE_INTERPRETER_CALL_ID_PREFIX, provider_stream_code_containers
+
+    def event(kind: str, **item: Any) -> Any:
+        return SimpleNamespace(type=kind, item={"type": "code_interpreter_call", **item})
+
+    completed = event("response.output_item.done", id="ci_1", status="completed", container_id="cntr_abc")
+    no_status = event("response.output_item.done", id="ci_5", container_id="cntr_nostatus")
+    in_progress = event("response.output_item.done", id="ci_2", status="in_progress", container_id="cntr_running")
+    failed = event("response.output_item.done", id="ci_3", status="failed", container_id="cntr_failed")
+    own_sandbox = event(
+        "response.output_item.done",
+        id=CODE_INTERPRETER_CALL_ID_PREFIX + "1",
+        status="completed",
+        container_id="cntr_own",
+    )
+    added = event("response.output_item.added", id="ci_4", status="completed", container_id="cntr_added")
+    other_item = SimpleNamespace(
+        type="response.output_item.done", item={"type": "message", "id": "msg_1", "container_id": "cntr_msg"}
+    )
+
+    assert provider_stream_code_containers(completed) == {"cntr_abc"}
+    assert provider_stream_code_containers(no_status) == {"cntr_nostatus"}
+    assert provider_stream_code_containers(in_progress) == set()
+    assert provider_stream_code_containers(failed) == set()
+    assert provider_stream_code_containers(own_sandbox) == set()
+    assert provider_stream_code_containers(added) == set()
+    assert provider_stream_code_containers(other_item) == set()
+
+
+def test_folded_code_containers_survives_copy_without_reaching_the_client() -> None:
+    from openai.types.responses import ResponseUsage
+
+    from gateway.core.usage import fold_code_sessions, folded_code_containers, folded_code_sessions
+
+    usage = ResponseUsage.model_validate(
+        {
+            "input_tokens": 10,
+            "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+            "output_tokens": 5,
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": 15,
+        }
+    )
+    assert folded_code_containers(usage) == frozenset()
+    fold_code_sessions(usage, {"cntr_1", "cntr_2"})
+
+    assert folded_code_sessions(usage) == 2
+    assert folded_code_containers(usage) == frozenset({"cntr_1", "cntr_2"})
+    assert folded_code_containers(usage.model_copy()) == frozenset({"cntr_1", "cntr_2"})
+    assert "_otari_code_containers" not in usage.model_dump()
+
+
+def test_folded_completed_code_containers_stay_apart_from_the_folded_count() -> None:
+    import copy
+
+    from openai.types.responses import ResponseUsage
+
+    from gateway.core.usage import (
+        fold_code_sessions,
+        folded_code_containers,
+        folded_code_sessions,
+        folded_completed_code_containers,
+    )
+
+    usage = ResponseUsage.model_validate(
+        {
+            "input_tokens": 10,
+            "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+            "output_tokens": 5,
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": 15,
+        }
+    )
+    assert folded_completed_code_containers(usage) == frozenset()
+    fold_code_sessions(usage, {"cntr_failed", "cntr_done"})
+    assert folded_completed_code_containers(usage) == frozenset()
+
+    fold_code_sessions(usage, {"cntr_failed", "cntr_done"}, completed={"cntr_done"})
+    assert folded_code_sessions(usage) == 2
+    assert folded_code_containers(usage) == frozenset({"cntr_failed", "cntr_done"})
+    assert folded_completed_code_containers(usage) == frozenset({"cntr_done"})
+    assert folded_completed_code_containers(usage.model_copy()) == frozenset({"cntr_done"})
+    assert folded_completed_code_containers(copy.deepcopy(usage)) == frozenset({"cntr_done"})
+    assert "_otari_completed_code_containers" not in usage.model_dump()
+
+
+def test_provider_stream_code_containers_ignores_failed_items_on_attached_response() -> None:
+    from gateway.services.tools import provider_stream_code_containers
+
+    failed_event = SimpleNamespace(
+        type="response.failed",
+        response=SimpleNamespace(
+            output=[
+                {
+                    "type": "code_interpreter_call",
+                    "id": "ci_failed",
+                    "status": "failed",
+                    "container_id": "cntr_failed",
+                },
+                {
+                    "type": "code_interpreter_call",
+                    "id": "ci_running",
+                    "status": "in_progress",
+                    "container_id": "cntr_running",
+                },
+            ],
+            usage=None,
+        ),
+    )
+    mixed_event = SimpleNamespace(
+        type="response.incomplete",
+        response=SimpleNamespace(
+            output=[
+                {
+                    "type": "code_interpreter_call",
+                    "id": "ci_failed",
+                    "status": "failed",
+                    "container_id": "cntr_failed",
+                },
+                {
+                    "type": "code_interpreter_call",
+                    "id": "ci_done",
+                    "status": "completed",
+                    "container_id": "cntr_done",
+                },
+            ],
+            usage=None,
+        ),
+    )
+
+    assert provider_stream_code_containers(failed_event) == set()
+    assert provider_stream_code_containers(mixed_event) == {"cntr_done"}

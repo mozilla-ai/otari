@@ -273,7 +273,11 @@ def _with_earlier_rounds_usage(event: Any, acc: dict[str, Any], final_searches: 
     if acc["provider_web_searches"]:
         new_usage = with_provider_web_searches(new_usage, final_searches + acc["provider_web_searches"])
     if acc["containers"]:
-        fold_code_sessions(new_usage, acc["containers"] | provider_code_containers(response_obj))
+        fold_code_sessions(
+            new_usage,
+            acc["containers"] | provider_code_containers(response_obj),
+            completed=acc["completed_containers"] | provider_code_containers(response_obj, completed_only=True),
+        )
     new_response = response_obj.model_copy(update={"usage": new_usage})
     return event.model_copy(update={"response": new_response})
 
@@ -452,6 +456,7 @@ class _ResponsesToolLoopStrategy:
             "cache_read_reported": False,
             "provider_web_searches": 0,
             "containers": set(),
+            "completed_containers": set(),
             "native_items": [],
             "compactions": [],
         }
@@ -464,6 +469,7 @@ class _ResponsesToolLoopStrategy:
             _add_round_usage(acc, result.usage)
         acc["provider_web_searches"] += provider_web_searches(result)
         acc["containers"].update(provider_code_containers(result))
+        acc["completed_containers"].update(provider_code_containers(result, completed_only=True))
 
     def fold_usage(self, result: Response, acc: dict[str, Any]) -> None:
         if result.usage is not None:
@@ -475,7 +481,7 @@ class _ResponsesToolLoopStrategy:
         if result.usage is not None and acc["provider_web_searches"]:
             # Each round reports its own searches, so the final one alone undercounts.
             result.usage = with_provider_web_searches(result.usage, acc["provider_web_searches"])
-        fold_code_sessions(result.usage, acc["containers"])
+        fold_code_sessions(result.usage, acc["containers"], completed=acc["completed_containers"])
         # The loop consumed the raw ``function_call`` items, so these native items are prepended for
         # the caller to know the call happened.
         hidden_output = list(acc["compactions"]) + list(acc["native_items"])
@@ -565,6 +571,7 @@ class _ResponsesToolLoopStrategy:
             "cache_read_reported": False,
             "provider_web_searches": 0,
             "containers": set(),
+            "completed_containers": set(),
             "started": 0,
             "next_sequence": 0,
             "next_output_index": 0,
@@ -730,6 +737,7 @@ class _ResponsesToolLoopStrategy:
                 _add_round_usage(acc, iter_usage)
             acc["provider_web_searches"] += provider_web_searches(iter_response)
             acc["containers"].update(provider_code_containers(iter_response))
+            acc["completed_containers"].update(provider_code_containers(iter_response, completed_only=True))
 
     def synthetic_events(self, state: _ResponsesStreamState, acc: dict[str, Any]) -> list[ResponseStreamEvent]:
         """The raw ``function_call`` events were swallowed, so each tool's native item takes their
