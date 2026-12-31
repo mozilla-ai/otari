@@ -62,9 +62,10 @@ def test_the_command_and_the_provider_each_get_their_own_timeout(monkeypatch: py
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "soon"])
-def test_a_timeout_that_is_no_length_of_time_is_refused(value: str) -> None:
+def test_a_timeout_that_is_no_length_of_time_is_refused(value: str, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         main(["fake", "https://example.com/", "--timeout", value])
+    assert "argument --timeout: must be" in capsys.readouterr().err
 
 
 def test_json_and_raw_keep_raw(capsys: pytest.CaptureFixture[str]) -> None:

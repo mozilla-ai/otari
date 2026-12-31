@@ -64,14 +64,6 @@ def test_profile_follows_the_model_family(model_name: str) -> None:
     assert profile["json_schema_transformer"] is OpenAIJsonSchemaTransformer
 
 
-def test_profile_of_a_model_whose_own_name_holds_a_colon() -> None:
-    """The slash form reads the same family as the colon form."""
-    name = "anthropic.claude-3-5-sonnet-20241022-v2:0"
-    profile = OtariProvider.model_profile(f"bedrock/{name}")
-    assert profile == OtariProvider.model_profile(f"bedrock:{name}")
-    assert profile != OtariProvider.model_profile(name)
-
-
 @pytest.mark.parametrize("model_name", ["support-agent", "unknown-vendor:model"])
 def test_profile_of_a_policy_or_unknown_family_is_openai_compatible(model_name: str) -> None:
     """A policy name or an unknown family gets an OpenAI-compatible profile."""

@@ -119,7 +119,7 @@ any-fetch --describe exa
 ```
 
 Keys come from the environment. `-o NAME=VALUE` passes a native option, its value read as JSON
-when it parses. `--timeout SECONDS` is how long the command waits for the provider, 15 by default;
+when it parses. `--timeout SECONDS` is how long the command waits on the network at each step, 15 by default;
 a provider's own `timeout` option is passed with `-o`, and needs a longer `--timeout` beside it. `--json` prints the page as JSON without `raw`, `--raw` prints the provider's own
 response, and both together print the page with `raw` kept. `--describe PROVIDER` prints the
 provider's metadata and each native option with its type, allowed values, default and

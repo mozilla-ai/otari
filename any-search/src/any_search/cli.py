@@ -14,7 +14,10 @@ from any_search._types import OptionSpec, ProviderMetadata, SearchResult, TimeRa
 
 
 def _seconds(value: str) -> float:
-    seconds = float(value)
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a number of seconds") from None
     if not 0 < seconds < math.inf:
         raise argparse.ArgumentTypeError("must be above 0")
     return seconds

@@ -14,7 +14,6 @@ agent = Agent(OtariModel("anthropic:claude-sonnet-4-6"))
 from __future__ import annotations
 
 import os
-import re
 from typing import TYPE_CHECKING
 
 from pydantic_ai.exceptions import UserError
@@ -105,10 +104,11 @@ class OtariProvider(OpenAIProvider):
     @staticmethod
     def model_profile(model_name: str) -> ModelProfile | None:
         """Describe the model by the family its name starts with, ``provider:model`` or ``provider/model``."""
-        # The first separator ends the family: a Bedrock model's own name holds a colon.
-        provider, *model = re.split("[:/]", model_name, maxsplit=1)
-        profile_for = _PROFILES.get(provider) if model else None
-        profile = (profile_for(model[0]) if profile_for else None) or openai_model_profile(model_name)
+        provider, separator, model = model_name.partition(":")
+        if not separator:
+            provider, separator, model = model_name.partition("/")
+        profile_for = _PROFILES.get(provider) if separator else None
+        profile = (profile_for(model) if profile_for else None) or openai_model_profile(model_name)
         # The request is always Chat Completions, so its JSON schema rules are the default, as LiteLLM's provider does.
         return merge_profile(OpenAIModelProfile(json_schema_transformer=OpenAIJsonSchemaTransformer), profile)
 

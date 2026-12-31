@@ -64,7 +64,7 @@ class _Catalog(BaseModel):
 
 _SCHEMA_MAPS = {"properties", "patternProperties", "dependentSchemas", "dependencies"}
 # They describe a value without constraining it, so the one beside a "$ref" wins.
-_ANNOTATIONS = {"title", "description", "default", "examples"}
+_ANNOTATIONS = {"title", "description", "default", "examples", "deprecated", "readOnly", "writeOnly", "$comment"}
 _SCHEMA_KEYS = {
     "additionalProperties",
     "unevaluatedProperties",

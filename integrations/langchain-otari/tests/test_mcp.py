@@ -287,8 +287,8 @@ def test_schema_pointer_preserves_literals_and_argument_names(monkeypatch, reque
 
 
 def test_a_reference_keeps_the_description_beside_it(monkeypatch, requests):
-    address = {"title": "Address", "description": "Any address.", "type": "object", "properties": {}}
-    beside = {"title": "Home", "description": "Home address", "default": {}}
+    address = {"title": "Address", "description": "Any address.", "type": "object", "properties": {}, "readOnly": True}
+    beside = {"title": "Home", "description": "Home address", "default": {}, "readOnly": False}
     schema = {
         "type": "object",
         "properties": {"home": {"$ref": "#/$defs/Address"} | beside},
