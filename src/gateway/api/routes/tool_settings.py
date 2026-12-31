@@ -51,6 +51,7 @@ from gateway.services.tools import (
     SANDBOX_KEY_ENV,
     SandboxCredentialStatus,
     clear_sandbox_api_key,
+    record_read_settings,
     sandbox_credential_status,
     store_sandbox_api_key,
 )
@@ -308,10 +309,12 @@ async def update_tool_settings(
             # logged.
             raise database_error(f"read or persist tool settings {sorted(updates)}", exc) from None
         # Applied only after the commit succeeds, so a failed write never leaves this worker running
-        # against an unpersisted value.
+        # against an unpersisted value. Recorded as read, so the refresher applies another replica
+        # putting the earlier value back.
         for key, value in normalized.items():
             apply_override(config, key, value)
             logger.info("Tool setting changed via dashboard: %s", key)
+        record_read_settings(normalized)
 
     return _current_fields(config)
 
@@ -375,6 +378,8 @@ async def test_service(
         async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT_S, follow_redirects=False) as client:
             # codeql[py/full-ssrf]
             resp = await client.get(url)
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:
+        # httpx refuses some hosts with InvalidURL and lets the codec's own error through for
+        # others; neither is an HTTPError.
         return TestServiceResponse(ok=False, reason=f"unreachable: {exc.__class__.__name__}: {exc}")
     return TestServiceResponse(ok=True, reason=f"reachable (HTTP {resp.status_code})")

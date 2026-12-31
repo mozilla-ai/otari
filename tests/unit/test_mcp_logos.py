@@ -130,6 +130,39 @@ def test_a_catalog_server_is_looked_for_at_its_icon_then_its_publisher_then_its_
     ]
 
 
+@pytest.mark.parametrize("host", ["203.0.113.5", "[2001:db8::5]"], ids=["IPv4", "IPv6"])
+def test_a_server_reached_by_address_asks_only_that_address_for_an_icon(host: str) -> None:
+    """The last digits of an address are not a domain: '113.5' is another host."""
+    assert logos.host_logo_sources(f"https://{host}/mcp") == [
+        f"https://{host}/apple-touch-icon.png",
+        f"https://{host}/favicon.ico",
+        f"https://{host}/",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("host", "owner"),
+    [
+        ("mcp.acme.co.za", "acme.co.za"),
+        ("mcp.acme.org.uk", "acme.org.uk"),
+        ("mcp.acme.com.ar", "acme.com.ar"),
+        ("mcp.acme.com.cn", "acme.com.cn"),
+        ("mcp.acme.co.il", "acme.co.il"),
+        ("mcp.acme.com.sg", "acme.com.sg"),
+        ("mcp.acme.or.jp", "acme.or.jp"),
+        ("mcp.acme.gob.mx", "acme.gob.mx"),
+    ],
+)
+def test_the_owner_of_a_name_under_a_country_suffix_is_the_label_above_it(host: str, owner: str) -> None:
+    assert logos.host_logo_sources(f"https://{host}/mcp") == [
+        f"https://{owner}/apple-touch-icon.png",
+        f"https://{owner}/favicon.ico",
+        f"https://{host}/apple-touch-icon.png",
+        f"https://{host}/favicon.ico",
+        f"https://{owner}/",
+    ]
+
+
 @pytest.mark.parametrize(
     ("name", "title", "url", "kind"),
     [

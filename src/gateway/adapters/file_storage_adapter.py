@@ -37,6 +37,8 @@ _SPOOL_MAX_MEMORY_BYTES = 10 * 1024 * 1024
 # the compensating delete, before giving up on a thread that stopped making
 # progress so the request is not left uncancellable.
 _ORPHAN_CLEANUP_TIMEOUT_SECONDS = 30.0
+# Attempts at opening a new file, since a delete can remove its shard directory in between.
+_MKDIR_OPEN_ATTEMPTS = 3
 
 
 def _shard_key(file_id: str) -> str:
@@ -56,18 +58,30 @@ def _shard_key(file_id: str) -> str:
 async def _open_handle(path: Path, mode: str) -> AsyncIterator[IO[bytes]]:
     """Open ``path`` off the event loop, guaranteeing the handle is closed.
 
-    The close itself is shielded: this ``finally`` can run while unwinding a
-    cancellation (client disconnect), and an unshielded ``await`` there could
-    be cut off by a repeated cancel() before the handle actually closes.
+    The close itself is shielded: it can run while unwinding a cancellation
+    (client disconnect), and an unshielded ``await`` there could be cut off by
+    a repeated cancel() before the handle actually closes.
     """
-    handle = await asyncio.to_thread(path.open, mode)
+    handle = await (asyncio.to_thread(_open_new, path) if mode == "wb" else asyncio.to_thread(path.open, mode))
     try:
         yield handle
-    finally:
+    except BaseException:
         try:
             await asyncio.shield(asyncio.to_thread(handle.close))
         except Exception as close_exc:
             logger.warning("_open_handle: failed to close %s: %s", path, close_exc)
+        raise
+    # A buffered write can report its failure only here.
+    await asyncio.shield(asyncio.to_thread(handle.close))
+
+
+def _open_new(path: Path) -> IO[bytes]:
+    for _ in range(_MKDIR_OPEN_ATTEMPTS - 1):
+        try:
+            return path.open("wb")
+        except FileNotFoundError:
+            path.parent.mkdir(parents=True, exist_ok=True)
+    return path.open("wb")
 
 
 class LocalDirFileStore(FileStoragePort):

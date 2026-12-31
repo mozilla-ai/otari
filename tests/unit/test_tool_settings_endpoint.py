@@ -16,7 +16,9 @@ from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.main import create_app
 from gateway.models.tools import SearchToolCredential
 from gateway.services.guardrail_catalog import clear_guardrail_catalog_cache
+from gateway.services.runtime_settings_service import SettingValue
 from gateway.services.tools import SearchToolService
+from gateway.services.tools._search_tool_overlay import _apply_settings, record_read_settings, reset_search_tool_cache
 
 AUTH = {"Authorization": "Bearer sk-test-master"}
 
@@ -29,13 +31,16 @@ def _fresh_guardrail_catalog() -> Iterator[None]:
     clear_guardrail_catalog_cache()
 
 
-def _client(tmp_path: Path, **overrides: Any) -> TestClient:
-    config = GatewayConfig(
+def _config(tmp_path: Path, **overrides: Any) -> GatewayConfig:
+    return GatewayConfig(
         database_url=f"sqlite:///{tmp_path / 'tool-settings-test.db'}",
         master_key="sk-test-master",
         **overrides,
     )
-    return TestClient(create_app(config))
+
+
+def _client(tmp_path: Path, **overrides: Any) -> TestClient:
+    return TestClient(create_app(_config(tmp_path, **overrides)))
 
 
 def _fields(body: dict[str, Any]) -> dict[str, Any]:
@@ -203,6 +208,21 @@ def test_test_endpoint_reports_unreachable(tmp_path: Path, monkeypatch: pytest.M
     assert "unreachable" in body["reason"]
 
 
+@pytest.mark.parametrize(
+    "url",
+    ["http://xn--/", "http://a..b/", "http://é..b/", "http://host:abc/"],
+    ids=["unencodable host", "empty label", "not ASCII", "port"],
+)
+def test_test_endpoint_reports_a_url_that_cannot_be_dialed(tmp_path: Path, url: str) -> None:
+    """httpx refuses these before any connection, with an error that is not an httpx.HTTPError."""
+    with _client(tmp_path) as client:
+        resp = client.post(f"{API_ROOT}/tool-settings/web_search/test", headers=AUTH, json={"url": url})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is False
+    assert "unreachable" in body["reason"]
+
+
 def test_test_endpoint_rejects_unsafe_url(tmp_path: Path) -> None:
     with _client(tmp_path) as client:
         resp = client.post(f"{API_ROOT}/tool-settings/sandbox/test", headers=AUTH, json={"url": "file:///etc/passwd"})
@@ -213,6 +233,26 @@ def test_test_endpoint_unknown_service(tmp_path: Path) -> None:
     with _client(tmp_path) as client:
         resp = client.post(f"{API_ROOT}/tool-settings/bogus/test", headers=AUTH, json={"url": "http://x:8080"})
     assert resp.status_code == 404
+
+
+def test_a_setting_reverted_by_another_replica_is_applied_again(tmp_path: Path) -> None:
+    """After a PATCH this worker has read its own value, so another replica restoring the old one
+    is a change it must still apply rather than treat as one it already read.
+    """
+    reset_search_tool_cache()
+    app = create_app(_config(tmp_path))
+    with TestClient(app) as client:
+        config: GatewayConfig = app.state.config
+        record_read_settings({"web_search_url": "http://one:8080"})
+        patched = client.patch(f"{API_ROOT}/tool-settings", headers=AUTH, json={"web_search_url": "http://two:8080"})
+        assert patched.status_code == 200
+        assert config.web_search_url == "http://two:8080"
+
+        reverted: dict[str, SettingValue] = {"web_search_url": "http://one:8080"}
+        _apply_settings(config, reverted)
+        assert config.web_search_url == "http://one:8080"
+
+    reset_search_tool_cache()
 
 
 def test_patch_persists_the_sandbox_image(tmp_path: Path) -> None:

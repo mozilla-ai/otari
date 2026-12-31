@@ -29,7 +29,14 @@ from sqlalchemy.orm import Session
 
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.adapters.provider_file_adapter import _AnyLlmFileSession
-from gateway.core.config import API_ROOT, REPORT_UNAVAILABLE_FILES_HEADER, UNAVAILABLE_FILES_HEADER, GatewayConfig
+from gateway.core.config import (
+    API_ROOT,
+    DEPLOYMENT_PAID_HEADER,
+    PROVIDER_HEADER,
+    REPORT_UNAVAILABLE_FILES_HEADER,
+    UNAVAILABLE_FILES_HEADER,
+    GatewayConfig,
+)
 from gateway.exceptions.files_exceptions import ProviderFileUnavailableError
 from gateway.models.files import FileObject
 from gateway.models.tenancy import Workspace
@@ -620,6 +627,26 @@ def test_replay_preserves_the_original_warning_without_rechecking(
     copy.assert_not_awaited()
     lookup.assert_not_awaited()
     assert file_reads == []
+
+
+@pytest.mark.parametrize("dialect", _DIALECTS)
+def test_a_replay_says_whether_the_deployment_paid(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    dialect: str,
+) -> None:
+    """docs/api-reference.md lists it among the serving headers a retry gets back."""
+    _stub_reply(monkeypatch, dialect)
+    headers = api_key_header | {"Idempotency-Key": "who-paid"}
+
+    first = _post(client, headers, dialect)
+    replay = _post(client, headers, dialect)
+
+    assert first.status_code == 200, first.text
+    assert replay.headers["Otari-Idempotent-Replayed"] == "true"
+    assert replay.headers[DEPLOYMENT_PAID_HEADER] == first.headers[DEPLOYMENT_PAID_HEADER]
+    assert replay.headers[PROVIDER_HEADER] == first.headers[PROVIDER_HEADER]
 
 
 @pytest.mark.parametrize("origin", [_DEPLOYMENT_ORIGIN, _INFERENCE_ORIGIN])

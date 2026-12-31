@@ -223,6 +223,23 @@ def test_list_api_keys_pagination(client: TestClient, master_key_header: dict[st
     assert len(data) <= 3
 
 
+def test_pages_of_keys_follow_one_order(client: TestClient, master_key_header: dict[str, str]) -> None:
+    """Newest first; the first key is updated last, which moves its row in an unordered read."""
+    created = [
+        client.post(f"{API_ROOT}/keys", json={"key_name": name}, headers=master_key_header).json()["id"]
+        for name in ("b", "d", "a", "c")
+    ]
+    client.patch(f"{API_ROOT}/keys/{created[0]}", json={"key_name": "renamed"}, headers=master_key_header)
+
+    pages = [
+        [key["id"] for key in client.get(f"{API_ROOT}/keys?skip={skip}&limit=2", headers=master_key_header).json()]
+        for skip in (0, 2)
+    ]
+
+    newest_first = created[::-1]
+    assert pages == [newest_first[:2], newest_first[2:]]
+
+
 def test_get_api_key(client: TestClient, master_key_header: dict[str, str], api_key_obj: dict[str, Any]) -> None:
     """Test getting specific API key details."""
     response = client.get(f"{API_ROOT}/keys/{api_key_obj['id']}", headers=master_key_header)

@@ -691,6 +691,27 @@ async def test_capped_body_completes_supported_compressed_streams(encoding: str,
     assert body == CappedBody(content=b"decoded body", truncated=False)
 
 
+@pytest.mark.parametrize(
+    ("encoding", "raw"),
+    [("deflate", True), ("gzip", False)],
+    ids=["raw deflate", "gzip"],
+)
+@pytest.mark.asyncio
+async def test_capped_body_drains_output_held_back_at_the_chunk_size(encoding: str, raw: bool) -> None:
+    """A body whose decoded length is exactly one chunk leaves the rest held until an empty call."""
+    body = b"a" * 65537
+    if raw:
+        compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+        compressed = compressor.compress(body) + compressor.flush()
+    else:
+        compressed = gzip.compress(body)
+    response = httpx.Response(200, headers={"Content-Encoding": encoding}, stream=OneChunkByteStream(compressed))
+
+    capped = await read_capped_decoded_body(response, deadline=NetworkDeadline(1))
+
+    assert capped == CappedBody(content=body, truncated=False)
+
+
 @pytest.mark.asyncio
 async def test_capped_body_rejects_trailing_compressed_data_without_reading_the_full_trailer() -> None:
     class TrailingDataStream(httpx.AsyncByteStream):

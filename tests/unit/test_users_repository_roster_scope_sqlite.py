@@ -8,16 +8,20 @@ organization's operator name another organization's member.
 
 import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlmodel import SQLModel
+from sqlmodel import SQLModel, col
 
 import gateway.models  # noqa: F401  (registers every table on the metadata)
+from gateway.core.database import _configure_sqlite_pragmas
 from gateway.models.tenancy import Organization, OrganizationMember
+from gateway.models.tenancy import User as Identity
 from gateway.models.users import User
+from gateway.repositories.tenancy.user_repository import user_matches_search
 from gateway.repositories.users_repository import in_organization, owned_by_organization
 
 pytestmark = pytest.mark.asyncio
@@ -55,3 +59,22 @@ async def test_a_keyless_roster_member_is_scoped_to_their_own_organization(sessi
     assert await _scoped_ids(session, member_id, other_org.id) == []
     assert await owned_by_organization(session, member_id, other_org.id) is False
     assert await owned_by_organization(session, member_id, own_org.id) is True
+
+
+@pytest.mark.parametrize("term", ["Élodie", "élodie"], ids=["as written", "lowered"])
+async def test_a_search_finds_a_capital_letter_that_is_not_ascii(tmp_path: Path, term: str) -> None:
+    """SQLite's own lower() leaves "É" as it is."""
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'roster.db'}")
+    _configure_sqlite_pragmas(engine)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(SQLModel.metadata.create_all)
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            session.add(Identity(id=uuid.uuid4(), full_name="Élodie", email="elodie@example.com"))
+            await session.flush()
+
+            rows = await session.execute(select(col(Identity.id)).where(user_matches_search(term)))
+
+        assert len(rows.all()) == 1
+    finally:
+        await engine.dispose()

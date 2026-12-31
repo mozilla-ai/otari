@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 from typing import Any
 
 import httpx
@@ -43,6 +45,61 @@ def _patch_client(monkeypatch: pytest.MonkeyPatch, transport: _Transport) -> Non
         original_init(self, *args, **kwargs)
 
     monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
+
+
+class _RefusingDeleteTransport(_Transport):
+    """Answers the cleanup DELETE with ``status``, as a backend that failed returns it without raising."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__()
+        self.status = status
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE" and request.url.path == "/sessions/s1":
+            self.deleted.set()
+            return httpx.Response(self.status)
+        return await super().handle_async_request(request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 401], ids=["server error", "unauthorized"])
+@pytest.mark.parametrize("cancel_in_flight", [False, True], ids=["uninterrupted", "cancelled"])
+async def test_a_failed_cleanup_delete_is_logged_with_its_status(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, status: int, cancel_in_flight: bool
+) -> None:
+    transport = _RefusingDeleteTransport(status)
+    _patch_client(monkeypatch, transport)
+
+    async def request() -> None:
+        async with ProtocolCodeExecutionAdapter(SANDBOX_URL).open_session(timeout_s=5, session_ttl_s=30):
+            if cancel_in_flight:
+                task = asyncio.current_task()
+                assert task is not None
+                task.cancel()
+
+    with caplog.at_level(logging.WARNING, logger=code_execution_adapter.logger.name):
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait_for(request(), 5)
+
+    await asyncio.wait_for(transport.deleted.wait(), 1)
+    assert f"sandbox session s1 cleanup failed: HTTP {status}" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_session_the_backend_already_forgot_is_cleaned_up_quietly(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    transport = _RefusingDeleteTransport(404)
+    _patch_client(monkeypatch, transport)
+
+    async def request() -> None:
+        async with ProtocolCodeExecutionAdapter(SANDBOX_URL).open_session(timeout_s=5, session_ttl_s=30):
+            pass
+
+    with caplog.at_level(logging.WARNING, logger=code_execution_adapter.logger.name):
+        await asyncio.wait_for(request(), 5)
+
+    assert "cleanup failed" not in caplog.text
 
 
 @pytest.mark.asyncio

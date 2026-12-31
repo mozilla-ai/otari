@@ -1,8 +1,10 @@
 import asyncio
 import hashlib
 import io
+import ipaddress
 import re
 import xml.etree.ElementTree as ElementTree
+from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib import resources
 from typing import ClassVar, Literal, Self, cast
@@ -223,8 +225,8 @@ def logo_tone(luminance: float | None, tile: str = "auto") -> LogoTone | None:
     return None
 
 
-# Country suffixes under which a company registers its own name: the label left of them is the owner.
-_COUNTRY_SUFFIXES = frozenset({"co.uk", "com.au", "co.jp", "com.br", "co.nz", "co.in", "com.mx"})
+# Under a two-letter country suffix these are the registry's (co.uk, com.au): the label left of them is the owner.
+_REGISTRY_LABELS = frozenset({"ac", "co", "com", "edu", "go", "gob", "gov", "gouv", "ne", "net", "or", "org"})
 # Hosting suffixes under which anyone can take a name in minutes, so a name there proves nothing about its owner.
 _HOSTING_SUFFIXES = frozenset(
     {
@@ -245,7 +247,6 @@ _HOSTING_SUFFIXES = frozenset(
         "smithery.ai",
     }
 )
-_SHARED_SUFFIXES = _COUNTRY_SUFFIXES | _HOSTING_SUFFIXES
 
 # HAND-MAINTAINED: each entry needs evidence from the maker itself.
 OFFICIAL_ENDPOINTS: frozenset[tuple[str, str]] = frozenset(
@@ -276,10 +277,27 @@ def _host(url_or_host: str | None) -> str:
     return (host or "").rstrip(".").lower()
 
 
+def _is_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_shared_suffix(labels: Sequence[str]) -> bool:
+    if ".".join(labels) in _HOSTING_SUFFIXES:
+        return True
+    return len(labels) == 2 and len(labels[1]) == 2 and labels[0] in _REGISTRY_LABELS
+
+
 def registrable_domain(url_or_host: str | None) -> str | None:
-    labels = [label for label in _host(url_or_host).split(".") if label]
+    host = _host(url_or_host)
+    if _is_address(host):
+        return None
+    labels = [label for label in host.split(".") if label]
     for size in (3, 2):
-        if len(labels) > size and ".".join(labels[-size:]) in _SHARED_SUFFIXES:
+        if len(labels) > size and _is_shared_suffix(labels[-size:]):
             return ".".join(labels[-size - 1 :])
     return ".".join(labels[-2:]) if len(labels) >= 2 else None
 
@@ -331,11 +349,11 @@ def publisher_kind(name: str, title: str, url: str) -> PublisherKind:
 
 
 def _site_icons(host: str) -> list[str]:
-    return [f"https://{host}/apple-touch-icon.png", f"https://{host}/favicon.ico"]
+    return [f"{_site_page(host)}apple-touch-icon.png", f"{_site_page(host)}favicon.ico"]
 
 
 def _site_page(host: str) -> str:
-    return f"https://{host}/"
+    return f"https://[{host}]/" if ":" in host else f"https://{host}/"
 
 
 def catalog_logo_sources(name: str, website_url: str | None, icon_url: str | None) -> list[str]:

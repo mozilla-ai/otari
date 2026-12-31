@@ -60,8 +60,10 @@ from gateway.core.config import (
     CONVERSATION_HEADER,
     COST_USD_HEADER,
     DEPLOYMENT_PAID_HEADER,
+    END_USER_BUDGET_HEADER,
     PRICING_SOURCE_HEADER,
     REPORT_UNAVAILABLE_FILES_HEADER,
+    ROUTER_HEADER,
     SPONSORED_HEADER,
     TAGS_HEADER,
     TRACE_CONTENT_HEADER,
@@ -128,6 +130,7 @@ from gateway.services.dashboard_session_service import revoke_sessions_on_master
 from gateway.services.feedback import new_feedback_rate_limiter
 from gateway.services.files import FileBackends, run_file_sweeper
 from gateway.services.inference import (
+    OMIT_REASONING_EFFORT_HEADER,
     close_decision_client,
     configure_closed_models,
     load_stored_country_database_at_startup,
@@ -233,7 +236,10 @@ from gateway.services.tenancy.organization_guardrail_runner import (
 )
 from gateway.services.tool_settings_service import apply_overrides_from_db as apply_tool_overrides_from_db
 from gateway.services.tools import (
+    CODE_EXECUTION_HEADER,
     SANDBOX_KEY_ENV,
+    WEB_FETCH_HEADER,
+    WEB_SEARCH_HEADER,
     AttachedMcpServerIndex,
     LegacySearchValues,
     McpToolListings,
@@ -754,6 +760,14 @@ _CORS_ALLOW_HEADERS = (
     REPORT_UNAVAILABLE_FILES_HEADER,
     TRACE_CONTENT_HEADER,
     "Otari-Region",
+    # Read by the model routes, which a listed origin reaches under this policy too.
+    "Idempotency-Key",
+    ROUTER_HEADER,
+    END_USER_BUDGET_HEADER,
+    CODE_EXECUTION_HEADER,
+    WEB_FETCH_HEADER,
+    WEB_SEARCH_HEADER,
+    OMIT_REASONING_EFFORT_HEADER,
     *_SDK_CORS_HEADERS,
 )
 # A speech response carries its cost on headers, and a completion says who paid

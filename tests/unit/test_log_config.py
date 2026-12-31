@@ -20,7 +20,7 @@ def captured_logger() -> Iterator[io.StringIO]:
     logger = log_config.logger
     saved_handlers = logger.handlers[:]
     saved_level = logger.level
-    logger.handlers = [RichHandler(console=console, markup=True)]
+    logger.handlers = [RichHandler(console=console, markup=False)]
     logger.setLevel(logging.WARNING)
     try:
         yield buffer
@@ -334,3 +334,10 @@ def test_a_record_that_is_not_an_access_line_is_left_alone() -> None:
 
     assert log_config.ClientAddressFilter().filter(record)
     assert record.getMessage() == "203.0.113.7 connected"
+
+
+@pytest.mark.parametrize("text", ["p:m[/x]", "[type=missing]", "[redacted]"])
+def test_text_that_reads_as_markup_is_logged_as_it_is(configured_logger: io.StringIO, text: str) -> None:
+    log_config.logger.warning("Batch for %s was rejected", text)
+
+    assert f"Batch for {text} was rejected" in configured_logger.getvalue()

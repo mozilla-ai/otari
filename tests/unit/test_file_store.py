@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -15,6 +16,21 @@ from gateway.core.config import GatewayConfig
 async def _iter(chunks: list[bytes]) -> AsyncIterator[bytes]:
     for chunk in chunks:
         yield chunk
+
+
+class _FullDisk(LocalDirFileStore):
+    """Resolves every ref to a link to the full device, so the cleanup removes the link alone."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(str(root))
+        self._target = root / "full"
+        self._target.symlink_to("/dev/full")
+
+    def _resolve(self, storage_ref: str) -> Path:
+        return self._target
+
+
+needs_full_device = pytest.mark.skipif(not Path("/dev/full").exists(), reason="no /dev/full on this system")
 
 
 @pytest.mark.asyncio
@@ -93,6 +109,72 @@ async def test_put_stream_cleans_up_partial_file_on_cancellation(tmp_path: Path)
     shard_dir = tmp_path / "ca"
     leftover = list(shard_dir.glob("*")) if shard_dir.exists() else []
     assert leftover == []
+
+
+@needs_full_device
+@pytest.mark.asyncio
+async def test_put_stream_reports_a_write_that_fails_when_the_file_is_closed(tmp_path: Path) -> None:
+    """A write within the buffer succeeds and the error comes from close, which must reach the caller.
+
+    Otherwise the row records a size for a file that holds nothing.
+    """
+    store = _FullDisk(tmp_path)
+
+    with pytest.raises(OSError, match="No space left on device"):
+        await store.put_stream(await store.allocate("file-full1"), _iter([b"x" * 10]))
+
+
+@needs_full_device
+@pytest.mark.asyncio
+async def test_a_failed_close_is_reported_to_a_caller_already_handling_an_error(tmp_path: Path) -> None:
+    store = _FullDisk(tmp_path)
+
+    try:
+        raise RuntimeError("the first store refused")
+    except RuntimeError:
+        with pytest.raises(OSError, match="No space left on device"):
+            await store.put_stream(await store.allocate("file-full2"), _iter([b"x" * 10]))
+
+
+@pytest.mark.asyncio
+async def test_reading_a_missing_file_creates_nothing(tmp_path: Path) -> None:
+    store = LocalDirFileStore(str(tmp_path))
+
+    with pytest.raises(FileNotFoundError):
+        async for _ in store.get_stream(await store.allocate("file-missing1")):
+            pass
+
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_an_upload_opened_where_a_delete_just_removed_the_shard_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Delete removes the empty shard directory, so the open after the mkdir can find it gone."""
+    store = LocalDirFileStore(str(tmp_path))
+    real_mkdir = Path.mkdir
+    real_open = Path.open
+    racing = True
+
+    def racing_mkdir(self: Path, *args: Any, **kwargs: Any) -> None:
+        real_mkdir(self, *args, **kwargs)
+        if racing:
+            self.rmdir()
+
+    def racing_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal racing
+        if racing:
+            racing = False
+            self.parent.rmdir()
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", racing_mkdir)
+    monkeypatch.setattr(Path, "open", racing_open)
+    ref = await store.allocate("file-racedshard1")
+
+    assert await store.put_stream(ref, _iter([b"data"])) == 4
+    assert (tmp_path / ref).read_bytes() == b"data"
 
 
 @pytest.mark.asyncio

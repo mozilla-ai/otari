@@ -108,6 +108,15 @@ def _chained_cause(exc: Exception) -> Exception | None:
     return None if isinstance(exc, httpx.HTTPStatusError) else exc
 
 
+async def _delete_session(client: httpx.AsyncClient, delete_url: str, session_id: str) -> None:
+    """A server that answers the DELETE with a failure returns it without raising, so the status is
+    checked here; the status alone is logged, since an error's text can carry the URL's credential.
+    """
+    response = await client.delete(delete_url)
+    if not response.is_success and response.status_code != 404:
+        logger.warning("sandbox session %s cleanup failed: HTTP %s", session_id, response.status_code)
+
+
 async def _end_session(
     client: httpx.AsyncClient,
     stack: AsyncExitStack,
@@ -120,7 +129,7 @@ async def _end_session(
     pending: asyncio.CancelledError | None = None
     if destroy:
         try:
-            await _finish_cleanup(client.delete(delete_url))
+            await _finish_cleanup(_delete_session(client, delete_url, session_id))
         except httpx.HTTPError:
             logger.warning("sandbox session %s cleanup failed", session_id, exc_info=True)
         except asyncio.CancelledError as exc:
@@ -151,7 +160,7 @@ async def _finish_cleanup(step: Awaitable[Any]) -> None:
             task.cancel()
         elif not task.cancelled():
             exc = task.exception()
-            if isinstance(exc, httpx.HTTPError):
+            if exc is not None:
                 logger.warning("sandbox session cleanup failed", exc_info=exc)
         raise
 

@@ -120,6 +120,34 @@ async def test_textual_content_decodes_and_normalizes_newlines_without_worker() 
     assert not extraction.pdf_inputs
 
 
+@pytest.mark.parametrize("charset", ["utf-16", "utf-32", "shift_jis", "cp1252"])
+@pytest.mark.asyncio
+async def test_a_page_is_read_in_the_charset_it_names(charset: str) -> None:
+    text = "naïve" if charset == "cp1252" else "テスト"
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return _stream_response(200, text.encode(charset), content_type=f"text/plain; charset={charset}")
+
+    service, client = _service(handler)
+    async with client:
+        result = await service.fetch("https://example.com/file.txt")
+
+    assert result.text == text
+
+
+@pytest.mark.parametrize("charset", ["base64", "hex", "rot13", "undefined", "idna", "punycode"])
+@pytest.mark.asyncio
+async def test_a_charset_that_is_no_text_encoding_is_read_as_utf8(charset: str) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return _stream_response(200, "café".encode(), content_type=f"text/plain; charset={charset}")
+
+    service, client = _service(handler)
+    async with client:
+        result = await service.fetch("https://example.com/file.txt")
+
+    assert result.text == "café"
+
+
 @pytest.mark.asyncio
 async def test_generic_header_can_sniff_html() -> None:
     extraction = _Extraction(html="article")

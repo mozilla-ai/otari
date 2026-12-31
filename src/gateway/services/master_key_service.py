@@ -101,6 +101,8 @@ def interface_url(config: GatewayConfig) -> str:
     if config.effective_ui_base_url:
         return config.ui_link("")
     host = "localhost" if config.host in ("0.0.0.0", "::", "") else config.host
+    if ":" in host:
+        host = f"[{host}]"
     return f"http://{host}:{config.port}"
 
 

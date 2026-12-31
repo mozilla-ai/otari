@@ -243,8 +243,7 @@ async def _download_from(source: ModelsDevSource) -> ModelsDevCatalog:
         # A condition added upstream only skips its rule, so it stays off the screen; a unit added
         # upstream leaves a price uncharged.
         level = logging.WARNING if issues.count or issues.unknown_units else logging.DEBUG
-        # The line carries fetched text, so the console handler must not read it as markup.
-        logger.log(level, "%s read with %s", name, issues.describe(), extra={"markup": False})
+        logger.log(level, "%s read with %s", name, issues.describe())
     return catalog
 
 

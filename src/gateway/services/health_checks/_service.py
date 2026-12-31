@@ -199,7 +199,9 @@ class HealthCheckService:
             # waits until it finishes or is abandoned.
             if await self._runs.latest_unfinished(now - ABANDONED_AFTER) is not None:
                 return None
-            number = await self._settings.claim_due_run(now, now + timedelta(minutes=settings.interval_minutes))
+            due, requested = settings.next_run_at, settings.run_requested
+            claimed = now + timedelta(minutes=settings.interval_minutes)
+            number = await self._settings.claim_due_run(now, claimed)
             if number is None:
                 return None
             every = settings.reasoning_every_runs
@@ -212,19 +214,30 @@ class HealthCheckService:
             run = await self._runs.start(now, included_reasoning=include_reasoning)
             run_id = run.id
 
+        probing = False
         try:
             offerings = await list_offerings()
             targets = [offering for offering in offerings if include_reasoning or not offering.reasoning]
             deferred = sorted(
                 offering.selector for offering in offerings if offering.reasoning and not include_reasoning
             )
+            probing = True
             outcomes = await probe_all(
                 targets, prompt=prompt, max_tokens=max_tokens, reasoning_max_tokens=reasoning_max_tokens
             )
-        except BaseException:
+        except BaseException as exc:
             # A shutdown cancels the run mid-probe too, so the delete is shielded; left in place the
-            # run would hold the next one back for ``ABANDONED_AFTER``.
-            await asyncio.shield(self._forget_run(run_id))
+            # run would hold the next one back for ``ABANDONED_AFTER``. A run whose probes faulted
+            # keeps its claim, since the fault would repeat and every probe is paid for.
+            give_back = not probing or isinstance(exc, asyncio.CancelledError)
+
+            async def undo() -> None:
+                async with self._uow:
+                    await self._runs.delete_ids([run_id])
+                    if give_back:
+                        await self._settings.give_back_run(number, claimed=claimed, due=due, requested=requested)
+
+            await asyncio.shield(undo())
             raise
 
         finished = self._clock()
@@ -323,10 +336,6 @@ class HealthCheckService:
             if not delivery.delivered:
                 # codeql[py/clear-text-logging-sensitive-data]
                 logger.warning("Unavailable model alert for %s not delivered via %s", selector, delivery.transport)
-
-    async def _forget_run(self, run_id: uuid.UUID) -> None:
-        async with self._uow:
-            await self._runs.delete_ids([run_id])
 
     async def _streaks(
         self, selectors: set[str], now: datetime, *, before: uuid.UUID | None = None
