@@ -522,10 +522,10 @@ streamed; and Together AI behind a LiteLLM proxy that rejects
 `reasoning_effort`. It applies to chat completions, messages, and responses. A level the model
 lacks while it takes others, such as `none` on Gemini 2.5 Pro, is still refused.
 
-A Bedrock model that takes no `temperature` or `top_p`, such as Grok 4.7, is
-sent the request again without the refused setting in the same way, and uses
-its default sampling. A refused `stop` is never left off, since it decides where
-the answer ends.
+A model Otari reaches through Bedrock's Converse API that takes no
+`temperature` or `top_p`, such as Grok 4.7, is sent the request again without
+the refused setting in the same way, and uses its default sampling. A refused
+`stop` is never left off, since it decides where the answer ends.
 
 ## Failure behavior
 

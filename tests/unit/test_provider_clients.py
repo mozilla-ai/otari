@@ -493,6 +493,21 @@ async def test_a_message_on_such_a_model_loses_only_its_temperature() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_bridged_response_does_not_echo_a_setting_the_model_never_got(stream: bool) -> None:
+    fake = _BedrockRefusing("temperature")
+
+    result = await aresponses_via_chat_completions(
+        model=_GROK_ON_BEDROCK, input_data="hi", temperature=0.2, top_p=0.9, stream=stream, **_bedrock(fake)
+    )
+
+    drained = await _drained(result, stream)
+    responses = [event.response for event in drained if hasattr(event, "response")] if stream else [drained]
+    assert responses
+    assert {(response.temperature, response.top_p) for response in responses} == {(None, 0.9)}
+
+
+@pytest.mark.asyncio
 async def test_a_refused_stop_sequence_is_still_refused() -> None:
     fake = _BedrockRefusing("stopSequences")
 
@@ -528,7 +543,19 @@ async def test_other_bedrock_errors_are_not_retried(created: Any, error: ClientE
 
 
 @pytest.mark.asyncio
-async def test_a_native_response_together_refuses_is_served_without_reasoning(created: Any) -> None:
+@pytest.mark.parametrize(
+    ("include", "kept"),
+    [
+        (
+            ["reasoning.encrypted_content", "message.output_text.logprobs"],
+            {"include": ["message.output_text.logprobs"]},
+        ),
+        (["reasoning.encrypted_content"], {}),
+    ],
+)
+async def test_a_native_response_together_refuses_is_served_without_reasoning(
+    created: Any, include: list[str], kept: dict[str, Any]
+) -> None:
     response = httpx2.Response(400, request=httpx2.Request("POST", "https://proxy.example"))
     rejection = BadRequestError(_TOGETHER_REJECTION, response=response, body={"message": _TOGETHER_REJECTION})
     llm = MagicMock(aresponses=AsyncMock(side_effect=[rejection, _ANSWER]))
@@ -539,10 +566,8 @@ async def test_a_native_response_together_refuses_is_served_without_reasoning(cr
         input_data="hi",
         temperature=0.2,
         reasoning={"effort": "low"},
-        include=["reasoning.encrypted_content", "message.output_text.logprobs"],
+        include=include,
     )
 
     assert result is _ANSWER
-    llm.aresponses.assert_awaited_with(
-        model="alias", input_data="hi", temperature=0.2, include=["message.output_text.logprobs"]
-    )
+    llm.aresponses.assert_awaited_with(model="alias", input_data="hi", temperature=0.2, **kept)

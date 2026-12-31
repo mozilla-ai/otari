@@ -7,7 +7,9 @@ from __future__ import annotations
 import asyncio
 import re
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
+from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 from weakref import WeakKeyDictionary
 
@@ -104,6 +106,20 @@ _PROVIDERS_REFUSING_ONLY_MODELS_WITHOUT_REASONING = frozenset({"bedrock", "coher
 _BEDROCK_REFUSED_FIELD = re.compile(r"This model doesn't support the (\w+) field\. Remove \1 and try again\.")
 _BEDROCK_SAMPLING_FIELDS = {"temperature": "temperature", "topP": "top_p"}
 
+_dropped_hints: ContextVar[set[str] | None] = ContextVar("dropped_hints", default=None)
+
+
+@contextmanager
+def recording_dropped_hints() -> Iterator[set[str]]:
+    """Collects the fields a call made inside was served without, for an answer that echoes its request."""
+    dropped: set[str] = set()
+    token = _dropped_hints.set(dropped)
+    try:
+        yield dropped
+    finally:
+        _dropped_hints.reset(token)
+
+
 _REFUSALS = (BadRequestError, AnyLLMError, ClientError)
 
 
@@ -137,8 +153,10 @@ def _without_reasoning(kwargs: dict[str, Any]) -> dict[str, Any] | None:
     if kwargs.get("reasoning") is None:
         return None
     lighter = {name: value for name, value in kwargs.items() if name != "reasoning"}
-    if isinstance(include := lighter.get("include"), list):
-        lighter["include"] = [item for item in include if item != "reasoning.encrypted_content"]
+    if isinstance(include := lighter.pop("include", None), list):
+        include = [item for item in include if item != "reasoning.encrypted_content"]
+    if include:
+        lighter["include"] = include
     return lighter
 
 
@@ -177,10 +195,7 @@ async def _serve_without_refused_hints[T](
     kwargs: dict[str, Any],
     without_reasoning: Callable[[dict[str, Any]], dict[str, Any] | None],
 ) -> T:
-    """A reasoning level and a sampling setting are hints, so a model that takes none is served without
-    it. Each refusal comes before the provider serves anything, so nothing is billed twice, and each
-    retry sends one hint fewer, so the loop ends.
-    """
+    """Each refusal retried here comes before the provider serves or bills anything."""
     while True:
         try:
             return await call(kwargs)
@@ -188,6 +203,8 @@ async def _serve_without_refused_hints[T](
             if (lighter := _without_refused_hint(error, kwargs, without_reasoning)) is None:
                 raise
         dropped = sorted(name for name in kwargs if kwargs[name] != lighter.get(name))
+        if (recorded := _dropped_hints.get()) is not None:
+            recorded.update(dropped)
         logger.debug("%s does not take %s; serving the request without it", model, ", ".join(dropped))
         kwargs = lighter
 
