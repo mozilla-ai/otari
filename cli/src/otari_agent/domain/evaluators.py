@@ -164,8 +164,8 @@ class _NoRedirectionPairs:
         self._closers: list[str] = []
 
     @property
-    def depth(self) -> int:
-        return len(self._closers)
+    def any_open(self) -> bool:
+        return bool(self._closers)
 
     def advance(self, command: str, index: int, at_word_start: bool) -> int:
         if self._closers and command.startswith(self._closers[-1], index):
@@ -190,10 +190,6 @@ class _Substitutions:
 
     def __init__(self) -> None:
         self._open: list[bool] = []
-
-    @property
-    def depth(self) -> int:
-        return len(self._open)
 
     def advance(self, command: str, index: int) -> tuple[int, bool]:
         char = command[index]
@@ -313,9 +309,6 @@ def _strip_comments_and_heredoc_bodies(command: str, *, keep_heredoc_terminators
     terminators: _HeredocTerminators | None = None
     pairs = _NoRedirectionPairs()
     substitutions = _Substitutions()
-    # A `$( )` inside double quotes is read as unquoted text of its own, and the string goes on once
-    # both depths are back to what they were before it.
-    interrupted_strings: list[tuple[int, int]] = []
     result: list[str] = []
     index = 0
     length = len(command)
@@ -357,10 +350,7 @@ def _strip_comments_and_heredoc_bodies(command: str, *, keep_heredoc_terminators
             result.append(char)
             index += 1
             continue
-        if quote == '"' and command.startswith("$(", index):
-            interrupted_strings.append((pairs.depth, substitutions.depth))
-            quote = None
-        elif quote == '"':
+        if quote == '"':
             result.append(char)
             if char == '"':
                 quote = None
@@ -395,23 +385,17 @@ def _strip_comments_and_heredoc_bodies(command: str, *, keep_heredoc_terminators
             index += pair_length
             # Only an opening parenthesis ends a word, so `$((1))#x` stays one word, as in Bash.
             at_word_start = command[index - 1] == "("
-            if interrupted_strings and interrupted_strings[-1] == (pairs.depth, substitutions.depth):
-                interrupted_strings.pop()
-                quote, at_word_start = '"', False
             continue
-        if char in _SUBSTITUTION_CHARACTERS and not pairs.depth:
+        if char in _SUBSTITUTION_CHARACTERS and not pairs.any_open:
             substitution_length, at_word_start_after = substitutions.advance(command, index)
             if substitution_length:
                 result.append(command[index : index + substitution_length])
                 index += substitution_length
                 at_word_start = at_word_start_after
-                if interrupted_strings and interrupted_strings[-1] == (pairs.depth, substitutions.depth):
-                    interrupted_strings.pop()
-                    quote, at_word_start = '"', False
                 continue
         if char == "<" and command.startswith("<<", index):
             is_here_string = command.startswith("<<<", index)
-            opened = None if is_here_string or pairs.depth else _read_heredoc_operator(command, index)
+            opened = None if is_here_string or pairs.any_open else _read_heredoc_operator(command, index)
             if opened is None:
                 operator_length = 3 if is_here_string else 2
                 result.append(command[index : index + operator_length])

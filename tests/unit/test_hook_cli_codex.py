@@ -410,10 +410,18 @@ _PATCH_SNIPPET = f"await tools.apply_patch(`{_PATCH}`)"
             },
             [f"apply_patch {_PATCH}", "ls"],
         ),
+        (
+            {
+                "type": "function_call",
+                "name": "shell",
+                "arguments": json.dumps({"command": "rg -F '*** Begin Patch' src"}),
+            },
+            ["make", "rg -F '*** Begin Patch' src", "ls"],
+        ),
     ],
-    ids=["patch-tool", "code-mode", "shell"],
+    ids=["patch-tool", "code-mode", "shell", "search-for-the-marker"],
 )
-def test_stop_event_drops_codex_commands_from_before_the_last_edit(
+def test_stop_event_counts_only_codex_commands_after_the_last_edit(
     monkeypatch: pytest.MonkeyPatch, repo: Path, tmp_path: Path, edit: dict[str, Any], kept: list[str]
 ) -> None:
     """A command run before the final patch never saw the change."""

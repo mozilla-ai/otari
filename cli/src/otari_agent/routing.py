@@ -425,10 +425,14 @@ def _removal_commands(tool: str, entry: dict[str, Any]) -> list[str]:
         else:
             left = [extension for extension in installed if pi_package_listed(extension)]
         return [f"pi remove {extension}" for extension in left]
+    try:
+        plugin, marketplace = _claude_plugin_installed(), _claude_marketplace_known()
+    except (SetupError, OSError):
+        plugin = marketplace = True
     commands = []
-    if not entry.get("preinstalled") and _claude_plugin_installed():
+    if plugin and not entry.get("preinstalled"):
         commands.append(f"claude plugin uninstall {PLUGIN}")
-    if not entry.get("marketplace_preinstalled", entry.get("preinstalled", False)) and _claude_marketplace_known():
+    if marketplace and not entry.get("marketplace_preinstalled", entry.get("preinstalled", False)):
         commands.append(f"claude plugin marketplace remove {MARKETPLACE_NAME}")
     return commands
 

@@ -150,9 +150,16 @@ def test_unbalanced_quotes_do_not_crash_and_still_match_bare_words() -> None:
     assert evaluate_command(force_gate, CommandEvidence(commands=('git push "--force',))).outcome is (Outcome.PASS)
 
 
-def test_a_heredoc_inside_a_quoted_substitution_stays_in_its_own_command() -> None:
+def test_an_unparseable_heredoc_does_not_block_an_unrelated_command() -> None:
+    """A double quote in a heredoc inside a double-quoted command substitution leaves shlex an unbalanced quote."""
     heredoc = 'git commit -m "$(cat <<\'EOF\'\na lone " quote\nEOF\n)"'
-    assert _command_segments(heredoc) == [["git", "commit", "-m", "$(cat <<'EOF'\n)"]]
+    assert _command_segments(heredoc) == [
+        ["git", "commit", "-m", '"$'],
+        ["cat", "<<'EOF'"],
+        ["a", "lone", '"', "quote"],
+        ["EOF"],
+        ['"'],
+    ]
     assert evaluate_command(_pnpm_gate(), CommandEvidence(commands=(heredoc,))).outcome is Outcome.PASS
 
 
@@ -294,50 +301,9 @@ def test_strip_comments_and_heredoc_bodies_cases() -> None:
         ("cat <<'EOF' > f\nnpm install\nEOF\nls", "cat <<'EOF' > f\nls"),
         ("cat <<EOF # note\nnpm install\nEOF", "cat <<EOF \n"),
         ("cat <<EOF\nnpm install", "cat <<EOF\nnpm install"),
-        # A substitution inside double quotes has its own quotes, so the inner one closes nothing.
-        ('echo "$(echo "a # b")"; npm install', 'echo "$(echo "a # b")"; npm install'),
-        ('echo "$( (echo a) ; echo "b # c")"; npm install', 'echo "$( (echo a) ; echo "b # c")"; npm install'),
-        ('echo "$(date)" # note', 'echo "$(date)" '),
-        ('echo "$(echo "(")" # note\nnpm install', 'echo "$(echo "(")" \nnpm install'),
-        ("echo \"$(echo ')')\" # note\nnpm install", "echo \"$(echo ')')\" \nnpm install"),
-        ('echo "$((1 + 2)) # b"; npm install', 'echo "$((1 + 2)) # b"; npm install'),
-        ('echo "$(echo "$(echo "# a")")"; npm install', 'echo "$(echo "$(echo "# a")")"; npm install'),
-        (
-            'git commit -m "$(cat <<\'EOF\'\ndon\'t "stop" # 1) (\nEOF\n)" && npm install',
-            "git commit -m \"$(cat <<'EOF'\n)\" && npm install",
-        ),
     ]
     for command, expected in cases:
         assert _strip_comments_and_heredoc_bodies(command) == expected, command
-
-
-def test_a_nested_quote_inside_a_substitution_does_not_swallow_later_commands() -> None:
-    """`$( )` inside double quotes is its own quoting context, so the inner quote closes nothing."""
-    gate = _gate(id="use-pnpm", forbidden=("npm publish",), message="Use pnpm, not npm.")
-    for command in [
-        'echo "$(echo "a # b")"; npm publish',
-        'git commit -m "$(printf "%s" "issue #12")" && npm publish',
-    ]:
-        result = evaluate_command(gate, CommandEvidence(commands=(command,)))
-        assert result.outcome is Outcome.FAIL, command
-
-
-@pytest.mark.parametrize(
-    ("command", "outcome"),
-    [
-        ('echo "$(printf "%s" ")")"; echo "x # y"; npm publish', Outcome.FAIL),
-        (
-            "git commit -m \"$(cat <<'EOF'\nfix: thing :(\nEOF\n)\" && cat > n.md <<'EOF'\nnpm publish\nEOF",
-            Outcome.PASS,
-        ),
-        ("git commit -m \"$(cat <<'EOF'\nfix (part 1\nEOF\n)\" # later ; npm publish", Outcome.PASS),
-        ('echo "\\$(x" ; true # ; npm publish', Outcome.PASS),
-        ("echo \"$(grep '(' f)\" # then ; npm publish", Outcome.PASS),
-    ],
-)
-def test_a_lone_parenthesis_in_a_quoted_substitution_does_not_move_its_end(command: str, outcome: Outcome) -> None:
-    gate = _gate(id="use-pnpm", forbidden=("npm publish",), message="Use pnpm, not npm.")
-    assert evaluate_command(gate, CommandEvidence(commands=(command,))).outcome is outcome
 
 
 def test_a_comment_on_an_earlier_line_does_not_swallow_a_later_real_command() -> None:

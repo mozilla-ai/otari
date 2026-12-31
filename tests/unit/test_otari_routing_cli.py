@@ -667,6 +667,24 @@ def test_logout_names_the_pi_command_when_it_could_not_remove_a_package(
         assert f"Finish it with: pi remove {extension}" in result.output
 
 
+def test_logout_still_revokes_the_key_when_claude_cannot_be_started(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "claude-code"]).exit_code == 0
+
+    def broken(argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        raise OSError("Exec format error")
+
+    monkeypatch.setattr(otari_routing, "_run", broken)
+
+    result = CliRunner().invoke(logout, [])
+
+    assert result.exit_code == 0, result.output
+    assert KeyStore(URL).load() is None
+    assert "Finish it with: claude plugin uninstall otari-router@otari" in result.output
+
+
 def test_logout_still_revokes_the_key_when_pi_settings_cannot_be_read(
     home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
 ) -> None:
