@@ -271,11 +271,30 @@ describe("HostedProviderPage", () => {
   })
 
   it.each([
-    { change: "moved", api_base: "https://new.example.com/v1" },
-    { change: "cleared", api_base: null },
+    {
+      typed: "a key",
+      change: "moved",
+      api_base: "https://new.example.com/v1",
+      field: /API key/,
+      text: "sk-new",
+    },
+    {
+      typed: "a key",
+      change: "cleared",
+      api_base: null,
+      field: /API key/,
+      text: "sk-new",
+    },
+    {
+      typed: "client options",
+      change: "moved",
+      api_base: "https://new.example.com/v1",
+      field: /Client options/,
+      text: '{"api_token": "new"}',
+    },
   ])(
-    "holds back a key typed beside an address somebody has since $change",
-    async ({ api_base }) => {
+    "holds back $typed typed beside an address somebody has since $change",
+    async ({ api_base, field, text }) => {
       const stale = hostedProvider({
         api_base: "https://old.example.com/v1",
         client_args: { timeout: 10 },
@@ -333,7 +352,9 @@ describe("HostedProviderPage", () => {
       await waitFor(() =>
         expect(screen.queryByText("https://old.example.com/v1")).toBeNull(),
       )
-      await user.type(within(dialog).getByLabelText(/API key/), "sk-new")
+      await user.clear(within(dialog).getByLabelText(field))
+      await user.click(within(dialog).getByLabelText(field))
+      await user.paste(text)
       await user.click(within(dialog).getByRole("button", { name: "Save" }))
 
       expect(

@@ -132,9 +132,12 @@ export function EditHostedProviderForm({
     draft.apiKey === "" &&
     apiBaseChanged &&
     movesToAnotherOrigin(provider.api_base ?? "", draft.apiBase)
-  // Saved now, a typed key would go to an address this dialog never showed.
+  const clientArgsChanged =
+    JSON.stringify(clientArgsOf(draft)) !== JSON.stringify(clientArgsOf(opened))
+  // Saved now, a typed credential would go to an address this dialog never
+  // showed.
   const hasMoved =
-    draft.apiKey !== "" &&
+    (draft.apiKey !== "" || clientArgsChanged) &&
     !apiBaseChanged &&
     originOf(opened.apiBase) !== originOf(provider.api_base ?? "")
   const canSubmit =
@@ -175,10 +178,7 @@ export function EditHostedProviderForm({
         body: {
           ...(draft.apiKey === "" ? {} : { api_key: draft.apiKey }),
           ...(apiBaseChanged ? { api_base: draft.apiBase.trim() } : {}),
-          ...(JSON.stringify(clientArgs) ===
-          JSON.stringify(clientArgsOf(opened))
-            ? {}
-            : { client_args: clientArgs }),
+          ...(clientArgsChanged ? { client_args: clientArgs } : {}),
           ...(draft.servesUnlistedModels === opened.servesUnlistedModels
             ? {}
             : { serves_unlisted_models: draft.servesUnlistedModels }),
@@ -247,7 +247,7 @@ export function EditHostedProviderForm({
         isInvalid={hasMoved}
         errorMessage={
           hasMoved
-            ? "Somebody changed this address while you were editing. Close this and open it again before you save a key."
+            ? "Somebody changed this address while you were editing. Close this and open it again before you save a key or client options."
             : undefined
         }
       />
