@@ -28,6 +28,12 @@ gates:
         "tests/**/*.py",
         "scripts/*.py",
         "scripts/**/*.py",
+        "any-search/src/*.py",
+        "any-search/src/**/*.py",
+        "any-fetch/src/*.py",
+        "any-fetch/src/**/*.py",
+        "any-vector/src/*.py",
+        "any-vector/src/**/*.py",
       ]
     require: ["make lint"]
     message: >-
@@ -48,6 +54,12 @@ gates:
         "tests/**/*.py",
         "scripts/*.py",
         "scripts/**/*.py",
+        "any-search/src/*.py",
+        "any-search/src/**/*.py",
+        "any-fetch/src/*.py",
+        "any-fetch/src/**/*.py",
+        "any-vector/src/*.py",
+        "any-vector/src/**/*.py",
       ]
     require: ["make typecheck"]
     message: >-

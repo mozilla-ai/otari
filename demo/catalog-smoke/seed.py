@@ -17,14 +17,9 @@ What it makes:
 - **Member.** A plain member of Acme: reads the catalog at Acme's rates,
   makes their own API keys, sees their own usage.
 
-Both Acme people are invited and accept, then claim a password through signup
-and verify it, which is the path a real invitee walks.
-
-NOTE: No mail setting completes this seed today. The accept link is returned
-only where the deployment cannot mail it, while signup refuses outright where
-it cannot, so the two halves want opposite settings. Both want the same thing
-instead: a mail sink this script can read, and an accept step that reads the
-invitation out of it rather than out of the response.
+Both Acme people are invited by mail, sign up from that link, sign in and
+accept, which is the path a real invitee walks. The mail lands in a file that
+``mail_sink.py`` writes.
 """
 
 from __future__ import annotations
@@ -40,7 +35,7 @@ from pathlib import Path
 
 BASE = os.environ["OTARI_BASE"]
 MASTER_KEY = os.environ["OTARI_MASTER_KEY"]
-LOG = Path(os.environ["OTARI_LOG"])
+MAIL = Path(os.environ["OTARI_MAIL"])
 # Set by run.sh, which draws a random one per state directory. No default: this
 # password owns the deployment and the gateway listens on the LAN.
 PASSWORD = os.environ["OTARI_SMOKE_PASSWORD"]
@@ -52,14 +47,25 @@ ACME_MEMBER = "member@acme.local"
 _TOKEN = re.compile(r"token=([\w-]+)")
 
 
-def call(method: str, path: str, body: dict | None = None, *, auth: bool = True) -> tuple[int, dict | list | None]:
+def call(
+    method: str,
+    path: str,
+    body: dict | None = None,
+    *,
+    auth: bool = True,
+    opener: urllib.request.OpenerDirector | None = None,
+) -> tuple[int, dict | list | None]:
+    """Call the API with the master key, or with neither key nor session where ``auth`` is false.
+
+    ``opener`` carries the session cookie of a person who signed in through it.
+    """
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(f"{BASE}/api{path}", data=data, method=method)
     request.add_header("Content-Type", "application/json")
     if auth:
         request.add_header("Authorization", f"Bearer {MASTER_KEY}")
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with (opener or urllib.request.build_opener()).open(request, timeout=30) as response:
             raw = response.read()
             return response.status, (json.loads(raw) if raw else None)
     except urllib.error.HTTPError as exc:
@@ -124,19 +130,29 @@ def member_status(email: str) -> str | None:
     return None
 
 
+def mailed_token(email: str, after: int) -> str:
+    """The token in the first mail to ``email`` past byte ``after`` of the mail file.
+
+    The gateway sends invitations from a job that runs every 30 seconds.
+    """
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        with MAIL.open("rb") as handle:
+            handle.seek(after)
+            mails = handle.read().decode(errors="replace").split("\n---\n")
+        for mail in mails[:-1]:
+            if f"To: {email}\n" in mail and (match := _TOKEN.search(mail)):
+                return match[1]
+        time.sleep(0.5)
+    sys.exit(f"seed: no invitation for {email} arrived in {MAIL}")
+
+
 def admit_member(email: str, role: str, workspaces: list[str]) -> None:
-    """Invite into the active organization and accept, landing in its workspaces at the same rank.
+    """Invite into the active organization, then sign up, sign in and accept as that person.
 
     An organization membership alone leaves a person with no workspace, and a
     workspace is where a key, a usage row and the Models page live. The parked
-    workspace assignments are applied by the acceptance, so an invitation left
-    unaccepted leaves the person without one.
-
-    NOTE: The accept link comes back in the response only where this deployment
-    cannot mail it. A deployment that can mail it sends the invitation to a
-    mailbox this script cannot read, and the seed stops rather than report a
-    member it did not finish admitting. Signing up needs that same mail,
-    though, so see the module note: neither setting gets through both halves.
+    workspace assignments are applied by the acceptance.
     """
     held = member_status(email)
     if held == "active":
@@ -148,51 +164,29 @@ def admit_member(email: str, role: str, workspaces: list[str]) -> None:
         "role": role,
         "workspace_assignments": [{"workspace_id": workspace_id, "role": role} for workspace_id in workspaces],
     }
+    after = MAIL.stat().st_size
     status, payload = call("POST", "/v1/organizations/me/member-invitations", body)
     must(status, payload, f"inviting {email}")
-    link = payload.get("accept_link") if isinstance(payload, dict) else None
-    if not link:
-        sys.exit(
-            f"seed: the invitation for {email} was mailed, so this script cannot accept it. "
-            "It needs a mail sink to read, which is the same thing the signup step needs."
-        )
-    accepted, result = call("POST", "/v1/invitations/accept", {"token": link.split("token=")[1]}, auth=False)
-    must(accepted, result, f"admitting {email}")
+    token = mailed_token(email, after)
 
-
-def signup_and_verify(email: str) -> None:
-    before = LOG.stat().st_size if LOG.exists() else 0
-    status, payload = call(
-        "POST", "/v1/auth/signup", {"email": email, "password": PASSWORD, "terms_accepted": True}, auth=False
-    )
+    signup = {"email": email, "password": PASSWORD, "terms_accepted": True, "invite": token}
+    status, payload = call("POST", "/v1/auth/signup", signup, auth=False)
     must(status, payload, f"signing up {email}")
-    # The console transport writes the verification mail, link and all, to the
-    # gateway log. Read what landed after the request.
-    token = None
-    for _ in range(50):
-        time.sleep(0.2)
-        with LOG.open("rb") as handle:
-            handle.seek(before)
-            tail = handle.read().decode(errors="replace")
-        matches = _TOKEN.findall(tail)
-        if matches:
-            token = matches[-1]
-            break
-    if token is None:
-        # Already claimed on an earlier run: signup answers 200 without writing
-        # anything, by design. Sign-in will tell.
-        return
-    status, payload = call("POST", "/v1/auth/verify-email", {"token": token, "password": PASSWORD}, auth=False)
-    must(status, payload, f"verifying {email}")
+    status, payload = call("POST", "/v1/invitations/accept", {"token": token}, auth=False, opener=sign_in(email))
+    must(status, payload, f"admitting {email}")
 
 
 def switch_to(organization_id: str) -> tuple[int, dict | list | None]:
     return call("POST", "/v1/organizations/me/switch", {"organization_id": organization_id})
 
 
-def sign_in_works(email: str) -> bool:
-    status, _ = call("POST", "/v1/auth/session", {"email": email, "password": PASSWORD}, auth=False)
-    return status == 200
+def sign_in(email: str) -> urllib.request.OpenerDirector:
+    """An opener that holds ``email``'s session cookie."""
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+    credentials = {"email": email, "password": PASSWORD}
+    status, payload = call("POST", "/v1/auth/session", credentials, auth=False, opener=opener)
+    must(status, payload, f"signing in {email}")
+    return opener
 
 
 def main() -> None:
@@ -206,11 +200,8 @@ def main() -> None:
     admit_member(ACME_ADMIN, "admin", workspaces)
     admit_member(ACME_MEMBER, "member", workspaces)
     must(*switch_to(home), "switching back to the operator's own organization")
-    for email in (ACME_ADMIN, ACME_MEMBER):
-        signup_and_verify(email)
     for email in (OPERATOR, ACME_ADMIN, ACME_MEMBER):
-        if not sign_in_works(email):
-            sys.exit(f"seed: {email} cannot sign in; see {LOG}")
+        sign_in(email)
     print("seed: operator, Acme admin and member can sign in")
 
 

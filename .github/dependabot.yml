@@ -12,8 +12,12 @@ updates:
   # Keep the SHA-pinned GitHub Actions current. Without this, pinned SHAs go
   # stale and miss upstream security patches; Dependabot bumps both the SHA and
   # the trailing version comment as new releases ship.
+  # "/" covers .github/workflows alone, not the composite actions.
   - package-ecosystem: "github-actions"
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/agent-setup"
+      - "/.github/actions/pi-setup"
     schedule:
       interval: "monthly"
     cooldown:

@@ -12,6 +12,10 @@ on:
       - 'alembic/**'
       - 'tests/**'
       - 'scripts/**'
+      # `make lint-python` runs ruff over the whole tree.
+      - 'integrations/**'
+      - 'loadtest/**'
+      - '.otari/**'
       - 'DOMAINS.md'
       - 'Makefile'
       - '.pre-commit-config.yaml'
@@ -29,6 +33,10 @@ on:
       - 'alembic/**'
       - 'tests/**'
       - 'scripts/**'
+      # `make lint-python` runs ruff over the whole tree.
+      - 'integrations/**'
+      - 'loadtest/**'
+      - '.otari/**'
       - 'DOMAINS.md'
       - 'Makefile'
       - '.pre-commit-config.yaml'

@@ -1012,7 +1012,7 @@ def check_domain_names(src_root: Path, domains: set[str]) -> list[str]:
 
 NON_DOMAIN_SERVICE_IMPORT_BASELINE: dict[str, int] = {
     "code_execution": 1,
-    "tenancy": 65,
+    "tenancy": 67,
 }
 
 
@@ -1032,6 +1032,8 @@ def _below_root_imports(src_root: Path, package: str) -> int:
     own module is read here.
     """
     prefix = f"{SERVICE_SCOPE.replace('/', '.')}.{package}."
+    root = prefix[:-1]
+    members = _package_members(src_root / SERVICE_SCOPE / package)
     inside = f"{SERVICE_SCOPE}/{package}/"
     counted = 0
     for relative_path, tree in _parsed_modules(src_root, "gateway"):
@@ -1040,7 +1042,10 @@ def _below_root_imports(src_root: Path, package: str) -> int:
         for node in _walk(tree):
             if isinstance(node, ast.ImportFrom):
                 module = node.module if node.level == 0 else _resolve_relative(node, src_root / relative_path, src_root)
-                reaches = module is not None and module.startswith(prefix)
+                # `from pkg import submodule` reaches below the root too.
+                reaches = module is not None and (
+                    module.startswith(prefix) or (module == root and any(alias.name in members for alias in node.names))
+                )
             elif isinstance(node, ast.Import):
                 reaches = any(alias.name.startswith(prefix) for alias in node.names)
             else:

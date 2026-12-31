@@ -21,8 +21,8 @@ any-vector/tests/
 htmlcov/
 
 # Python
-__pycache__/
-*.py[cod]
+**/__pycache__/
+**/*.py[cod]
 *$py.class
 *.so
 .Python
@@ -90,10 +90,10 @@ dmypy.json
 .ruff_cache/
 
 # Environment files (security - don't copy secrets)
-.env
-.env.*
-*.pem
-*.key
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
 service_account.json
 
 # Docker files (keep Dockerfile in context)

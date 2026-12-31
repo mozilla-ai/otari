@@ -89,7 +89,11 @@ jobs:
           test "$(light/bin/otari --version)" = "otari, version ${SDIST_VERSION}"
           printf '{}' | light/bin/otari hook
           light/bin/otari import claude-code --dry-run --projects-dir "$(mktemp -d)" | grep -q "Nothing to import"
-          ! light/bin/otari serve >/dev/null 2>&1
+          # `bash -e` ignores a command negated with `!`.
+          if light/bin/otari serve >/dev/null 2>&1; then
+            echo "::error::the light install serves, so gateway reached the CLI package"
+            exit 1
+          fi
           light/bin/python -c "import sys, otari_agent.cli; assert 'gateway' not in sys.modules"
 
       # The Release is still a draft: once published it is immutable, so its

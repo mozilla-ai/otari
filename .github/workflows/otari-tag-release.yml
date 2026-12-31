@@ -171,9 +171,13 @@ jobs:
               *) echo "::error::Could not read the Release for $TAG: $draft"; exit 1 ;;
             esac
           fi
+          prerelease=()
+          if [[ "$TAG" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
           case "$draft" in
-            "") gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file /tmp/notes.md ;;
-            true) gh release edit "$TAG" --notes-file /tmp/notes.md ;;
+            "") gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file /tmp/notes.md "${prerelease[@]}" ;;
+            true) gh release edit "$TAG" --notes-file /tmp/notes.md "${prerelease[@]}" ;;
             *)
               echo "::error::Release $TAG is already published"
               exit 1
@@ -206,12 +210,17 @@ jobs:
 
       # Published by otari-bot rather than GITHUB_TOKEN, so `release: published`
       # starts the downstream workflows. --latest keeps what creating and
-      # publishing in one step did.
+      # publishing in one step did, and a prerelease stays out of it.
       - name: Publish the draft Release
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           TAG: v${{ needs.tag-and-release.outputs.version }}
-        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+        run: |
+          if [[ "$TAG" == *-* ]]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi
 
   # NOTE: This job runs after the Release is published, so a failed dispatch
   # leaves the Release in place. The event reports the tag and the Release.

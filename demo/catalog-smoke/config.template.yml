@@ -21,10 +21,13 @@ default_pricing: true
 # The catalog before sign-in, at #/models, for the smoke. Off by default in a
 # real deployment.
 public_catalog: true
-# Mail is logged rather than sent, so the seed can read the verification link
-# for the people it creates. An invitation you send from the dashboard lands
-# in .state/gateway.log the same way, link included.
-mail_transport: console
+# Every mail goes to mail_sink.py, which run.sh starts, and lands in
+# .state/mail.txt with its links.
+mail_transport: smtp
+smtp_host: 127.0.0.1
+smtp_port: __MAIL_PORT__
+smtp_tls: false
+mail_from_email: otari@otari.local
 
 # For example:
 #

@@ -1,10 +1,12 @@
-"""Every ``pg_stat_statements`` aggregate in the load test applies the shared exclusion list."""
+"""How the load test counts the SQL statements of a request."""
 
 from __future__ import annotations
 
 import ast
+import json
 import re
 from pathlib import Path
+from typing import Any
 
 AB_PY = Path(__file__).resolve().parents[2] / "loadtest" / "ab.py"
 AGGREGATE = "FROM pg_stat_statements"
@@ -44,3 +46,32 @@ def test_every_aggregate_applies_the_shared_exclusion() -> None:
     """One list of excluded shapes, bound by every aggregate, so none carries a copy of its own."""
     missing = [call for call in _aggregate_calls() if EXCLUSION not in call or SHARED_LIST not in call]
     assert not missing, f"{len(missing)} aggregate(s) in {AB_PY.name} do not bind {SHARED_LIST}"
+
+
+def _namespace() -> dict[str, Any]:
+    """``_statements`` and what it uses: importing ab.py needs clients the unit tests do not install."""
+    needed = {"_r", "_statements", "MIN_STATEMENT_INCREASE", "TRANSACTION_CONTROL", "VARIANTS"}
+    tree = ast.parse(AB_PY.read_text())
+    tree.body = [
+        node
+        for node in tree.body
+        if (isinstance(node, ast.FunctionDef) and node.name in needed)
+        or (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id in needed)
+    ]
+    namespace: dict[str, Any] = {"json": json, "Path": Path}
+    exec(compile(tree, str(AB_PY), "exec"), namespace)
+    return namespace
+
+
+def test_an_added_statement_that_starts_like_another_is_a_regression(tmp_path: Path) -> None:
+    read = "SELECT " + ", ".join(f"users.column_{n}" for n in range(20)) + " FROM users WHERE id = $1"
+    (tmp_path / "statements-base-direct.json").write_text(json.dumps([[1.0, read]]))
+    (tmp_path / "statements-head-direct.json").write_text(json.dumps([[1.0, read], [1.0, f"{read} FOR UPDATE"]]))
+
+    judged = _namespace()["_statements"](tmp_path, "direct")
+
+    assert (judged["base"], judged["head"], judged["verdict"]) == (1.0, 2.0, "regression")
+
+
+def test_no_saved_statement_is_cut_short() -> None:
+    assert not [call for call in _aggregate_calls() if "left(" in call]
