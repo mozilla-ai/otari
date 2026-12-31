@@ -36,7 +36,7 @@ from gateway.services.merged_catalog_service import (
     catalog_scope,
     created_timestamp,
     get_pricing_map,
-    mark_deployment_managed,
+    mark_deployment_managed_models,
     model_from_pricing,
     normalized_pricing_lookup,
     owner_from_key,
@@ -399,7 +399,7 @@ async def get_model(
         found = next((obj for obj in listed if obj.id == model_id), None)
         if found is not None:
             return found
-    obj = await _find_model(db, config, model_id, scope, aliases)
+    obj = await _find_model(db, config, model_id, scope, aliases, model_provider)
     organization_id = await viewer_organization(db, auth, session_identity)
     await apply_organization_pricing(db, config, [obj], aliases, organization_id)
     return obj
@@ -424,7 +424,12 @@ async def _caller_scope(
 
 
 async def _find_model(
-    db: AsyncSession, config: GatewayConfig, model_id: str, scope: CatalogScope, aliases: dict[str, str]
+    db: AsyncSession,
+    config: GatewayConfig,
+    model_id: str,
+    scope: CatalogScope,
+    aliases: dict[str, str],
+    model_provider: ModelProviderPort,
 ) -> ModelObject:
     # A denied model returns 404, indistinguishable from a missing one, so this endpoint cannot
     # probe an allow-list.
@@ -483,9 +488,8 @@ async def _find_model(
             apply_model_metadata(
                 config, await load_catalog_metadata(config), fallback, organization_id=scope.organization_id
             )
-            return mark_deployment_managed(
-                config, fallback, deployment_supplied_models=scope.deployment_supplied_models
-            )
+            await mark_deployment_managed_models(db, config, [fallback], scope=scope, model_provider=model_provider)
+            return fallback
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Model '{model_id}' not found",
@@ -503,9 +507,11 @@ async def _find_model(
         )
         apply_default_pricing(obj)
         apply_model_metadata(config, await load_catalog_metadata(config), obj, organization_id=scope.organization_id)
-        return mark_deployment_managed(config, obj, deployment_supplied_models=scope.deployment_supplied_models)
+        await mark_deployment_managed_models(db, config, [obj], scope=scope, model_provider=model_provider)
+        return obj
 
     assert pricing is not None
     obj = model_from_pricing(pricing).model_copy(update={"id": model_id, "owned_by": owner_from_key(model_id)})
     apply_model_metadata(config, await load_catalog_metadata(config), obj, organization_id=scope.organization_id)
-    return mark_deployment_managed(config, obj, deployment_supplied_models=scope.deployment_supplied_models)
+    await mark_deployment_managed_models(db, config, [obj], scope=scope, model_provider=model_provider)
+    return obj
