@@ -37,7 +37,6 @@ from gateway.services.inference import (
     is_model_unavailable_error,
     is_provider_billing_error,
     is_provider_credential_rejection,
-    is_provider_quota_spent,
     is_provider_reported_error,
     upstream_exception_shape,
 )
@@ -261,21 +260,32 @@ def get_lasting_refusal(errors: Sequence[BaseException]) -> HTTPException | None
     others = [error for error in errors if error not in refusals]
     if not refusals or not all(_fails_until_the_operator_acts(error) for error in others):
         return None
-    alone = provider_failure_http_exc(refusals[0], fallback_detail="")
-    answer = alone if len(refusals) == 1 else get_shared_rejection(refusals)
-    code = error_code_of(answer.headers) if answer is not None else None
-    if answer is not None and code not in (None, ALL_CANDIDATES_REJECTED):
-        return answer
-    reasons = {provider_failure_http_exc(error, fallback_detail="").detail for error in refusals}
-    shared = reasons.pop() if len(reasons) == 1 else None
+    answers = [provider_failure_http_exc(error, fallback_detail="") for error in refusals]
+    codes = {error_code_of(answer.headers) for answer in answers}
+    code = codes.pop() if len(codes) == 1 else None
+    reasons = {answer.detail for answer in answers}
+    shared = reasons.pop() if len(reasons) == 1 else _reason_for_code(code, refusals)
     reason = None if shared == ProviderDetail.BAD_REQUEST else shared
     return HTTPException(
-        status_code=status.HTTP_400_BAD_REQUEST,
+        status_code=answers[0].status_code if code is not None else status.HTTP_400_BAD_REQUEST,
         detail=refused_or_unavailable_detail(len(refusals), len(errors), reason)
         if others
         else all_attempts_rejected_detail(len(errors), reason),
-        headers=error_headers(ALL_CANDIDATES_REJECTED),
+        headers=error_headers(code or ALL_CANDIDATES_REJECTED),
     )
+
+
+def _reason_for_code(code: str | None, refusals: Sequence[BaseException]) -> str | None:
+    if code == CONTEXT_LENGTH_EXCEEDED:
+        return "The prompt is too long."
+    if code == REQUEST_TOO_LARGE:
+        return "The request is too large."
+    if code == UNSUPPORTED_CONTENT:
+        return "Image content is not accepted."
+    if code == UNSUPPORTED_PARAMETER:
+        named = {UpstreamFailure(error).unsupported_parameter_name for error in refusals} - {None}
+        return f"Not accepted: {', '.join(sorted(name for name in named if name))}."
+    return None
 
 
 def _fails_until_the_operator_acts(exc: BaseException) -> bool:
@@ -283,7 +293,6 @@ def _fails_until_the_operator_acts(exc: BaseException) -> bool:
         missing_credential(exc) is not None
         or is_provider_credential_rejection(exc)
         or is_provider_billing_error(exc)
-        or is_provider_quota_spent(exc)
         or is_model_unavailable_error(exc)
         or upstream_exception_shape(exc)[1] == status.HTTP_404_NOT_FOUND
     )

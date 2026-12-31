@@ -367,17 +367,6 @@ def is_provider_billing_error(exc: BaseException) -> bool:
     return any(probe in message for probe in _BILLING_MESSAGE_PROBES)
 
 
-def is_provider_quota_spent(exc: BaseException) -> bool:
-    """OpenAI answers an account with no credit with a 429, whose code sets it apart from a rate limit."""
-    if upstream_exception_shape(exc)[1] != 429:
-        return False
-    for current in upstream_exception_chain(exc):
-        body = _parsed_body(current)
-        if body is not None and _body_error_field(body, "code") == "insufficient_quota":
-            return True
-    return False
-
-
 def is_retry_futile(exc: BaseException) -> bool:
     """A local fault is an exception with no upstream signal behind it, such as a KeyError in an
     adapter; anything this cannot place stays retryable.

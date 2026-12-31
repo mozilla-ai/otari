@@ -499,18 +499,24 @@ async def test_a_refusal_no_other_candidate_can_serve_is_a_400(failures: list[Ex
     assert exc_info.value.headers == {"Otari-Error-Code": "all_candidates_rejected"}
 
 
-class _QuotaSpent(_Rejection):
-    def __init__(self, code: str) -> None:
-        super().__init__(429, "You exceeded your current quota")
-        self.body = {"message": str(self), "code": code}
+@pytest.mark.asyncio
+async def test_a_refusal_beside_a_429_for_quota_stays_a_502() -> None:
+    quota = _Rejection(429, "You exceeded your current quota")
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(1, "a"), _attempt(2, "b")], [_Rejection(400, "no such tool"), quota])
+    assert exc_info.value.status_code == 502
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("code", "status_code"), [("insufficient_quota", 400), ("rate_limit_exceeded", 502)])
-async def test_only_a_429_for_spent_credit_lasts(code: str, status_code: int) -> None:
+async def test_a_lasting_refusal_says_why_when_the_rejections_differ_only_in_wording() -> None:
+    failures = [_Rejection(413, "too large for a"), _Rejection(413, "too large for b"), _Rejection(402, "no credit")]
     with pytest.raises(HTTPException) as exc_info:
-        await _walk([_attempt(1, "a"), _attempt(2, "b")], [_Rejection(400, "no such tool"), _QuotaSpent(code)])
-    assert exc_info.value.status_code == status_code
+        await _walk([_attempt(1, "a"), _attempt(2, "b"), _attempt(3, "c")], failures)
+    assert exc_info.value.status_code == 413
+    assert exc_info.value.detail == (
+        "No model accepted the request (3 attempts: 2 rejected it, 1 had no working account or did not know "
+        "the model). The rejection: The request is too large."
+    )
 
 
 @pytest.mark.asyncio
