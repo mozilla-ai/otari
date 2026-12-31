@@ -103,6 +103,7 @@ Exit codes:
 
 import ast
 import functools
+import gc
 import re
 import sys
 from collections.abc import Callable, Container, Iterable, Iterator
@@ -2347,4 +2348,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # The parsed trees live until the process ends, so every collection rescans millions of nodes and frees
+    # nothing. That was most of the run, and the verifier gate stops it at 30 s.
+    gc.disable()
     sys.exit(main())
