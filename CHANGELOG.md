@@ -4,6 +4,37 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.86.1](https://github.com/mozilla-ai/otari/releases/tag/v0.86.1) - 2026-12-31
+
+
+
+### Bug Fixes
+
+- Bound the size and time of input read from callers and upstreams in [#4386](https://github.com/mozilla-ai/otari/pull/4386) by [@jigjigjig](https://github.com/jigjigjig) ([`3324c81`](https://github.com/mozilla-ai/otari/commit/3324c818668e79c882dd3b794c7432ce5d8422fb))
+- **billing:** Count every batch choice and check every tool call in [#4391](https://github.com/mozilla-ai/otari/pull/4391) by [@jigjigjig](https://github.com/jigjigjig) ([`e7cd49b`](https://github.com/mozilla-ai/otari/commit/e7cd49bc3cd149dc2206b66379a08712dbdf2c14))
+- **auth:** Apply key and account state on every path in [#4394](https://github.com/mozilla-ai/otari/pull/4394) by [@jigjigjig](https://github.com/jigjigjig) ([`5b5e575`](https://github.com/mozilla-ai/otari/commit/5b5e575415a01b58a1feccba076ac90322c078f6))
+- **web:** Stop budgets, limits and routing from saving or showing the wrong thing in [#4402](https://github.com/mozilla-ai/otari/pull/4402) by [@jigjigjig](https://github.com/jigjigjig) ([`a983f3e`](https://github.com/mozilla-ai/otari/commit/a983f3ee00314de194f70522af73f12ce2b7e59d))
+- **providers:** Keep model refreshes, slugs and settings right when changes overlap in [#4399](https://github.com/mozilla-ai/otari/pull/4399) by [@jigjigjig](https://github.com/jigjigjig) ([`a7dcca0`](https://github.com/mozilla-ai/otari/commit/a7dcca00665b4cf49155908a37efca3151331dda))
+- **api:** Correct who a request bills, who may call each route, and the docs links in [#4404](https://github.com/mozilla-ai/otari/pull/4404) by [@jigjigjig](https://github.com/jigjigjig) ([`49a04cd`](https://github.com/mozilla-ai/otari/commit/49a04cdc82bada0ed1ad41fa228b9e6480888b0d))
+- **gateway:** Report failed writes and bad addresses, and keep key lists, health checks and replays consistent in [#4403](https://github.com/mozilla-ai/otari/pull/4403) by [@jigjigjig](https://github.com/jigjigjig) ([`f1826fd`](https://github.com/mozilla-ai/otari/commit/f1826fd006b82d0adc4f13f04da6c4f5af0605f7))
+- **web:** Keep typed work in dialogs, and correct filters, charts and panels in [#4406](https://github.com/mozilla-ai/otari/pull/4406) by [@jigjigjig](https://github.com/jigjigjig) ([`735ed6f`](https://github.com/mozilla-ai/otari/commit/735ed6fa7d81c018ab40ac8f0fd282613af64684))
+- **cli:** Keep keys and hooks right when a step fails in [#4408](https://github.com/mozilla-ai/otari/pull/4408) by [@jigjigjig](https://github.com/jigjigjig) ([`7e8a11e`](https://github.com/mozilla-ai/otari/commit/7e8a11e1b771ec53d274da4bbfee42ce7368fb40))
+- **web:** Fix playground sending, rating and trace reading in [#4419](https://github.com/mozilla-ai/otari/pull/4419) by [@jigjigjig](https://github.com/jigjigjig) ([`9fc7474`](https://github.com/mozilla-ai/otari/commit/9fc7474c57d71381aaf27ee41b9797dc494927e9))
+- **activity:** Record a request a guardrail refuses in [#4418](https://github.com/mozilla-ai/otari/pull/4418) by [@jigjigjig](https://github.com/jigjigjig) ([`140826c`](https://github.com/mozilla-ai/otari/commit/140826c539b688beb0d2c8a6f272ea540b0ae676))
+- **web:** Keep tool policies and guardrail arguments when saving in [#4422](https://github.com/mozilla-ai/otari/pull/4422) by [@jigjigjig](https://github.com/jigjigjig) ([`b65e4b7`](https://github.com/mozilla-ai/otari/commit/b65e4b76c4ed30f9b1105cb137ceb520decdab74))
+- **routing:** Serve a Bedrock request without a sampling setting the model refuses in [#4423](https://github.com/mozilla-ai/otari/pull/4423) by [@jigjigjig](https://github.com/jigjigjig) ([`69a2d6e`](https://github.com/mozilla-ai/otari/commit/69a2d6ec6837b59cb8268762e2b5eb8f6be4b4cf))
+- **responses:** Keep interleaved parallel tool calls in one assistant turn in [#4409](https://github.com/mozilla-ai/otari/pull/4409) by [@zuromu](https://github.com/zuromu) ([`cae6315`](https://github.com/mozilla-ai/otari/commit/cae6315552484a814e1618dfd7c2c5af0bccb3e1))
+- **web:** Keep provider, price and member edits current in [#4426](https://github.com/mozilla-ai/otari/pull/4426) by [@jigjigjig](https://github.com/jigjigjig) ([`b9b8f08`](https://github.com/mozilla-ai/otari/commit/b9b8f0816572072ae44edb9b02b6ab60c4538a55))
+- **catalog:** Resolve a vendor's model id whose version is written with a dash in [#4424](https://github.com/mozilla-ai/otari/pull/4424) by [@jigjigjig](https://github.com/jigjigjig) ([`506222e`](https://github.com/mozilla-ai/otari/commit/506222edef94e94f37fbf3a1fd9b8755e7b1a264))
+- **routing:** Answer 400, not a retryable 502, when a refused request has no candidate left in [#4425](https://github.com/mozilla-ai/otari/pull/4425) by [@jigjigjig](https://github.com/jigjigjig) ([`b25c05d`](https://github.com/mozilla-ai/otari/commit/b25c05d6860abb7e6d815c980ab4cf5c850c165e))
+
+
+
+### New Contributors
+
+- [@zuromu](https://github.com/zuromu) made their first contribution in [#4409](https://github.com/mozilla-ai/otari/pull/4409)
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.86.0...v0.86.1
 ## [0.86.0](https://github.com/mozilla-ai/otari/releases/tag/v0.86.0) - 2026-12-30
 
 
