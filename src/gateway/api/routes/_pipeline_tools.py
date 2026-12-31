@@ -73,6 +73,7 @@ from gateway.core.config import (
 )
 from gateway.core.database import DATABASE_IO_ERRORS, describe_database_error, release_session
 from gateway.core.error_codes import (
+    GUARDRAIL_VIOLATION,
     INSUFFICIENT_FUNDS,
     INVALID_MODEL,
     ErrorKind,
@@ -82,6 +83,7 @@ from gateway.core.run_to_completion import run_to_completion
 from gateway.core.settings.tools import effective_web_search_max_calls
 from gateway.exceptions import TenancyError
 from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
+from gateway.exceptions.guardrails_exceptions import RequestRefused
 from gateway.exceptions.inference_exceptions import StoredStateOnManagedCredentialError
 from gateway.exceptions.tools_exceptions import (
     CodeExecutionContainerBusyError,
@@ -541,6 +543,7 @@ async def prepare_gateway_tools(
         await _facade_attr("release_session", release_session, _orig_release_session)(ctx.db)
     except BaseException as exc:
         await run_to_completion(_give_back_setup(ctx, claims.values(), exc))
+        # After the refund, which `log_gateway_rejection` requires of its callers.
         if isinstance(exc, KeyScopeMissingError):
             resolved = ctx.resolved_provider
             await log_missing_scope_rejection(
@@ -557,7 +560,8 @@ async def prepare_gateway_tools(
                 request_id=ctx.request_id,
                 tags=ctx.tags,
             )
-        # After the refund, which `log_gateway_rejection` requires of its callers.
+        elif isinstance(exc, RequestRefused):
+            await _log_guardrail_refusal(adapter, ctx, exc)
         elif isinstance(exc, HTTPException) and unpriced_tool is not None:
             await _log_unpriced_tool_rejection(adapter, ctx, unpriced_tool)
         if isinstance(exc, TenancyError):
@@ -1252,6 +1256,31 @@ async def _copying_produced_files(
             yield chunk
     finally:
         await close_stream_quietly(stream)
+
+
+async def _log_guardrail_refusal(adapter: FormatAdapter[Any, Any], ctx: RequestContext, exc: RequestRefused) -> None:
+    profiles = ", ".join(f"'{profile}'" for profile in exc.profiles)
+    noun = "profile" if len(exc.profiles) == 1 else "profiles"
+    resolved = ctx.resolved_provider
+    await log_gateway_rejection(
+        db=ctx.db,
+        log_writer=ctx.log_writer,
+        api_key_id=ctx.api_key_id,
+        user_id=ctx.user_id,
+        model=resolved.model if resolved else ctx.requested_model or "",
+        requested_model=ctx.requested_model,
+        provider=resolved.instance if resolved else None,
+        endpoint=adapter.endpoint,
+        detail=f"Request blocked by guardrail {noun} {profiles}.",
+        status_code=status.HTTP_403_FORBIDDEN,
+        error_code=GUARDRAIL_VIOLATION,
+        started_at=ctx.started_at,
+        request_id=ctx.request_id,
+        tags=ctx.tags,
+        workspace_id=ctx.workspace_id,
+        source_label=ctx.source_label,
+        safety_identifier=ctx.upstream_user,
+    )
 
 
 async def _log_unpriced_tool_rejection(adapter: FormatAdapter[Any, Any], ctx: RequestContext, tool: PricedTool) -> None:

@@ -755,6 +755,7 @@ async def log_gateway_rejection(
     error_code: str | None = None,
     error_reason: str | None = None,
     key_without_user: bool = False,
+    workspace_id: uuid.UUID | None = None,
 ) -> None:
     """counts_toward_budget stays True: the dashboard treats False rows as imported usage and offers
     them for bulk delete and set-price.
@@ -770,6 +771,7 @@ async def log_gateway_rejection(
             provider=provider,
             endpoint=endpoint,
             user_id=user_id,
+            workspace_id=workspace_id,
             error=detail,
             status_code=status_code,
             error_code=error_code,

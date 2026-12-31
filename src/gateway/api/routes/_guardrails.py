@@ -18,7 +18,7 @@ from gateway.core.error_codes import (
     GUARDRAIL_VIOLATION,
     error_headers,
 )
-from gateway.exceptions.guardrails_exceptions import AnswerRefused
+from gateway.exceptions.guardrails_exceptions import AnswerRefused, RequestRefused
 from gateway.log_config import logger
 from gateway.models.guardrails import GuardrailConfig, GuardrailDirection
 from gateway.services.guardrails import (
@@ -158,10 +158,9 @@ class RequestGuardrails:
         await self._run(contents)
         refused = [r for c in contents if c.target.event == "before_model" for r in c.refusals]
         if refused:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=_refusal("Request blocked by guardrail policy.", refused),
-                headers=error_headers(GUARDRAIL_VIOLATION),
+            raise RequestRefused(
+                _refusal("Request blocked by guardrail policy.", refused),
+                list(dict.fromkeys(r.profile for r in refused)),
             )
         self._write_header()
 
