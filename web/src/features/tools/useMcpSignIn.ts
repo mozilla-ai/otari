@@ -112,7 +112,10 @@ export function useMcpSignIn({
     return () => window.removeEventListener("focus", onFocus)
   }, [])
 
-  useBackForwardCacheRestore(() => setRunning(undefined))
+  // A popup that is still open is still signing in.
+  useBackForwardCacheRestore(() => {
+    if (!popup.current || popup.current.closed) setRunning(undefined)
+  })
 
   const start = (serverId: string, purpose: McpSignInPurpose) => {
     // An organization's server is connected from a workspace that reaches it.

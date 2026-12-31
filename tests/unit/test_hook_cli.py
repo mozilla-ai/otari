@@ -1624,7 +1624,7 @@ def test_an_unreadable_judge_dry_run_setting_does_not_block(monkeypatch: pytest.
     result = _invoke({"hook_event_name": "Stop", "cwd": str(judge_repo)})
 
     assert result.exit_code == 0, result.output
-    assert "OTARI_HOOK_JUDGE_DRY_RUN" in result.stderr
+    assert "OTARI_HOOK_JUDGE_DRY_RUN" in json.loads(result.stdout)["systemMessage"]
 
 
 @pytest.mark.parametrize("asked_by", ["flag", "environment"])

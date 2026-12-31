@@ -668,13 +668,13 @@ def _hook_collect_codex_transcript_commands(transcript_path: Path) -> list[str] 
                 continue
             if not isinstance(arguments, dict):
                 continue
-            command = arguments.get("command", arguments.get("cmd"))
-            if isinstance(command, list):
-                command = " ".join(str(part) for part in command)
-            if isinstance(command, str) and command:
-                if _applies_a_patch(command):
-                    after_last_edit = len(commands)
-                commands.append(command)
+            for command in (arguments.get("command"), arguments.get("cmd")):
+                if isinstance(command, list):
+                    command = " ".join(str(part) for part in command)
+                if isinstance(command, str) and command:
+                    if _applies_a_patch(command):
+                        after_last_edit = len(commands)
+                    commands.append(command)
     return commands[after_last_edit:]
 
 
@@ -1200,16 +1200,15 @@ def _hook_resolve_judge_cli(candidates: tuple[str, ...]) -> tuple[str, str] | No
     return None
 
 
-def _judge_dry_run_from_env() -> bool:
+def _judge_dry_run_from_env() -> tuple[bool, str | None]:
     """Read here, not by Click, which exits 2 on a bad value and harnesses read that as block."""
     raw = os.environ.get("OTARI_HOOK_JUDGE_DRY_RUN")
     if not raw:
-        return False
+        return False, None
     try:
-        return bool(click.BOOL.convert(raw, None, None))
+        return bool(click.BOOL.convert(raw, None, None)), None
     except click.BadParameter:
-        click.echo(f"OTARI_HOOK_JUDGE_DRY_RUN={raw!r} is not true or false, so it is ignored.", err=True)
-        return False
+        return False, f"OTARI_HOOK_JUDGE_DRY_RUN={raw!r} is not true or false, so it is ignored"
 
 
 def _parse_judge_cli(ctx: click.Context, param: click.Parameter, value: str | None) -> tuple[str, ...] | None:
@@ -2041,13 +2040,16 @@ def hook(
         judge_backends, cli_notice = _read_judge_cli(judge_cli)
         if cli_notice is not None:
             load_notice = cli_notice if load_notice is None else f"{load_notice}; {cli_notice}"
+        env_dry_run, dry_run_notice = _judge_dry_run_from_env()
+        if dry_run_notice is not None:
+            load_notice = dry_run_notice if load_notice is None else f"{load_notice}; {dry_run_notice}"
         evidence_ns = time.time_ns()
         judge_results = _hook_collect_judge_verdicts(
             spec,
             _JudgedChange(repo_root=root, changed_paths=paths, transcript_path=transcript_path),
             _JudgeSettings(
                 model=judge_model,
-                dry_run=judge_dry_run or _judge_dry_run_from_env(),
+                dry_run=judge_dry_run or env_dry_run,
                 harness=harness,
                 cli_override=judge_backends,
                 max_gates=max_gates,

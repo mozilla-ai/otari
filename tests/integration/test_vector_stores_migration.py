@@ -699,6 +699,7 @@ def test_a_searchable_file_being_removed_does_not_deadlock_the_publications_revi
             asyncio.run(until_a_session_waits_on_a_lock(lambda: Session(engine)))
             removal.execute(text("DELETE FROM vector_store_files WHERE file_id = 'going'"))
         migration.join(timeout=90)
+        assert not migration.is_alive()
         assert failures == []
         if direction == "upgrade":
             with engine.connect() as connection:
