@@ -314,6 +314,39 @@ describe("PricingOverrideDialog", () => {
       expect(write?.body).not.toHaveProperty("model_key")
     })
   })
+  it("keeps an untouched period to the second when only the price is edited", async () => {
+    const stored = pricingOverride({
+      effective_from: "2026-08-01T10:00:37Z",
+      effective_to: "2026-09-30T23:59:59Z",
+    })
+    // Ends in the minute the edited one starts, without overlapping it.
+    const earlier = pricingOverride({
+      id: "22222222-2222-2222-2222-222222222222",
+      effective_from: "2026-07-01T00:00:00Z",
+      effective_to: "2026-08-01T10:00:30Z",
+    })
+    const requests = mockApi({
+      overrides: [stored, earlier],
+      writeStatus: 200,
+    })
+    const user = userEvent.setup()
+
+    await renderDialog([stored, earlier], { editing: stored })
+
+    const input = await screen.findByLabelText(/input, per 1m tokens/i)
+    await user.clear(input)
+    await user.type(input, "4")
+    await user.click(screen.getByRole("button", { name: /save override/i }))
+
+    await waitFor(() => {
+      const write = requests.find((request) => request.method === "PUT")
+      expect(write?.body).toMatchObject({
+        effective_from: "2026-08-01T10:00:37Z",
+        effective_to: "2026-09-30T23:59:59Z",
+      })
+    })
+  })
+
   it("shows a refused save rather than closing over it", async () => {
     // `RateOverridesCard` asserted this before the merge and took the assertion
     // with it. The mutation lives inside this dialog, so a refusal has nowhere

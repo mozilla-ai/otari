@@ -8,6 +8,7 @@ import {
   hostedModel,
   hostedProvider,
   hostedRequests,
+  jsonResponse,
   mockApi,
   providerInfo,
   renderHosted,
@@ -84,7 +85,6 @@ describe("HostedProviderPage", () => {
       expect(hostedRequests(requests, "PATCH")).toHaveLength(1),
     )
     expect(hostedRequests(requests, "PATCH")[0].body).toEqual({
-      api_base: "",
       serves_unlisted_models: false,
     })
   })
@@ -133,7 +133,6 @@ describe("HostedProviderPage", () => {
       expect(hostedRequests(requests, "PATCH")).toHaveLength(1),
     )
     expect(hostedRequests(requests, "PATCH")[0].body).toEqual({
-      api_base: "",
       zero_data_retention: false,
     })
   })
@@ -158,7 +157,6 @@ describe("HostedProviderPage", () => {
       expect(hostedRequests(requests, "PATCH")).toHaveLength(1),
     )
     expect(hostedRequests(requests, "PATCH")[0].body).toEqual({
-      api_base: "",
       supported_countries: ["GB"],
     })
 
@@ -173,7 +171,6 @@ describe("HostedProviderPage", () => {
       expect(hostedRequests(requests, "PATCH")).toHaveLength(2),
     )
     expect(hostedRequests(requests, "PATCH")[1].body).toEqual({
-      api_base: "",
       supported_countries: null,
     })
   })
@@ -198,8 +195,78 @@ describe("HostedProviderPage", () => {
       expect(hostedRequests(requests, "PATCH")).toHaveLength(1),
     )
     expect(hostedRequests(requests, "PATCH")[0].body).toEqual({
-      api_base: "",
       serves_unlisted_models: true,
+    })
+  })
+
+  it("saves only what was edited when the provider changed under the open dialog", async () => {
+    const stale = hostedProvider({
+      api_base: "https://old.example.com/v1",
+      client_args: { timeout: 10 },
+      serves_unlisted_models: true,
+      zero_data_retention: true,
+      supported_countries: ["US"],
+      terms_url: "https://openai.example/terms",
+      privacy_url: "https://openai.example/privacy",
+    })
+    const requests = mockApi({
+      providers: [
+        hostedProvider({
+          api_base: "https://new.example.com/v1",
+          client_args: { timeout: 20 },
+          serves_unlisted_models: false,
+          zero_data_retention: false,
+          supported_countries: ["DE"],
+          terms_url: "https://openai.example/terms-v2",
+          privacy_url: "https://openai.example/privacy-v2",
+        }),
+      ],
+    })
+    const answer = vi.mocked(fetch).getMockImplementation()
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (
+        String(input).includes("/hosted-providers") &&
+        (init?.method ?? "GET") === "GET"
+      )
+        await held
+      return answer!(input, init)
+    })
+    const user = userEvent.setup()
+    renderHosted(
+      <HostedProviderPage name="openai" />,
+      "/admin/hosted-providers/openai",
+      {},
+      [],
+      (client) =>
+        client.setQueryData(["hosted-providers", "list"], {
+          data: [stale],
+          count: 1,
+        }),
+    )
+
+    await user.click(await screen.findByRole("button", { name: "Edit openai" }))
+    const dialog = await screen.findByRole("dialog")
+    release()
+    // The page behind the dialog shows the fresh row before anything is saved.
+    expect(
+      await screen.findByText("https://new.example.com/v1"),
+    ).toBeInTheDocument()
+    await user.type(within(dialog).getByLabelText(/API key/), "sk-new")
+    await user.clear(
+      within(dialog).getByRole("textbox", { name: "Privacy policy URL" }),
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Save" }))
+
+    await waitFor(() =>
+      expect(hostedRequests(requests, "PATCH")).toHaveLength(1),
+    )
+    expect(hostedRequests(requests, "PATCH")[0].body).toEqual({
+      api_key: "sk-new",
+      privacy_url: null,
     })
   })
 
@@ -324,7 +391,6 @@ describe("HostedProviderPage", () => {
       expect(hostedRequests(requests, "PATCH")).toHaveLength(1),
     )
     expect(hostedRequests(requests, "PATCH")[0].body).toEqual({
-      api_base: "",
       terms_url: "https://openai.example/terms-v2",
       privacy_url: null,
     })
@@ -1004,6 +1070,50 @@ describe("HostedProviderPage", () => {
           request.url.includes("delisted=true"),
         ),
       ).toBe(true)
+    })
+
+    it("reports a refresh from the empty catalog in place of the removal that emptied it", async () => {
+      const models = [hostedModel({ delisted_since: "2026-11-11T00:00:00Z" })]
+      mockApi({ models })
+      const answer = vi.mocked(fetch).getMockImplementation()
+      vi.mocked(fetch).mockImplementation(async (input, init) => {
+        if (String(input).includes("/models/refresh"))
+          return jsonResponse({
+            added: [],
+            repriced: [],
+            delisted: [],
+            switched_off: [],
+          })
+        const response = await answer!(input, init)
+        if (String(input).includes("/models/remove-delisted")) models.length = 0
+        return response
+      })
+      const user = userEvent.setup()
+      await renderProviderPage("openai")
+
+      await user.click(
+        await screen.findByRole("button", { name: "Remove delisted…" }),
+      )
+      await user.click(
+        within(await screen.findByRole("alertdialog")).getByRole("button", {
+          name: "Remove",
+        }),
+      )
+      expect(
+        await screen.findByText("Removed 1 delisted model."),
+      ).toBeInTheDocument()
+      // The empty state's own button, after the header's.
+      await screen.findByText("No models offered yet")
+      await user.click(
+        screen.getAllByRole("button", { name: "Refresh models" })[1],
+      )
+
+      expect(
+        await screen.findByText("The provider lists nothing new."),
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByText("Removed 1 delisted model."),
+      ).not.toBeInTheDocument()
     })
 
     it("removes a vendor's delisted models only once the confirm is pressed", async () => {

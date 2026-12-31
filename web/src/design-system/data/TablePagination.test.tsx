@@ -106,6 +106,12 @@ describe("TablePagination", () => {
     expect(screen.getByRole("status")).toHaveTextContent("1–100 of 4,231")
   })
 
+  it("states no range while there are no rows to count", () => {
+    setup({ page: 1, pageSize: 25, total: 50, rowsOnPage: 0 })
+    expect(screen.getByRole("status")).toBeEmptyDOMElement()
+    expect(screen.getByRole("button", { name: "Previous page" })).toBeEnabled()
+  })
+
   it("with an unknown total and a short page, disables next", () => {
     setup({ total: null, hasNextFallback: false, rowsOnPage: 40, page: 2 })
     expect(screen.getByRole("button", { name: "Next page" })).toBeDisabled()

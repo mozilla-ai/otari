@@ -233,3 +233,55 @@ describe("EditKeyForm's scopes", () => {
     expect((await save()).scopes).toEqual(["inference:run"])
   })
 })
+
+describe("EditKeyForm's owner note", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    { read: "is still out", answer: () => new Promise<Response>(() => {}) },
+    { read: "failed", answer: async () => json({ detail: "no" }, 500) },
+  ])(
+    "does not call the owner new while the users read $read",
+    async ({ answer: users }) => {
+      mockApi()
+      const answer = vi.mocked(fetch).getMockImplementation()
+      vi.mocked(fetch).mockImplementation(async (input, init) =>
+        String(input).includes(`${API_ROOT}/users`)
+          ? users()
+          : answer!(input, init),
+      )
+      await renderWithRouter(<div />, {
+        shell: (
+          <Provider>
+            <DeploymentProvider value={bootstrap()}>
+              <SelectedWorkspaceProvider>
+                <EditKeyForm
+                  isOpen
+                  isDeploymentWide
+                  apiKey={apiKey({ id: KEY_ID, user_id: "owner-1" })}
+                  onClose={() => undefined}
+                />
+              </SelectedWorkspaceProvider>
+            </DeploymentProvider>
+          </Provider>
+        ),
+      })
+      const dialog = await screen.findByRole("dialog")
+      await waitFor(() =>
+        expect(
+          vi
+            .mocked(fetch)
+            .mock.calls.some(([url]) =>
+              String(url).includes(`${API_ROOT}/users`),
+            ),
+        ).toBe(true),
+      )
+
+      expect(
+        within(dialog).queryByText(/starts unrestricted/),
+      ).not.toBeInTheDocument()
+    },
+  )
+})

@@ -16,6 +16,7 @@ import { ApiError, apiFetch } from "@/shared/api/client"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import { fetchAllRows } from "@/shared/api/paging"
 import {
+  AUTOMATIC_FALLBACKS,
   CATALOG,
   HOSTED_PROVIDERS,
   MODELS,
@@ -89,6 +90,7 @@ export function useSetPricing() {
       void queryClient.invalidateQueries({ queryKey: [PRICING] })
       void queryClient.invalidateQueries({ queryKey: [MODELS] })
       void queryClient.invalidateQueries({ queryKey: [CATALOG] })
+      void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
       // The search and fetch tool listing carries each tool's price.
       void queryClient.invalidateQueries({ queryKey: [SEARCH_TOOLS] })
       invalidateProviderModels(queryClient)
@@ -117,6 +119,7 @@ export function useDeletePricing() {
       void queryClient.invalidateQueries({ queryKey: [PRICING] })
       void queryClient.invalidateQueries({ queryKey: [MODELS] })
       void queryClient.invalidateQueries({ queryKey: [CATALOG] })
+      void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
       // The search and fetch tool listing carries each tool's price.
       void queryClient.invalidateQueries({ queryKey: [SEARCH_TOOLS] })
       invalidateProviderModels(queryClient)
@@ -203,6 +206,7 @@ function invalidateOrganizationPricing(
   void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_PRICING] })
   void queryClient.invalidateQueries({ queryKey: [MODELS] })
   void queryClient.invalidateQueries({ queryKey: [CATALOG] })
+  void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
   // The offered-models panel reads the same rates through a different route, so
   // a rate written here moves a row there: its price and the badge saying which
   // rung set it. Without this the panel keeps showing the number you just

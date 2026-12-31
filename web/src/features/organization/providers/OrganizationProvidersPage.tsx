@@ -12,6 +12,7 @@ import {
 
 import type {
   CreateOrgProviderKeyRequest,
+  OrganizationPricingOverride,
   OrgProviderKey,
   UpdateOrgProviderKeyRequest,
 } from "@/client"
@@ -173,16 +174,6 @@ function draftFrom(key: OrgProviderKey): KeyDraft {
     endpointAuth: endpointAuthDraftFrom(key.endpoint_auth),
     zeroDataRetention: key.zero_data_retention,
   }
-}
-
-/** The prefix the gateway makes from a key's name when none is given. */
-function slugFromName(name: string): string {
-  return name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[-._]+|[-._]+$/g, "")
-    .slice(0, 64)
 }
 
 function KeyForm({
@@ -428,8 +419,8 @@ function KeyForm({
           label="Request prefix"
           value={draft.slug}
           onChange={(slug) => setDraft({ ...draft, slug })}
-          placeholder={slugFromName(draft.name) || "my-endpoint"}
-          description="Requests reach this key's models as prefix:model. It cannot change later."
+          placeholder="Made from the name"
+          description="Requests reach this key's models as prefix:model. Left blank, one is made from the name and shown after saving. It cannot change later."
         />
       ) : null}
 
@@ -469,6 +460,21 @@ function KeyForm({
       />
     </FormDialog>
   )
+}
+
+/** The period in force, else the next one. The API lists newest start first. */
+function periodToEdit(
+  rows: readonly OrganizationPricingOverride[],
+  modelKey: string,
+): OrganizationPricingOverride | undefined {
+  const now = Date.now()
+  return rows
+    .filter(
+      (row) =>
+        row.model_key === modelKey &&
+        (!row.effective_to || Date.parse(row.effective_to) > now),
+    )
+    .at(-1)
 }
 
 export function OrganizationProvidersPage() {
@@ -980,9 +986,7 @@ export function OrganizationProvidersPage() {
           onOpenChange={(open) => {
             if (!open) url.patch({ override: "" })
           }}
-          editing={(overrides.data?.data ?? []).find(
-            (row) => row.model_key === ratingModelKey,
-          )}
+          editing={periodToEdit(overrides.data?.data ?? [], ratingModelKey)}
           initialModelKey={ratingModelKey}
           existing={overrides.data?.data ?? []}
           onSaved={() => url.patch({ override: "" })}

@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { FiRotateCcw, FiSliders } from "react-icons/fi"
 
 import type {
@@ -53,10 +53,12 @@ function workspaceSideLabel(row: OrganizationMcpServerWorkspace): string {
 function LimitDialog({
   server,
   workspace,
+  onSaved,
   onClose,
 }: {
   server: WorkspaceMcpServer
   workspace: OrganizationMcpServerWorkspace
+  onSaved: () => void
   onClose: () => void
 }) {
   const set = useSetOrganizationMcpServerLimit()
@@ -93,7 +95,12 @@ function LimitDialog({
             workspaceId: workspace.workspace_id,
             tools: next,
           },
-          { onSuccess: onClose },
+          {
+            onSuccess: () => {
+              onSaved()
+              onClose()
+            },
+          },
         )
       }}
       isPending={set.isPending}
@@ -137,6 +144,13 @@ export function OrganizationMcpServerWorkspaces({
   // Bumped on each open and used as the dialog's key, so a draft never
   // survives into the next one.
   const [openCount, setOpenCount] = useState(0)
+  // Writes per workspace, so a toast's Undo never replaces a newer limit.
+  const limitWrites = useRef(new Map<string, number>())
+  const countWrite = (workspaceId: string) => {
+    const count = (limitWrites.current.get(workspaceId) ?? 0) + 1
+    limitWrites.current.set(workspaceId, count)
+    return count
+  }
   const rows = query.data?.data ?? []
 
   const openLimit = (row: OrganizationMcpServerWorkspace) => {
@@ -214,6 +228,7 @@ export function OrganizationMcpServerWorkspaces({
                 onPress={() => {
                   const { name, workspace_id, organization_tools } = row
                   if (organization_tools === null) return
+                  const lifted = countWrite(workspace_id)
                   // The call's own promise, which still settles after the page
                   // is left, where a per-call `onSuccess` would not run.
                   lift
@@ -226,12 +241,15 @@ export function OrganizationMcpServerWorkspaces({
                         title: "Limit lifted",
                         description: name,
                         actionLabel: "Undo",
-                        onAction: () =>
+                        onAction: () => {
+                          if (limitWrites.current.get(workspace_id) !== lifted)
+                            return
                           restore.mutate({
                             serverId: server.id,
                             workspaceId: workspace_id,
                             tools: organization_tools,
-                          }),
+                          })
+                        },
                       }),
                     )
                     .catch(() => {})
@@ -272,6 +290,7 @@ export function OrganizationMcpServerWorkspaces({
           key={openCount}
           server={server}
           workspace={editing}
+          onSaved={() => countWrite(editing.workspace_id)}
           onClose={() => setEditing(undefined)}
         />
       ) : null}

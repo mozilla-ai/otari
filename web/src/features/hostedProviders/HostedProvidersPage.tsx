@@ -398,7 +398,10 @@ export function HostedProvidersPage() {
   // A failed list is not an empty one: rendering "none configured" over a 500
   // would tell an operator their live providers are gone.
   const isEmpty =
-    !providers.error && !providers.isPending && tableRows.length === 0
+    !providers.error &&
+    !providers.isPending &&
+    configured.isSuccess &&
+    tableRows.length === 0
   const isConnectInHeader =
     isConnectOffered && (tableRows.length > 0 || answeredOwnKeys)
 
@@ -509,6 +512,8 @@ export function HostedProvidersPage() {
               isPending={catalogUpdate.isPending}
               onPress={() => {
                 setCleanup(false)
+                // Only a refusal: a reset would also drop the last update's report.
+                if (catalogUpdate.isError) catalogUpdate.reset()
                 setUpdateOpenCount((n) => n + 1)
                 setIsUpdateOpen(true)
               }}
@@ -541,6 +546,7 @@ export function HostedProvidersPage() {
       <ErrorBanner
         error={
           providers.error ??
+          configured.error ??
           update.error ??
           remove.error ??
           catalogUpdate.error ??
@@ -604,7 +610,7 @@ export function HostedProvidersPage() {
               // The kind and the name, not the id: a configured provider has no
               // row id, and a hosted provider may share a configured instance's name.
               getRowKey={(row) => `${row.kind}:${row.name}`}
-              isLoading={providers.isLoading}
+              isLoading={providers.isLoading || configured.isLoading}
             />
           </TableScrollFrame>
         </>

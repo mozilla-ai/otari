@@ -43,6 +43,8 @@ import { formatCountries, parseCountries } from "./supportedCountries"
 // credential. A stored typed secret arrives masked, so blank there means "keep
 // it" and the mask is echoed back for the server to restore.
 //
+// A save carries only what the operator changed since the dialog opened.
+//
 // The organization restriction is not edited here: the body omits it, which the
 // API reads as "keep it".
 
@@ -81,6 +83,14 @@ function draftFrom(provider: HostedProvider): EditDraft {
   }
 }
 
+/** The `client_args` a draft stands for, or null for none or unparsable text. */
+function clientArgsOf(draft: EditDraft) {
+  const parsed = parseClientArgs(draft.clientArgs)
+  return parsed.ok
+    ? mergeCredentialFields(draft.credentials, parsed.value, draft.redacted)
+    : null
+}
+
 export function EditHostedProviderForm({
   provider,
   isOpen,
@@ -104,12 +114,12 @@ export function EditHostedProviderForm({
       : `${provider.name} (${provider.provider})`
   const parsedClientArgs = parseClientArgs(draft.clientArgs)
   const countries = parseCountries(draft.supportedCountries)
+  const apiBaseChanged = draft.apiBase.trim() !== opened.apiBase.trim()
   // Compared as text, so a list the field cannot show (an empty one, set
   // through the API) is not sent back as "every country" by a save that never
   // touched it.
   const countriesChanged =
-    draft.supportedCountries.trim() !==
-    formatCountries(provider.supported_countries)
+    draft.supportedCountries.trim() !== opened.supportedCountries
   const credentialErrors = validateCredentialFields(
     credentialFieldsFor(provider.provider),
     draft.credentials,
@@ -120,6 +130,7 @@ export function EditHostedProviderForm({
   const needsKey =
     provider.has_api_key &&
     draft.apiKey === "" &&
+    apiBaseChanged &&
     movesToAnotherOrigin(provider.api_base ?? "", draft.apiBase)
   const canSubmit =
     parsedClientArgs.ok &&
@@ -150,39 +161,35 @@ export function EditHostedProviderForm({
   const submit = () => {
     if (!canSubmit || !parsedClientArgs.ok || !countries.ok) return
     // A stored secret the form was never shown rides back as the mask, which
-    // the server reads as "keep what is stored". Omitted when the API showed
-    // none and none was entered: null would clear arguments it could not read.
-    const clientArgs = mergeCredentialFields(
-      draft.credentials,
-      parsedClientArgs.value,
-      draft.redacted,
-    )
+    // the server reads as "keep what is stored".
+    const clientArgs = clientArgsOf(draft)
     update.mutate(
       {
         provider: provider.name,
         body: {
           ...(draft.apiKey === "" ? {} : { api_key: draft.apiKey }),
-          api_base: draft.apiBase.trim(),
-          ...(provider.client_args === null && clientArgs === null
+          ...(apiBaseChanged ? { api_base: draft.apiBase.trim() } : {}),
+          ...(JSON.stringify(clientArgs) ===
+          JSON.stringify(clientArgsOf(opened))
             ? {}
             : { client_args: clientArgs }),
-          ...(draft.servesUnlistedModels === provider.serves_unlisted_models
+          ...(draft.servesUnlistedModels === opened.servesUnlistedModels
             ? {}
             : { serves_unlisted_models: draft.servesUnlistedModels }),
-          ...(draft.zeroDataRetention === provider.zero_data_retention
+          ...(draft.zeroDataRetention === opened.zeroDataRetention
             ? {}
             : { zero_data_retention: draft.zeroDataRetention }),
           ...(countriesChanged ? { supported_countries: countries.value } : {}),
-          // Sent only when changed; cleared is null, undeclared.
+          // Cleared is null, undeclared.
           ...(draft.dataLocation === opened.dataLocation
             ? {}
             : { data_location: draft.dataLocation || null }),
-          // Sent only when changed; blank clears the link.
-          ...(policyUrlValue(draft.termsUrl) === (provider.terms_url ?? null)
+          // Blank clears the link.
+          ...(policyUrlValue(draft.termsUrl) === policyUrlValue(opened.termsUrl)
             ? {}
             : { terms_url: policyUrlValue(draft.termsUrl) }),
           ...(policyUrlValue(draft.privacyUrl) ===
-          (provider.privacy_url ?? null)
+          policyUrlValue(opened.privacyUrl)
             ? {}
             : { privacy_url: policyUrlValue(draft.privacyUrl) }),
         },

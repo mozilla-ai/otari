@@ -83,9 +83,9 @@ export function CreateOrganizationForm({
         // gone rather than disabled, and so is its description, which describes
         // a create that has already happened.
         <p className="text-body">
-          {switchTo.isPending
-            ? `${created.name} was created. Switching into it…`
-            : `${created.name} was created. Switching into it failed.`}
+          {switchTo.isError
+            ? `${created.name} was created. Switching into it failed.`
+            : `${created.name} was created. Switching into it…`}
         </p>
       ) : (
         <Field

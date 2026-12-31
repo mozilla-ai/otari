@@ -429,7 +429,9 @@ describe("OrganizationProvidersPage", () => {
       "https://api.synthetic.new/openai/v1",
     )
     const prefix = screen.getByRole("textbox", { name: /Request prefix/ })
-    expect(prefix).toHaveAttribute("placeholder", "synthetic")
+    // The gateway can make another prefix than the name suggests, so none is shown.
+    expect(prefix).toHaveAttribute("placeholder", "Made from the name")
+    expect(prefix).toHaveAccessibleDescription(/shown after saving/)
     await user.type(prefix, "syn")
     await user.click(
       screen.getByRole("button", { name: "Add provider key", hidden: false }),
@@ -1422,6 +1424,63 @@ describe("OrganizationProvidersPage", () => {
       "10",
     )
   })
+
+  // Newest start first, as the server lists a model's periods.
+  const period = (input: number, from: string, to: string | null) =>
+    organizationPricingOverride({
+      id: `override-${input}`,
+      input_price_per_million: input,
+      effective_from: `${from}T00:00:00Z`,
+      effective_to: to === null ? null : `${to}T00:00:00Z`,
+    })
+  const ended = period(1, "2000-01-01", "2001-01-01")
+  const current = period(2, "2001-01-01", "2099-01-01")
+  const scheduled = period(3, "2099-01-01", null)
+
+  it.each([
+    {
+      stored: "a current, a scheduled and an ended period",
+      overrides: [scheduled, current, ended],
+      title: "Edit rate override",
+      input: "2",
+    },
+    {
+      stored: "a scheduled and an ended period",
+      overrides: [scheduled, ended],
+      title: "Edit rate override",
+      input: "3",
+    },
+    {
+      stored: "only an ended period",
+      overrides: [ended],
+      title: "New rate override",
+      input: "",
+    },
+    {
+      stored: "no period",
+      overrides: [],
+      title: "New rate override",
+      input: "",
+    },
+  ])(
+    "opens the rate editor on the period in force, given $stored",
+    async ({ overrides, title, input }) => {
+      mockApi({
+        keys: [orgProviderKey({ id: KEY_ID, name: "Production" })],
+        overrides,
+      })
+
+      await renderPage(
+        <OrganizationProvidersPage />,
+        "/organization/provider-keys?override=openai%3Agpt-4o",
+      )
+
+      const dialog = await screen.findByRole("dialog", { name: title })
+      expect(within(dialog).getByLabelText("Input, per 1M tokens")).toHaveValue(
+        input,
+      )
+    },
+  )
 
   it("reseeds the rate editor when it is opened on a second model", async () => {
     // The rates query keeps the previous model's rows as placeholder data while

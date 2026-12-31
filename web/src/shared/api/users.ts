@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { UpdateUserRequest, User } from "@/client"
 import { apiFetch } from "@/shared/api/client"
 import { fetchAllRows } from "@/shared/api/paging"
-import { BUDGETS, USERS } from "@/shared/api/queryKeys"
+import { BUDGETS, ORGANIZATION_MEMBERS, USERS } from "@/shared/api/queryKeys"
 
 const fetchAllUsers = () => fetchAllRows<User>("/users")
 
@@ -16,13 +16,14 @@ export function useUsers(enabled = true) {
   })
 }
 
-// Assigning a budget to a user changes that budget's usage rollup, so a user
-// write invalidates the budgets list too.
+// A user write also changes a budget's usage rollup, and what the organization
+// roster reads off the user row.
 function invalidateUserViews(
   queryClient: ReturnType<typeof useQueryClient>,
 ): void {
   void queryClient.invalidateQueries({ queryKey: [USERS] })
   void queryClient.invalidateQueries({ queryKey: [BUDGETS] })
+  void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
 }
 
 export function useUpdateUser() {

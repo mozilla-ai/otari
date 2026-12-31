@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import {
   FiPlus,
   FiRefreshCw,
@@ -239,6 +239,13 @@ export function ProviderModelsPanel({
     },
   ]
 
+  // Withdrawing a later page's last model leaves nothing on it to page back from.
+  const isPastEnd =
+    page > 0 && !models.isFetching && models.data?.data.length === 0
+  useEffect(() => {
+    if (isPastEnd) onPageChange(page - 1)
+  }, [isPastEnd, page, onPageChange])
+
   if (models.isPending && !models.data) {
     return <PageLoading label="Loading models…" />
   }
@@ -250,6 +257,7 @@ export function ProviderModelsPanel({
   const isEmptyCatalog =
     !models.error &&
     !models.isPlaceholderData &&
+    page === 0 &&
     rows.length === 0 &&
     kind === "" &&
     serving === "" &&
@@ -409,7 +417,10 @@ export function ProviderModelsPanel({
         onConfirm={() => {
           if (!pendingWithdraw) return
           withdraw.mutate(pendingWithdraw.id, {
-            onSuccess: () => setPendingWithdraw(undefined),
+            onSuccess: () => {
+              clearOutcome()
+              setPendingWithdraw(undefined)
+            },
           })
         }}
       />

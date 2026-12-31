@@ -249,6 +249,13 @@ describe("DeploymentBudgetsPage", () => {
     expect(within(row).getByText("Weekly")).toBeInTheDocument()
   })
 
+  it("counts a one hour period in the singular", async () => {
+    mockApi({ budgets: [budget({ budget_duration_sec: 3600 })] })
+    renderPage(<DeploymentBudgetsPage />)
+
+    expect(await screen.findByText("Every 1 hour")).toBeInTheDocument()
+  })
+
   it("renders an unlimited budget without a spend bar", async () => {
     mockApi({
       budgets: [

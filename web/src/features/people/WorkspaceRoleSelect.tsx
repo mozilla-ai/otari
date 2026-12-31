@@ -100,6 +100,13 @@ export function WorkspaceRoleSelect({
   }>(workspaceId)
   if (held && held.userId !== userId) dismiss()
   const asked = held?.userId === userId ? held.role : undefined
+  // A refusal belongs to the subject it was asked about, not to whoever the
+  // select shows now.
+  const refusal =
+    update.variables?.workspaceId === workspaceId &&
+    update.variables.userId === userId
+      ? update.error
+      : null
   const apply = (role: WorkspaceMemberRole) =>
     update.mutate({ workspaceId, userId, role }, { onSuccess: dismiss })
   const confirm = asked
@@ -121,9 +128,9 @@ export function WorkspaceRoleSelect({
           else apply(role)
         }}
       />
-      {update.error && !asked ? (
+      {refusal && !asked ? (
         <span role="alert" className="text-caption text-danger">
-          {errorMessage(update.error)}
+          {errorMessage(refusal)}
         </span>
       ) : null}
       <ConfirmDialog
@@ -142,7 +149,7 @@ export function WorkspaceRoleSelect({
         confirmVariant={asked === "viewer" ? "danger" : "primary"}
         isPending={update.isPending}
         // A refusal stays in the dialog, beside the choice it refused.
-        error={update.error}
+        error={refusal}
         onConfirm={() => {
           if (asked) apply(asked)
         }}

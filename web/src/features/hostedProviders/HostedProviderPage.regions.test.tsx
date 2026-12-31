@@ -265,6 +265,56 @@ describe("HostedProviderPage: regions", () => {
     expect(patch.body).toEqual({ api_key: null, api_base: null })
   })
 
+  it.each([
+    { choice: "Its own countries", body: {} },
+    {
+      choice: "Use the shared countries",
+      body: { supported_countries: null },
+    },
+  ])(
+    "saves a region that admits no country, choosing $choice",
+    async ({ choice, body }) => {
+      const provider = twoRegions()
+      const requests = mockApi({
+        providers: [
+          {
+            ...provider,
+            regions: provider.regions?.map((region) => ({
+              ...region,
+              supported_countries: region.slug === "sg" ? [] : null,
+            })),
+          },
+        ],
+      })
+      const user = userEvent.setup()
+      await renderProviderPage()
+
+      const table = await regionsTable()
+      await pressRowAction(
+        user,
+        "Edit…",
+        within(table).getAllByRole("row")[2] as HTMLElement,
+      )
+      const dialog = await screen.findByRole("dialog")
+      await user.click(within(dialog).getByRole("button", { name: "More" }))
+      expect(
+        within(dialog).getByRole("radio", { name: "Its own countries" }),
+      ).toBeChecked()
+      expect(
+        within(dialog).getByRole("textbox", {
+          name: "Available to requests from",
+        }),
+      ).toHaveAttribute("placeholder", "No country")
+      await user.click(within(dialog).getByRole("radio", { name: choice }))
+      await user.click(within(dialog).getByRole("button", { name: "Save" }))
+
+      await waitFor(() =>
+        expect(hostedRequests(requests, "PATCH")).toHaveLength(1),
+      )
+      expect(hostedRequests(requests, "PATCH")[0].body).toEqual(body)
+    },
+  )
+
   it("moves a region down, switches it off and removes it", async () => {
     const requests = mockApi({ providers: [twoRegions()] })
     const user = userEvent.setup()
@@ -434,7 +484,6 @@ describe("HostedProviderPage: regions", () => {
       expect(hostedRequests(requests, "PATCH")).toHaveLength(1),
     )
     expect(hostedRequests(requests, "PATCH")[0].body).toEqual({
-      api_base: "",
       data_location: "DE",
     })
   })

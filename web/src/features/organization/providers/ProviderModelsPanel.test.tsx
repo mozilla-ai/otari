@@ -522,6 +522,40 @@ describe("ProviderModelsPanel", () => {
     ).toBeInTheDocument()
   })
 
+  it("drops the refresh's sentence once a model is withdrawn", async () => {
+    mockApi({ refresh: { added: [], repriced: [], count: 1 } })
+    const user = userEvent.setup()
+    await renderPanel()
+
+    await user.click(
+      await screen.findByRole("button", { name: /Refresh models/ }),
+    )
+    await screen.findByText("The provider lists nothing new.")
+    await pressRowAction(user, "Stop offering gpt-4o")
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Stop offering",
+      }),
+    )
+
+    await waitFor(() =>
+      expect(
+        screen.queryByText("The provider lists nothing new."),
+      ).not.toBeInTheDocument(),
+    )
+  })
+
+  it("steps back from a page its last model left", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse({ count: 25, data: [], type_counts: {} }),
+    )
+    const onPageChange = vi.fn()
+    await renderPanel(true, vi.fn(), { page: 1, onPageChange })
+
+    await waitFor(() => expect(onPageChange).toHaveBeenCalledWith(0))
+    expect(screen.queryByText("No models offered yet")).not.toBeInTheDocument()
+  })
+
   it("reports a provider's own refusal beside a list that is still standing", async () => {
     mockApi({
       refresh: {

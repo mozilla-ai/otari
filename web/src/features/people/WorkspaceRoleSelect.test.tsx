@@ -7,7 +7,7 @@ import { pickOption, selectTrigger } from "@/tests/select"
 
 afterEach(() => vi.restoreAllMocks())
 
-function select(userId: string, name: string) {
+function select(userId: string, name: string, workspaceId = "ws-platform") {
   return (
     <AppProviders>
       <WorkspaceRoleSelect
@@ -15,7 +15,7 @@ function select(userId: string, name: string) {
         userId={userId}
         orgRole="member"
         currentRole="admin"
-        workspaceId="ws-platform"
+        workspaceId={workspaceId}
         workspaceName="Platform"
       />
     </AppProviders>
@@ -63,6 +63,22 @@ describe("WorkspaceRoleSelect", () => {
     settle()
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
     expect(selectTrigger("Workspace role for Wei")).toBeEnabled()
+  })
+
+  it("drops a refusal when the select moves on to another workspace", async () => {
+    const user = userEvent.setup()
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({ detail: "The last admin stays" }, { status: 409 }),
+    )
+    const { rerender } = render(select("user-wei", "Wei"))
+    await pickOption(user, "Workspace role for Wei", "Member")
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The last admin stays",
+    )
+
+    rerender(select("user-wei", "Wei", "ws-research"))
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 
   it("drops a confirmation when the select moves on to someone else", async () => {

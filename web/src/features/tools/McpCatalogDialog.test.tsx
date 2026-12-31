@@ -323,6 +323,49 @@ describe("McpCatalogDialog", () => {
     ).toBeNull()
   })
 
+  it("states no range while the page it steps back to is still loading", async () => {
+    mockApi({
+      servers: Array.from({ length: 51 }, (_, index) =>
+        mcpCatalogServer({
+          name: `io.example/server-${index}`,
+          title: `Server ${index}`,
+        }),
+      ),
+    })
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!
+    vi.mocked(globalThis.fetch).mockImplementation((input, init) => {
+      const url = String(input)
+      return url.includes("skip=25&") && url.includes("exclude=")
+        ? new Promise<Response>(() => {})
+        : answer(input, init)
+    })
+    const user = userEvent.setup()
+    renderDialog()
+    await screen.findByRole("list", { name: "Popular" })
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search the catalog" }),
+      "server",
+    )
+    const next = { name: "Next page, catalog servers" }
+    expect(await screen.findByText("1–25 of 51")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", next))
+    expect(await screen.findByText("26–50 of 51")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", next))
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Select Server 50" }),
+    )
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("textbox", { name: "Page number, catalog servers" }),
+      ).toHaveValue("2"),
+    )
+    expect(screen.queryByText(/\d+–\d+ of \d+/)).toBeNull()
+    expect(
+      screen.getByRole("button", { name: "Previous page, catalog servers" }),
+    ).toBeEnabled()
+  })
+
   it("offers the add-by-URL form for a server the catalog does not list", async () => {
     mockApi()
     const user = userEvent.setup()

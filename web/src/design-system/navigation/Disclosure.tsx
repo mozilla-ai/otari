@@ -21,6 +21,8 @@ export function Disclosure({
   children,
   isDefaultExpanded = false,
   isFlush = false,
+  isExpanded: controlled,
+  onExpandedChange,
 }: {
   /** The always-visible label. It is the button, so it says what opening reveals. */
   heading: ReactNode
@@ -32,8 +34,16 @@ export function Disclosure({
    * the edge.
    */
   isFlush?: boolean
+  /** Passed with `onExpandedChange` by a caller that also opens it itself. */
+  isExpanded?: boolean
+  onExpandedChange?: (isExpanded: boolean) => void
 }) {
-  const [isExpanded, setExpanded] = useState(isDefaultExpanded)
+  const [own, setOwn] = useState(isDefaultExpanded)
+  const isExpanded = controlled ?? own
+  const setExpanded = (next: boolean) => {
+    setOwn(next)
+    onExpandedChange?.(next)
+  }
   return (
     <HeroDisclosure.Root isExpanded={isExpanded} onExpandedChange={setExpanded}>
       <HeroDisclosure.Heading>

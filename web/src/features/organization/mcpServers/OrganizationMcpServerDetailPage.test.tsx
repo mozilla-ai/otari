@@ -293,6 +293,35 @@ describe("OrganizationMcpServerDetailPage", () => {
     )
   })
 
+  it("leaves a limit set after the lift alone when the lift's Undo is pressed", async () => {
+    const calls = mockApi()
+    const user = userEvent.setup()
+    renderPage()
+    const table = await workspacesTable()
+
+    await pressRowAction(user, "Lift the limit for Beta", table)
+    expect(await screen.findByText("Limit lifted")).toBeInTheDocument()
+    await pressRowAction(user, "Set the limit for Beta", table)
+    const dialog = await screen.findByRole("dialog", { name: "Limit for Beta" })
+    await user.click(
+      within(dialog).getByRole("radio", { name: /Read tools only/ }),
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Save limit" }))
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Limit for Beta" }),
+      ).toBeNull(),
+    )
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+
+    expect(
+      calls.filter((call) => call.method === "PUT").map((call) => call.body),
+    ).toEqual([{ tools: ["@read"] }])
+    expect(within(table).getByRole("row", { name: /Beta/ })).toHaveTextContent(
+      "Read tools",
+    )
+  })
+
   it("holds a row's Set limit while its lift is in flight, until the table is read again", async () => {
     let settleReread = () => {}
     const reread = new Promise<void>((resolve) => {

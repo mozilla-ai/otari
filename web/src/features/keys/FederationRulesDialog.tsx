@@ -75,6 +75,11 @@ export function FederationRulesDialog({
   const [audience, setAudience] = useState(baseUrl)
   const [email, setEmail] = useState("")
   const [subject, setSubject] = useState("")
+  // The issuer and audience last saved, which a rule leaves in their boxes.
+  const [saved, setSaved] = useState({
+    issuer: GOOGLE_ISSUER,
+    audience: baseUrl,
+  })
   const [shownRuleId, setShownRuleId] = useState("")
   const [pendingDelete, setPendingDelete] = useState<FederationRule>()
 
@@ -85,8 +90,8 @@ export function FederationRulesDialog({
     audience.trim() !== "" &&
     (email.trim() !== "" || subject.trim() !== "")
   const isDirty =
-    issuer !== GOOGLE_ISSUER ||
-    audience !== baseUrl ||
+    issuer !== saved.issuer ||
+    audience !== saved.audience ||
     email !== "" ||
     subject !== ""
 
@@ -100,6 +105,7 @@ export function FederationRulesDialog({
       },
       {
         onSuccess: (rule) => {
+          setSaved({ issuer, audience })
           setEmail("")
           setSubject("")
           setShownRuleId(rule.id)
@@ -189,9 +195,9 @@ export function FederationRulesDialog({
               </div>
             ) : null}
           </div>
-        ) : (
+        ) : rules.data ? (
           <p className="text-sm text-muted">No rules yet.</p>
-        )}
+        ) : null}
         <Field
           label="Issuer"
           value={issuer}
