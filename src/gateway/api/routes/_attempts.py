@@ -157,6 +157,12 @@ def request_too_large_for_every_attempt_detail(tried: int) -> str:
     return f"The request is too large for every model tried ({tried} attempts)."
 
 
+def refused_or_unavailable_detail(refused: int, tried: int, reason: str | None) -> str:
+    counted = f"{refused} rejected it, {tried - refused} had no working account or did not know the model"
+    ending = "Check the request parameters." if reason is None else f"The rejection: {reason}"
+    return f"No model accepted the request ({tried} attempts: {counted}). {ending}"
+
+
 def no_attempt_accepts_images_detail(tried: int) -> str:
     return f"None of the models tried accepts image content ({tried} attempts)."
 
@@ -208,7 +214,7 @@ def get_shared_rejection(errors: Sequence[BaseException]) -> HTTPException | Non
             headers=error_headers(REQUEST_TOO_LARGE),
         )
     if statuses != {status.HTTP_400_BAD_REQUEST}:
-        return None
+        return _refusal_nothing_else_can_serve(errors, answers)
     codes = {error_code_of(answer.headers) for answer in answers}
     if codes == {CONTEXT_LENGTH_EXCEEDED}:
         return HTTPException(
@@ -244,6 +250,37 @@ def get_shared_rejection(errors: Sequence[BaseException]) -> HTTPException | Non
         status_code=status.HTTP_400_BAD_REQUEST,
         detail=all_attempts_rejected_detail(len(errors), None if shared == ProviderDetail.BAD_REQUEST else shared),
         headers=error_headers(ALL_CANDIDATES_REJECTED),
+    )
+
+
+def _refusal_nothing_else_can_serve(
+    errors: Sequence[BaseException], answers: Sequence[HTTPException]
+) -> HTTPException | None:
+    """A 502 tells a client to send the request again, which only repeats a refusal when no other
+    candidate failed in a way that passes on its own.
+    """
+    refused = [answer for error, answer in zip(errors, answers, strict=True) if _refused_the_request(error)]
+    others = [error for error in errors if not _refused_the_request(error)]
+    if not refused or not all(_fails_until_the_operator_acts(error) for error in others):
+        return None
+    reasons = {answer.detail for answer in refused}
+    shared = reasons.pop() if len(reasons) == 1 else None
+    reason = None if shared == ProviderDetail.BAD_REQUEST else shared
+    return HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=refused_or_unavailable_detail(len(refused), len(errors), reason)
+        if others
+        else all_attempts_rejected_detail(len(errors), reason),
+        headers=error_headers(ALL_CANDIDATES_REJECTED),
+    )
+
+
+def _fails_until_the_operator_acts(exc: BaseException) -> bool:
+    return (
+        missing_credential(exc) is not None
+        or is_provider_credential_rejection(exc)
+        or is_provider_billing_error(exc)
+        or upstream_exception_shape(exc)[1] == status.HTTP_404_NOT_FOUND
     )
 
 

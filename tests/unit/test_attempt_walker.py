@@ -451,10 +451,11 @@ async def test_exhaustion_where_no_candidate_knew_the_model_is_a_502() -> None:
 @pytest.mark.parametrize(
     "failures",
     [
-        [_Rejection(400, "bad request"), _Rejection(404, "no such model")],
         [_Rejection(400, "bad request"), _http_error(503)],
-        [_Rejection(413, "request too large"), _Rejection(400, "bad request")],
+        [_Rejection(400, "bad request"), _Rejection(429, "slow down")],
         [_Rejection(429, "slow down"), _Rejection(429, "slow down")],
+        [_Rejection(402, "no credit"), _Rejection(404, "no such model")],
+        [_StructuredOutputFailure(), _Rejection(402, "no credit")],
     ],
 )
 async def test_exhaustion_where_candidates_failed_differently_is_a_generic_502(failures: list[Exception]) -> None:
@@ -462,6 +463,41 @@ async def test_exhaustion_where_candidates_failed_differently_is_a_generic_502(f
         await _walk([_attempt(1, "a"), _attempt(2, "b")], failures)
     assert exc_info.value.status_code == 502
     assert exc_info.value.detail == ALL_ATTEMPTS_FAILED_DETAIL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failures", "detail"),
+    [
+        (
+            [_Rejection(400, "no such tool"), _Rejection(400, "no such tool"), _Rejection(402, "no credit")],
+            "No model accepted the request (3 attempts: 2 rejected it, 1 had no working account or did not know "
+            "the model). The rejection: no such tool",
+        ),
+        (
+            [_Rejection(400, "no such tool"), _Rejection(400, "no such field"), _http_error(401)],
+            "No model accepted the request (3 attempts: 2 rejected it, 1 had no working account or did not know "
+            "the model). Check the request parameters.",
+        ),
+        (
+            [_Rejection(404, "no such model"), _Rejection(400, "no such tool")],
+            "No model accepted the request (2 attempts: 1 rejected it, 1 had no working account or did not know "
+            "the model). The rejection: no such tool",
+        ),
+        (
+            [_Rejection(413, "request too large"), _Rejection(400, "no such tool")],
+            "No model accepted the request (2 attempts). Check the request parameters.",
+        ),
+    ],
+    ids=["billing-402", "credential-401", "unknown-model-404", "too-large-413"],
+)
+async def test_a_refusal_no_other_candidate_can_serve_is_a_400(failures: list[Exception], detail: str) -> None:
+    """A 502 made a coding agent send one refused turn over a hundred times."""
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(position, "a") for position in range(1, len(failures) + 1)], failures)
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == detail
+    assert exc_info.value.headers == {"Otari-Error-Code": "all_candidates_rejected"}
 
 
 @pytest.mark.asyncio
