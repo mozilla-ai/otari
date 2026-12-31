@@ -422,6 +422,15 @@ def _country_refusal(
     return adapter.error(status.HTTP_403_FORBIDDEN, detail, ErrorKind.PERMISSION, headers=error_headers(code))
 
 
+class Served(NamedTuple):
+    """The candidate a request was last dispatched to."""
+
+    instance: str
+    model: str
+    deployment_paid: bool
+    provider_type: str
+
+
 class RequestContext:
     def __init__(
         self,
@@ -505,7 +514,7 @@ class RequestContext:
         self.started_at = started_at
         # Splits ``Server-Timing`` into the gateway's time and the provider's.
         self.dispatched_at: float | None = None
-        self.serving: tuple[str, str, bool, str] | None = None
+        self.serving: Served | None = None
         # The plan position of a walk's candidate, whose instance name the plan may not share.
         self.serving_position: int | None = None
         # Set once `release_reservation` has settled the hold, so a second call settles nothing.
@@ -601,11 +610,11 @@ def _mark_dispatched(
     single-attempt path records the resolved one.
     """
     ctx.serving_position = position
-    ctx.serving = (
-        instance,
-        model,
-        deployment_paid,
-        provider_type or ctx.served_provider_type or ctx.config.provider_instance_type(instance),
+    ctx.serving = Served(
+        instance=instance,
+        model=model,
+        deployment_paid=deployment_paid,
+        provider_type=provider_type or ctx.served_provider_type or ctx.config.provider_instance_type(instance),
     )
 
 
@@ -1357,10 +1366,18 @@ def _failure_attribution(ctx: RequestContext, stopped_on: Attempt | None = None)
     if ctx.plan is None:
         return None
     if stopped_on is None and ctx.serving is not None:
-        sent = ctx.serving[:2]
+        serving = ctx.serving
         position = ctx.serving_position
         stopped_on = next(
-            (a for a in ctx.plan.attempts if (a.position == position if position else (a.instance, a.model) == sent)),
+            (
+                a
+                for a in ctx.plan.attempts
+                if (
+                    a.position == position
+                    if position is not None
+                    else (a.instance, a.model) == (serving.instance, serving.model)
+                )
+            ),
             None,
         )
     return _attribution_for(ctx, stopped_on or ctx.plan.attempts[-1])

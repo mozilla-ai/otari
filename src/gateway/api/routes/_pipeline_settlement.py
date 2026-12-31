@@ -821,7 +821,7 @@ async def _log_failure_and_refund(
             model=model,
             provider=provider,
             # The instance is a name the operator chose; tool prices and a stated cost key on the implementation.
-            provider_type=(ctx.serving[3] if ctx.serving is not None else ctx.served_provider_type)
+            provider_type=(ctx.serving.provider_type if ctx.serving is not None else ctx.served_provider_type)
             or ctx.config.provider_instance_type(provider_key(provider)),
             endpoint=adapter.endpoint,
             user_id=ctx.user_id,
@@ -1877,7 +1877,9 @@ async def run_single_attempt_stream(
         logger.error("Sandbox unreachable for %s:%s: %s", provider, model, type(exc).__name__)
         refusal = _sandbox_error(adapter, exc, tool_ctx=served_tools)
         # A lost sandbox leaves a walk before it can report which candidate it was on.
-        sent_to, sent_model = ctx.serving[:2] if ctx.serving is not None else (provider, model)
+        sent_to, sent_model = (
+            (ctx.serving.instance, ctx.serving.model) if ctx.serving is not None else (provider, model)
+        )
         await _release_after_failure(
             ctx,
             adapter,
@@ -2025,7 +2027,8 @@ async def log_exhausted_plan(
         provider=last.instance,
         provider_type=last.provider.value,
         # A candidate refused before it was sent is not an attempt on its provider.
-        upstream_attempt=ctx.serving is not None and ctx.serving[:2] == (last.instance, last.model),
+        upstream_attempt=ctx.serving is not None
+        and (ctx.serving.instance, ctx.serving.model) == (last.instance, last.model),
         endpoint=adapter.endpoint,
         user_id=ctx.user_id,
         usage_override=answered,
@@ -2359,7 +2362,7 @@ async def run_non_stream(
                 prices=ctx.prices,
                 organization_id=ctx.organization_id,
                 deployment_paid=ctx.deployment_charge is not None,
-                provider_type=ctx.serving[3] if ctx.serving is not None else None,
+                provider_type=ctx.serving.provider_type if ctx.serving is not None else None,
             )
             if usage_data is None and ctx.reservation is not None and not per_request
             else None
@@ -2387,7 +2390,7 @@ async def run_non_stream(
                 model=model,
                 provider=provider,
                 provider_type=(
-                    (ctx.serving[3] if ctx.serving is not None else ctx.served_provider_type)
+                    (ctx.serving.provider_type if ctx.serving is not None else ctx.served_provider_type)
                     or ctx.config.provider_instance_type(provider_key(provider))
                 ),
                 endpoint=adapter.endpoint,
@@ -2483,7 +2486,9 @@ async def run_non_stream(
         logger.error("Sandbox unreachable for %s:%s: %s", provider, model, type(e).__name__)
         refusal = _sandbox_error(adapter, e, tool_ctx=served_tools)
         # A lost sandbox leaves a walk before it can report which candidate it was on.
-        sent_to, sent_model = ctx.serving[:2] if ctx.serving is not None else (provider, model)
+        sent_to, sent_model = (
+            (ctx.serving.instance, ctx.serving.model) if ctx.serving is not None else (provider, model)
+        )
         await _release_after_failure(
             ctx,
             adapter,

@@ -144,7 +144,7 @@ function Days({ ledger, days, now }: ListProps) {
               </div>
               <ul aria-label={name}>
                 {rows.slice(0, count).map((row) => (
-                  <Row key={row.key} {...{ row, ledger, done }} />
+                  <Row key={row.key} row={row} ledger={ledger} done={done} />
                 ))}
               </ul>
               {left > 0 ? (
@@ -234,7 +234,7 @@ function Row({
         {clock(row.start)}
       </span>
       <span className={`${AT.size} flex self-stretch`}>
-        <TokenBlock {...{ row, ledger }} />
+        <TokenBlock row={row} ledger={ledger} />
       </span>
       <span className={AT.where}>
         <Models lanes={row.models} ledger={ledger} />

@@ -68,6 +68,7 @@ from gateway.api.routes._pipeline import (
     run_non_stream,
     run_single_attempt_stream,
 )
+from gateway.api.routes._pipeline_types import Served
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.core.usage import GatewayUsage, cache_read_tokens_of
@@ -4640,7 +4641,7 @@ def _round_gate_ctx(monkeypatch: pytest.MonkeyPatch, rate: float, hold: Callable
     handle.reservation_id = "reservation-1"
     ctx = _ctx(GatewayConfig(), db=SimpleNamespace(rollback=AsyncMock()), reservation=handle)
     ctx.estimate_inputs = EstimateInputs(prompt_chars=40, max_output_tokens=8000, default_output_tokens=1024)
-    ctx.serving = ("openai", "gpt-4", False, "openai")
+    ctx.serving = Served("openai", "gpt-4", False, "openai")
     pricing = ModelPricing(model_key="openai:gpt-4", input_price_per_million=rate, output_price_per_million=rate)
     ctx.prices = cast(Any, SimpleNamespace(resolve=AsyncMock(return_value=ResolvedPricing(pricing, "deployment"))))
     return ctx
@@ -5658,7 +5659,7 @@ async def test_only_a_candidate_that_was_sent_counts_as_an_upstream_attempt(
         await log_skipped_attempt(ctx, chat._ADAPTER, attempt, refusal)
     else:
         if row == "dispatched":
-            ctx.serving = (attempt.instance, attempt.model, False, "openai")
+            ctx.serving = Served(attempt.instance, attempt.model, False, "openai")
         await log_exhausted_plan(ctx, chat._ADAPTER, refusal, attempt)
 
     assert counted == (["openai"] if row == "dispatched" else [])
