@@ -450,7 +450,8 @@ def test_exchange_does_not_deadlock_or_use_stale_authority_while_waiting_for_wor
             if change == "delete":
                 db.execute(delete(Workspace).where(col(Workspace.id) == world.workspaces["alpha_one"]))
             elif change == "expire":
-                db.execute(update(OAuthAppGrant).values(expires_at=datetime.now(UTC) - timedelta(seconds=1)))
+                # Well past: the exchange read the clock when it arrived, which can be seconds ago by now.
+                db.execute(update(OAuthAppGrant).values(expires_at=datetime.now(UTC) - timedelta(hours=1)))
             else:
                 db.execute(
                     update(WorkspaceMember)
