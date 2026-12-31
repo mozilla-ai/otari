@@ -39,6 +39,17 @@ class _FetchBackendLike:
         return failure
 
 
+class _ReadKeepingBackend(_FetchBackendLike):
+    """A backend that is told which call's read to keep."""
+
+    def __init__(self, page: FetchedPage | None = None, failure: WebToolFailure | None = None) -> None:
+        super().__init__(page, failure)
+        self.kept: list[str] = []
+
+    def keep_last_read(self, key: str) -> None:
+        self.kept.append(key)
+
+
 class _McpPoolLike:
     """An MCP pool, which keeps no fetched page."""
 
@@ -142,6 +153,23 @@ def test_a_chat_fetch_is_announced_with_its_url_and_ended_under_the_same_id() ->
     }
     assert started["id"].startswith("otari_wf_")
     assert ended == {**started, "status": "completed"}
+
+
+def test_a_completed_chat_fetch_has_the_backend_keep_its_read_under_the_entrys_id() -> None:
+    backend = _ReadKeepingBackend(_page())
+
+    [ended] = _chat_rendering().ran(_call(), backend)
+
+    assert backend.kept == [ended["id"]]
+
+
+def test_a_failed_chat_fetch_has_the_backend_keep_no_read() -> None:
+    """A fetch a guardrail withheld from the model ends as failed after the backend read the page."""
+    backend = _ReadKeepingBackend(_page())
+
+    _chat_rendering().ran(_call(failed=True), backend)
+
+    assert backend.kept == []
 
 
 def test_a_chat_fetch_entry_never_carries_the_page() -> None:
