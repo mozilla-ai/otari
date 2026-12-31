@@ -522,6 +522,20 @@ async def test_a_lasting_refusal_keeps_the_code_every_rejection_shares() -> None
 
 
 @pytest.mark.asyncio
+async def test_a_lasting_refusal_names_every_parameter_the_candidates_refused() -> None:
+    failures = [
+        UnsupportedParameterError("response_format", "bedrock"),
+        UnsupportedParameterError("logprobs", "bedrock"),
+        _Rejection(402, "no credit"),
+    ]
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(1, "a"), _attempt(2, "b"), _attempt(3, "c")], failures)
+    assert exc_info.value.status_code == 400
+    assert error_code_of(exc_info.value.headers) == "unsupported_parameter"
+    assert "logprobs, response_format" in exc_info.value.detail
+
+
+@pytest.mark.asyncio
 async def test_a_retired_model_is_not_a_rejected_request() -> None:
     retired = _Rejection(400, "The model `old` has been decommissioned")
     with pytest.raises(HTTPException) as exc_info:

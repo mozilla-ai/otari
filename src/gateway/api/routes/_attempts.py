@@ -261,18 +261,20 @@ def get_lasting_refusal(errors: Sequence[BaseException]) -> HTTPException | None
     others = [error for error in errors if error not in refusals]
     if not refusals or not all(_fails_until_the_operator_acts(error) for error in others):
         return None
-    answers = [provider_failure_http_exc(error, fallback_detail="") for error in refusals]
-    reasons = {answer.detail for answer in answers}
+    alone = provider_failure_http_exc(refusals[0], fallback_detail="")
+    answer = alone if len(refusals) == 1 else get_shared_rejection(refusals)
+    code = error_code_of(answer.headers) if answer is not None else None
+    if answer is not None and code not in (None, ALL_CANDIDATES_REJECTED):
+        return answer
+    reasons = {provider_failure_http_exc(error, fallback_detail="").detail for error in refusals}
     shared = reasons.pop() if len(reasons) == 1 else None
     reason = None if shared == ProviderDetail.BAD_REQUEST else shared
-    codes = {error_code_of(answer.headers) for answer in answers}
-    code = codes.pop() if len(codes) == 1 else None
     return HTTPException(
-        status_code=answers[0].status_code if code is not None else status.HTTP_400_BAD_REQUEST,
+        status_code=status.HTTP_400_BAD_REQUEST,
         detail=refused_or_unavailable_detail(len(refusals), len(errors), reason)
         if others
         else all_attempts_rejected_detail(len(errors), reason),
-        headers=error_headers(code or ALL_CANDIDATES_REJECTED),
+        headers=error_headers(ALL_CANDIDATES_REJECTED),
     )
 
 
