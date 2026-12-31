@@ -202,7 +202,7 @@ async def fetch_guardrail_catalog(base_url: str | None) -> GuardrailCatalog:
         # so a malformed env or YAML value arrives here whole.
         logger.warning("Guardrail catalog unavailable from %s: %s", shown, exc.__class__.__name__)
         return GuardrailCatalog(available=False, reason=_UNREACHABLE)
-    except ValueError:
+    except (ValueError, RecursionError):
         logger.warning("Guardrail catalog from %s was not JSON", shown)
         return GuardrailCatalog(available=False, reason=_MALFORMED)
 

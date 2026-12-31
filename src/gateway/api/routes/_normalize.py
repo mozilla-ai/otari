@@ -45,7 +45,7 @@ from gateway.services.tools import (
     extract_code_execution_tool,
     first_provider_code_execution_tool,
     parse_code_execution_header,
-    resolve_code_executor_preference,
+    resolve_request_code_executor,
 )
 from gateway.types.country_gate import CountryGate
 from gateway.types.key_scope import KeyScope
@@ -54,14 +54,21 @@ from gateway.types.provider_account import ResolvedCredential
 
 
 def _executor_preference(
-    config: GatewayConfig, code_execution_header: str | None, workspace_executor: CodeExecutor | None
+    config: GatewayConfig,
+    code_execution_header: str | None,
+    workspace_executor: CodeExecutor | None,
+    containers: tuple[object, ...],
 ) -> CodeExecutor | None:
     try:
         requested = parse_code_execution_header(code_execution_header)
     except ValueError:
         return None
-    preference, _ = resolve_code_executor_preference(
-        requested=requested, workspace=workspace_executor, deployment=config.effective_code_executor()
+    preference, _ = resolve_request_code_executor(
+        requested=requested,
+        workspace=workspace_executor,
+        deployment=config.effective_code_executor(),
+        containers=containers,
+        sandbox_configured=config.sandbox_configured(),
     )
     return preference
 
@@ -74,8 +81,11 @@ def _keyword_candidates(
     dialect: Dialect,
     code_execution_header: str | None,
     workspace_executor: CodeExecutor | None,
+    container_id: object,
 ) -> list[CandidateTools] | None:
-    preference = _executor_preference(config, code_execution_header, workspace_executor)
+    preference = _executor_preference(
+        config, code_execution_header, workspace_executor, (container_id, keyword.get("container"))
+    )
     if preference is None or (preference is CodeExecutor.OTARI and not config.sandbox_configured()):
         return None
     declaration = ProviderToolDeclaration(
@@ -96,6 +106,7 @@ def provider_container_requested(
     dialect: Dialect,
     code_execution_header: str | None,
     workspace_executor: CodeExecutor | None = None,
+    container_id: object = None,
 ) -> bool:
     explicit, remaining = extract_code_execution_tool(tools)
     keyword = first_provider_code_execution_tool(remaining)
@@ -108,6 +119,7 @@ def provider_container_requested(
         dialect=dialect,
         code_execution_header=code_execution_header,
         workspace_executor=workspace_executor,
+        container_id=container_id,
     )
     if not candidates:
         return False
@@ -125,6 +137,7 @@ def sandbox_requested(
     dialect: Dialect,
     code_execution_header: str | None,
     workspace_executor: CodeExecutor | None = None,
+    container_id: object = None,
 ) -> bool:
     explicit, remaining = extract_code_execution_tool(tools)
     if explicit is not None:
@@ -139,6 +152,7 @@ def sandbox_requested(
         dialect=dialect,
         code_execution_header=code_execution_header,
         workspace_executor=workspace_executor,
+        container_id=container_id,
     )
     return any(CODE_EXECUTION_TOOL.name in candidate.claimed for candidate in candidates or [])
 

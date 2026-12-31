@@ -183,6 +183,16 @@ async def test_an_unreachable_service_never_names_its_address(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
+async def test_an_answer_nested_past_what_json_reads_is_malformed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_transport(monkeypatch, lambda _request: httpx.Response(200, text="[" * 100_000))
+
+    catalog = await fetch_guardrail_catalog(_URL)
+
+    assert not catalog.available
+    assert catalog.reason is not None
+
+
+@pytest.mark.asyncio
 async def test_a_non_list_answer_is_malformed_rather_than_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_transport(monkeypatch, _profiles_handler({"profiles": []}))
 

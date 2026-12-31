@@ -21,6 +21,7 @@ from openai.types.responses import (
     ResponseFailedEvent,
     ResponseFunctionCallArgumentsDeltaEvent,
     ResponseFunctionCallArgumentsDoneEvent,
+    ResponseFunctionShellToolCall,
     ResponseFunctionToolCall,
     ResponseFunctionWebSearch,
     ResponseIncompleteEvent,
@@ -30,9 +31,11 @@ from openai.types.responses import (
     ResponseOutputText,
     ResponseReasoningItem,
     ResponseTextDeltaEvent,
+    ResponseToolSearchCall,
     ResponseUsage,
 )
 from openai.types.responses.response import IncompleteDetails, ToolUsage, ToolUsageWebSearch
+from openai.types.responses.response_output_item import McpApprovalRequest
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
 from openresponses_types.types import InputTokensDetails as BridgedInputTokensDetails
 
@@ -2844,3 +2847,107 @@ async def test_an_input_in_extra_body_grows_with_the_transcript(monkeypatch: pyt
     assert sent["input"][-1]["type"] == "function_call_output"
     assert sent["client_metadata"] == {"a": "b"}
     assert extra_body["input"] == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("environment", "expected_rounds"), [("container_reference", 2), (None, 1)])
+async def test_a_streamed_shell_call_is_read_from_its_done_item(
+    monkeypatch: pytest.MonkeyPatch, environment: str | None, expected_rounds: int
+) -> None:
+    def shell(env: str | None) -> ResponseFunctionShellToolCall:
+        return ResponseFunctionShellToolCall.model_validate(
+            {
+                "id": "sh_1",
+                "type": "shell_call",
+                "call_id": "c_shell",
+                "action": {"commands": ["ls"]},
+                "environment": None if env is None else {"type": env, "container_id": "cntr_1"},
+                "status": "completed",
+            }
+        )
+
+    call = _function_call("c1", "fetch_url", "{}")
+    rounds: list[dict[str, Any]] = []
+
+    async def fake_aresponses(**kwargs: Any) -> Any:
+        rounds.append(kwargs)
+        if len(rounds) > 1:
+            return _async_iter(_response_completed(output=[]))
+        return _async_iter(
+            _output_item_added(0, shell(None)),
+            _output_item_done(0, shell(environment)),
+            _output_item_added(1, call),
+            _output_item_done(1, call),
+            _response_completed(output=[shell(environment), call]),
+        )
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+    pool = _FakePool(tool_names=["fetch_url"])
+
+    async for _ in responses_tool_loop_stream(
+        completion_kwargs={"model": "fake", "input_data": "go"}, pool=cast(Any, pool), max_iterations=5
+    ):
+        pass
+
+    assert len(rounds) == expected_rounds
+    assert pool.calls == [("fetch_url", {})]
+
+
+_TOOL_SEARCH = {"id": "ts_1", "type": "tool_search_call", "call_id": "c_ts", "arguments": {}, "status": "completed"}
+_MCP_APPROVAL = McpApprovalRequest(
+    id="mcpr_1", type="mcp_approval_request", name="delete", arguments="{}", server_label="docs"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("item", "expected_rounds"),
+    [
+        (ResponseToolSearchCall.model_validate({**_TOOL_SEARCH, "execution": "client"}), 1),
+        (ResponseToolSearchCall.model_validate({**_TOOL_SEARCH, "execution": "server"}), 2),
+        (_MCP_APPROVAL, 1),
+    ],
+    ids=["client_tool_search", "server_tool_search", "mcp_approval"],
+)
+async def test_an_item_awaiting_the_caller_ends_the_loop(
+    monkeypatch: pytest.MonkeyPatch, stream: bool, item: Any, expected_rounds: int
+) -> None:
+    call = _function_call("c1", "fetch_url", "{}")
+    rounds: list[dict[str, Any]] = []
+
+    async def fake_aresponses(**kwargs: Any) -> Any:
+        rounds.append(kwargs)
+        output = [item, call] if len(rounds) == 1 else []
+        if not stream:
+            return _response(output=output)
+        events: list[ResponseStreamEvent] = [_response_completed(output=output)]
+        if output:
+            events = [
+                _output_item_added(0, item),
+                _output_item_done(0, item),
+                _output_item_added(1, call),
+                _output_item_done(1, call),
+                *events,
+            ]
+        return _async_iter(*events)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
+    pool = _FakePool(tool_names=["fetch_url"])
+    kwargs = {"model": "fake", "input_data": "go"}
+
+    if stream:
+        events = [
+            event
+            async for event in responses_tool_loop_stream(
+                completion_kwargs=kwargs, pool=cast(Any, pool), max_iterations=5
+            )
+        ]
+        response = cast(Any, events[-1]).response
+    else:
+        response = await responses_tool_loop(completion_kwargs=kwargs, pool=cast(Any, pool), max_iterations=5)
+
+    assert len(rounds) == expected_rounds
+    assert pool.calls == [("fetch_url", {})]
+    if expected_rounds == 1:
+        assert [entry.type for entry in response.output] == [item.type]

@@ -21,6 +21,7 @@ from gateway.api.deps import get_telemetry_storage_port
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.auth.models import hash_key
 from gateway.core.config import API_KEY_HEADER, API_ROOT
+from gateway.log_config import logger
 from gateway.models.api_keys import APIKey, DisabledReason
 from gateway.models.files import FileObject
 from gateway.models.guardrails import OrganizationGuardrail, OrganizationGuardrailDefinition
@@ -1357,7 +1358,7 @@ class _AddsEndUserOnFirstPurge:
     def _add_end_user(self, user_id: str) -> None:
         session = self._session_factory()
         try:
-            session.add(BillingUser(user_id=user_id, parent_user_id=self._owner_id, external_id="customer-8"))
+            session.add(BillingUser(user_id=user_id, parent_user_id=self._owner_id, external_id=f"customer-{user_id}"))
             session.commit()
         finally:
             session.close()
@@ -1383,6 +1384,29 @@ def test_an_end_user_named_during_the_erasure_is_erased_before_it_is_deleted(
         assert session.get(BillingUser, telemetry.late_id) is None
     finally:
         session.close()
+
+
+class _AddsEndUserOnEveryPurge(_AddsEndUserOnFirstPurge):
+    async def purge_user(self, *, user_id: str) -> None:
+        self.late_id = None
+        await super().purge_user(user_id=user_id)
+
+
+def test_a_deletion_that_never_catches_up_with_new_end_users_logs_that_it_gave_up(
+    client: TestClient, db_session_factory: Callable[[], Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account = _add_account(db_session_factory)
+    logged: list[str] = []
+    monkeypatch.setattr(logger, "error", lambda message, *args: logged.append(message % args))
+    overrides = cast(Any, client.app).dependency_overrides
+    telemetry = _AddsEndUserOnEveryPurge(db_session_factory, str(account.identity_id))
+    overrides[get_telemetry_storage_port] = lambda: telemetry
+    try:
+        assert _delete(client, account, current_password=PASSWORD).status_code == 500
+    finally:
+        overrides.pop(get_telemetry_storage_port, None)
+
+    assert logged == ["Account deletion gave up after 3 attempts: new end users kept appearing"]
 
 
 class _HandsOverDuringPurge:

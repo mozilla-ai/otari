@@ -1119,7 +1119,9 @@ def test_empty_or_object_arguments_parse(raw: str | None, expected: dict[str, An
     assert parse_tool_arguments("fetch_url", raw) == expected
 
 
-@pytest.mark.parametrize("raw", ['{"u": "x"', '["x"]', "null", '"x"', "1", "true"])
+@pytest.mark.parametrize(
+    "raw", ['{"u": "x"', '["x"]', "null", '"x"', "1", "true", pytest.param("[" * 100_000, id="nested")]
+)
 def test_arguments_that_are_not_a_json_object_do_not_parse(raw: str) -> None:
     assert parse_tool_arguments("fetch_url", raw) is None
 

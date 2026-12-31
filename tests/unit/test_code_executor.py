@@ -10,6 +10,7 @@ by ``tests/integration/test_code_execution_per_attempt.py``.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -623,3 +624,44 @@ async def test_a_held_sandbox_resumes_under_an_auto_pin(header: str | None) -> N
     declared = await _declare([dict(ANTHROPIC_DATED)], policy=policy, container_id="otari_cntr_1", header=header)
 
     assert _claims(declared, ["anthropic"]) == [True]
+
+
+@pytest.mark.parametrize("header", [None, "auto"])
+@pytest.mark.parametrize("pin", [None, CodeExecutor.AUTO])
+def test_a_held_sandbox_is_staged_for_as_it_is_admitted(header: str | None, pin: CodeExecutor | None) -> None:
+    held = "otari_cntr_1"
+    for tools, container_id in (([ANTHROPIC_DATED], held), ([{**ANTHROPIC_DATED, "container": held}], None)):
+        config = GatewayConfig(sandbox_url="http://sandbox:8080")
+        providers = _chain("anthropic", ())
+        assert sandbox_requested(
+            tools,
+            config=config,
+            providers=providers,
+            dialect=Dialect.MESSAGES,
+            code_execution_header=header,
+            workspace_executor=pin,
+            container_id=container_id,
+        )
+        assert not provider_container_requested(
+            tools,
+            config=config,
+            providers=providers,
+            dialect=Dialect.MESSAGES,
+            code_execution_header=header,
+            workspace_executor=pin,
+            container_id=container_id,
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_held_sandbox_does_not_override_a_provider_pin_or_a_switched_off_policy() -> None:
+    with pytest.raises(CodeExecutionRefusedError):
+        await _declare(
+            [dict(ANTHROPIC_DATED)],
+            policy=replace(_disabled(), enabled=True, executor=CodeExecutor.PROVIDER),
+            container_id="otari_cntr_1",
+        )
+
+    declared = await _declare([dict(ANTHROPIC_DATED)], policy=_disabled(), container_id="otari_cntr_1")
+    with pytest.raises(CodeExecutionRefusedError):
+        await declared.admit(claimed=True, beside_sandbox=False)

@@ -971,14 +971,16 @@ def test_which_build_of_a_definition_is_kept(
 def test_a_removal_beats_a_build_whose_read_came_before_it(new: str | None) -> None:
     with runner._reading() as read_at:
         _apply_now("built", _EARLIER)
-        runner._remove(_KEY)
+        with runner._reading() as removed_at:
+            runner._remove(_KEY, read_at=removed_at)
         runner._apply(_KEY, _LATER, _build_result(new, _LATER), read_at=read_at)
 
     assert _KEY not in runner._held
 
 
 def test_a_definition_that_comes_back_is_built_again() -> None:
-    runner._remove(_KEY)
+    with runner._reading() as removed_at:
+        runner._remove(_KEY, read_at=removed_at)
 
     result = _apply_now("built", _EARLIER)
 
@@ -987,8 +989,8 @@ def test_a_definition_that_comes_back_is_built_again() -> None:
 
 def test_a_removal_is_forgotten_once_no_read_is_older_than_it() -> None:
     with runner._reading() as older:
-        with runner._reading():
-            runner._remove(_KEY)
+        with runner._reading() as removed_at:
+            runner._remove(_KEY, read_at=removed_at)
         assert _KEY in runner._removed
         runner._apply(_KEY, _EARLIER, _build_result("built", _EARLIER), read_at=older)
         assert _KEY not in runner._held

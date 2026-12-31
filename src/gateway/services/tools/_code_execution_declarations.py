@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from any_llm import AnyLLM
 
 from gateway.models.tools import CodeExecutor
+from gateway.services.code_execution import CONTAINER_ID_PREFIX, gateway_container_value
 from gateway.services.tools._declarations import Tool, extract_first_matching_tool, first_matching_tool
 from gateway.services.tools._native import Dialect
 
@@ -168,6 +169,27 @@ def resolve_code_executor_preference(
     if workspace is not None:
         return workspace, requested is not None and requested != workspace
     return requested or deployment, False
+
+
+def resolve_request_code_executor(
+    *,
+    requested: CodeExecutor | None,
+    workspace: CodeExecutor | None,
+    deployment: CodeExecutor,
+    containers: tuple[object, ...],
+    sandbox_configured: bool,
+) -> tuple[CodeExecutor, bool]:
+    """:func:`resolve_code_executor_preference`, with a sandbox ID this gateway minted pinning the code here.
+
+    ``containers`` are the request's container values. An explicit header or a pin other than ``auto`` wins over them.
+    """
+    names_held_sandbox = any((gateway_container_value(raw) or "").startswith(CONTAINER_ID_PREFIX) for raw in containers)
+    # Only with a sandbox, so a stale ID gets the container refusal rather than the executor one.
+    if names_held_sandbox and sandbox_configured and requested in (None, CodeExecutor.AUTO):
+        requested = CodeExecutor.OTARI
+        if workspace is CodeExecutor.AUTO:
+            workspace = None
+    return resolve_code_executor_preference(requested=requested, workspace=workspace, deployment=deployment)
 
 
 def decide_code_executor(

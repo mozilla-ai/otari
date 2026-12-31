@@ -47,6 +47,9 @@ _CHECK_TIMEOUT_SECONDS = 10.0
 # ``AnyGuardrail.evaluate``'s own parameters: a stored argument of the same name would collide with them.
 _EVALUATE_PARAMETERS = frozenset({"guardrail_name", "guardrail", "prompt"})
 
+# Checks share the pool and a timed-out build keeps its thread, so a refresh takes few of them.
+_REFRESH_BUILDS_AT_ONCE = 2
+
 # Longer, because `watsonx_guardian` validates its URL over the network inside the constructor.
 _BUILD_TIMEOUT_SECONDS = 20.0
 
@@ -81,7 +84,7 @@ class GuardrailCheck:
     """The names of the categories the guardrail says fired, unfiltered: the caller holds them to its own rule."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Held:
     """A failure is held so a read can say saved but not running, and is retried after a delay; a
     refusal is held until the definition changes, and an unfinished build is not held at all.
@@ -94,6 +97,8 @@ class _Held:
     failed_at: float | None = None
     """Set for a failure worth retrying, which a refusal under the store's rules is not."""
     stored_at: int = 0
+    read_at: int = 0
+    """The mark of the newest read that found this definition enabled, so an older read cannot remove it."""
 
     def is_current(self, fingerprint: datetime) -> bool:
         if self.fingerprint != fingerprint:
@@ -246,7 +251,7 @@ async def rebuild_definition(uow: UnitOfWork, organization_id: uuid.UUID, defini
         try:
             async with uow:
                 row = await OrganizationGuardrailDefinitionRepository(uow).get_in_organization(
-                    definition_id, organization_id
+                    definition_id, organization_id, refresh=True
                 )
         except Exception:  # noqa: BLE001 - the write has committed; see the docstring
             logger.warning("Could not reread definition %s to rebuild it; converges on the tick", definition_id)
@@ -254,11 +259,12 @@ async def rebuild_definition(uow: UnitOfWork, organization_id: uuid.UUID, defini
 
         key = (organization_id, definition_id)
         if row is None or not row.enabled:
-            _remove(key)
+            _remove(key, read_at=read_at)
             return "pending"
 
         entry = _held.get(key)
         if entry is not None and entry.is_current(row.updated_at):
+            _confirm(entry, read_at)
             return _state_of(entry)
 
         built = await _build(row, seconds=_WRITE_BUILD_TIMEOUT_SECONDS)
@@ -274,17 +280,24 @@ async def refresh_guardrail_runner(uow: UnitOfWork) -> None:
         async with uow:
             rows = await OrganizationGuardrailDefinitionRepository(uow).list_enabled_in_every_organization()
 
-        # An entry stored since the read began can be a definition the read was too early to see.
         enabled = {(row.organization_id, row.id) for row in rows}
-        for key in [key for key, entry in _held.items() if key not in enabled and entry.stored_at <= read_at]:
-            _remove(key)
+        for key in [key for key in _held if key not in enabled]:
+            _remove(key, read_at=read_at)
 
-        for row in rows:
-            key = (row.organization_id, row.id)
-            entry = _held.get(key)
-            if entry is not None and entry.is_current(row.updated_at):
-                continue
-            _apply(key, row.updated_at, await _build(row), read_at=read_at)
+        builds_at_once = asyncio.Semaphore(min(_REFRESH_BUILDS_AT_ONCE, _max_threads()))
+
+        async def converge(row: OrganizationGuardrailDefinition) -> None:
+            async with builds_at_once:
+                key = (row.organization_id, row.id)
+                entry = _held.get(key)
+                if entry is not None and entry.is_current(row.updated_at):
+                    _confirm(entry, read_at)
+                    return
+                _apply(key, row.updated_at, await _build(row), read_at=read_at)
+
+        async with asyncio.TaskGroup() as builds:
+            for row in rows:
+                builds.create_task(converge(row))
 
     _loaded_at = time.monotonic()
 
@@ -319,6 +332,7 @@ def _apply(key: tuple[uuid.UUID, uuid.UUID], version: datetime, built: _Held | N
     held = _held.get(key)
     if held is not None:
         if held.fingerprint == version and held.guardrail is not None:
+            _confirm(held, read_at)
             return
         # Versions come from each writer's clock, so they order only reads that overlap: an entry
         # stored before this read began is older than what it saw.
@@ -327,13 +341,21 @@ def _apply(key: tuple[uuid.UUID, uuid.UUID], version: datetime, built: _Held | N
     if built is None:
         _held.pop(key, None)
     else:
-        _held[key] = replace(built, stored_at=_tick())
+        _held[key] = replace(built, stored_at=_tick(), read_at=read_at)
 
 
-def _remove(key: tuple[uuid.UUID, uuid.UUID]) -> None:
-    """A removal outlives the entry, so a build from an earlier read cannot bring the definition back."""
-    _removed[key] = _tick()
-    _held.pop(key, None)
+def _confirm(entry: _Held, read_at: int) -> None:
+    entry.read_at = max(entry.read_at, read_at)
+
+
+def _remove(key: tuple[uuid.UUID, uuid.UUID], *, read_at: int) -> None:
+    """A removal outlives the entry, so a build from an earlier read cannot bring the definition back.
+    It carries its read's mark, since a read can be answered after a later one.
+    """
+    _removed[key] = max(_removed.get(key, 0), read_at)
+    held = _held.get(key)
+    if held is not None and held.read_at <= read_at:
+        del _held[key]
 
 
 async def _build(definition: OrganizationGuardrailDefinition, *, seconds: float | None = None) -> _Held | None:

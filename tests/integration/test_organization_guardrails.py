@@ -22,7 +22,7 @@ from typing import Any
 import httpx
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.exceptions import TenancyValidationError
@@ -1332,6 +1332,34 @@ async def test_an_edit_decides_against_the_row_a_concurrent_move_left(
     await async_db.refresh(row)
     assert row.url == OTHER_PUBLIC_URL
     assert "vendor" not in json.dumps(readable_mapping(row.encrypted_validate_kwargs))
+
+
+async def test_an_edit_of_a_guardrail_deleted_meanwhile_is_not_found(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    organization = await _organization(async_db)
+    owner = await _member(async_db, organization, role="owner", full_name="Owner")
+    service = OrganizationGuardrailService(async_db)
+    created = await service.create_guardrail(user=owner, request=_create(url=PUBLIC_URL))
+    read = OrganizationGuardrailService._get_or_404
+
+    async def read_then_deleted_meanwhile(
+        self: OrganizationGuardrailService, organization_id: uuid.UUID, guardrail_id: uuid.UUID
+    ) -> OrganizationGuardrail:
+        guardrail = await read(self, organization_id, guardrail_id)
+        await async_db.execute(
+            delete(OrganizationGuardrail)
+            .where(OrganizationGuardrail.id == guardrail_id)
+            .execution_options(synchronize_session=False)
+        )
+        await async_db.commit()
+        return guardrail
+
+    monkeypatch.setattr(OrganizationGuardrailService, "_get_or_404", read_then_deleted_meanwhile)
+    with pytest.raises(OrganizationGuardrailNotFoundError):
+        await service.update_guardrail(
+            user=owner, guardrail_id=created.id, request=OrganizationGuardrailUpdate(enabled=False)
+        )
 
 
 @pytest.mark.parametrize("malformed", ["https://[::1/guardrails", "https://a\uff03@93.184.216.35/guardrails"])

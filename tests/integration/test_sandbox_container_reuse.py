@@ -14,18 +14,21 @@ import uuid
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
 from any_llm.types.messages import MessageResponse, MessageUsage, TextBlock
+from any_llm.types.responses import Response
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.adapters.billing_adapter import NullBillingAdapter
+from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.routes import _pipeline_settlement, _pipeline_tools
 from gateway.api.routes._pipeline_tools import _release_unused_claims, _ToolRefusal
 from gateway.core.config import API_ROOT, GatewayConfig
@@ -45,6 +48,8 @@ from gateway.services.tools._code_execution_admission import DeclaredCodeExecuti
 
 from ._interrupts import Request, capped_key, claimed_containers, ending_badly, holdings
 from .conftest import ALL_KEY_SCOPES, build_test_client
+from .test_code_execution_executor import _pin_executor
+from .test_provider_file_upload import _upload_file
 
 _SANDBOX_URL = "http://127.0.0.1:9999/sandbox"
 _MODEL = "anthropic:claude-3-5-sonnet-20241022"
@@ -423,6 +428,76 @@ def test_a_stored_container_survives_a_model_swap_under_auto(
     assert second.status_code == 200, second.text
     assert second.json()["container"]["id"] == container_id
     assert port.opened[1]["resume"] == "sbx-1", "the same sandbox, not a new one"
+
+
+class _SeedRecordingSession(_FakeSession):
+    def __init__(self, session_id: str, seeded: list[bytes]) -> None:
+        super().__init__(session_id)
+        self._seeded = seeded
+
+    async def put_file(self, path: str, data: bytes, *, mime_type: str) -> None:
+        self._seeded.append(data)
+
+
+class _SeedRecordingPort(_FakePort):
+    def __init__(self) -> None:
+        super().__init__()
+        self.seeded: list[bytes] = []
+
+    @asynccontextmanager
+    async def open_session(self, **kwargs: Any) -> AsyncIterator[_FakeSession]:
+        async with super().open_session(**kwargs) as session:
+            yield _SeedRecordingSession(session.session_id, self.seeded)
+
+
+@pytest.mark.parametrize("header", [None, "auto"])
+@pytest.mark.parametrize("pin", [None, "auto"])
+def test_a_file_attached_beside_a_resumed_openai_container_lands_in_the_sandbox(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    sandbox_env: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    header: str | None,
+    pin: str | None,
+) -> None:
+    cast(Any, client.app).state.file_store = LocalDirFileStore(str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-test")
+    port = _SeedRecordingPort()
+    file_id = _upload_file(client, api_key_header)
+
+    async def fake_aresponses(**kwargs: Any) -> Response:
+        return Response.model_construct(id="resp-test", model="gpt-4o", output=[], usage=None)
+
+    def post(container: str, content: list[dict[str, Any]], headers: dict[str, str]) -> Any:
+        with (
+            patch("gateway.container.build_code_execution_port", new=lambda _config, **_kwargs: port),
+            patch("gateway.services.mcp_loop_responses.aresponses", new=fake_aresponses),
+        ):
+            return client.post(
+                f"{API_ROOT}/responses",
+                headers=headers,
+                json={
+                    "model": "openai:gpt-4o",
+                    "input": [{"role": "user", "content": content}],
+                    "tools": [{"type": "code_interpreter", "container": container}],
+                },
+            )
+
+    text_part = {"type": "input_text", "text": "read it"}
+    first = post("auto", [text_part], {**api_key_header, CODE_EXECUTION_HEADER: "otari"})
+    assert first.status_code == 200, first.text
+    container_id = first.headers["Otari-Container-Id"]
+    if pin is not None:
+        _pin_executor(client, master_key_header, pin)
+
+    headers = api_key_header if header is None else {**api_key_header, CODE_EXECUTION_HEADER: header}
+    second = post(container_id, [text_part, {"type": "input_file", "file_id": file_id}], headers)
+
+    assert second.status_code == 200, second.text
+    assert port.opened[1]["resume"] == "sbx-1"
+    assert port.seeded == [b"a,b\n1,2\n"]
 
 
 def test_the_same_swap_without_a_container_still_goes_to_the_provider(

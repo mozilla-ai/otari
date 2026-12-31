@@ -106,12 +106,11 @@ async def put_organization_sso_enforcement(
 ) -> None:
     """Require, or stop requiring, sign-in through the caller's organization's own connection. Owners and admins only.
 
-    Requiring sign-in is refused with 404 when the organization has not configured a connection yet,
-    and with 400 before anybody has signed in through the connection, when it names no owner who keeps
-    another way in and waives none, or when the account it names could not sign in while the
-    connection is unavailable. An account named at all must be one of the organization's own active
-    owners, whether or not sign-in is being required. Turning enforcement off has no other
-    precondition.
+    Requiring sign-in is refused with 404 when the organization has not configured a connection, with
+    409 while the connection is paused, and with 400 before anybody has signed in through it (unless
+    sign-in is already required), when no owner is named to keep another way in and that exception is
+    not waived, or when the named account is not one of the organization's active owners or has no way
+    to sign in without the connection. Turning enforcement off asks only that a named account exists.
     """
     await connections.set_sso_enforcement_for_user(
         user=identity,

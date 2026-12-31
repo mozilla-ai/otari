@@ -735,10 +735,12 @@ class OrganizationGuardrailService:
         deployment_url: str | None = None,
     ) -> OrganizationGuardrailPublic:
         organization_id = await self._manageable_organization_id(user)
-        guardrail = await self._get_or_404(organization_id, guardrail_id)
+        await self._get_or_404(organization_id, guardrail_id)
         # Locked and re-read: an edit that moved the endpoint meanwhile must be what this decides
         # against, or a secret restored from the old row would land on the new endpoint.
-        await self.db.refresh(guardrail, with_for_update=True)
+        guardrail = await self.db.get(OrganizationGuardrail, guardrail_id, with_for_update=True, populate_existing=True)
+        if guardrail is None:
+            raise OrganizationGuardrailNotFoundError(guardrail_id)
 
         fields = request.model_fields_set
         # Resolved before writing because URL and credential together decide whether an http
