@@ -249,6 +249,40 @@ def test_folded_code_containers_survives_copy_without_reaching_the_client() -> N
     assert "_otari_code_containers" not in usage.model_dump()
 
 
+def test_folded_completed_code_containers_stay_apart_from_the_folded_count() -> None:
+    import copy
+
+    from openai.types.responses import ResponseUsage
+
+    from gateway.core.usage import (
+        fold_code_sessions,
+        folded_code_containers,
+        folded_code_sessions,
+        folded_completed_code_containers,
+    )
+
+    usage = ResponseUsage.model_validate(
+        {
+            "input_tokens": 10,
+            "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+            "output_tokens": 5,
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": 15,
+        }
+    )
+    assert folded_completed_code_containers(usage) == frozenset()
+    fold_code_sessions(usage, {"cntr_failed", "cntr_done"})
+    assert folded_completed_code_containers(usage) == frozenset()
+
+    fold_code_sessions(usage, {"cntr_failed", "cntr_done"}, completed={"cntr_done"})
+    assert folded_code_sessions(usage) == 2
+    assert folded_code_containers(usage) == frozenset({"cntr_failed", "cntr_done"})
+    assert folded_completed_code_containers(usage) == frozenset({"cntr_done"})
+    assert folded_completed_code_containers(usage.model_copy()) == frozenset({"cntr_done"})
+    assert folded_completed_code_containers(copy.deepcopy(usage)) == frozenset({"cntr_done"})
+    assert "_otari_completed_code_containers" not in usage.model_dump()
+
+
 def test_provider_stream_code_containers_ignores_failed_items_on_attached_response() -> None:
     from gateway.services.tools import provider_stream_code_containers
 

@@ -185,11 +185,13 @@ def provider_web_searches_of(usage: CompletionUsage) -> int:
     return (server_tool_use.web_search_requests or 0) if server_tool_use is not None else 0
 
 
-def fold_code_sessions(usage: Any, containers: set[str]) -> None:
+def fold_code_sessions(usage: Any, containers: set[str], *, completed: set[str] | None = None) -> None:
     # Private SDK model attributes survive model copies but are not serialized to the client.
     if usage is not None and containers:
         usage._otari_code_sessions = len(containers)
         usage._otari_code_containers = frozenset(containers)
+        if completed is not None:
+            usage._otari_completed_code_containers = frozenset(completed)
 
 
 def folded_code_sessions(usage: Any) -> int:
@@ -199,6 +201,12 @@ def folded_code_sessions(usage: Any) -> int:
 
 def folded_code_containers(usage: Any) -> frozenset[str]:
     containers = getattr(usage, "__dict__", {}).get("_otari_code_containers")
+    return containers if isinstance(containers, frozenset) else frozenset()
+
+
+def folded_completed_code_containers(usage: Any) -> frozenset[str]:
+    """The folded containers whose code call completed, for a stream cut before its terminal usage."""
+    containers = getattr(usage, "__dict__", {}).get("_otari_completed_code_containers")
     return containers if isinstance(containers, frozenset) else frozenset()
 
 

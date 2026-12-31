@@ -5965,3 +5965,163 @@ async def test_a_cut_round_counts_only_its_completed_code_calls(
 
     (logged,) = settlement.logged
     assert logged.get("provider_code_sessions", 0) == sessions
+
+
+def _loop_code_call(container_id: str, status: str, item_id: str) -> Any:
+    from openai.types.responses import ResponseCodeInterpreterToolCall
+
+    return ResponseCodeInterpreterToolCall.model_validate(
+        {
+            "type": "code_interpreter_call",
+            "id": item_id,
+            "container_id": container_id,
+            "status": status,
+            "code": "print(1)",
+            "outputs": [],
+        }
+    )
+
+
+async def _raising_after(*events: Any) -> AsyncIterator[Any]:
+    for event in events:
+        yield event
+    raise httpx.RemoteProtocolError("peer closed connection")
+
+
+def _tool_loop_with_failed_then_completed_containers(
+    monkeypatch: pytest.MonkeyPatch, rounds: LoopRounds, *, cut: bool
+) -> AsyncIterator[Any]:
+    """Round 1 fails container A and calls a gateway tool, round 2 calls the tool again, and round 3
+    completes containers B and C. With ``cut``, round 3's upstream drops before its terminal event.
+    """
+    from openai.types.responses import ResponseOutputItemDoneEvent
+    from test_mcp_loop_responses import (
+        _async_iter,
+        _FakePool,
+        _function_call,
+        _function_call_args_done,
+        _output_item_added,
+        _response,
+        _response_terminal,
+    )
+
+    from gateway.services import mcp_loop_responses as responses_loop_module
+    from gateway.services.mcp_loop_responses import responses_tool_loop_stream
+
+    def done(index: int, item: Any) -> Any:
+        return ResponseOutputItemDoneEvent(
+            type="response.output_item.done", item=item, output_index=index, sequence_number=0
+        )
+
+    def terminal(response: Any) -> Any:
+        return _response_terminal("completed", output_tokens=1).model_copy(update={"response": response})
+
+    failed_a = _loop_code_call("cntr_a", "failed", "ci_a")
+    completed_b = _loop_code_call("cntr_b", "completed", "ci_b")
+    completed_c = _loop_code_call("cntr_c", "completed", "ci_c")
+    call_1 = _function_call("c1", "fetch_url", "{}")
+    call_2 = _function_call("c2", "fetch_url", "{}")
+    third: list[Any] = [done(0, completed_b), done(1, completed_c)]
+    if not cut:
+        third.append(terminal(_response(output=[completed_b, completed_c])))
+    upstream = iter(
+        [
+            _async_iter(
+                done(0, failed_a),
+                _output_item_added(1, call_1),
+                _function_call_args_done(1, "fc_item_1", "{}"),
+                terminal(_response(output=[failed_a, call_1])),
+            ),
+            _async_iter(
+                _output_item_added(0, call_2),
+                _function_call_args_done(0, "fc_item_2", "{}"),
+                terminal(_response(output=[call_2])),
+            ),
+            _raising_after(*third) if cut else _async_iter(*third),
+        ]
+    )
+
+    async def respond(**kwargs: Any) -> Any:
+        return next(upstream)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", respond)
+    return responses_tool_loop_stream(
+        completion_kwargs={"model": "fake", "input_data": "go"},
+        pool=cast(Any, _FakePool(tool_names=["fetch_url"])),
+        max_iterations=5,
+        rounds=rounds,
+    )
+
+
+def _responses_tool_loop_stream_response(stream: AsyncIterator[Any], rounds: LoopRounds) -> Any:
+    from gateway.api.routes import responses as responses_route
+
+    return build_streaming_response(
+        stream=stream,
+        report_refusal=lambda _exc: None,
+        adapter=responses_route._ADAPTER,
+        config=GatewayConfig(stream_missing_usage_policy="estimate"),
+        db=cast(Any, object()),
+        log_writer=cast(Any, object()),
+        api_key_id="k1",
+        model="gpt-4o",
+        provider="openai",
+        provider_type="openai",
+        user_id=None,
+        rate_limit_info=None,
+        reservation=_reservation(),
+        prompt_chars=40,
+        loop_rounds=rounds,
+    )
+
+
+async def _drain_until_closed(response: Any) -> None:
+    iterator = response.body_iterator.__aiter__()
+    for _ in range(3):
+        await iterator.__anext__()
+    await iterator.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_cut_tool_loop_stream_does_not_bill_a_container_that_failed_in_an_earlier_round(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    rounds = LoopRounds()
+    stream = _tool_loop_with_failed_then_completed_containers(monkeypatch, rounds, cut=True)
+
+    await _drain(_responses_tool_loop_stream_response(stream, rounds))
+
+    (logged,) = settlement.logged
+    assert logged["provider_code_sessions"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_tool_loop_stream_the_client_left_does_not_bill_a_container_that_failed_earlier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    rounds = LoopRounds()
+    stream = _tool_loop_with_failed_then_completed_containers(monkeypatch, rounds, cut=True)
+
+    await _drain_until_closed(_responses_tool_loop_stream_response(stream, rounds))
+
+    (logged,) = settlement.logged
+    assert logged["provider_code_sessions"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_completed_tool_loop_stream_still_counts_every_folded_container(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    rounds = LoopRounds()
+    stream = _tool_loop_with_failed_then_completed_containers(monkeypatch, rounds, cut=False)
+
+    await _drain(_responses_tool_loop_stream_response(stream, rounds))
+
+    (logged,) = settlement.logged
+    assert logged["usage_override"].provider_code_executions == 3

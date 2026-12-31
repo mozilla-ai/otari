@@ -8,7 +8,7 @@ from openai.types.responses import ResponseCodeInterpreterToolCall
 from openai.types.responses.response_code_interpreter_tool_call import OutputImage, OutputLogs
 
 from gateway.core.media_types import guess_mime_type
-from gateway.core.usage import folded_code_containers
+from gateway.core.usage import folded_completed_code_containers
 from gateway.services.sandbox_backend import CodeExecution
 from gateway.services.tools._code_execution_declarations import native_code_execution_dialect
 from gateway.services.tools._native import Dialect, Refusal
@@ -69,7 +69,7 @@ def provider_stream_code_containers(chunk: Any) -> set[str]:
     response_obj = getattr(chunk, "response", None)
     if response_obj is not None:
         containers.update(provider_code_containers(response_obj, completed_only=True))
-        containers.update(folded_code_containers(getattr(response_obj, "usage", None)))
+        containers.update(folded_completed_code_containers(getattr(response_obj, "usage", None)))
     return containers
 
 

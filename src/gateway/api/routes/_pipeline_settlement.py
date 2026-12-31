@@ -113,7 +113,7 @@ from gateway.core.usage import (
     cache_tokens_in_prompt_of,
     cache_write_1h_tokens_of,
     cache_write_tokens_of,
-    folded_code_containers,
+    folded_completed_code_containers,
     provider_code_executions_of,
     provider_latency_ms_of,
     provider_reported_cost_of,
@@ -1133,12 +1133,12 @@ def build_streaming_response(
         if answered_rounds is not None:
             if answered_rounds.result is not None:
                 containers.update(provider_code_containers(answered_rounds.result, completed_only=True))
-                containers.update(folded_code_containers(getattr(answered_rounds.result, "usage", None)))
+                containers.update(folded_completed_code_containers(getattr(answered_rounds.result, "usage", None)))
             for event in answered_rounds.events:
                 containers.update(provider_stream_code_containers(event))
         if cut_round is not None:
             containers.update(provider_code_containers(cut_round, completed_only=True))
-            containers.update(folded_code_containers(getattr(cut_round, "usage", None)))
+            containers.update(folded_completed_code_containers(getattr(cut_round, "usage", None)))
         return containers
 
     async def _on_complete(usage_data: CompletionUsage) -> SettledCost | None:
