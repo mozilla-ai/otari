@@ -166,14 +166,24 @@ def encrypt_client_args(client_args: dict[str, Any] | None) -> str | None:
         raise SecretBoxUnavailableTenancyError(STORED) from None
 
 
+def _decrypt_stored(
+    encrypted_api_key: str | None, encrypted_client_args: str | None
+) -> tuple[str | None, dict[str, Any] | None] | None:
+    try:
+        return (
+            None if encrypted_api_key is None else decrypt_secret(encrypted_api_key),
+            decrypt_mapping(encrypted_client_args),
+        )
+    except (SecretDecryptionError, SecretBoxUnavailableError):
+        return None
+
+
 def credential_of(row: HostedProvider, *, quiet: bool = False) -> ResolvedHostedProvider | None:
     """Logged unless ``quiet``, because a rotated-away OTARI_SECRET_KEY otherwise degrades one
     provider silently.
     """
-    try:
-        api_key = None if row.encrypted_api_key is None else decrypt_secret(row.encrypted_api_key)
-        client_args = decrypt_mapping(row.encrypted_client_args)
-    except (SecretDecryptionError, SecretBoxUnavailableError):
+    decrypted = _decrypt_stored(row.encrypted_api_key, row.encrypted_client_args)
+    if decrypted is None:
         if not quiet:
             logger.error(
                 "Hosted provider %r could not be decrypted; treating it as unserved. "
@@ -181,6 +191,7 @@ def credential_of(row: HostedProvider, *, quiet: bool = False) -> ResolvedHosted
                 row.name,
             )
         return None
+    api_key, client_args = decrypted
     return ResolvedHostedProvider(
         api_key=api_key,
         api_base=row.api_base,
@@ -205,10 +216,8 @@ def region_credential_of(
     """A region on another origin takes its own extras alone: the provider's may carry a credential
     meant for the provider's endpoint.
     """
-    try:
-        api_key = None if region.encrypted_api_key is None else decrypt_secret(region.encrypted_api_key)
-        client_args = decrypt_mapping(region.encrypted_client_args)
-    except (SecretDecryptionError, SecretBoxUnavailableError):
+    decrypted = _decrypt_stored(region.encrypted_api_key, region.encrypted_client_args)
+    if decrypted is None:
         if not quiet:
             logger.error(
                 "Region %r of hosted provider %r could not be decrypted; treating it as unserved. "
@@ -217,6 +226,7 @@ def region_credential_of(
                 provider.name,
             )
         return None
+    api_key, client_args = decrypted
     same_origin = region.api_base is None or _same_origin(region.api_base, provider.api_base)
     if not same_origin and region.encrypted_api_key is None and provider.api_key is not None:
         # The provider's key was entered for the provider's endpoint, not this one.
@@ -248,13 +258,7 @@ def region_credential_of(
 
 
 def region_decryptable(region: HostedProviderRegion) -> bool:
-    try:
-        if region.encrypted_api_key is not None:
-            decrypt_secret(region.encrypted_api_key)
-        decrypt_mapping(region.encrypted_client_args)
-    except (SecretDecryptionError, SecretBoxUnavailableError):
-        return False
-    return True
+    return _decrypt_stored(region.encrypted_api_key, region.encrypted_client_args) is not None
 
 
 def client_args_of(row: HostedProvider | HostedProviderRegion) -> dict[str, Any] | None:

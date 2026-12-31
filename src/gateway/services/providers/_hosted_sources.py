@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -183,6 +183,26 @@ class HostedSnapshot:
         return source, slug
 
 
+def _database_source(
+    name: str,
+    row: HostedProvider,
+    entries: dict[str, HostedProviderEntry],
+    regions: Sequence[HostedProviderRegion],
+) -> HostedSource:
+    return HostedSource(row=row, shadows_config=name in entries, regions=tuple(regions))
+
+
+def _merge_sources(
+    rows: Sequence[HostedProvider],
+    entries: dict[str, HostedProviderEntry],
+    regions: Mapping[uuid.UUID, Sequence[HostedProviderRegion]],
+) -> dict[str, HostedSource]:
+    merged = {row.name: _database_source(row.name, row, entries, regions.get(row.id, ())) for row in rows}
+    for name, entry in entries.items():
+        merged.setdefault(name, HostedSource(entry=entry))
+    return merged
+
+
 class HostedSources:
     def __init__(
         self, config: GatewayConfig, providers: HostedProviderRepository, regions: HostedProviderRegionRepository
@@ -198,12 +218,7 @@ class HostedSources:
         entries = self.entries()
         rows = await self.providers.list_all(fresh=fresh)
         regions = await self.regions.list_for_providers([row.id for row in rows], fresh=fresh)
-        merged = {
-            row.name: HostedSource(row=row, shadows_config=row.name in entries, regions=tuple(regions.get(row.id, ())))
-            for row in rows
-        }
-        for name, entry in entries.items():
-            merged.setdefault(name, HostedSource(entry=entry))
+        merged = _merge_sources(rows, entries, regions)
         return [merged[name] for name in sorted(merged)]
 
     async def snapshot(self) -> HostedSnapshot | None:
@@ -212,13 +227,7 @@ class HostedSources:
             return None
         entries = self.entries()
         regions = await self.regions.list_for_providers_detached([row.id for row in rows])
-        merged = {
-            row.name: HostedSource(row=row, shadows_config=row.name in entries, regions=tuple(regions.get(row.id, ())))
-            for row in rows
-        }
-        for name, entry in entries.items():
-            merged.setdefault(name, HostedSource(entry=entry))
-        return HostedSnapshot(merged)
+        return HostedSnapshot(_merge_sources(rows, entries, regions))
 
     async def zero_data_retention_names(self, organization_id: uuid.UUID | None) -> frozenset[str]:
         return frozenset(
@@ -255,7 +264,7 @@ class HostedSources:
         row = await self.providers.get_by_name(name)
         if row is not None:
             regions = await self.regions.list_for_provider(row.id)
-            return HostedSource(row=row, shadows_config=name in entries, regions=tuple(regions))
+            return _database_source(name, row, entries, regions)
         entry = entries.get(name)
         return None if entry is None else HostedSource(entry=entry)
 
@@ -268,7 +277,7 @@ class HostedSources:
         row = await self.providers.get_by_name(name)
         if row is not None and await self.providers.lock_and_reload(row):
             regions = await self.regions.list_for_provider(row.id, fresh=True)
-            return HostedSource(row=row, shadows_config=name in entries, regions=tuple(regions))
+            return _database_source(name, row, entries, regions)
         entry = entries.get(name)
         return None if entry is None else HostedSource(entry=entry)
 

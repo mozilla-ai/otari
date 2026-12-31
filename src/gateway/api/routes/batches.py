@@ -248,6 +248,30 @@ def _holding_provider(record: BatchRecord | None, provider: str) -> str:
     return provider
 
 
+async def _resolve_batch_provider(
+    config: GatewayConfig,
+    raw_request: Request,
+    db: AsyncSession,
+    api_key: APIKey | None,
+    provider: str,
+    record: BatchRecord | None,
+    *,
+    organization_id: uuid.UUID | None,
+    workspace_id: uuid.UUID | None,
+) -> tuple[LLMProvider, dict[str, Any], bool]:
+    return await resolve_provider_by_name(
+        config,
+        _holding_provider(record, provider),
+        port=model_provider_port_on(raw_request, db),
+        country_gate=await country_gate_for(
+            config, raw_request, db, organization_id, api_key=api_key, accepted_work=True
+        ),
+        organization_id=organization_id,
+        workspace_id=workspace_id,
+        accepted_work=True,
+    )
+
+
 async def log_batch_usage(
     db: AsyncSession,
     api_key_id: str | None,
@@ -813,16 +837,15 @@ async def retrieve_batch(
         _authorize_record(record, batch_id, api_key, is_master_key)
     workspace_id = await _lifecycle_workspace_id(db, record, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
-    provider_enum, provider_kwargs, _ = await resolve_provider_by_name(
+    provider_enum, provider_kwargs, _ = await _resolve_batch_provider(
         config,
-        _holding_provider(record, provider),
-        port=model_provider_port_on(raw_request, db),
-        country_gate=await country_gate_for(
-            config, raw_request, db, organization_id, api_key=api_key, accepted_work=True
-        ),
+        raw_request,
+        db,
+        api_key,
+        provider,
+        record,
         organization_id=organization_id,
         workspace_id=workspace_id,
-        accepted_work=True,
     )
 
     batch = await _retrieve_batch_or_502(provider_enum, batch_id, provider, provider_kwargs)
@@ -850,16 +873,15 @@ async def cancel_batch(
         _authorize_record(record, batch_id, api_key, is_master_key)
     workspace_id = await _lifecycle_workspace_id(db, record, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
-    provider_enum, provider_kwargs, _ = await resolve_provider_by_name(
+    provider_enum, provider_kwargs, _ = await _resolve_batch_provider(
         config,
-        _holding_provider(record, provider),
-        port=model_provider_port_on(raw_request, db),
-        country_gate=await country_gate_for(
-            config, raw_request, db, organization_id, api_key=api_key, accepted_work=True
-        ),
+        raw_request,
+        db,
+        api_key,
+        provider,
+        record,
         organization_id=organization_id,
         workspace_id=workspace_id,
-        accepted_work=True,
     )
 
     existing = await _retrieve_batch_or_502(provider_enum, batch_id, provider, provider_kwargs)
@@ -917,16 +939,15 @@ async def list_batches(
     principal = BatchPrincipal.of(api_key)
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
-    provider_enum, provider_kwargs, _ = await resolve_provider_by_name(
+    provider_enum, provider_kwargs, _ = await _resolve_batch_provider(
         config,
+        raw_request,
+        db,
+        api_key,
         provider,
-        port=model_provider_port_on(raw_request, db),
-        country_gate=await country_gate_for(
-            config, raw_request, db, organization_id, api_key=api_key, accepted_work=True
-        ),
+        None,
         organization_id=organization_id,
         workspace_id=workspace_id,
-        accepted_work=True,
     )
 
     def _visible(batch: Batch, records: dict[str, BatchRecord]) -> bool:
@@ -1017,16 +1038,15 @@ async def retrieve_batch_results(
         _authorize_record(record, batch_id, api_key, is_master_key)
     origin_workspace_id = await _lifecycle_workspace_id(db, record, api_key)
     origin_organization_id = await organization_for_workspace_id(db, origin_workspace_id)
-    provider_enum, provider_kwargs, deployment_paid = await resolve_provider_by_name(
+    provider_enum, provider_kwargs, deployment_paid = await _resolve_batch_provider(
         config,
-        _holding_provider(record, provider),
-        port=model_provider_port_on(raw_request, db),
-        country_gate=await country_gate_for(
-            config, raw_request, db, origin_organization_id, api_key=api_key, accepted_work=True
-        ),
+        raw_request,
+        db,
+        api_key,
+        provider,
+        record,
         organization_id=origin_organization_id,
         workspace_id=origin_workspace_id,
-        accepted_work=True,
     )
 
     deployment_paid = funded_by_deployment(record, current=deployment_paid)
