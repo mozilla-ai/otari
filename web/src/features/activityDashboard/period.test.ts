@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { periodOf, placeOf, timeAt } from "./period"
+import { axisOf, periodOf, placeOf, timeAt } from "./period"
 import { HOUR, MINUTE } from "./time"
 
 const zone = process.env.TZ
@@ -54,5 +54,36 @@ describe("today, where the clocks change", () => {
     for (let at = edges[0]; at < edges[23]; at += 15 * MINUTE) {
       expect(timeAt(edges, placeOf(edges, at))).toBeCloseTo(at, -1)
     }
+  })
+})
+
+describe("a month's axis", () => {
+  // November has 30 days, so the weekly ticks end at 28 and the month's own
+  // close label sits at 30.
+  const month = periodOf("month", on(11, 30, 12), 0)
+  const at = (ticks: ReturnType<typeof axisOf>, place: number) =>
+    ticks.find((tick) => tick.place === place)?.label
+
+  it("drops the weekly tick that would print over the close label", () => {
+    // At 600px a tick at 28 stands 40px from the end, inside a label six
+    // letters wide.
+    const ticks = axisOf(month, 600)
+    expect(at(ticks, 28)).toBeUndefined()
+    expect(at(ticks, 21)).toBe("Nov 22")
+    expect(at(ticks, 30)).toBe("Nov 30")
+  })
+
+  it.each([
+    ["wide", 900, "Nov 29"],
+    ["narrow", 400, "Nov 15"],
+  ])("keeps the last regular tick on a %s chart", (_, width, last) => {
+    const ticks = axisOf(month, width)
+    expect(
+      ticks
+        .map(({ label }) => label)
+        .filter((label) => label !== "Nov 30")
+        .at(-1),
+    ).toBe(last)
+    expect(at(ticks, 30)).toBe("Nov 30")
   })
 })

@@ -80,6 +80,7 @@ describe("formatting", () => {
   })
 
   it("promotes a count that rounds to a thousand k to M", () => {
+    expect(formatBlockTokens(999_949)).toBe("999.9k")
     expect(formatBlockTokens(999_960)).toBe("1.0M")
   })
 

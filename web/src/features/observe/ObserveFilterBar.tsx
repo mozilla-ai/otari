@@ -234,6 +234,7 @@ export function ObserveFilterBar({
     return {
       value: group.key as string,
       label: name.id ? `${name.label} (${name.id})` : name.label,
+      name: name.label,
     }
   })
   const keyOptions = realGroups(entitySummary.data?.by_api_key).map(

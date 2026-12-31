@@ -366,9 +366,27 @@ export function MultiSelect({
                 pieces.length === 1 && pieces[0] !== text.trim()
               if (entries.length < (isExtracted ? 1 : 2)) return
               event.preventDefault()
-              createFrom(entries)
+              // The text around the cursor, which the paste does not replace.
+              const field = event.currentTarget
+              const rest = [
+                field.value.slice(0, field.selectionStart ?? undefined),
+                field.value.slice(field.selectionEnd ?? field.value.length),
+              ]
+                .join(" ")
+                .trim()
+              const isRestAnEntry = create.accepts(rest)
+              createFrom([
+                ...new Set(isRestAnEntry ? [rest, ...entries] : entries),
+              ])
               // Left in the field rather than dropped.
-              setQuery(pieces.filter((one) => !create.accepts(one)).join(" "))
+              setQuery(
+                [
+                  isRestAnEntry ? "" : rest,
+                  ...pieces.filter((one) => !create.accepts(one)),
+                ]
+                  .filter(Boolean)
+                  .join(" "),
+              )
             }}
           />
           <FiChevronDown

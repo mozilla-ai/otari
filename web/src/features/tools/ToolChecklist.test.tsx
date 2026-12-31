@@ -108,6 +108,29 @@ describe("ToolChecklist", () => {
     expect(within(typed).getByText("Matches 2 known tools")).toBeVisible()
   })
 
+  it("adds the typed name on Enter, and does not submit the form around it", async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          onSubmit()
+        }}
+      >
+        <Harness initial={["list_issues"]} />
+        <button type="submit">Save</button>
+      </form>,
+    )
+
+    const field = screen.getByLabelText("Add a tool name or pattern")
+    await user.type(field, "create_*{Enter}")
+
+    expect(selected()).toBe("list_issues,create_*")
+    expect(field).toHaveValue("")
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it("refuses a pattern where only names go", async () => {
     const user = userEvent.setup()
     render(<Harness allowPatterns={false} />)

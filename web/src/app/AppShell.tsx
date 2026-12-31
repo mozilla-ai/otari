@@ -1258,7 +1258,7 @@ function AppShellChrome() {
                   const { to } = settingsTarget
                   if (
                     to !== "/workspaces/$workspaceId" &&
-                    navContextForPath(to as string) === "organization"
+                    navContextForPath(to as string) !== "workspace"
                   ) {
                     recordNavigation(to, pathname === to)
                   }

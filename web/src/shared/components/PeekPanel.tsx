@@ -158,8 +158,13 @@ export function PeekPanel({
   const shownKey = useRef(recordKey)
   useLayoutEffect(() => {
     shownKey.current = recordKey
-  })
+    clearTimeout(exitTimer.current)
+  }, [recordKey])
   const leaving = leavingKey === recordKey
+
+  // Showing another record ends the exit, or coming back to the first one would
+  // find the panel still off-screen.
+  if (leavingKey !== null && leavingKey !== recordKey) setLeavingKey(null)
 
   // setTimeout rather than requestAnimationFrame: a hidden tab never fires rAF.
   useEffect(() => {

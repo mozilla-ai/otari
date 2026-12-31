@@ -83,6 +83,9 @@ export function SearchField({
         setReported((current) => [...current, next])
         onChange(next)
       }}
+      // Without a handler react-aria leaves Enter to the browser, which submits
+      // the form around the field.
+      onSubmit={() => {}}
       isDisabled={isDisabled}
       maxLength={maxLength}
       className={className}

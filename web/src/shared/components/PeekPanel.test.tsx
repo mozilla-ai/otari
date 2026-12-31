@@ -51,6 +51,39 @@ describe("PeekPanel", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
   })
 
+  it("closes again after a walk away and back in the middle of an exit", async () => {
+    const onClose = vi.fn()
+    const panel = (recordKey: string) => (
+      <PeekPanel
+        label="Request detail"
+        kind="Request"
+        noun="request"
+        recordKey={recordKey}
+        onClose={onClose}
+      >
+        <p>Body</p>
+      </PeekPanel>
+    )
+    const { rerender } = render(panel("r1"))
+    const shown = () =>
+      screen
+        .getByRole("complementary", { name: "Request detail" })
+        .className.includes("translate-x-0")
+    await waitFor(() => expect(shown()).toBe(true))
+
+    await userEvent.keyboard("{Escape}")
+    expect(shown()).toBe(false)
+    await userEvent.keyboard("j")
+    rerender(panel("r2"))
+    await userEvent.keyboard("k")
+    rerender(panel("r1"))
+
+    // Still on screen, because the exit was interrupted rather than finished.
+    await waitFor(() => expect(shown()).toBe(true))
+    await userEvent.keyboard("{Escape}")
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+
   it("leaves Escape to a field", async () => {
     const { onClose } = renderPanel({}, <input aria-label="Search" />)
     await userEvent.click(screen.getByRole("textbox", { name: "Search" }))

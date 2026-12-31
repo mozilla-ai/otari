@@ -38,9 +38,10 @@ export function ConfirmDialog({
         <AlertDialog.Backdrop
           // Dismissable: every use of this dialog puts a destructive action
           // behind a confirm, so dismissing it is the same as Cancel and costs
-          // nothing. The confirm button stays the only way to proceed.
-          isDismissable
-          isKeyboardDismissDisabled={false}
+          // nothing. The confirm button stays the only way to proceed. Held
+          // while the request runs: closing then would drop its answer.
+          isDismissable={!isPending}
+          isKeyboardDismissDisabled={isPending}
         >
           <AlertDialog.Container placement="center" size="md">
             <AlertDialog.Dialog>

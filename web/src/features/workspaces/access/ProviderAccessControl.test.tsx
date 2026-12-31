@@ -776,6 +776,34 @@ describe("ProviderAccessControl: the dialog", () => {
     ).toBeInTheDocument()
   })
 
+  it("filters on Enter and saves nothing until a button is pressed", async () => {
+    mockApi()
+    const user = userEvent.setup()
+    renderGuardrail()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add blocked providers" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    await within(dialog).findByRole("checkbox", { name: "Mistral AI" })
+    await user.click(
+      within(dialog).getByRole("checkbox", { name: "Mistral AI" }),
+    )
+    const save = await within(dialog).findByRole("button", {
+      name: "Save 1 provider",
+    })
+    await waitFor(() => expect(save).toBeEnabled())
+
+    const search = within(dialog).getByRole("searchbox", {
+      name: "Search providers",
+    })
+    await user.type(search, "deep{Enter}")
+
+    expect(search).toHaveValue("deep")
+    expect(save).toBeEnabled()
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+  })
+
   it("finds a provider however its name is spaced", async () => {
     mockApi()
     const user = userEvent.setup()

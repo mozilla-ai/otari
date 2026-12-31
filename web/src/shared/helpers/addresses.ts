@@ -13,7 +13,8 @@ export function parseAddresses(text: string): string[] {
 /**
  * The pieces of a pasted list of recipients. `Jane Doe <jane@x.com>`, as a mail
  * client writes one, is its address alone; any other text is split like
- * `parseAddresses`, so a piece may not be an address.
+ * `parseAddresses`, so a piece may not be an address. A bare address beside a
+ * bracketed one, as in `bob@x.com Jane Doe <jane@x.com>`, is a piece too.
  */
 export function splitRecipients(text: string): string[] {
   if (!/<[^<>\s]+>/.test(text)) return parseAddresses(text)
@@ -25,7 +26,9 @@ export function splitRecipients(text: string): string[] {
       const bracketed = [...one.matchAll(/<([^<>\s]+)>/g)].map(
         ([, address]) => address,
       )
-      return bracketed.length > 0 ? bracketed : [one]
+      if (bracketed.length === 0) return [one]
+      const bare = one.replace(/<[^<>\s]+>/g, " ").match(/\S+@\S+/g) ?? []
+      return [...bracketed, ...bare]
     })
   return parseAddresses(pieces.join(" "))
 }
@@ -46,6 +49,9 @@ export function looksLikeAddress(address: string): boolean {
   }
   const [local, domain, ...rest] = address.split("@")
   if (!local || domain === undefined || rest.length > 0) return false
+  // The mail transport does not request SMTPUTF8, so the server refuses a
+  // non-ASCII local part.
+  if (/[^ -~]/.test(local)) return false
   const labels = domain.split(".")
   return labels.length > 1 && labels.every((label) => label !== "")
 }

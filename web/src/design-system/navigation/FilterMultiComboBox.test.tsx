@@ -18,7 +18,7 @@ describe("FilterMultiComboBox", () => {
     onChange?: (values: string[]) => void
     maxValues?: number
     allowsCustom?: boolean
-    options?: { value: string; label: string }[]
+    options?: { value: string; label: string; name?: string }[]
     isLoading?: boolean
   }) {
     const [values, setValues] = useState<string[]>([])
@@ -110,6 +110,74 @@ describe("FilterMultiComboBox", () => {
 
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(onChange).toHaveBeenLastCalledWith(["claude-sonnet-5"])
+  })
+
+  it("takes a typed option name as that option's value, not as custom text", async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(
+      <Harness
+        onChange={onChange}
+        allowsCustom
+        options={[
+          { value: "key_abc123", label: "production" },
+          { value: "key_def456", label: "staging" },
+        ]}
+      />,
+    )
+
+    const input = screen.getByRole("combobox", { name: "Model" })
+    await user.click(input)
+    await user.type(input, "production")
+    await user.keyboard("{Enter}")
+
+    expect(onChange).toHaveBeenLastCalledWith(["key_abc123"])
+  })
+
+  it.each([
+    ["the plain name of an option labeled with its id", "ana", "usr_1"],
+    ["a value, even where another option has it as its name", "usr_1", "usr_1"],
+    ["text no option has", "usr_9", "usr_9"],
+  ])("adds %s on Enter", async (_, typed, added) => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(
+      <Harness
+        onChange={onChange}
+        allowsCustom
+        options={[
+          { value: "usr_1", label: "Ana (usr_1)", name: "Ana" },
+          { value: "usr_2", label: "usr_1 (usr_2)", name: "usr_1" },
+        ]}
+      />,
+    )
+
+    await user.type(screen.getByRole("combobox", { name: "Model" }), typed)
+    await user.keyboard("{Enter}")
+
+    expect(onChange).toHaveBeenLastCalledWith([added])
+  })
+
+  it("adds nothing on Enter when several options share the typed name", async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(
+      <Harness
+        onChange={onChange}
+        allowsCustom
+        options={[
+          { value: "key_abc123", label: "production" },
+          { value: "key_def456", label: "production" },
+        ]}
+      />,
+    )
+
+    const input = screen.getByRole("combobox", { name: "Model" })
+    await user.click(input)
+    await user.type(input, "production")
+    await user.keyboard("{Enter}")
+
+    expect(onChange).not.toHaveBeenCalled()
   })
 
   it("ignores Enter on typed text when custom values are not allowed", async () => {

@@ -18,6 +18,16 @@ describe("splitRecipients", () => {
     expect(splitRecipients("Jane Doe")).toEqual(["Jane", "Doe"])
     expect(splitRecipients("a@x.com b@x.com")).toEqual(["a@x.com", "b@x.com"])
   })
+
+  it("keeps a bare address beside a bracketed one", () => {
+    expect(splitRecipients("bob@x.com Jane Doe <jane@x.com>")).toEqual([
+      "jane@x.com",
+      "bob@x.com",
+    ])
+    expect(
+      splitRecipients("Jane Doe <jane@x.com> bob@x.com, Cy <cy@x.com>"),
+    ).toEqual(["jane@x.com", "bob@x.com", "cy@x.com"])
+  })
 })
 
 describe("parseAddresses", () => {
@@ -41,7 +51,7 @@ describe("looksLikeAddress", () => {
     ["ops@example..com", false],
     ["ops@example.com.", false],
     ["o'brien+ops@example.com", true],
-    ["jös@example.com", true],
+    ["josé@example.com", false],
     ["ops@example.com(x.y)", false],
     ["x<ops@example.com>", false],
     ['"ops"@example.com', false],

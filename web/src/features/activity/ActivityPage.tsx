@@ -560,6 +560,7 @@ function ActivityPageContent({
       (observeScope === "everyone" && userFilters.length) ||
       apiKeyFilters.length ||
       pricedFilter ||
+      paidByFilter ||
       sourceFilter ||
       sessionFilter ||
       statusCodeFilter ||
