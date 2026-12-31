@@ -515,9 +515,13 @@ class CatalogScope:
     deployment_supplied_organization_id: uuid.UUID | None = None
     """The organization whose rate the flag withholds, when there is one.
 
-    Set for a non-operator session and a non-master API key, whose flag must
-    agree with the rate gate. Left unset for an operator, a master key and a
-    visitor, who are marked from the roster in ``deployment_supplied_models``.
+    Set for a session answered as an organization and for a non-master API
+    key, whose flag must agree with the rate gate. An operator who selected
+    a workspace is answered as that workspace's organization, so it is set
+    for them too and their hosted models are flagged as the organization's
+    are. Left unset for an operator viewing the deployment as a whole, a
+    master key and a visitor, who are marked from the roster in
+    ``deployment_supplied_models``.
     """
 
 
@@ -558,9 +562,14 @@ async def mark_deployment_managed_models(
 ) -> None:
     """Flag each model from the same per-model decision as the rate gate.
 
-    The advertised roster cannot answer it: a hosted provider that serves
-    unlisted models supplies a model its roster does not name, so a roster
-    flag would offer a rate edit the gate then refuses. ``unflagged_ids`` are
+    The roster answers for the models it names: ``deployment_supplied_models``
+    already drops a provider the organization's own key serves in every
+    workspace, so a roster model in it is the deployment's to price. Only a
+    model the roster does not name needs the gate's per-model decision, since
+    a hosted provider that serves unlisted models supplies a model its roster
+    does not name and a roster flag would offer a rate edit the gate then
+    refuses. Asking the port about every listed model instead would cost a
+    query per hosted model on each catalog read. ``unflagged_ids`` are
     aliases and policies, which are names rather than models.
     """
     organization_id = scope.deployment_supplied_organization_id
@@ -575,10 +584,13 @@ async def mark_deployment_managed_models(
         for model in models
         if model.id not in unflagged_ids and split_selector(model.id) is not None
     }
-    supplied: set[str] = set()
-    if keys:
+    supplied = {
+        key for key in keys.values() if served_on_deployment_key(scope.deployment_supplied_models, key)
+    }
+    unlisted = set(keys.values()) - supplied
+    if unlisted:
         pricing = OrganizationPricingService(db, config, model_provider=model_provider)
-        supplied = await pricing.deployment_supplied_keys(organization_id, set(keys.values()))
+        supplied |= await pricing.deployment_supplied_keys(organization_id, unlisted)
     for model in models:
         model.deployment_managed = keys.get(model.id) in supplied
 
