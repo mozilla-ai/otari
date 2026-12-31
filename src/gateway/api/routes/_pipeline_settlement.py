@@ -302,6 +302,7 @@ async def record_usage(
     native_capture: NativeToolCapture | None = None,
     at_least: EstimateInputs | None = None,
     provider_code_sessions: int = 0,
+    completed_code_sessions_only: bool = False,
 ) -> LoggedUsage:
     """Spend is written by the reservation reconcile path, not here; tool cost is a separate charge
     added after cost_override.
@@ -450,10 +451,13 @@ async def record_usage(
             pricing_source = None
 
     provider_searches = provider_web_searches_of(usage_data) if usage_data else 0
-    provider_code_sessions = max(
-        provider_code_executions_of(usage_data) if usage_data else 0,
-        provider_code_sessions,
-    )
+    # An interrupted Responses stream counts only completed code calls, while the usage folded from
+    # earlier tool-loop rounds still counts every container, failed ones included.
+    if not completed_code_sessions_only:
+        provider_code_sessions = max(
+            provider_code_executions_of(usage_data) if usage_data else 0,
+            provider_code_sessions,
+        )
     if (provider_searches or provider_code_sessions) and provider:
         # On a copy, so a settlement retried after a failure does not count the provider's work twice.
         tool_tally = tool_tally.copy() if tool_tally is not None else ToolUsageTally()
@@ -1453,6 +1457,7 @@ def build_streaming_response(
             prices=prices,
             deployment_paid=deployment_paid,
             provider_code_sessions=len(containers),
+            completed_code_sessions_only=adapter.endpoint == "/v1/responses",
         )
         if reservation is not None:
             # A stream that died after reporting tokens or running searches still owes for them; a
@@ -1554,6 +1559,7 @@ def build_streaming_response(
                 deployment_paid=deployment_paid,
                 at_least=at_least,
                 provider_code_sessions=len(containers),
+                completed_code_sessions_only=adapter.endpoint == "/v1/responses",
             )
             await _charge(logged, expects_cost=row.usage is not None or at_least is not None)
             if logged.cost or abandoned_tokens:
