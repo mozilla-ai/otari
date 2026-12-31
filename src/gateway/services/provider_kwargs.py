@@ -693,8 +693,7 @@ def _catalog_spelling(
         return model_selector
     prefix = split[0]
     addressed = (
-        prefix in config.providers
-        or prefix.lower() in _PROVIDER_NAMES
+        prefix.lower() in _PROVIDER_NAMES.union(name.lower() for name in config.providers)
         or _hosted_names(prefix) is not None
         or org_key_slug_provider(prefix, workspace_id) is not None
         or _resolve_owned_endpoint(config, split, user_id, workspace_id) is not None

@@ -709,6 +709,22 @@ def test_an_exact_catalog_id_wins_over_a_dotted_one_that_reads_the_same() -> Non
         selectors.reset_selector_index()
 
 
+def test_the_id_a_plus_tier_was_known_by_is_not_read_as_a_dotted_one() -> None:
+    rows = [
+        selectors.OfferingRow("nebius:plus", "nebius", "nebius", 1.0),
+        selectors.OfferingRow("nebius:dotted", "nebius", "nebius", 1.0),
+    ]
+    identities: dict[str, tuple[str, tuple[str, ...]]] = {
+        "acme/foo-1-5+": ("plus", ("nebius:plus",)),
+        "acme/foo-1.5": ("dotted", ("nebius:dotted",)),
+    }
+    selectors.set_selector_index(selectors.build_selector_index(rows, identities))
+    try:
+        assert resolve_provider_selector(GatewayConfig(master_key="k"), "acme/foo-1-5").model == "plus"
+    finally:
+        selectors.reset_selector_index()
+
+
 def test_a_dashed_catalog_id_reaches_only_the_organization_whose_key_serves_it() -> None:
     own = [selectors.OfferingRow("nebius:foo-1.5", "nebius", "nebius", 1.0)]
     identities: dict[str, tuple[str, tuple[str, ...]]] = {"acme/foo-1.5": ("foo", (own[0].selector,))}

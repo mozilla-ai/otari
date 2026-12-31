@@ -220,9 +220,9 @@ def dashed_catalog_id(spelling: str, *, workspace_id: uuid.UUID | None = None) -
     view = _organization_view(index, workspace_id, None)
     lowered = spelling.lower()
     _vendor, slash, name = lowered.partition("/")
-    if not slash or ":" in lowered or lowered in index.models:
+    if not slash or ":" in lowered or lowered in index.models or lowered in index.plus:
         return None
-    if view is not None and lowered in view.models:
+    if view is not None and (lowered in view.models or lowered in view.plus):
         return None
     candidates = [
         catalog_id
