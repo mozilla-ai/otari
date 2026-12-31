@@ -517,7 +517,7 @@ describe("describeAttempt", () => {
     ]
     const outcome = [...indexGroupOutcomes(rows).values()][0] ?? null
     expect(describeAttempt(rows[1], outcome)).toBe(
-      "attempt 1 of 2 failed, and the next was interrupted",
+      "attempt 1 of 2 failed, and the request was interrupted",
     )
   })
 

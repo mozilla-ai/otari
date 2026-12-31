@@ -655,6 +655,7 @@ export function usePlayground() {
    */
   const selectPanelAModel = (modelKey: string) => {
     if (panelA.turns.length === 0) {
+      abandonLoad()
       setPanelA((prev) => ({ ...prev, model: modelKey }))
       return
     }
@@ -664,6 +665,7 @@ export function usePlayground() {
   const confirmModelChange = () => {
     if (pendingModelChange === undefined) return
     stop()
+    abandonLoad()
     setPanelA({ ...EMPTY_PANEL, model: pendingModelChange })
     setPanelB((prev) => ({ ...prev, turns: [], sessionId: undefined }))
     invalidateSavedState()
@@ -714,6 +716,7 @@ export function usePlayground() {
     removeAttachment,
     isUploading,
     isLoadingConversation,
+    abandonLoad,
     uploadError,
 
     // Uploaded files

@@ -191,6 +191,7 @@ export function PlaygroundPage() {
             onTogglePin={playground.togglePin}
             onRegenerate={playground.regenerate}
             stopPanel={playground.stopPanel}
+            abandonLoad={playground.abandonLoad}
           />
           <div ref={follow.setEndMarker} aria-hidden className="h-0" />
           <div

@@ -17,6 +17,7 @@ export function PlaygroundConversation({
   onTogglePin,
   onRegenerate,
   stopPanel,
+  abandonLoad,
 }: {
   isComparing: boolean
   panelA: PanelState
@@ -33,6 +34,7 @@ export function PlaygroundConversation({
     setPanel: Dispatch<SetStateAction<PanelState>>,
   ) => void
   stopPanel: (setPanel: Dispatch<SetStateAction<PanelState>>) => void
+  abandonLoad: () => void
 }) {
   if (!isComparing)
     return (
@@ -88,6 +90,7 @@ export function PlaygroundConversation({
                 // first; the other column's keeps streaming.
                 onChange={(key) => {
                   if (key === panel.model) return
+                  abandonLoad()
                   stopPanel(setPanel)
                   setPanel((prev) => ({
                     ...prev,

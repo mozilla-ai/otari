@@ -36,7 +36,9 @@ function asMessages(value: unknown): unknown[] | null {
 function soleMessage(value: unknown): string | null {
   if (typeof value !== "object" || value === null) return null
   const { message, ...rest } = value as Record<string, unknown>
-  return typeof message === "string" && Object.keys(rest).length === 0
+  return typeof message === "string" &&
+    message &&
+    Object.keys(rest).length === 0
     ? message
     : null
 }

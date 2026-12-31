@@ -42,10 +42,10 @@ export interface FollowConversation {
  * arithmetic on `scrollTop`.** Measuring would mean knowing which ancestor
  * scrolls, which the shell owns and can change; the observer asks the browser
  * whether the bottom of the conversation is on screen, which is the actual
- * question. The one thing it cannot see is a reader moving up by less than the
- * composer covers, so an upward scroll also counts as leaving. It also survives the reflow a streaming reply causes, where a
+ * question. It also survives the reflow a streaming reply causes, where a
  * threshold on scroll offsets reads a rewrapped paragraph as the reader
- * scrolling away.
+ * scrolling away. It cannot see a reader moving up by less than the composer
+ * covers, so an upward scroll counts as leaving too.
  *
  * **The marker arrives through a callback ref, not a `useRef`.** It is rendered
  * only once a conversation exists, so on the welcome screen there is no node:
@@ -107,11 +107,19 @@ export function useFollowConversation(params: {
     const onScroll = (event: Event) => {
       const scroller = event.target
       if (!(scroller instanceof Element)) return
-      if (!scroller.contains(scrollEndRef.current)) return
-      const { scrollTop, clientHeight, scrollHeight } = scroller
-      const isAtBottom = scrollHeight - scrollTop - clientHeight <= 1
-      if (isAtBottom || scrollTop < lastTop) isPinnedRef.current = isAtBottom
-      lastTop = scrollTop
+      const end = scrollEndRef.current
+      if (!end || !scroller.contains(end)) return
+      // Where following lands, which the shell's bottom padding can put above
+      // the furthest the page scrolls.
+      const margin = parseFloat(getComputedStyle(end).scrollMarginBottom) || 0
+      const isAtEnd =
+        end.getBoundingClientRect().bottom + margin <=
+        scroller.getBoundingClientRect().bottom + 1
+      if (isAtEnd || scroller.scrollTop < lastTop) {
+        isPinnedRef.current = isAtEnd
+        setIsJumpVisible(!isAtEnd)
+      }
+      lastTop = scroller.scrollTop
     }
     // Scroll events do not bubble, and which ancestor scrolls is the shell's.
     document.addEventListener("scroll", onScroll, {

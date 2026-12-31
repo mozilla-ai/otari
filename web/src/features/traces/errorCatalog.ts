@@ -444,10 +444,11 @@ export function lookUpError(input: CatalogInput): CatalogMatch | null {
     // Provider prose must stay in the untrusted message, never in an instruction.
     if (
       Object.entries(groups).some(
-        // A tool's own capture is this strict already, and its name may start
-        // with a digit or a hyphen.
+        // Only a tool's name may start with a digit or a hyphen.
         ([name, value]) =>
-          name !== "tool" && !/^[a-zA-Z_][\w.[\]-]{0,95}$/.test(value),
+          !(
+            name === "tool" ? /^[\w.[\]-]{1,96}$/ : /^[a-zA-Z_][\w.[\]-]{0,95}$/
+          ).test(value),
       )
     )
       continue

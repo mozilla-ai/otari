@@ -571,7 +571,7 @@ export function describeAttempt(
     if (outcome?.servedBy)
       return `${attempt} failed, served by ${outcome.servedBy}`
     if (outcome?.isInterrupted)
-      return `${attempt} failed, and the next was interrupted`
+      return `${attempt} failed, and the request was interrupted`
     // Not "and so did the rest": the group's outcome row is an error, but the walk
     // may have stopped on it (a non-retryable status, a lock-in) with later
     // candidates never called, which is what that row's own sentence says.

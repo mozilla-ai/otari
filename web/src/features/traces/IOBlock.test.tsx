@@ -88,6 +88,7 @@ describe("IOBlock", () => {
     [[], false],
     [{ message: "done", files: ["a"] }, false],
     [{ message: "done" }, true],
+    [{ message: "" }, false],
     [[{ role: "user", content: "hi" }], true],
     ['{"a":1}', true],
   ])("offers Formatted for %j: %s", (value, expected) => {

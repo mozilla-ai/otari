@@ -1693,10 +1693,11 @@ describe("state that must not outlive what produced it", () => {
       await stream.push(delta("one"))
       await screen.findByText("one")
 
-      Object.defineProperties(container, {
-        clientHeight: { value: 600 },
-        scrollHeight: { value: 1000 },
-      })
+      const end = scrolledTo[0]
+      if (!end) throw new Error("the reply was not followed")
+      const rect = (bottom: number) => ({ bottom }) as DOMRect
+      container.getBoundingClientRect = () => rect(600)
+      end.getBoundingClientRect = () => rect(1000 - container.scrollTop)
       container.scrollTop = 400
       fireEvent.scroll(container)
       container.scrollTop = 370
@@ -1705,9 +1706,15 @@ describe("state that must not outlive what produced it", () => {
       await stream.push(delta(" two"))
       await screen.findByText("one two")
       expect(scrolledTo).toEqual([])
+      expect(
+        screen.getByRole("button", { name: "Scroll to latest" }),
+      ).toBeInTheDocument()
 
       container.scrollTop = 400
       fireEvent.scroll(container)
+      expect(
+        screen.queryByRole("button", { name: "Scroll to latest" }),
+      ).not.toBeInTheDocument()
       await stream.push(delta(" three"))
       await screen.findByText("one two three")
       expect(scrolledTo).not.toEqual([])
@@ -2012,65 +2019,85 @@ describe("when a write fails", () => {
     expect(stream).not.toHaveBeenCalled()
   })
 
-  it("drops a conversation still opening when the reader starts a new chat", async () => {
-    const { fetchSpy } = mockApi({
-      consent: { store_conversations: true, store_comparisons: true },
-      conversations: {
-        data: [
-          {
-            id: "slow",
-            workspace_id: WORKSPACE_ID,
-            title: "Slow one",
-            model: "gpt-4o",
-            message_count: 1,
-            created_at: "2026-01-01T00:00:00Z",
-          },
-        ],
+  it.each([
+    [
+      "starts a new chat",
+      async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(screen.getByRole("button", { name: "New chat" }))
+        await user.click(
+          within(await screen.findByRole("alertdialog")).getByRole("button", {
+            name: "New chat",
+          }),
+        )
       },
-    })
-    const previous = fetchSpy.getMockImplementation()
-    let finishSlow = () => {}
-    const slow = new Promise<void>((resolve) => {
-      finishSlow = resolve
-    })
-    fetchSpy.mockImplementation(async (path, init) => {
-      if (!path.includes("/messages")) return previous?.(path, init) as never
-      await slow
-      return {
-        data: [{ role: "assistant", content: "Slow reply", attachments: [] }],
-      } as never
-    })
-    const stream = mockStream([delta("answered"), "[DONE]"])
-    const user = userEvent.setup()
-    renderPage()
-    await screen.findByText("Try a prompt.")
-    await user.type(await screen.findByLabelText("Message"), "first")
-    await user.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("answered")
+    ],
+    [
+      "switches model",
+      async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(screen.getByLabelText("Model", { exact: true }))
+        await user.click(await screen.findByText("claude-sonnet-4"))
+        await user.click(
+          await screen.findByRole("button", { name: "Switch model" }),
+        )
+      },
+    ],
+  ])(
+    "drops a conversation still opening when the reader %s",
+    async (_, startOver) => {
+      const { fetchSpy } = mockApi({
+        consent: { store_conversations: true, store_comparisons: true },
+        conversations: {
+          data: [
+            {
+              id: "slow",
+              workspace_id: WORKSPACE_ID,
+              title: "Slow one",
+              model: "gpt-4o",
+              message_count: 1,
+              created_at: "2026-01-01T00:00:00Z",
+            },
+          ],
+        },
+      })
+      const previous = fetchSpy.getMockImplementation()
+      let finishSlow = () => {}
+      const slow = new Promise<void>((resolve) => {
+        finishSlow = resolve
+      })
+      fetchSpy.mockImplementation(async (path, init) => {
+        if (!path.includes("/messages")) return previous?.(path, init) as never
+        await slow
+        return {
+          data: [{ role: "assistant", content: "Slow reply", attachments: [] }],
+        } as never
+      })
+      const stream = mockStream([delta("answered"), "[DONE]"])
+      const user = userEvent.setup()
+      renderPage()
+      await screen.findByText("Try a prompt.")
+      await user.type(await screen.findByLabelText("Message"), "first")
+      await user.click(screen.getByRole("button", { name: "Send message" }))
+      await screen.findByText("answered")
 
-    await user.click(screen.getByRole("button", { name: "History" }))
-    await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
-        name: /^Slow one/,
-      }),
-    )
-    await user.click(screen.getByRole("button", { name: "New chat" }))
-    await user.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "New chat",
-      }),
-    )
-    await user.type(await screen.findByLabelText("Message"), "second")
-    await user.click(screen.getByRole("button", { name: "Send message" }))
-    expect(await screen.findByText("second")).toBeInTheDocument()
-    expect(stream).toHaveBeenCalledTimes(2)
+      await user.click(screen.getByRole("button", { name: "History" }))
+      await user.click(
+        within(await screen.findByRole("dialog")).getByRole("button", {
+          name: /^Slow one/,
+        }),
+      )
+      await startOver(user)
+      await user.type(await screen.findByLabelText("Message"), "second")
+      await user.click(screen.getByRole("button", { name: "Send message" }))
+      expect(await screen.findByText("second")).toBeInTheDocument()
+      expect(stream).toHaveBeenCalledTimes(2)
 
-    await act(async () => {
-      finishSlow()
-    })
-    expect(screen.queryByText("Slow reply")).not.toBeInTheDocument()
-    expect(screen.getByText("second")).toBeInTheDocument()
-  })
+      await act(async () => {
+        finishSlow()
+      })
+      expect(screen.queryByText("Slow reply")).not.toBeInTheDocument()
+      expect(screen.getByText("second")).toBeInTheDocument()
+    },
+  )
 
   it("shows the conversation picked last when an earlier one arrives after it", async () => {
     const saved = (id: string, title: string) => ({
