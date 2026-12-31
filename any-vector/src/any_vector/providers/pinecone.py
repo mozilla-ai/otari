@@ -811,16 +811,9 @@ def _survives(value: Any) -> bool:
 def _hit(match: Any) -> Hit:
     id, text, metadata = _read(match)
     score = match.get("_score")
-    if not isinstance(score, int | float) or isinstance(score, bool):
+    if not isinstance(score, int | float) or isinstance(score, bool) or not math.isfinite(score):
         raise ProviderError(NAME, 200, "unexpected_response")
-    try:
-        score = float(score)
-    except OverflowError:
-        # An integer too large for a float.
-        raise ProviderError(NAME, 200, "unexpected_response") from None
-    if not math.isfinite(score):
-        raise ProviderError(NAME, 200, "unexpected_response")
-    return _model(Hit, id=id, score=score, text=text, metadata=metadata)
+    return _model(Hit, id=id, score=float(score), text=text, metadata=metadata)
 
 
 def _model[M: (Hit, Record)](model: type[M], **fields: Any) -> M:

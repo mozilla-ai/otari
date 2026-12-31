@@ -93,8 +93,10 @@ from otari_agent._common import (
     format_usd,
     home_dir,
     is_expired,
+    lists_limits,
     lock_path,
     manifest_path,
+    may_answer_later,
     opencode_config_path,
     own_cap,
     pending_path,
@@ -338,12 +340,14 @@ def _asks_for_other_key(client: httpx.Client, url: str, key: str, limit: str, ex
     status, body, cause = _budget_result(client, url, key)
     if status == 0:
         raise _unreachable(url, f"Could not read the stored key's limit ({cause}). Nothing was changed.")
-    if status == httpx.codes.TOO_MANY_REQUESTS or status >= 500:  # noqa: PLR2004
+    if may_answer_later(status):
         raise _unreachable(
             url, f"Otari at {url} answered HTTP {status} for the stored key's limit. Try again in a moment."
         )
     if status != httpx.codes.OK:
         return f"The stored key may not read its own limit and you asked for {_usd(wanted)}"
+    if not lists_limits(body):
+        raise _unreachable(url, f"Otari at {url} gave an answer this cannot read for the stored key's limit.")
     cap = _own_cap(body)
     if cap is None:
         return f"The stored key has no limit and you asked for {_usd(wanted)}"

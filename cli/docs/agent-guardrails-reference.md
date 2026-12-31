@@ -313,7 +313,7 @@ A rubric evaluated by a model instead of a mechanical match. Runs on `Stop` only
 
 **The call.** For each applicable gate, `otari hook` sends the resolved CLI a prompt over stdin built from the `rubric`, the diff, and the assistant's own text replies from the session transcript (never tool calls or tool results), and requires exactly one JSON object back: `{"outcome": "pass" or "fail", "reasoning": "..."}`. Where that evidence goes depends on the CLI and model: `claude` and `codex` send it to whatever account the CLI is signed into, and bill it there. `pi` with no `--judge-model` sends it through Otari (`nebius:openai/gpt-oss-120b` on the pi-otari extension's `otari` provider), with the Otari credential that extension holds, so it is billed to that Otari key's budget and the provider account behind the model on that gateway. A `--judge-model` naming another pi provider sends it to that provider instead. It runs in `~/.otari/judge-workdir/`, not the repository being judged, and that directory is not a repository, so the call does not trigger the repository's own hooks and an `otari hook` entry there evaluates nothing. The call's environment also sets `OTARI_HOOK_IN_JUDGE`, which makes any `otari hook` it starts, such as the pi-otari extension's, exit 0 at once.
 
-**The diff** is `git diff HEAD` plus every untracked file the ignore rules do not exclude, each appended as a `new file` hunk. Bytes that are not valid UTF-8 are replaced.
+**The diff** is `git diff HEAD` plus every untracked file the ignore rules do not exclude, each appended as a `new file` hunk. A new file that would take the diff over its total limit is left out and named at the end instead. Bytes that are not valid UTF-8 are replaced.
 
 | Limit | Value |
 | --- | --- |

@@ -4,6 +4,7 @@ remove exactly that.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -28,6 +29,8 @@ from otari_agent._common import (
     auth_headers,
     claude_router_key,
     expiry_for,
+    lists_limits,
+    may_answer_later,
     own_cap,
     read_manifest,
     resolve_url,
@@ -188,13 +191,15 @@ def _own_limit(client: httpx.Client, base: str, key: str, say: Any) -> dict[str,
     except httpx.HTTPError:
         raise unreachable_error(base) from None
     if response.status_code == httpx.codes.OK:
-        try:
-            return own_cap(response.json())
-        except ValueError:
+        body = None
+        with contextlib.suppress(ValueError):
+            body = response.json()
+        if not lists_limits(body):
             raise unreachable_error(
                 base, f"Otari at {base} gave an answer this cannot read for this key's spending limit. Nothing changed."
-            ) from None
-    if response.status_code == httpx.codes.TOO_MANY_REQUESTS or response.status_code >= 500:  # noqa: PLR2004
+            )
+        return own_cap(body)
+    if may_answer_later(response.status_code):
         raise unreachable_error(
             base,
             f"Otari at {base} answered HTTP {response.status_code} for this key's spending limit. "
@@ -356,16 +361,16 @@ def _pi_on(candidates: dict[str, str], previous: dict[str, Any] | None) -> dict[
             if done.returncode != 0:
                 raise tool_error("Updating pi-otari", done)
             updated = True
-    except SetupError:
+        # pi rewrote its settings for the installs; merge into what is there now.
+        settings = read_json_dict(pi_settings_path())
+        otari = settings.setdefault("otari", {})
+        otari["subagentRouting"] = {"enabled": True, "candidates": candidates}
+        write_json_dict(pi_settings_path(), settings)
+    except (SetupError, OSError):
         # Nothing is recorded until this returns, and a later `on` skips what is already listed.
         for extension in added:
             _tool(["pi", "remove", extension])
         raise
-    # pi rewrote its settings for the installs; merge into what is there now.
-    settings = read_json_dict(pi_settings_path())
-    otari = settings.setdefault("otari", {})
-    otari["subagentRouting"] = {"enabled": True, "candidates": candidates}
-    write_json_dict(pi_settings_path(), settings)
     return {"installed": installed, "updated_pi_otari": updated, "candidates": candidates}
 
 
@@ -412,10 +417,20 @@ def _teardown(tool: str, entry: dict[str, Any], say: Any) -> bool:
 
 def _removal_commands(tool: str, entry: dict[str, Any]) -> list[str]:
     if tool == "pi":
-        return [f"pi remove {extension}" for extension in entry.get("installed", []) if pi_package_listed(extension)]
+        installed = entry.get("installed", [])
+        try:
+            read_json_dict(pi_settings_path())
+        except (SetupError, OSError):
+            left = installed
+        else:
+            left = [extension for extension in installed if pi_package_listed(extension)]
+        return [f"pi remove {extension}" for extension in left]
+    commands = []
     if not entry.get("preinstalled") and _claude_plugin_installed():
-        return [f"claude plugin uninstall {PLUGIN}"]
-    return [f"claude plugin marketplace remove {MARKETPLACE_NAME}"]
+        commands.append(f"claude plugin uninstall {PLUGIN}")
+    if not entry.get("marketplace_preinstalled", entry.get("preinstalled", False)) and _claude_marketplace_known():
+        commands.append(f"claude plugin marketplace remove {MARKETPLACE_NAME}")
+    return commands
 
 
 def routing_off_all(say: Any) -> list[str]:

@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import click
 import httpx
 import pytest
 from click.testing import CliRunner
@@ -445,6 +446,14 @@ def test_the_replacement_key_is_asked_for_what_is_left_not_the_old_limit(
     assert approved[0]["limit"] == asked
 
 
+@pytest.mark.parametrize("body", ["[]", "{}", '"x"', '{"limits": 5}', "not json"])
+def test_a_limit_in_an_unreadable_answer_is_not_taken_for_no_limit(body: str) -> None:
+    client = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, text=body)))
+
+    with client, pytest.raises(click.ClickException, match="cannot read"):
+        otari_routing._own_limit(client, URL, KEY, lambda *_: None)  # noqa: SLF001
+
+
 def test_a_key_that_cannot_read_its_limit_is_told_to_set_one_on_the_page(
     home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -466,7 +475,7 @@ def test_a_key_that_cannot_read_its_limit_is_told_to_set_one_on_the_page(
     assert "cannot read its own spending limit" in result.output
 
 
-@pytest.mark.parametrize("status", [429, 500, 503])
+@pytest.mark.parametrize("status", [408, 429, 500, 503])
 def test_a_limit_that_cannot_be_read_right_now_asks_for_no_new_key(
     home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
@@ -633,7 +642,8 @@ def test_logout_does_not_report_off_for_a_tool_it_could_not_clean(
 
     assert "Subagent routing is off in" not in result.output
     assert "Could not fully remove routing from Claude Code" in result.output
-    assert "claude plugin uninstall otari-router@otari" in result.output
+    assert "Finish it with: claude plugin uninstall otari-router@otari" in result.output
+    assert "Finish it with: claude plugin marketplace remove otari" in result.output
     assert set(tools.plugins) == installed
 
 
@@ -653,6 +663,21 @@ def test_logout_names_the_pi_command_when_it_could_not_remove_a_package(
     result = CliRunner().invoke(logout, [], catch_exceptions=False)
 
     assert "Subagent routing is off in" not in result.output
+    for extension in otari_routing.PI_EXTENSIONS:
+        assert f"Finish it with: pi remove {extension}" in result.output
+
+
+def test_logout_still_revokes_the_key_when_pi_settings_cannot_be_read(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "pi"]).exit_code == 0
+    (home / "pi" / "settings.json").write_text("{not json")
+
+    result = CliRunner().invoke(logout, [])
+
+    assert result.exit_code == 0, result.output
+    assert KeyStore(URL).load() is None
     for extension in otari_routing.PI_EXTENSIONS:
         assert f"Finish it with: pi remove {extension}" in result.output
 

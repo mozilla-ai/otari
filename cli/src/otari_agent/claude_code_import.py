@@ -17,8 +17,6 @@ _IDENT_ALLOWED = re.compile(r"[^A-Za-z0-9._:/\-]")
 # Claude Code appends a context-window tag like `[1m]` to the model id; it is stripped because no
 # price list has that id.
 _CONTEXT_TAG = re.compile(r"\[[^\]]*\]")
-# A project directory is the working directory with separators, dots and underscores turned into
-# dashes, so the path cannot be rebuilt.
 _NOT_ALPHANUMERIC = re.compile(r"[^A-Za-z0-9]")
 _LEADING_DASH = re.compile(r"^-+")
 # Claude Code writes `<synthetic>` lines for text it produced locally, such as API error notices; no

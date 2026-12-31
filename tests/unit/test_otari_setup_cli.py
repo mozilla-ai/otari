@@ -499,7 +499,7 @@ def test_a_stored_key_with_another_limit_is_not_passed_off_as_the_one_asked_for(
     assert otari_setup._asks_for_other_key(client, URL, KEY, "", True) is not None  # type: ignore[arg-type]  # noqa: SLF001
 
 
-@pytest.mark.parametrize("status", [429, 500, 503])
+@pytest.mark.parametrize("status", [408, 429, 500, 503])
 def test_a_limit_that_could_not_be_read_because_of_the_server_asks_for_no_new_key(status: int) -> None:
     """Only a key that may not read its own limit needs replacing; a failing server needs a retry."""
 
@@ -3745,7 +3745,7 @@ def test_an_idle_connection_does_not_hold_up_the_callback() -> None:
         connection.request("GET", "/callback?code=c&state=s")
         assert connection.getresponse().status == 200
         connection.close()
-        assert approval.done.is_set()
+        assert approval.done.wait(timeout=5)
     finally:
         idle.close()
         server.shutdown()

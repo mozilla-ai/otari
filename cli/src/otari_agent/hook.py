@@ -109,8 +109,6 @@ def _hook_pi_normalize_path(target: Any, harness: str) -> Any:
 # apply_patch carries no bare file_path: `command` holds the whole patch and its paths are on the
 # header lines.
 _CODEX_PATCH_TOOL_NAME = "apply_patch"
-# How a patch looks inside a shell command or a Code Mode snippet that applies one.
-_PATCH_ENVELOPE = "*** Begin Patch"
 # A rename is two lines, "*** Update File: <old>" then "*** Move to: <new>", neither alone naming
 # where the file ends up.
 _PATCH_HEADER_RE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$", re.MULTILINE)
@@ -621,6 +619,10 @@ def _hook_collect_transcript_commands(transcript_path: Path) -> list[str] | None
 _CODEX_COMMAND_TOOL_NAMES = frozenset({"Bash", "shell", "local_shell", "exec_command"})
 
 
+def _applies_a_patch(command: str) -> bool:
+    return _CODEX_PATCH_TOOL_NAME in command and "*** Begin Patch" in command
+
+
 def _hook_collect_codex_transcript_commands(transcript_path: Path) -> list[str] | None:
     """Codex's rollout is JSONL `response_item` records; a Code Mode `exec` call's JS input is kept
     whole as the command. A command before the last patch never validated it, so it is excluded.
@@ -650,7 +652,7 @@ def _hook_collect_codex_transcript_commands(transcript_path: Path) -> list[str] 
         elif item_type == "custom_tool_call" and item.get("name") == "exec":
             text = item.get("input")
             if isinstance(text, str) and text:
-                if _PATCH_ENVELOPE in text:
+                if _applies_a_patch(text):
                     after_last_edit = len(commands)
                 commands.append(text)
         elif item_type == "function_call" and item.get("name") in _CODEX_COMMAND_TOOL_NAMES:
@@ -669,7 +671,7 @@ def _hook_collect_codex_transcript_commands(transcript_path: Path) -> list[str] 
             if isinstance(command, list):
                 command = " ".join(str(part) for part in command)
             if isinstance(command, str) and command:
-                if _PATCH_ENVELOPE in command:
+                if _applies_a_patch(command):
                     after_last_edit = len(commands)
                 commands.append(command)
     return commands[after_last_edit:]

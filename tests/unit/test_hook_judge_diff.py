@@ -117,7 +117,6 @@ def test_the_diff_budget_stops_at_a_whole_file(tmp_path: Path, monkeypatch: pyte
 def test_a_large_file_that_does_not_fit_does_not_hide_a_small_one_after_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Stopping at the first file over budget dropped every later file, small ones included."""
     monkeypatch.setattr(hook_cli, "_HOOK_JUDGE_MAX_DIFF_CHARS", 400)
     repo = _repo(tmp_path)
     (repo / "a_generated.py").write_text("x = 1\n" * 200, encoding="utf-8")
