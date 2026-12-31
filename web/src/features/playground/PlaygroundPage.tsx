@@ -24,15 +24,9 @@ import { CHAT_COLUMN } from "./playgroundLayout"
 export function PlaygroundPage() {
   useDocumentTitle("Playground")
   const playground = usePlayground()
-  const turns = [...playground.panelA.turns, ...playground.panelB.turns]
   const follow = useFollowConversation({
-    turnCount: turns.length,
-    lastRole: playground.panelA.turns[playground.panelA.turns.length - 1]?.role,
-    contentLength: turns.reduce(
-      (total, turn) =>
-        total + turn.content.length + (turn.reasoning?.length ?? 0),
-      0,
-    ),
+    turnsA: playground.panelA.turns,
+    turnsB: playground.panelB.turns,
   })
   const drop = useFileDrop({
     isEnabled: playground.canAttachFiles && playground.canChat,

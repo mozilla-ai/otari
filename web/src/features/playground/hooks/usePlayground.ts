@@ -203,13 +203,20 @@ export function usePlayground() {
     setSavedConversationId(undefined)
   }, [setRatingState])
 
+  /** Forget a transcript still being fetched, so it cannot land later. */
+  const abandonLoad = useCallback(() => {
+    latestLoadRef.current += 1
+    setIsLoadingConversation(false)
+  }, [])
+
   /** Put both panels back to empty, keeping whichever models they hold. */
   const clearPanels = useCallback(() => {
     stop()
+    abandonLoad()
     setPanelA((prev) => ({ ...prev, turns: [], sessionId: undefined }))
     setPanelB((prev) => ({ ...prev, turns: [], sessionId: undefined }))
     invalidateSavedState()
-  }, [stop, invalidateSavedState])
+  }, [stop, abandonLoad, invalidateSavedState])
 
   // Switching workspace in the sidebar starts over. Nothing on screen survives
   // it, and it cannot: a transcript belongs to the workspace whose credentials
@@ -225,6 +232,7 @@ export function usePlayground() {
     if (previousWorkspaceRef.current === workspaceId) return
     previousWorkspaceRef.current = workspaceId
     stop()
+    abandonLoad()
     setPanelA(EMPTY_PANEL)
     setPanelB(EMPTY_PANEL)
     setDraft("")
@@ -234,7 +242,7 @@ export function usePlayground() {
     setUploadError(undefined)
     setIsComparing(false)
     invalidateSavedState()
-  }, [workspaceId, stop, invalidateSavedState, setAttachments])
+  }, [workspaceId, stop, abandonLoad, invalidateSavedState, setAttachments])
 
   // Restore A from this browser; B stays empty until explicitly chosen.
   const defaultModel = models[0]?.key ?? ""
@@ -619,6 +627,7 @@ export function usePlayground() {
     // Either direction: a stream in flight belongs to the layout that started
     // it, and letting it land would repopulate a column this just cleared.
     stop()
+    abandonLoad()
     setIsComparing(next)
     if (next) {
       // Start both columns empty so each model answers the same prompt history

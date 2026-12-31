@@ -14,17 +14,12 @@ function tryJson(text: string): unknown {
 
 /**
  * Whether Formatted draws a value any differently from Raw: JSON kept as a
- * string, a list of messages, or a record with a role or a message. A plain
- * string or number reads the same in both.
+ * string, chat messages, or a record that is only a message. Anything else
+ * reads the same in both.
  */
 export function hasFormattedForm(value: unknown): boolean {
   if (typeof value === "string") return tryJson(value) !== undefined
-  if (Array.isArray(value)) return true
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    ("role" in value || "message" in value)
-  )
+  return asMessages(value) !== null || soleMessage(value) !== null
 }
 
 function isMessage(value: unknown): boolean {
@@ -32,8 +27,18 @@ function isMessage(value: unknown): boolean {
 }
 
 function asMessages(value: unknown): unknown[] | null {
-  if (Array.isArray(value)) return value.every(isMessage) ? value : null
+  if (Array.isArray(value)) {
+    return value.length > 0 && value.every(isMessage) ? value : null
+  }
   return isMessage(value) ? [value] : null
+}
+
+function soleMessage(value: unknown): string | null {
+  if (typeof value !== "object" || value === null) return null
+  const { message, ...rest } = value as Record<string, unknown>
+  return typeof message === "string" && Object.keys(rest).length === 0
+    ? message
+    : null
 }
 
 // One chat message: its text as prose, or its JSON when the content is
@@ -68,16 +73,7 @@ export function IOBlock({
       : undefined
   if (parsed !== undefined) value = parsed
   const messages = asMessages(value)
-  const messageValue =
-    value && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : null
-  const rawText =
-    messageValue &&
-    typeof messageValue.message === "string" &&
-    Object.keys(messageValue).length === 1
-      ? messageValue.message
-      : null
+  const rawText = soleMessage(value)
   const embedded =
     format === "formatted" && rawText !== null ? tryJson(rawText) : undefined
   if (embedded !== undefined) value = embedded

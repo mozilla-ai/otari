@@ -106,10 +106,10 @@ export const ERROR_CATALOG: readonly CatalogEntry[] = [
   },
   {
     id: "invalid-tool-schema",
-    message: /Invalid schema for function '(?<param>[^']+)'/i,
+    message: /Invalid schema for function '(?<tool>[\w-]{1,64})'/i,
     explanation:
-      "The {param} tool's parameters do not match the schema {provider} accepts.",
-    next: "Correct the parameters of the {param} tool in your agent's request.",
+      "The {tool} tool's parameters do not match the schema {provider} accepts.",
+    next: "Correct the parameters of the {tool} tool in your agent's request.",
   },
   {
     id: "invalid-field",
@@ -443,8 +443,11 @@ export function lookUpError(input: CatalogInput): CatalogMatch | null {
     const groups = found === true ? {} : { ...found.groups }
     // Provider prose must stay in the untrusted message, never in an instruction.
     if (
-      Object.values(groups).some(
-        (value) => !/^[a-zA-Z_][\w.[\]-]{0,95}$/.test(value),
+      Object.entries(groups).some(
+        // A tool's own capture is this strict already, and its name may start
+        // with a digit or a hyphen.
+        ([name, value]) =>
+          name !== "tool" && !/^[a-zA-Z_][\w.[\]-]{0,95}$/.test(value),
       )
     )
       continue

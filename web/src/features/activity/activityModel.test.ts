@@ -504,6 +504,23 @@ describe("describeAttempt", () => {
     ).toBe("attempt 2 of 2 failed, plan exhausted")
   })
 
+  it("says a cut-off attempt was interrupted, not served", () => {
+    expect(
+      describeAttempt(
+        attempt({ status: "incomplete", attempt_position: 2 }),
+        null,
+      ),
+    ).toBe("attempt 2 of 2 was interrupted")
+    const rows = [
+      attempt({ id: "b", status: "incomplete", attempt_position: 2 }),
+      attempt({ id: "a", status: "absorbed", attempt_position: 1 }),
+    ]
+    const outcome = [...indexGroupOutcomes(rows).values()][0] ?? null
+    expect(describeAttempt(rows[1], outcome)).toBe(
+      "attempt 1 of 2 failed, and the next was interrupted",
+    )
+  })
+
   it("carries the selection reason into a successful attempt's sentence", () => {
     expect(
       describeAttempt(

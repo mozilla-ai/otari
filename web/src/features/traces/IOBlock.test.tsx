@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
 
-import { IOBlock } from "./IOBlock"
+import { hasFormattedForm, IOBlock } from "./IOBlock"
 
 // jsdom lays nothing out, so the class on the block that scrolls is the only
 // reachable expression of "this JSON scrolls sideways and stops at its edge"
@@ -81,5 +81,16 @@ describe("IOBlock", () => {
 
     expect(screen.queryByText("[object Object]")).not.toBeInTheDocument()
     expect(screen.getByText(/"id"/).closest("pre")).toBeInTheDocument()
+  })
+
+  it.each([
+    [[1, null], false],
+    [[], false],
+    [{ message: "done", files: ["a"] }, false],
+    [{ message: "done" }, true],
+    [[{ role: "user", content: "hi" }], true],
+    ['{"a":1}', true],
+  ])("offers Formatted for %j: %s", (value, expected) => {
+    expect(hasFormattedForm(value)).toBe(expected)
   })
 })

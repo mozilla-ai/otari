@@ -1648,6 +1648,21 @@ describe("state that must not outlive what produced it", () => {
 
       await stream.push(delta(" two"))
       await screen.findByText("one two")
+      expect(scrolledTo).not.toEqual([])
+
+      scrolledTo.length = 0
+      await stream.push(
+        JSON.stringify({
+          choices: [{ delta: {} }],
+          otari_tool_activity: {
+            type: "tool_call",
+            id: "call_1",
+            name: "web_search",
+            arguments: "{}",
+          },
+        }),
+      )
+      await screen.findByRole("button", { name: /web_search/ })
       const target = scrolledTo.at(-1)
       const composer = screen.getByLabelText("Message")
       expect(
@@ -1655,6 +1670,47 @@ describe("state that must not outlive what produced it", () => {
           composer.compareDocumentPosition(target) &
             Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy()
+    } finally {
+      Element.prototype.scrollIntoView = original
+      await stream.close()
+    }
+  })
+
+  it("stops following once the reader scrolls up, however little", async () => {
+    mockApi()
+    const stream = openStream()
+    const scrolledTo: Element[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolledTo.push(this)
+    }
+    try {
+      const user = userEvent.setup()
+      const { container } = renderPage()
+      await screen.findByText("Try a prompt.")
+      await user.type(await screen.findByLabelText("Message"), "hi")
+      await user.click(screen.getByRole("button", { name: "Send message" }))
+      await stream.push(delta("one"))
+      await screen.findByText("one")
+
+      Object.defineProperties(container, {
+        clientHeight: { value: 600 },
+        scrollHeight: { value: 1000 },
+      })
+      container.scrollTop = 400
+      fireEvent.scroll(container)
+      container.scrollTop = 370
+      fireEvent.scroll(container)
+      scrolledTo.length = 0
+      await stream.push(delta(" two"))
+      await screen.findByText("one two")
+      expect(scrolledTo).toEqual([])
+
+      container.scrollTop = 400
+      fireEvent.scroll(container)
+      await stream.push(delta(" three"))
+      await screen.findByText("one two three")
+      expect(scrolledTo).not.toEqual([])
     } finally {
       Element.prototype.scrollIntoView = original
       await stream.close()
@@ -1699,11 +1755,9 @@ describe("state that must not outlive what produced it", () => {
     await screen.findByText("Try a prompt.")
     const composer = await screen.findByLabelText("Message")
     await user.type(composer, "こんにち")
-    fireEvent.keyDown(composer, {
-      key: "Enter",
-      isComposing: true,
-      keyCode: 229,
-    })
+    fireEvent.keyDown(composer, { key: "Enter", isComposing: true })
+    // Safari ends the composition first and reports only the key code.
+    fireEvent.keyDown(composer, { key: "Enter", keyCode: 229 })
     expect(stream).not.toHaveBeenCalled()
     expect(composer).toHaveValue("こんにち")
 
@@ -1956,6 +2010,66 @@ describe("when a write fails", () => {
     expect(await screen.findByText("Old reply")).toBeInTheDocument()
     expect(await screen.findByLabelText("Message")).toHaveValue("one more")
     expect(stream).not.toHaveBeenCalled()
+  })
+
+  it("drops a conversation still opening when the reader starts a new chat", async () => {
+    const { fetchSpy } = mockApi({
+      consent: { store_conversations: true, store_comparisons: true },
+      conversations: {
+        data: [
+          {
+            id: "slow",
+            workspace_id: WORKSPACE_ID,
+            title: "Slow one",
+            model: "gpt-4o",
+            message_count: 1,
+            created_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+      },
+    })
+    const previous = fetchSpy.getMockImplementation()
+    let finishSlow = () => {}
+    const slow = new Promise<void>((resolve) => {
+      finishSlow = resolve
+    })
+    fetchSpy.mockImplementation(async (path, init) => {
+      if (!path.includes("/messages")) return previous?.(path, init) as never
+      await slow
+      return {
+        data: [{ role: "assistant", content: "Slow reply", attachments: [] }],
+      } as never
+    })
+    const stream = mockStream([delta("answered"), "[DONE]"])
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+    await user.type(await screen.findByLabelText("Message"), "first")
+    await user.click(screen.getByRole("button", { name: "Send message" }))
+    await screen.findByText("answered")
+
+    await user.click(screen.getByRole("button", { name: "History" }))
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: /^Slow one/,
+      }),
+    )
+    await user.click(screen.getByRole("button", { name: "New chat" }))
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "New chat",
+      }),
+    )
+    await user.type(await screen.findByLabelText("Message"), "second")
+    await user.click(screen.getByRole("button", { name: "Send message" }))
+    expect(await screen.findByText("second")).toBeInTheDocument()
+    expect(stream).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      finishSlow()
+    })
+    expect(screen.queryByText("Slow reply")).not.toBeInTheDocument()
+    expect(screen.getByText("second")).toBeInTheDocument()
   })
 
   it("shows the conversation picked last when an earlier one arrives after it", async () => {

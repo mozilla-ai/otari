@@ -181,12 +181,8 @@ export function shouldFollowToBottom(params: {
 }
 
 /**
- * A copy of `turns` without the replies that failed before they said anything.
- *
- * Such a turn records the refusal rather than an answer, so sending it back puts
- * an empty assistant message in the next request, which some providers refuse,
- * and saving it stores a blank reply. The question that got no answer stays, so
- * the history still reads as what was asked.
+ * The turns without replies that have no text: some providers refuse a request
+ * holding an empty assistant message.
  */
 export function withoutFailedReplies(turns: ChatTurn[]): ChatTurn[] {
   return turns.filter(

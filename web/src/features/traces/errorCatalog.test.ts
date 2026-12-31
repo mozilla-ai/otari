@@ -59,6 +59,11 @@ describe("the error catalog", () => {
       "Correct the parameters of the get_weather tool in your agent's request.",
     ],
     [
+      "Invalid schema for function '1-weather': schema must be of type object.",
+      "invalid-tool-schema",
+      "Correct the parameters of the 1-weather tool in your agent's request.",
+    ],
+    [
       "input length and `max_tokens` exceed context limit: 199211 + 20000 > 204698",
       "context-overflow-with-output",
       "Compact or shorten the conversation, then send it again.",

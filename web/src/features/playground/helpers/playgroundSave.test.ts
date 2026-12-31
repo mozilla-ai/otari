@@ -109,6 +109,18 @@ describe("buildConversationRequest", () => {
     })
     expect(failed.messages).toEqual([{ role: "user", content: "hi" }])
   })
+
+  it("keeps the reasoning of a reply stopped before its answer began", () => {
+    const stopped = buildConversationRequest({
+      workspaceId: "ws-1",
+      model: "openai:gpt-4o",
+      turns: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "", reasoning: "weighing it" },
+      ],
+    })
+    expect(stopped.messages[1]?.reasoning).toBe("weighing it")
+  })
 })
 
 describe("findRatedExchange", () => {
@@ -137,20 +149,27 @@ describe("findRatedExchange", () => {
     expect(findRatedExchange([question, answerA], [question])).toBeUndefined()
   })
 
+  it("is undefined when an answer broke off with an error", () => {
+    const failed: ChatTurn = {
+      ...answerB,
+      error: { message: "stream lost", code: "" },
+    }
+    expect(
+      findRatedExchange([question, answerA], [question, failed]),
+    ).toBeUndefined()
+  })
+
   it("is undefined when nothing was asked", () => {
     expect(findRatedExchange([], [])).toBeUndefined()
   })
 
   it("pairs each panel's answer to its own copy of the latest question", () => {
-    // Changing one panel's model clears that panel and keeps the other's
-    // history, so the next question sits at a different index in each. Indexing
-    // both panels from A's copy would answer the new question with B's reply to
-    // the earlier one.
     const earlier: ChatTurn = { role: "user", content: "earlier" }
+    const earlierAnswer: ChatTurn = { role: "assistant", content: "B before" }
     expect(
       findRatedExchange(
         [question, answerA],
-        [earlier, answerB, question, answerB],
+        [earlier, earlierAnswer, question, answerB],
       ),
     ).toEqual({ question: "which?", answerA: "A says", answerB: "B says" })
   })

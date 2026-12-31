@@ -14,7 +14,6 @@ import type {
   SavePlaygroundConversationRequest,
 } from "@/client"
 
-import { withoutFailedReplies } from "./playgroundTurns"
 import type { ChatTurn } from "./playgroundTypes"
 
 /** The longest title kept before it is truncated for the history list. */
@@ -36,6 +35,11 @@ export function buildConversationTitle(turns: ChatTurn[]): string {
     : firstQuestion
 }
 
+/** A reply stopped while the model was thinking still has its reasoning. */
+function hasSomethingToKeep(turn: ChatTurn): boolean {
+  return turn.role !== "assistant" || !!turn.content || !!turn.reasoning
+}
+
 /** The request body that stores one panel's transcript. */
 export function buildConversationRequest(params: {
   workspaceId: string
@@ -46,9 +50,7 @@ export function buildConversationRequest(params: {
     workspace_id: params.workspaceId,
     model: params.model,
     title: buildConversationTitle(params.turns),
-    // A reply that failed before it said anything records a refusal, not an
-    // answer: storing it would show a blank reply after a reload.
-    messages: withoutFailedReplies(params.turns).map((turn) => ({
+    messages: params.turns.filter(hasSomethingToKeep).map((turn) => ({
       role: turn.role,
       content: turn.content,
       ...(turn.reasoning === undefined ? {} : { reasoning: turn.reasoning }),
@@ -93,13 +95,10 @@ export interface RatedExchange {
  * The latest question and both answers to it, or undefined when there is
  * nothing rateable yet.
  *
- * Each panel's own last question is the anchor, and the two must be the same
- * question: a panel whose model changed starts a new transcript while the other
- * keeps its history, so the panels are not always the same number of turns deep
- * and a shared index would find one panel's answer to an earlier question.
- * Each panel's first assistant turn after its own question is its answer.
- * Undefined when either panel has not answered, which is what keeps the rating
- * bar from recording half a comparison.
+ * Each panel is read from its own last question: changing one panel's model
+ * restarts that panel only, so the two can be a different number of turns deep.
+ * Undefined when either panel has not answered or its answer broke off with an
+ * error, which is what keeps the rating bar from recording half a comparison.
  */
 export function findRatedExchange(
   turnsA: ChatTurn[],
@@ -115,13 +114,14 @@ export function findRatedExchange(
 
   const answerA = turnsA
     .slice(questionIndexA + 1)
-    .find((turn) => turn.role === "assistant")?.content
+    .find((turn) => turn.role === "assistant")
   const answerB = turnsB
     .slice(questionIndexB + 1)
-    .find((turn) => turn.role === "assistant")?.content
-  if (!answerA || !answerB) return undefined
+    .find((turn) => turn.role === "assistant")
+  if (!answerA?.content || !answerB?.content) return undefined
+  if (answerA.error || answerB.error) return undefined
 
-  return { question, answerA, answerB }
+  return { question, answerA: answerA.content, answerB: answerB.content }
 }
 
 /** The request body that records one rated exchange. */
