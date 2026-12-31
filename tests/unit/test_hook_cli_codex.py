@@ -416,7 +416,7 @@ _PATCH_SNIPPET = f"await tools.apply_patch(`{_PATCH}`)"
                 "name": "shell",
                 "arguments": json.dumps({"command": f"applypatch <<'EOF'\n{_PATCH}\nEOF"}),
             },
-            [f"applypatch <<'EOF'\n{_PATCH}\nEOF", "ls"],
+            ["applypatch <<'EOF'\nEOF\n", "ls"],
         ),
         (
             {
