@@ -2,7 +2,7 @@
 
 In this tutorial you run Otari on your own machine with Docker Compose, connect
 it to OpenAI, and send your first request through it. For a throwaway container
-with no clone, see the [README quickstart](https://github.com/mozilla-ai/otari/blob/69a2d6ec6837b59cb8268762e2b5eb8f6be4b4cf/README.md#quickstart) instead.
+with no clone, see the [README quickstart](https://github.com/mozilla-ai/otari/blob/506222edef94e94f37fbf3a1fd9b8755e7b1a264/README.md#quickstart) instead.
 
 You need:
 
