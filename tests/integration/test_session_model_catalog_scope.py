@@ -1015,16 +1015,18 @@ def test_a_hosted_provider_that_serves_unlisted_models_flags_them_deployment_man
     The flag, the session listing, the single-model read, and the
     rate-override gate all say so.
     """
-    bind_model_provider(
-        client,
-        HostedModelProvider("openai", models={"openai": {"gpt-4o-mini"}}, serves_unlisted={"openai"}),
-    )
+    provider = HostedModelProvider("openai", models={"openai": {"gpt-4o-mini"}}, serves_unlisted={"openai"})
+    bind_model_provider(client, provider)
     _disable_alpha_openai_in_alpha_two(world, db_session_factory)
 
     headers = _api_key_header(client, world)
     listed = _listing_with_key(client, headers)
     assert listed[_LISTED_AS[_OPENAI_MODEL]]["deployment_managed"] is True
     assert listed[_LISTED_AS[_OPENAI_OTHER]]["deployment_managed"] is True
+    # The roster names gpt-4o-mini, so marking it must not ask the port; only
+    # the unlisted gpt-4o needs the per-model decision.
+    assert ("openai", "gpt-4o") in provider.credential_asks
+    assert "gpt-4o-mini" not in {model for _, model in provider.credential_asks}
     session_listed = _listing_as(client, world, "alpha_owner")
     assert session_listed[_LISTED_AS[_OPENAI_MODEL]]["deployment_managed"] is True
     assert session_listed[_LISTED_AS[_OPENAI_OTHER]]["deployment_managed"] is True
@@ -1043,6 +1045,54 @@ def test_a_hosted_provider_that_serves_unlisted_models_flags_them_deployment_man
             assert written.status_code == status.HTTP_403_FORBIDDEN, written.text
     finally:
         client.cookies.clear()
+
+
+def test_an_unlisted_hosted_offerings_declarations_follow_the_deployment_key(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """An unlisted model served on the deployment's key declares as the deployment's.
+
+    The deployment advertises only gpt-4o-mini of openai but serves unlisted
+    models. Alpha's openai key is disabled in Alpha's second workspace, so
+    viewing that workspace the deployment's key serves both models there even
+    though the roster does not name gpt-4o. Alpha's key declares zero data
+    retention, but that declaration is not the serving key's, so neither
+    offering may claim it, and the metadata override is the deployment's.
+    """
+    bind_model_provider(
+        client,
+        HostedModelProvider("openai", models={"openai": {"gpt-4o-mini"}}, serves_unlisted={"openai"}),
+    )
+    _disable_alpha_openai_in_alpha_two(world, db_session_factory)
+    session = db_session_factory()
+    try:
+        key = session.get(OrgProviderKey, world.keys["alpha_openai"])
+        assert key is not None
+        key.zero_data_retention = True
+        session.commit()
+    finally:
+        session.close()
+
+    params = {"workspace_id": str(world.workspaces["alpha_two"])}
+    offerings: dict[str, dict[str, Any]] = {}
+    client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_owner"])
+    try:
+        grouped = client.get(f"{API_ROOT}/catalog/models", params=params)
+        assert grouped.status_code == status.HTTP_200_OK, grouped.text
+        for entry in grouped.json()["models"]:
+            detail = client.get(f"{API_ROOT}/catalog/models/{entry['id']}", params=params)
+            assert detail.status_code == status.HTTP_200_OK, detail.text
+            for offering in detail.json()["offerings"]:
+                offerings[offering["selector"]] = offering
+    finally:
+        client.cookies.clear()
+    for selector in (_OPENAI_MODEL, _OPENAI_OTHER):
+        offering = offerings[selector]
+        assert offering["credential"] == "hosted"
+        assert offering["zero_data_retention"] is False
+        assert offering["data_locations"] == []
+        assert offering["metadata_override_owner"] == "deployment"
+        assert offering["metadata_override"] is None
 
 
 @pytest.mark.parametrize(

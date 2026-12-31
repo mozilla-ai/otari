@@ -30,11 +30,13 @@ class HostedModelProvider:
         self.serves_unlisted = frozenset(serves_unlisted)
         self.error = error
         self.asked_for: list[uuid.UUID | None] = []
+        self.credential_asks: list[tuple[str, str | None]] = []
 
     async def resolve_hosted_credential(
         self, *, organization_id: uuid.UUID, workspace_id: uuid.UUID | None, provider: str, model: str | None
     ) -> HostedCredential | None:
         del organization_id, workspace_id
+        self.credential_asks.append((provider, model))
         if provider not in self.providers:
             return None
         roster = self.models.get(provider)
