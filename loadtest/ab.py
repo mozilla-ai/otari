@@ -546,7 +546,7 @@ def statements(directory: Path, variant: str) -> None:
             # and anything run less than once every other request.
             rows = conn.execute(
                 """
-                SELECT calls, left(regexp_replace(query, '\\s+', ' ', 'g'), 110)
+                SELECT calls, regexp_replace(query, '\\s+', ' ', 'g')
                 FROM pg_stat_statements
                 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = %s)
                   AND query NOT LIKE '%%pg_stat%%' AND query NOT LIKE '%%budget_reservations r JOIN users%%'
@@ -612,9 +612,16 @@ def _statements(directory: Path, mode: str) -> dict | None:
     paths = {v: directory / f"statements-{v}-{mode}.json" for v in VARIANTS}
     if not all(path.exists() for path in paths.values()):
         return None
-    per_query = {v: {query: n for n, query in json.loads(paths[v].read_text())} for v in VARIANTS}
+    per_query: dict[str, dict[str, float]] = {v: {} for v in VARIANTS}
+    for v in VARIANTS:
+        for n, query in json.loads(paths[v].read_text()):
+            per_query[v][query] = per_query[v].get(query, 0) + n
     changed = [
-        {"query": query, "base": round(per_query["base"].get(query, 0)), "head": round(per_query["head"].get(query, 0))}
+        {
+            "query": f"{query[:110]}…" if len(query) > 110 else query,
+            "base": round(per_query["base"].get(query, 0)),
+            "head": round(per_query["head"].get(query, 0)),
+        }
         for query in sorted(set(per_query["base"]) | set(per_query["head"]))
         if round(per_query["base"].get(query, 0)) != round(per_query["head"].get(query, 0))
     ]

@@ -28,7 +28,7 @@ import uuid
 from typing import Any
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from gateway.adapters.content_key_adapter import (
     KMS_WRAPPER,
@@ -164,6 +164,33 @@ async def run(kms: Any, key_a: str, key_b: str, alias: str) -> None:
     )
 
 
+def _schedule_deletion(kms: Any, alias: str, keys: list[str], alias_created: bool) -> bool:
+    """Schedules every key created so far for deletion, and says whether all of it worked.
+
+    Each key is handled on its own, so one failure does not leave the rest enabled.
+    """
+    cleanup_failed = False
+    if alias_created:
+        try:
+            kms.delete_alias(AliasName=alias)
+        except (BotoCoreError, ClientError) as exc:
+            cleanup_failed = True
+            print(f"Could not delete {alias}: {exc}", flush=True)
+    scheduled = 0
+    for key in keys:
+        try:
+            kms.schedule_key_deletion(KeyId=key, PendingWindowInDays=7)
+            scheduled += 1
+        except (BotoCoreError, ClientError) as exc:
+            cleanup_failed = True
+            print(f"Could not schedule deletion of {key}: {exc}", flush=True)
+    if cleanup_failed:
+        print(f"Cleanup INCOMPLETE: {scheduled} of {len(keys)} test keys scheduled for deletion", flush=True)
+    else:
+        print(f"Cleanup: {scheduled} test keys scheduled for deletion in 7 days", flush=True)
+    return cleanup_failed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--profile", required=True, help="The AWS profile to use.")
@@ -176,27 +203,23 @@ def main() -> int:
         print(f"Refusing: the profile resolves to account {account}, not {args.account}")
         return 2
     kms = aws.client("kms")
-    key_a = kms.create_key(Description="otari live check A (throwaway)")["KeyMetadata"]["KeyId"]
-    key_b = kms.create_key(Description="otari live check B (throwaway)")["KeyMetadata"]["KeyId"]
     alias = f"alias/otari-live-check-{uuid.uuid4().hex[:8]}"
-    kms.create_alias(AliasName=alias, TargetKeyId=key_a)
-    print(f"Created two throwaway keys and {alias} in {account} ({args.region})", flush=True)
+    created: list[str] = []
+    alias_created = False
     try:
+        key_a = kms.create_key(Description="otari live check A (throwaway)")["KeyMetadata"]["KeyId"]
+        created.append(key_a)
+        key_b = kms.create_key(Description="otari live check B (throwaway)")["KeyMetadata"]["KeyId"]
+        created.append(key_b)
+        kms.create_alias(AliasName=alias, TargetKeyId=key_a)
+        alias_created = True
+        print(f"Created two throwaway keys and {alias} in {account} ({args.region})", flush=True)
         asyncio.run(run(kms, key_a, key_b, alias))
     finally:
-        try:
-            kms.delete_alias(AliasName=alias)
-        except ClientError as exc:
-            print(f"Could not delete {alias}: {exc.response['Error']['Code']}")
-        for key in (key_a, key_b):
-            try:
-                kms.schedule_key_deletion(KeyId=key, PendingWindowInDays=7)
-            except ClientError as exc:
-                print(f"Could not schedule deletion of a test key: {exc.response['Error']['Code']}")
-        print("Cleanup: alias deleted, both test keys scheduled for deletion in 7 days", flush=True)
+        cleanup_failed = _schedule_deletion(kms, alias, created, alias_created)
     failed = [name for name, ok, _ in results if not ok]
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
-    return 1 if failed else 0
+    return 1 if failed or cleanup_failed else 0
 
 
 if __name__ == "__main__":

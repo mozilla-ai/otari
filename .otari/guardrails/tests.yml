@@ -13,7 +13,7 @@ gates:
     require: ["tests/unit/test_gateway_cli.py"]
     message: >-
       You touched the CLI; run tests/unit/test_gateway_cli.py before
-      finishing (see AGENTS.md, "Change validation checklist").
+      finishing (see AGENTS.md, "Commands & Checks").
 
   - id: agent-cli-changed-needs-tests
     type: command_if_changed
@@ -23,5 +23,4 @@ gates:
     require: ["tests/unit/test_otari_agent_cli.py"]
     message: >-
       You touched the otari CLI; run tests/unit/test_otari_agent_cli.py
-      and the hook tests before finishing (see AGENTS.md, "Change Validation
-      Checklist").
+      and the hook tests before finishing (see AGENTS.md, "Commands & Checks").

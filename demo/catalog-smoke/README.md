@@ -45,6 +45,6 @@ models are pulled and priced when the key is added.
 
 ## Mail
 
-`mail_transport: console` writes every mail to `.state/gateway.log` instead
-of sending it. An invitation sent from Members lands there with its accept
-link, which is how the seed verified the two Acme accounts.
+Every mail lands in `.state/mail.txt` instead of a mailbox. An invitation sent
+from Members arrives there within about 30 seconds, with its accept link, which
+is how the seed admits the two Acme accounts. `--reset` empties it.

@@ -21,10 +21,10 @@ any-vector/tests/
 htmlcov/
 
 # Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
+**/__pycache__/
+**/*.py[cod]
+**/*$py.class
+**/*.so
 .Python
 build/
 develop-eggs/
@@ -90,11 +90,11 @@ dmypy.json
 .ruff_cache/
 
 # Environment files (security - don't copy secrets)
-.env
-.env.*
-*.pem
-*.key
-service_account.json
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/service_account.json
 
 # Docker files (keep Dockerfile in context)
 .dockerignore

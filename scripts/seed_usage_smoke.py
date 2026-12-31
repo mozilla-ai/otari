@@ -85,6 +85,7 @@ if db.query(ModelPricing).filter(ModelPricing.model_key == gateway_tool_pricing_
             model_key=gateway_tool_pricing_key("web_search"),
             input_price_per_million=(TOOL_UNIT_RATES["web_search"] or 0.0) * 1_000_000,
             output_price_per_million=0.0,
+            unit="request",
             effective_at=datetime.now(UTC) - timedelta(days=60),
         )
     )
@@ -113,7 +114,8 @@ for _ in range(1500):
     kid, owner = rng.choice(KEYS)
     prompt = rng.randint(200, 4000)
     completion = 0 if is_error else rng.randint(50, 1500)
-    cache_read = rng.choice([0, 0, 0, rng.randint(100, 2000)])
+    # Cache reads are part of the prompt.
+    cache_read = rng.choice([0, 0, 0, rng.randint(100, prompt)])
 
     tool_meters: dict[str, dict[str, float]] = {}
     tool_lines: list[dict[str, float | int | str]] = []

@@ -63,9 +63,8 @@ jobs:
     # `pnpm install` records the package manager that wrote the lockfile under
     # `packageManagerDependencies`, and an entry for the standalone `@pnpm/exe`
     # distribution is not what the pinned pnpm writes. The diff check further
-    # down then fails on a section nobody meant to touch, as a 25-line YAML hunk
-    # (see AGENTS.md and web/pnpm-workspace.yaml). Name the entry and the fix here, where the failure can
-    # still say what it is.
+    # down then fails on a section nobody meant to touch, as a 25-line YAML hunk.
+    # Name the entry and the fix here, where the failure can still say what it is.
     #
     # A section this cannot read passes, since the diff check below still catches
     # the churn; this step only exists to explain it.
@@ -102,7 +101,7 @@ jobs:
         )
         print(
             "::error::Remove the entry from packageManagerDependencies, and the package and "
-            "snapshot blocks it pulls in, then commit (see AGENTS.md and web/pnpm-workspace.yaml)."
+            "snapshot blocks it pulls in, then commit."
         )
         raise SystemExit(1)
         PY

@@ -9,6 +9,7 @@ cannot detect by running.
 
 import importlib.util
 import json
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -229,3 +230,28 @@ def test_mock_is_dialed_through_the_host_alias_when_bound_for_a_container() -> N
     with smoke.mock_provider("key", smoke.ALL_INTERFACES) as server:
         url = smoke.peer_base_url(server, smoke.ALL_INTERFACES)
         assert url == f"http://{smoke.CONTAINER_HOST_ALIAS}:{server.server_address[1]}"
+
+
+def test_a_container_that_fails_to_start_is_removed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    def docker(args: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "port is already allocated")
+
+    monkeypatch.setattr(smoke, "_docker", docker)
+    monkeypatch.setattr(smoke.shutil, "which", lambda _: "/usr/bin/docker")
+
+    with pytest.raises(smoke.SmokeFailure, match="port is already allocated"):
+        with smoke.gateway_container(
+            image="otari:test",
+            config_path=tmp_path / "config.yml",
+            port=8000,
+            base_url="http://127.0.0.1:8000",
+            log_path=tmp_path / "log",
+            secrets_env={},
+        ):
+            pass
+
+    run = next(args for args in calls if args[0] == "run")
+    assert calls[-1] == ["rm", "--force", run[run.index("--name") + 1]]

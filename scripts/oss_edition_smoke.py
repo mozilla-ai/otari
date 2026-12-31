@@ -400,6 +400,8 @@ def gateway_container(
         _docker(["rm", "--force", name])
         raise SmokeFailure(f"'docker run' did not answer within {DOCKER_TIMEOUT_SECONDS}s")
     if started.returncode != 0:
+        # A container that failed to start still exists.
+        _docker(["rm", "--force", name])
         raise SmokeFailure(f"'docker run' exited {started.returncode}: {started.stderr.strip()}")
     try:
         _await_container_health(name, base_url)

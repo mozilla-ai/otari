@@ -17,15 +17,30 @@ on:
       - 'scripts/**'
       # A unit test renders the release notes from this config.
       - 'cliff.toml'
-      # A unit test runs this workflow's shell steps.
-      - '.github/workflows/otari-release.yml'
-      # A unit test runs the dashboard workflow's lockfile check.
-      - '.github/workflows/otari-dashboard.yml'
+      # Unit tests run the workflows' shell steps and read every uv pin.
+      - '.github/workflows/**'
+      - '.github/actions/**'
+      # A unit test runs both ask scripts.
+      - 'demo/code-exec/ask.sh'
+      - 'demo/web-search/ask.sh'
       # A unit test checks that the repository's own guardrail gates still fire.
       - '.otari/**'
+      # Other files the unit tests read.
+      - 'README*.md'
+      - 'CONTRIBUTING.md'
+      - 'docs/public/**'
+      - 'docs/code-execution-protocol.md'
+      - 'plugins/**'
+      - '.claude-plugin/**'
+      - 'web/public/**'
+      - 'web/src/shared/helpers/brandMarks.ts'
+      - 'Dockerfile'
+      - 'loadtest/uv-tools.Dockerfile'
+      - 'loadtest/ab.py'
+      - 'skills/otari-setup/SKILL.md'
+      - 'alembic.ini'
       - 'pyproject.toml'
       - 'uv.lock'
-      - '.github/workflows/otari-tests.yml'
   pull_request:
     branches: [ main ]
     paths:
@@ -42,15 +57,30 @@ on:
       - 'scripts/**'
       # A unit test renders the release notes from this config.
       - 'cliff.toml'
-      # A unit test runs this workflow's shell steps.
-      - '.github/workflows/otari-release.yml'
-      # A unit test runs the dashboard workflow's lockfile check.
-      - '.github/workflows/otari-dashboard.yml'
+      # Unit tests run the workflows' shell steps and read every uv pin.
+      - '.github/workflows/**'
+      - '.github/actions/**'
+      # A unit test runs both ask scripts.
+      - 'demo/code-exec/ask.sh'
+      - 'demo/web-search/ask.sh'
       # A unit test checks that the repository's own guardrail gates still fire.
       - '.otari/**'
+      # Other files the unit tests read.
+      - 'README*.md'
+      - 'CONTRIBUTING.md'
+      - 'docs/public/**'
+      - 'docs/code-execution-protocol.md'
+      - 'plugins/**'
+      - '.claude-plugin/**'
+      - 'web/public/**'
+      - 'web/src/shared/helpers/brandMarks.ts'
+      - 'Dockerfile'
+      - 'loadtest/uv-tools.Dockerfile'
+      - 'loadtest/ab.py'
+      - 'skills/otari-setup/SKILL.md'
+      - 'alembic.ini'
       - 'pyproject.toml'
       - 'uv.lock'
-      - '.github/workflows/otari-tests.yml'
   workflow_dispatch:
 
 # A new push to a pull request supersedes its older run.

@@ -65,6 +65,8 @@ jobs:
           TAG: ${{ steps.ver.outputs.tag }}
         run: |
           set -euo pipefail
+          # Without this, a failed call inside $() below does not stop the loop.
+          shopt -s inherit_errexit
 
           if [[ "$TAG" == *-* ]]; then
             PREV_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$TAG^" 2>/dev/null || true)"
