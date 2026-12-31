@@ -155,11 +155,16 @@ export function EditHostedProviderForm({
     // drops the secret options without a word, where a save refuses them.
     const sendsClientArgs =
       clientArgsChanged || (apiBaseChanged && provider.client_args !== null)
+    // A typed key goes only to the address shown, whatever is stored by now.
+    const sendsApiBase =
+      apiBaseChanged ||
+      (draft.apiKey !== "" &&
+        draft.apiBase.trim() === (provider.api_base ?? "").trim())
     return {
       provider: provider.provider,
       name: provider.name,
       ...(draft.apiKey === "" ? {} : { api_key: draft.apiKey }),
-      ...(apiBaseChanged ? { api_base: draft.apiBase.trim() || null } : {}),
+      ...(sendsApiBase ? { api_base: draft.apiBase.trim() || null } : {}),
       ...(sendsClientArgs ? { client_args: clientArgsOf(draft) } : {}),
     }
   }

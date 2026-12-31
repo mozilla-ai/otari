@@ -141,11 +141,12 @@ export function ProviderModelsPanel({
   // The last refresh's outcome, worth a sentence either way: silence after a
   // press reads as a button that did nothing. Cleared by the next change made
   // here, so it never describes a list that has moved on.
-  const outcome = refreshModels.data
-    ? refreshOutcome(refreshModels.data, "models")
-    : refreshPricing.data
-      ? refreshOutcome(refreshPricing.data, "pricing")
-      : undefined
+  const outcome = [
+    refreshModels.data && refreshOutcome(refreshModels.data, "models"),
+    refreshPricing.data && refreshOutcome(refreshPricing.data, "pricing"),
+  ]
+    .filter(Boolean)
+    .join(" ")
   const clearOutcome = () => {
     // Resetting one in flight would drop its spinner and its answer.
     if (!refreshModels.isPending) refreshModels.reset()

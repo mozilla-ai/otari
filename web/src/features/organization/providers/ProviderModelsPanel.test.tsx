@@ -580,6 +580,28 @@ describe("ProviderModelsPanel", () => {
     ).toBeInTheDocument()
   })
 
+  it("says what both refreshes did when they ran together", async () => {
+    let answer = () => {}
+    const refreshing = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    mockApi({ refresh: { added: [], repriced: [], count: 1 }, refreshing })
+    const user = userEvent.setup()
+    await renderPanel()
+
+    await user.click(
+      await screen.findByRole("button", { name: /Refresh models/ }),
+    )
+    await user.click(screen.getByRole("button", { name: /Refresh pricing/ }))
+    answer()
+
+    expect(
+      await screen.findByText(
+        "The provider lists nothing new. Every default rate is already current.",
+      ),
+    ).toBeInTheDocument()
+  })
+
   it("steps back from a page its last model left", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       jsonResponse({ count: 25, data: [], type_counts: {} }),
