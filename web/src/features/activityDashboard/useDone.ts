@@ -17,7 +17,7 @@ const dayKey = (workspace: string, session: string, time: number) =>
   `${workspace}:${session}:${startOfDay(time)}`
 
 /** What each session did in tools, by day. */
-export function doneByDay({ sessions, tools, runs }: TraceActivityTools) {
+function doneByDay({ sessions, tools, runs }: TraceActivityTools) {
   const counts = new Map<string, Map<number, number>>()
   runs.session.forEach((session, i) => {
     const key = dayKey(
