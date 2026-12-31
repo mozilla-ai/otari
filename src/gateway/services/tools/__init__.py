@@ -21,6 +21,7 @@ from gateway.services.tools._code_execution_declarations import (
     provider_attempt_kwargs,
     provider_runs_code_natively,
     resolve_code_executor_preference,
+    resolve_request_code_executor,
     with_native_code_execution_tool,
     with_typed_code_execution_tool,
 )
@@ -387,6 +388,7 @@ __all__ = [
     "read_web_search_max_uses",
     "refuse_shadowed_builtin_tools",
     "resolve_code_executor_preference",
+    "resolve_request_code_executor",
     "with_native_code_execution_tool",
     "with_provider_web_searches",
     "with_typed_code_execution_tool",

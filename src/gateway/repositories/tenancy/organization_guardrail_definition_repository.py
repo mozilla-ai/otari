@@ -50,7 +50,7 @@ class OrganizationGuardrailDefinitionRepository(BaseRepository[OrganizationGuard
         return list(result.scalars().all())
 
     async def get_in_organization(
-        self, definition_id: uuid.UUID, organization_id: uuid.UUID, *, for_update: bool = False
+        self, definition_id: uuid.UUID, organization_id: uuid.UUID, *, for_update: bool = False, refresh: bool = False
     ) -> OrganizationGuardrailDefinition | None:
         """The tenant predicate is in the query, so a foreign id cannot be distinguished from an
         absent one.
@@ -61,6 +61,8 @@ class OrganizationGuardrailDefinitionRepository(BaseRepository[OrganizationGuard
         )
         if for_update:
             statement = statement.with_for_update()
+        if refresh:
+            statement = statement.execution_options(populate_existing=True)
         result = await self.db.execute(statement)
         return result.scalar_one_or_none()
 

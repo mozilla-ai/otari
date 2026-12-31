@@ -73,7 +73,7 @@ def parse_tool_arguments(name: str, raw: str | None) -> dict[str, Any] | None:
     """
     try:
         parsed = json.loads((raw or "").strip() or "{}")
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         parsed = None
     if isinstance(parsed, dict):
         return parsed

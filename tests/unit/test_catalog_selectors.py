@@ -1045,7 +1045,7 @@ def test_a_bare_old_id_reaches_its_plus_tier_under_the_same_rule_as_the_id() -> 
         selectors.reset_selector_index()
 
 
-def test_a_dashed_version_reaches_an_organizations_own_key_first() -> None:
+def test_a_dashed_version_answers_like_the_dotted_one_for_an_organization() -> None:
     deployment = [selectors.OfferingRow("groq:foo-1.5", "groq", "groq", 0.1)]
     own = [selectors.OfferingRow("together:foo-1.5", "together", "together", 0.2)]
     union: dict[str, tuple[str, tuple[str, ...]]] = {

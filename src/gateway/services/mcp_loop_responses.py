@@ -84,6 +84,14 @@ def is_caller_run_call(item: Any) -> bool:
     return kind in ("custom_tool_call", "local_shell_call", "apply_patch_call", "computer_call")
 
 
+def _awaits_caller(item: Any) -> bool:
+    """An item only the caller can answer, so no further round may run."""
+    kind = getattr(item, "type", None)
+    if kind == "tool_search_call":
+        return getattr(item, "execution", None) == "client"
+    return kind == "mcp_approval_request" or is_caller_run_call(item)
+
+
 def _split_function_calls(
     output: list[Any],
     pool: ToolBackend,
@@ -92,7 +100,7 @@ def _split_function_calls(
     has_foreign = False
     for item in output:
         if getattr(item, "type", None) != "function_call":
-            has_foreign = has_foreign or is_caller_run_call(item)
+            has_foreign = has_foreign or _awaits_caller(item)
             continue
         if not getattr(item, "namespace", None) and pool.owns_tool(item.name):
             owned.append(item)
@@ -590,7 +598,13 @@ class _ResponsesToolLoopStrategy:
                 state.compaction_items[output_index] = item
             if item is not None and isinstance(output_index, int) and getattr(item, "type", None) == "reasoning":
                 state.reasoning_items[output_index] = item
-            if item is not None and is_caller_run_call(item):
+            # A shell's ``environment`` can be null until the item is done.
+            undecided = (
+                etype == "response.output_item.added"
+                and getattr(item, "type", None) == "shell_call"
+                and getattr(item, "environment", None) is None
+            )
+            if item is not None and not undecided and _awaits_caller(item):
                 state.has_caller_call = True
             if (
                 etype == "response.output_item.added"

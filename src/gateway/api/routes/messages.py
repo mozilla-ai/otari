@@ -941,6 +941,7 @@ async def create_message(
                 dialect=adapter.name,
                 code_execution_header=code_execution_header,
                 workspace_executor=target.workspace_executor,
+                container_id=request.container,
             ),
             provider_container=provider_container_requested(
                 request.tools,
@@ -949,6 +950,7 @@ async def create_message(
                 dialect=adapter.name,
                 code_execution_header=code_execution_header,
                 workspace_executor=target.workspace_executor,
+                container_id=request.container,
             ),
         )
         container_inputs.extend(stats.container_inputs)

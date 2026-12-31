@@ -458,7 +458,7 @@ _STREAMED_INPUT_BLOCKS = frozenset({"tool_use", "server_tool_use", "mcp_tool_use
 def _parsed_stream_input(state: _MessagesStreamState, spec: dict[str, Any]) -> dict[str, Any]:
     try:
         value = json.loads(state.tool_use_json_bufs.get(spec["index"], "") or "{}")
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
 

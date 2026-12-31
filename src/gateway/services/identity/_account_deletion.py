@@ -125,6 +125,7 @@ class AccountDeletionService:
                 continue
             break
         else:
+            logger.error("Account deletion gave up after %d attempts: new end users kept appearing", _ERASURE_ATTEMPTS)
             raise AccountErasureFailedError
         logger.warning(
             "Account deleted at its owner's request: account=%s organizations_released=%d",

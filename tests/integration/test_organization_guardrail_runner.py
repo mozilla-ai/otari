@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.guardrails import OrganizationGuardrailDefinition
 from gateway.models.tenancy import Organization
-from gateway.repositories.tenancy import OrganizationRepository
+from gateway.repositories.tenancy import OrganizationGuardrailDefinitionRepository, OrganizationRepository
 from gateway.services.tenancy import organization_guardrail_runner as runner
 
 pytestmark = pytest.mark.asyncio
@@ -576,3 +576,112 @@ async def test_a_slow_save_does_not_undo_a_later_one(
         assert runner.build_state(organization_id, definition_id, definition.updated_at) == "built"
     else:
         assert runner.handle(organization_id, definition_id) is None
+
+
+def _the_next_reread_answers_late(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Returns the events that say the next reread has its row, and let it answer."""
+    read, answer = asyncio.Event(), asyncio.Event()
+    original = OrganizationGuardrailDefinitionRepository.get_in_organization
+
+    async def get(self: Any, *args: Any, **kwargs: Any) -> Any:
+        row = await original(self, *args, **kwargs)
+        if not read.is_set():
+            read.set()
+            await answer.wait()
+        return row
+
+    monkeypatch.setattr(OrganizationGuardrailDefinitionRepository, "get_in_organization", get)
+    return read, answer
+
+
+@pytest.mark.parametrize("answered", ["while the enable builds", "after the enable built", "after a refresh built"])
+async def test_a_disable_read_late_does_not_drop_the_enable_that_followed(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch, answered: str
+) -> None:
+    organization = await _organization(async_db, slug="re-enabled")
+    definition = await _definition(async_db, organization, name="lakera", enabled=False)
+    organization_id, definition_id = organization.id, definition.id
+    await async_db.commit()
+    building, finish = _first_build_waits(monkeypatch)
+    if answered != "while the enable builds":
+        finish.set()
+    read, answer = _the_next_reread_answers_late(monkeypatch)
+
+    async with AsyncSession(async_db.bind, expire_on_commit=False) as other:
+        disable = asyncio.create_task(runner.rebuild_definition(UnitOfWork(other), organization_id, definition_id))
+        await asyncio.wait_for(read.wait(), 10)
+        definition.enabled = True
+        definition.updated_at = datetime.now(UTC)
+        await async_db.commit()
+        if answered == "after a refresh built":
+            await _refresh(async_db)
+        enable = asyncio.create_task(runner.rebuild_definition(UnitOfWork(async_db), organization_id, definition_id))
+        try:
+            if answered == "while the enable builds":
+                assert await asyncio.to_thread(building.wait, 10)
+            else:
+                await enable
+            answer.set()
+            await disable
+        finally:
+            answer.set()
+            finish.set()
+            await enable
+
+    assert runner.handle(organization_id, definition_id) is not None
+
+
+@pytest.mark.parametrize("write", ["rewritten", "disabled"])
+async def test_a_reread_does_not_answer_with_the_sessions_older_copy(
+    async_db: AsyncSession, builds: list[GuardrailName], write: str
+) -> None:
+    organization = await _organization(async_db, slug=f"own-copy-{write}")
+    definition = await _definition(async_db, organization, name="lakera", enabled=write != "disabled")
+    organization_id, definition_id = organization.id, definition.id
+    await async_db.commit()
+
+    async with AsyncSession(async_db.bind, expire_on_commit=False) as other:
+        theirs = await other.get_one(OrganizationGuardrailDefinition, definition_id)
+        theirs.enabled = True
+        theirs.updated_at = datetime.now(UTC)
+        await other.commit()
+        latest = theirs.updated_at
+        await runner.rebuild_definition(UnitOfWork(other), organization_id, definition_id)
+
+    await runner.rebuild_definition(UnitOfWork(async_db), organization_id, definition_id)
+
+    assert runner.build_state(organization_id, definition_id, latest) == "built"
+    assert len(builds) == 1
+
+
+async def test_a_refresh_builds_past_a_definition_that_is_still_building(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await _organization(async_db, slug="builds-slowly")
+    second = await _organization(async_db, slug="builds-at-once")
+    await _definition(async_db, first, name="slow")
+    await _definition(async_db, second, name="quick")
+    await async_db.commit()
+    release, both = threading.Event(), threading.Event()
+    lock, started = threading.Lock(), 0
+
+    class _Stub:
+        @staticmethod
+        def create(_guardrail_name: GuardrailName, **_kwargs: Any) -> Any:
+            nonlocal started
+            with lock:
+                started += 1
+                if started == 2:
+                    both.set()
+            release.wait(10)
+            return _Built()
+
+    monkeypatch.setattr(runner, "AnyGuardrail", _Stub)
+    refresh = asyncio.create_task(_refresh(async_db))
+    try:
+        assert await asyncio.to_thread(both.wait, 5)
+    finally:
+        release.set()
+        await refresh
+
+    assert len(runner._held) == 2

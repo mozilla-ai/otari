@@ -15,7 +15,6 @@ from gateway.exceptions.tools_exceptions import (
 from gateway.models.tools import CodeExecutor, ResolvedCodeExecutionPolicy
 from gateway.services.code_execution import (
     CONTAINER_AUTO,
-    CONTAINER_ID_PREFIX,
     ContainerBusyError,
     ContainerLease,
     ContainerNotFoundError,
@@ -31,7 +30,7 @@ from gateway.services.tools._code_execution_declarations import (
     extract_code_execution_tool,
     first_provider_code_execution_tool,
     parse_code_execution_header,
-    resolve_code_executor_preference,
+    resolve_request_code_executor,
 )
 from gateway.services.tools._code_execution_policy import leaves_a_served_tool
 
@@ -146,33 +145,21 @@ async def declare_code_execution(
     if sandbox_tool_entry is not None and not sandbox_available:
         raise CodeExecutionDeclarationError(SANDBOX_NOT_CONFIGURED_DETAIL)
 
-    # A sandbox ID this gateway minted pins the code here, so a model change between turns keeps the sandbox.
-    # An explicit header or a workspace pin still wins over it.
-    names_held_sandbox = any(
-        (gateway_container_value(raw) or "").startswith(CONTAINER_ID_PREFIX)
-        for raw in (
-            container_id,
-            (sandbox_tool_entry or {}).get("container"),
-            (provider_code_entry or {}).get("container"),
-        )
-    )
-    # Only with a sandbox, so a stale ID gets the container refusal rather than the executor one.
-    resumes_sandbox = names_held_sandbox and sandbox_available and requested_executor in (None, CodeExecutor.AUTO)
-    if resumes_sandbox:
-        requested_executor = CodeExecutor.OTARI
-
     preference: CodeExecutor | None = None
     code_execution_policy: ResolvedCodeExecutionPolicy | None = None
     if sandbox_available and (sandbox_tool_entry is not None or provider_code_entry is not None):
         code_execution_policy = await resolve_policy()
         workspace_executor = code_execution_policy.executor if code_execution_policy is not None else None
-        # An ``auto`` pin leaves the choice to Otari, so it does not conflict with resuming its sandbox.
-        if resumes_sandbox and workspace_executor is CodeExecutor.AUTO:
-            workspace_executor = None
-        preference, executor_conflict = resolve_code_executor_preference(
+        preference, executor_conflict = resolve_request_code_executor(
             requested=requested_executor,
             workspace=workspace_executor,
             deployment=config.effective_code_executor(),
+            containers=(
+                container_id,
+                (sandbox_tool_entry or {}).get("container"),
+                (provider_code_entry or {}).get("container"),
+            ),
+            sandbox_configured=sandbox_available,
         )
         if executor_conflict and provider_code_entry is not None:
             raise CodeExecutionRefusedError(CODE_EXECUTOR_PINNED_DETAIL)

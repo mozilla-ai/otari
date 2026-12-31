@@ -1150,14 +1150,15 @@ async def test_stream_passes_text_events_through_and_terminates(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-async def test_stream_refuses_a_tool_use_whose_input_is_cut_off(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("raw", ['{"u":', "[" * 100_000], ids=["cut_off", "nested"])
+async def test_stream_refuses_a_tool_use_whose_input_does_not_parse(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
     captured: list[list[dict[str, Any]]] = []
     iter_streams = iter(
         [
             _async_iter(
                 _msg_start_event(),
                 _tool_use_block_start(0, "tu_1", "fetch_url"),
-                _input_json_delta(0, '{"u":'),
+                _input_json_delta(0, raw),
                 _content_block_stop(0),
                 _msg_delta_event("tool_use"),
                 _msg_stop_event(),
