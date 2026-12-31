@@ -154,8 +154,8 @@ export interface AxisTick {
   isLate?: boolean
 }
 
-/** Room for a date such as "Nov 30" and the half of its neighbor, in pixels. */
-const LABEL = 60
+/** Room for a date such as "Nov 30", the half of its neighbor and a gap, in pixels. */
+const LABEL = 72
 
 /** Every few bins, starting at the first. */
 export function axisOf({ id, edges }: Period, width: number): AxisTick[] {

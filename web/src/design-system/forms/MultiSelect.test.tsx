@@ -449,6 +449,20 @@ describe("MultiSelect", () => {
       expect(field()).toHaveValue("")
     })
 
+    it("leaves an address whole when the paste lands inside it", async () => {
+      const user = userEvent.setup()
+      const onCreate = vi.fn()
+      render(<Typed onCreate={onCreate} />)
+      await user.click(field())
+      await user.type(field(), "bob@acme.com{ArrowLeft>6/}")
+      await user.paste("a@acme.com, c@acme.com")
+      expect(onCreate).toHaveBeenCalledExactlyOnceWith([
+        "bob@acme.com",
+        "a@acme.com",
+        "c@acme.com",
+      ])
+    })
+
     it("keeps text that is not an address in the field beside what is pasted", async () => {
       const user = userEvent.setup()
       render(<Typed />)

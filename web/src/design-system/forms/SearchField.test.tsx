@@ -104,7 +104,7 @@ describe("SearchField", () => {
     )
 
     await user.type(screen.getByRole("searchbox", { name: "Search" }), "deep")
-    await user.keyboard("{Enter}")
+    await user.keyboard("{Enter}{Enter>3/}{Shift>}{Enter}{/Shift}")
 
     expect(screen.getByRole("searchbox", { name: "Search" })).toHaveValue(
       "deep",

@@ -372,7 +372,7 @@ export function MultiSelect({
                 field.value.slice(0, field.selectionStart ?? undefined),
                 field.value.slice(field.selectionEnd ?? field.value.length),
               ]
-                .join(" ")
+                .join("")
                 .trim()
               const isRestAnEntry = create.accepts(rest)
               createFrom([

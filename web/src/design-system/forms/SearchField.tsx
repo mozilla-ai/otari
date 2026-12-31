@@ -83,9 +83,12 @@ export function SearchField({
         setReported((current) => [...current, next])
         onChange(next)
       }}
-      // Without a handler react-aria leaves Enter to the browser, which submits
-      // the form around the field.
-      onSubmit={() => {}}
+      // The browser would submit the form around the field.
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
+          event.preventDefault()
+        }
+      }}
       isDisabled={isDisabled}
       maxLength={maxLength}
       className={className}

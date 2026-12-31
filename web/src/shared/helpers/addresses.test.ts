@@ -28,6 +28,14 @@ describe("splitRecipients", () => {
       splitRecipients("Jane Doe <jane@x.com> bob@x.com, Cy <cy@x.com>"),
     ).toEqual(["jane@x.com", "bob@x.com", "cy@x.com"])
   })
+
+  it.each([
+    "'jane@x.com' <jane@x.com>",
+    "Jane@Acme <jane@x.com>",
+    "Jane (formerly jane@old.com, OldCo) <jane@x.com>",
+  ])("takes the bracketed address alone from %s", (text) => {
+    expect(splitRecipients(text)).toEqual(["jane@x.com"])
+  })
 })
 
 describe("parseAddresses", () => {

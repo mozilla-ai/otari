@@ -63,7 +63,8 @@ export function FilterMultiComboBox({
   // and committing the partial query beside it would add two values from one press.
   //
   // Text that is exactly an option's value or name adds that option. A name
-  // several options share adds nothing, since it does not say which.
+  // several options share adds nothing, since it does not say which. Only names
+  // ignore case: two model ids may differ by case alone.
   const onInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (!allowsCustom || event.key !== "Enter") return
     if (event.currentTarget.getAttribute("aria-activedescendant")) return
@@ -73,10 +74,14 @@ export function FilterMultiComboBox({
     const named = byValue
       ? [byValue]
       : options.filter(({ value, label, name }) =>
-          [value, label, name].some((one) => one?.toLowerCase() === query),
+          [label, name].some(
+            (one) => one !== value && one?.toLowerCase() === query,
+          ),
         )
-    if (named.length > 1) return
-    add(named[0]?.value ?? typed)
+    const unpicked = named.filter(({ value }) => !values.includes(value))
+    if (unpicked.length > 1) return
+    if (named.length === 0) add(typed)
+    else if (unpicked.length === 1) add(unpicked[0].value)
     setText("")
   }
 

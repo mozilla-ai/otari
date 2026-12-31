@@ -74,7 +74,8 @@ describe("a month's axis", () => {
   })
 
   it.each([
-    ["wide", 900, "Nov 29"],
+    ["medium", 900, "Nov 22"],
+    ["wide", 1100, "Nov 29"],
     ["narrow", 400, "Nov 15"],
   ])("keeps the last regular tick on a %s chart", (_, width, last) => {
     const ticks = axisOf(month, width)

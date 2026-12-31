@@ -18,17 +18,21 @@ export function parseAddresses(text: string): string[] {
  */
 export function splitRecipients(text: string): string[] {
   if (!/<[^<>\s]+>/.test(text)) return parseAddresses(text)
-  // A quoted name may hold a comma of its own.
+  // A quoted name or a comment may hold a comma or an address of its own.
   const pieces = text
-    .replace(/"[^"]*"/g, " ")
+    .replace(/"[^"]*"|\([^()]*\)/g, " ")
     .split(/[,;\n]+/)
     .flatMap((one) => {
       const bracketed = [...one.matchAll(/<([^<>\s]+)>/g)].map(
         ([, address]) => address,
       )
       if (bracketed.length === 0) return [one]
-      const bare = one.replace(/<[^<>\s]+>/g, " ").match(/\S+@\S+/g) ?? []
-      return [...bracketed, ...bare]
+      // Some mail clients repeat the address as the name, in single quotes.
+      const bare = one
+        .replace(/<[^<>\s]+>/g, " ")
+        .split(/\s+/)
+        .map((piece) => piece.replace(/^'(.*)'$/, "$1"))
+      return [...bracketed, ...bare.filter(looksLikeAddress)]
     })
   return parseAddresses(pieces.join(" "))
 }

@@ -6,6 +6,7 @@ import { FilterMultiComboBox } from "@/design-system/navigation/FilterMultiCombo
 
 describe("FilterMultiComboBox", () => {
   function Harness({
+    initial = [],
     onChange,
     maxValues,
     allowsCustom,
@@ -15,13 +16,14 @@ describe("FilterMultiComboBox", () => {
     ],
     isLoading,
   }: {
+    initial?: string[]
     onChange?: (values: string[]) => void
     maxValues?: number
     allowsCustom?: boolean
     options?: { value: string; label: string; name?: string }[]
     isLoading?: boolean
   }) {
-    const [values, setValues] = useState<string[]>([])
+    const [values, setValues] = useState<string[]>(initial)
     return (
       <FilterMultiComboBox
         label="Model"
@@ -138,6 +140,7 @@ describe("FilterMultiComboBox", () => {
     ["the plain name of an option labeled with its id", "ana", "usr_1"],
     ["a value, even where another option has it as its name", "usr_1", "usr_1"],
     ["text no option has", "usr_9", "usr_9"],
+    ["a value that differs from an option's by case", "acme:Foo", "acme:Foo"],
   ])("adds %s on Enter", async (_, typed, added) => {
     const user = userEvent.setup()
     const onChange = vi.fn()
@@ -148,6 +151,7 @@ describe("FilterMultiComboBox", () => {
         options={[
           { value: "usr_1", label: "Ana (usr_1)", name: "Ana" },
           { value: "usr_2", label: "usr_1 (usr_2)", name: "usr_1" },
+          { value: "acme:foo", label: "acme:foo" },
         ]}
       />,
     )
@@ -156,6 +160,37 @@ describe("FilterMultiComboBox", () => {
     await user.keyboard("{Enter}")
 
     expect(onChange).toHaveBeenLastCalledWith([added])
+  })
+
+  it.each([
+    [
+      "the other option of that name",
+      ["key_abc123"],
+      ["key_abc123", "key_def456"],
+    ],
+    ["nothing once both are picked", ["key_abc123", "key_def456"], undefined],
+  ])("adds %s when a typed name is already picked", async (_, picked, next) => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(
+      <Harness
+        initial={picked}
+        onChange={onChange}
+        allowsCustom
+        options={[
+          { value: "key_abc123", label: "production" },
+          { value: "key_def456", label: "production" },
+        ]}
+      />,
+    )
+
+    await user.type(
+      screen.getByRole("combobox", { name: "Model" }),
+      "production{Enter}",
+    )
+
+    if (next) expect(onChange).toHaveBeenLastCalledWith(next)
+    else expect(onChange).not.toHaveBeenCalled()
   })
 
   it("adds nothing on Enter when several options share the typed name", async () => {

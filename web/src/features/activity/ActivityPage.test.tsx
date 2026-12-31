@@ -671,7 +671,7 @@ describe("ActivityPage", () => {
 
   it("counts a paid-by filter as one, so an empty result is not called never used", async () => {
     mockApi({ rows: [], total: 0 })
-    renderPage(<ActivityPage />, "/activity?paid_by=hosted")
+    renderPage(<ActivityPage />, "/activity?paid_by=true")
 
     expect(
       await screen.findByText("No requests match these filters."),
