@@ -286,6 +286,43 @@ describe("McpCatalogDialog", () => {
     expect(await within(popular).findByText("Linear")).toBeInTheDocument()
   })
 
+  it("steps back to the last page that still has results when a pick empties it", async () => {
+    // Picks are left out of the pages and the count, so the only row on the
+    // last page can be the one the reader just ticked.
+    mockApi({
+      servers: [
+        ...Array.from({ length: 25 }, (_, index) =>
+          mcpCatalogServer({
+            name: `io.example/server-${index}`,
+            title: `Server ${index}`,
+          }),
+        ),
+        mcpCatalogServer({ name: "io.example/last", title: "Last server" }),
+      ],
+    })
+    const user = userEvent.setup()
+    renderDialog()
+    await screen.findByRole("list", { name: "Popular" })
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search the catalog" }),
+      "server",
+    )
+    const results = await screen.findByRole("list", { name: "Results" })
+    expect(within(results).queryByText("Last server")).toBeNull()
+    await user.click(screen.getByRole("button", { name: /Next page/ }))
+    const second = await screen.findByRole("list", { name: "Results" })
+    expect(within(second).getByText("Last server")).toBeInTheDocument()
+
+    await user.click(
+      within(second).getByRole("checkbox", { name: "Select Last server" }),
+    )
+    const first = await screen.findByRole("list", { name: "Results" })
+    expect(within(first).getAllByRole("listitem")).toHaveLength(25)
+    expect(
+      screen.queryByText(/The catalog changed since it was opened/),
+    ).toBeNull()
+  })
+
   it("offers the add-by-URL form for a server the catalog does not list", async () => {
     mockApi()
     const user = userEvent.setup()
@@ -698,6 +735,65 @@ describe("McpCatalogDialog", () => {
       screen.getByRole("checkbox", { name: "Select Linear" }),
     ).toBeChecked()
     expect(creates(calls)).toEqual([])
+  })
+
+  it("keeps a pick's name, token and sign-in mode when going back for one more", async () => {
+    // Back is how the reader adds one more, and what they typed for what they
+    // already chose is still theirs.
+    const calls = mockApi()
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Select Linear" }),
+    )
+    await user.click(screen.getByRole("button", { name: "Add" }))
+
+    const linear = screen.getByRole("region", { name: "Linear" })
+    await user.click(
+      within(linear).getByRole("radio", { name: "Shared account" }),
+    )
+    await user.type(
+      within(linear).getByLabelText("Authorization token for Linear"),
+      "lin-secret",
+    )
+    const name = within(linear).getByRole("textbox", { name: /^Name/ })
+    await user.clear(name)
+    await user.type(name, "Linear production")
+
+    await user.click(screen.getByRole("button", { name: "Back" }))
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Select Sentry" }),
+    )
+    await user.click(screen.getByRole("button", { name: "Add 2 servers" }))
+
+    const kept = screen.getByRole("region", { name: "Linear" })
+    expect(within(kept).getByRole("textbox", { name: /^Name/ })).toHaveValue(
+      "Linear production",
+    )
+    expect(
+      within(kept).getByRole("radio", { name: "Shared account" }),
+    ).toBeChecked()
+    expect(
+      within(kept).getByLabelText("Authorization token for Linear production"),
+    ).toHaveValue("lin-secret")
+    // The new pick starts on a name of its own.
+    expect(
+      within(screen.getByRole("region", { name: "Sentry" })).getByRole(
+        "textbox",
+        { name: /^Name/ },
+      ),
+    ).toHaveValue("Sentry")
+
+    await user.click(screen.getByRole("button", { name: "Confirm" }))
+    await screen.findByRole("list", { name: "What was added" })
+    const linearCall = creates(calls).find(
+      (call) => call.body?.url === LINEAR.url,
+    )
+    expect(linearCall?.body).toMatchObject({
+      name: "Linear production",
+      credential_mode: "shared",
+      authorization_token: "lin-secret",
+    })
   })
 
   it("pages through search results on the gateway", async () => {

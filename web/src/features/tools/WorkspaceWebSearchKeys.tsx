@@ -95,11 +95,13 @@ function KindChoice({
   const departures = keys.filter(
     (key) => key.is_default || (key.is_org_default && key.disabled),
   )
-  const followOrganization = () =>
+  const followOrganization = () => {
+    pin.reset()
     reset.mutate({
       workspaceId,
       keyIds: departures.map((key) => key.org_web_search_key_id),
     })
+  }
 
   if (keys.length === 0) {
     return (
@@ -160,7 +162,10 @@ function KindChoice({
             next === orgDefault?.org_web_search_key_id
           ) {
             followOrganization()
-          } else pin.mutate({ workspaceId, keyIds: [next] })
+          } else {
+            reset.reset()
+            pin.mutate({ workspaceId, keyIds: [next] })
+          }
         }}
         options={options}
         isDisabled={!canChoose || pin.isPending || reset.isPending}

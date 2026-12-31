@@ -97,7 +97,7 @@ function ModelSearchRow({
       help="Off: the model searches only on an organization's own key, never on these tools. On: it uses the starred search tool, else the only one, or the legacy backend while it is set."
       error={save.error}
       note={
-        wasTurnedOn && isOff && !save.isSaving ? (
+        wasTurnedOn && isOff && !save.isSaving && !save.error ? (
           <p className="text-caption">
             The configuration file sets none, so search stays off: star a search
             tool to turn it on.

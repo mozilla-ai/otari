@@ -356,6 +356,27 @@ describe("MandateDialog, creating one on your own service", () => {
     )
   })
 
+  it("shows a stored profile the catalog does not list, and saves a change of mode with it", async () => {
+    // A profile can be named by hand, or live on the entry's own endpoint, so
+    // the list not having it says nothing about the entry.
+    const calls = mockApi()
+    const mandate = organizationGuardrail({
+      profile: "by-hand",
+      mode: "monitor",
+    })
+    const onSaved = renderDialog({ mandate })
+    const user = userEvent.setup()
+
+    expect(selectTrigger("Guardrail profile")).toHaveTextContent("by-hand")
+    await pickOption(user, "Mode", "Block")
+    await submit(mandate)
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    const body = sent(calls, "PATCH")
+    expect(body?.mode).toBe("block")
+    expect(body).not.toHaveProperty("profile")
+  })
+
   it("names each workspace box inside a group named for the guardrail", async () => {
     // A named group rather than a per-box aria-label: the box keeps the
     // workspace name a reader sees, and the group says whose it is.
@@ -647,6 +668,28 @@ describe("MandateDialog, editing one on your own service", () => {
     await submit(mandate)
 
     expect(await screen.findByText("Not valid JSON.")).toBeInTheDocument()
+    expect(calls).toEqual([])
+  })
+
+  it("reopens the raw parameters, with the error, when a save is refused over them", async () => {
+    // Collapsed, the error is in a panel nobody can see, so the button would
+    // look like it did nothing.
+    const calls = mockApi()
+    const mandate = organizationGuardrail()
+    renderDialog({ mandate })
+    const user = userEvent.setup()
+    const toggle = dialog().getByRole("button", {
+      name: /Other parameters for prompt-injection/,
+    })
+
+    await user.click(toggle)
+    await user.type(dialog().getByLabelText("Parameters (JSON)"), "not json")
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await submit(mandate)
+
+    expect(await screen.findByText("Not valid JSON.")).toBeVisible()
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
     expect(calls).toEqual([])
   })
 })

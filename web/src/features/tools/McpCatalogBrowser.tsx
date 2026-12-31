@@ -165,6 +165,17 @@ export function McpCatalogBrowser({
 
   const popularPicks = (popular.data?.data ?? []).map(toCatalogPick)
   const rows = (results.data?.data ?? []).map(toCatalogPick)
+  const total = results.data?.count
+  // The gateway leaves picks out of the rows and the count, so ticking the only
+  // row of the last page empties it.
+  const isPastTheEnd =
+    isSearching &&
+    !results.isPending &&
+    rows.length === 0 &&
+    page > 0 &&
+    total !== undefined &&
+    page * pageSize >= total
+  if (isPastTheEnd) setPage(Math.max(0, Math.ceil(total / pageSize) - 1))
 
   return (
     <div className="flex flex-col gap-4">
@@ -201,11 +212,13 @@ export function McpCatalogBrowser({
             <>
               {rows.length === 0 ? (
                 <EmptyMessage>
-                  {page > 0
-                    ? "Nothing on this page. The catalog changed since it was opened."
-                    : selected.length > 0
-                      ? `No other server matches "${query}".`
-                      : `No server matches "${query}".`}
+                  {results.isPlaceholderData
+                    ? "Searching the catalog."
+                    : page > 0
+                      ? "Nothing on this page. The catalog changed since it was opened."
+                      : selected.length > 0
+                        ? `No other server matches "${query}".`
+                        : `No server matches "${query}".`}
                 </EmptyMessage>
               ) : (
                 <CatalogList

@@ -498,6 +498,7 @@ describe("WorkspaceWebSearchCard", () => {
     // the *query* returned still holds the pre-first-write state.
     const bodies: Record<string, unknown>[] = []
     let releaseFirst: (() => void) | undefined
+    let row = allowed()
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input)
       const keys = keysAnswer(url)
@@ -512,7 +513,7 @@ describe("WorkspaceWebSearchCard", () => {
         )
       }
       if ((init?.method ?? "GET") !== "PUT") {
-        return Response.json(allowed())
+        return Response.json(row)
       }
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>
       bodies.push(body)
@@ -521,7 +522,8 @@ describe("WorkspaceWebSearchCard", () => {
           releaseFirst = resolve
         })
       }
-      return Response.json(allowed(body))
+      row = allowed(body)
+      return Response.json(row)
     })
     const user = userEvent.setup()
     await renderOpen(user)
@@ -540,6 +542,138 @@ describe("WorkspaceWebSearchCard", () => {
     expect(bodies[1]).toMatchObject({
       allowed_domains: ["arxiv.org"],
       blocked_domains: ["evil.example"],
+    })
+  })
+
+  it("keeps a change made elsewhere when saving after it", async () => {
+    // Nothing on the page has read the row again since somebody else changed it.
+    const bodies: Record<string, unknown>[] = []
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    let row = allowed()
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input)
+      const keys = keysAnswer(url)
+      if (keys) return keys
+      if (!url.includes("/web-search")) {
+        return Response.json(
+          organizationContext({
+            workspace_memberships: [
+              { workspace_id: ALPHA, name: "Alpha", role: "admin" },
+            ],
+          }),
+        )
+      }
+      if ((init?.method ?? "GET") !== "PUT") return Response.json(row)
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      bodies.push(body)
+      row = allowed(body)
+      return Response.json(row)
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <SelectedWorkspaceProvider>
+          <WorkspaceWebSearchCard />
+        </SelectedWorkspaceProvider>
+      </QueryClientProvider>,
+    )
+    const user = userEvent.setup()
+    await waitFor(() =>
+      expect(screen.getByRole("switch", { name: SWITCH })).toBeEnabled(),
+    )
+    await user.click(screen.getByRole("button", { name: "Advanced" }))
+
+    await user.type(screen.getByLabelText("Allowed domains"), "arxiv.org")
+    await user.tab()
+    await waitFor(() => expect(bodies).toHaveLength(1))
+
+    row = allowed({ ...row, blocked_domains: ["someone-else.example"] })
+    await user.click(
+      screen.getByRole("button", { name: /Who runs provider web search/ }),
+    )
+    await user.click(
+      await screen.findByRole("option", { name: "Always Otari" }),
+    )
+
+    await waitFor(() => expect(bodies).toHaveLength(2))
+    expect(bodies[1]).toMatchObject({
+      search_executor: "otari",
+      allowed_domains: ["arxiv.org"],
+      blocked_domains: ["someone-else.example"],
+    })
+  })
+
+  it("does not drop the row while a domain list just typed is still being saved", async () => {
+    // Off is the default here, so the row as last read narrows nothing.
+    let row = allowed({ default_enabled: false })
+    let releaseSave = () => {}
+    const saved = new Promise<void>((resolve) => {
+      releaseSave = resolve
+    })
+    const calls = mockApi({ config: row })
+    const spy = vi.mocked(globalThis.fetch)
+    const previous = spy.getMockImplementation()
+    spy.mockImplementation(async (input, init) => {
+      const answer = await previous?.(input, init)
+      if (!/\/web-search$/.test(String(input))) return answer as Response
+      if (init?.method === "PUT") {
+        await saved
+        row = { ...row, ...JSON.parse(String(init.body)) }
+      }
+      return Response.json(row)
+    })
+    const user = userEvent.setup()
+    await renderOpen(user)
+
+    await user.type(screen.getByLabelText("Blocked domains"), "example.invalid")
+    await user.click(screen.getByRole("switch", { name: SWITCH }))
+    releaseSave()
+
+    const writes = () => calls.filter((call) => call.method !== "GET")
+    await waitFor(() => expect(writes()).toHaveLength(2))
+    expect(writes().map((call) => call.method)).toEqual(["PUT", "PUT"])
+    expect(writes()[1].body).toMatchObject({
+      enabled: false,
+      blocked_domains: ["example.invalid"],
+    })
+  })
+
+  it("keeps web access off when a domain list is saved behind the switch", async () => {
+    let row = allowed()
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const calls = mockApi({ config: row })
+    const spy = vi.mocked(globalThis.fetch)
+    const previous = spy.getMockImplementation()
+    spy.mockImplementation(async (input, init) => {
+      const answer = await previous?.(input, init)
+      if (!/\/web-search$/.test(String(input))) return answer as Response
+      if (init?.method === "PUT" || init?.method === "DELETE") {
+        await held
+        row = {
+          ...row,
+          ...JSON.parse(String(init.body ?? "{}")),
+          configured: true,
+        }
+      }
+      return Response.json(row)
+    })
+    const user = userEvent.setup()
+    await renderOpen(user)
+
+    await user.click(screen.getByRole("switch", { name: SWITCH }))
+    await user.type(screen.getByLabelText("Blocked domains"), "example.invalid")
+    await user.tab()
+    release()
+
+    const writes = () => calls.filter((call) => call.method !== "GET")
+    await waitFor(() => expect(writes()).toHaveLength(2))
+    expect(writes()[1].body).toMatchObject({
+      enabled: false,
+      blocked_domains: ["example.invalid"],
     })
   })
 

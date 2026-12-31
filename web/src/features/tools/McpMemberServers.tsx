@@ -103,6 +103,9 @@ export function McpMemberServers({
     (server) => isPersonal(server) && !connections.has(server.id),
   )
   const isReading = isLoading || (mine.isPending && !mine.data)
+  // The failed read may hide a connection, so "none yet" is not claimed.
+  const isUnknown =
+    mine.data === undefined && used.length === 0 && connectable.length > 0
 
   const connectButton = (
     <Button
@@ -140,16 +143,18 @@ export function McpMemberServers({
         <p className="text-caption">Reading your servers…</p>
       ) : used.length === 0 ? (
         <div className="flex flex-col items-center gap-4 px-4 py-12 text-center">
-          <div className="flex flex-col gap-1">
-            <h2 className="text-title">No servers yet</h2>
-            <p className="max-w-prose text-sm text-muted">
-              {connectable.length > 0
-                ? "Connect one with your own account to use its tools."
-                : hasCatalog
-                  ? "This workspace has no servers for you yet. Ask an admin to add one from the catalog."
-                  : "This workspace has no servers for you yet."}
-            </p>
-          </div>
+          {isUnknown ? null : (
+            <div className="flex flex-col gap-1">
+              <h2 className="text-title">No servers yet</h2>
+              <p className="max-w-prose text-sm text-muted">
+                {connectable.length > 0
+                  ? "Connect one with your own account to use its tools."
+                  : hasCatalog
+                    ? "This workspace has no servers for you yet. Ask an admin to add one from the catalog."
+                    : "This workspace has no servers for you yet."}
+              </p>
+            </div>
+          )}
           <div className="flex flex-wrap justify-center gap-2">
             {connectable.length > 0 ? connectButton : null}
             {hasCatalog ? (

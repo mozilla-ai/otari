@@ -50,6 +50,7 @@ function mockApi({
   role = "member",
   workspaceStatus,
   connectedIds = [],
+  connectionsStatus,
   requests = [],
   mine = [],
   keys = [],
@@ -68,6 +69,8 @@ function mockApi({
   workspaceStatus?: number
   // The servers the caller has connected their own account to.
   connectedIds?: string[]
+  // Refuses the read of those connections with this status.
+  connectionsStatus?: number
   // What members are waiting for, as a manager reads it.
   requests?: McpServerRequestGroup[]
   // The caller's own requests, as a member reads them.
@@ -107,6 +110,9 @@ function mockApi({
     }
     if (url.includes("/mcp-connections")) {
       calls.push({ url, method, body: undefined })
+      if (method === "GET" && connectionsStatus !== undefined) {
+        return Response.json({ detail: "nope" }, { status: connectionsStatus })
+      }
       if (method === "POST") {
         return Response.json({
           authorization_url: "https://auth.example.com/authorize",
@@ -1048,6 +1054,34 @@ describe("WorkspaceMcpServersCard", () => {
     )
   })
 
+  it("drops a sign-in's error once another server is checked", async () => {
+    const servers = [
+      workspaceMcpServer({ name: "notion", credential_mode: "per_user" }),
+      workspaceMcpServer({
+        id: "66666666-6666-6666-6666-666666666666",
+        name: "github",
+      }),
+    ]
+    mockApi({ servers })
+    const spy = vi.mocked(globalThis.fetch)
+    const previous = spy.getMockImplementation()
+    spy.mockImplementation(async (input, init) =>
+      String(input).endsWith("/check/sign-in")
+        ? Response.json({ detail: "busy" }, { status: 409 })
+        : ((await previous?.(input, init)) as Response),
+    )
+    const user = userEvent.setup()
+    await renderLoaded(servers)
+
+    await pressRowAction(user, "Check notion")
+    expect(await screen.findByRole("status")).toBeInTheDocument()
+    await pressRowAction(user, "Check github")
+
+    await waitFor(() =>
+      expect(screen.queryByRole("status")).not.toBeInTheDocument(),
+    )
+  })
+
   it("keeps each row's status to one line, leaving the default policy to the server's page", async () => {
     const servers = [workspaceMcpServer({ name: "github", everyone_tools: [] })]
     mockApi({ servers })
@@ -1393,6 +1427,35 @@ describe("WorkspaceMcpServersCard", () => {
         ),
       ).toBe(true),
     )
+  })
+
+  it("does not tell a member they have no servers when their connections could not be read", async () => {
+    // They may be connected to every personal server in the workspace, so
+    // "No servers yet" would be an answer nobody has.
+    const servers = [
+      workspaceMcpServer({ name: "notion", credential_mode: "per_user" }),
+    ]
+    mockApi({
+      memberships: [{ workspace_id: ALPHA, name: "Alpha", role: "member" }],
+      servers,
+      role: "member",
+      connectionsStatus: 500,
+    })
+    renderCard()
+
+    expect(await screen.findByRole("alert")).toBeVisible()
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Reading your servers…"),
+      ).not.toBeInTheDocument(),
+    )
+    expect(
+      screen.queryByRole("heading", { name: "No servers yet" }),
+    ).not.toBeInTheDocument()
+    // Asking for a server needs no connections.
+    expect(
+      screen.getByRole("button", { name: "Request a server" }),
+    ).toBeEnabled()
   })
 
   it("leads a member from Connect a server to the catalog", async () => {

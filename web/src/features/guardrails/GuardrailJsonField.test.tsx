@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { useState } from "react"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import type { GuardrailParameterSpec } from "@/client"
 import { GuardrailJsonField } from "@/features/guardrails/GuardrailJsonField"
@@ -130,8 +130,29 @@ describe("a field of named switches", () => {
       screen.getByRole("button", { name: /Add another detection/ }),
     )
     await user.type(screen.getByLabelText("Other detection 1"), "pii")
+    await user.tab()
 
     expect(JSON.parse(held())).toEqual({ pii: true })
+  })
+
+  it("keeps every box while a named switch is typed on a row of its own", async () => {
+    const user = userEvent.setup()
+    render(
+      <Harness
+        parameter="detection_config"
+        guardrailName="alinia"
+        initial='{"security": true}'
+      />,
+    )
+
+    await user.click(
+      screen.getByRole("button", { name: /Add another detection/ }),
+    )
+    await user.type(screen.getByLabelText("Other detection 1"), "safety_x")
+    await user.tab()
+
+    expect(JSON.parse(held())).toEqual({ security: true, safety_x: true })
+    expect(screen.getByRole("checkbox", { name: "Safety" })).not.toBeChecked()
   })
 
   it("removes a switch's key rather than setting it false", async () => {
@@ -148,6 +169,45 @@ describe("a field of named switches", () => {
 
     expect(JSON.parse(held())).toEqual({ security: true })
   })
+
+  it("keeps a switch named by hand while another is typed past its name", async () => {
+    const user = userEvent.setup()
+    render(
+      <Harness
+        parameter="detection_config"
+        guardrailName="alinia"
+        initial='{"safety_extra": {"threshold": 0.7}}'
+      />,
+    )
+
+    await user.click(screen.getByRole("button", { name: /^Add another/ }))
+    await user.type(screen.getByLabelText(/^Other .* 2$/), "safety_extra2")
+    await user.tab()
+
+    expect(JSON.parse(held())).toEqual({
+      safety_extra: { threshold: 0.7 },
+      safety_extra2: true,
+    })
+  })
+})
+
+describe("a switch named by hand that the list already offers", () => {
+  it("points at the list rather than storing a blank name", async () => {
+    const user = userEvent.setup()
+    render(<Harness parameter="detection_config" guardrailName="alinia" />)
+
+    await user.click(screen.getByRole("button", { name: /^Add another/ }))
+    await user.type(screen.getByLabelText("Other detection 1"), "safety")
+    await user.tab()
+
+    expect(
+      screen.getByText(
+        "This one is listed above. Tick it there and remove this.",
+      ),
+    ).toBeVisible()
+    expect(screen.getByLabelText("Other detection 1")).toBeInvalid()
+    expect(JSON.parse(held())).toEqual({})
+  })
 })
 
 describe("a field of free key-value pairs", () => {
@@ -160,6 +220,182 @@ describe("a field of free key-value pairs", () => {
     await user.type(screen.getByLabelText(/^Value for/), "u-42")
 
     expect(JSON.parse(held())).toEqual({ user_id: "u-42" })
+  })
+
+  it("lets a decimal be typed a keystroke at a time", async () => {
+    const user = userEvent.setup()
+    render(
+      <Harness
+        parameter="metadata"
+        guardrailName="lakera_guard"
+        initial='{"threshold": ""}'
+      />,
+    )
+
+    await user.type(screen.getByLabelText("Value for threshold"), "0.5")
+
+    expect(screen.getByLabelText("Value for threshold")).toHaveValue("0.5")
+    expect(JSON.parse(held())).toEqual({ threshold: 0.5 })
+  })
+
+  it("keeps a leading zero, and a space after a number", async () => {
+    const user = userEvent.setup()
+    render(
+      <Harness
+        parameter="metadata"
+        guardrailName="lakera_guard"
+        initial='{"code": "", "note": ""}'
+      />,
+    )
+
+    await user.type(screen.getByLabelText("Value for code"), "007")
+    await user.type(screen.getByLabelText("Value for note"), "5 minutes")
+
+    expect(screen.getByLabelText("Value for code")).toHaveValue("007")
+    expect(screen.getByLabelText("Value for note")).toHaveValue("5 minutes")
+    expect(JSON.parse(held())).toEqual({ code: "007", note: "5 minutes" })
+  })
+
+  it("leaves a nested value to the JSON view rather than turning it into text", async () => {
+    const user = userEvent.setup()
+    render(
+      <Harness
+        parameter="metadata"
+        guardrailName="lakera_guard"
+        initial='{"flags": {"strict": true}}'
+      />,
+    )
+
+    const box = screen.getByLabelText("Value for flags")
+    expect(box).toBeDisabled()
+    expect(box).toHaveValue('{"strict":true}')
+    expect(JSON.parse(held())).toEqual({ flags: { strict: true } })
+
+    // Still the value it arrived as: nobody edited it.
+    await user.click(screen.getByRole("radio", { name: "JSON" }))
+    expect(screen.getByRole("textbox")).toHaveValue(
+      '{"flags": {"strict": true}}',
+    )
+  })
+
+  it("keeps a stored entry while a new key is typed past its name", async () => {
+    const user = userEvent.setup()
+    render(
+      <Harness
+        parameter="metadata"
+        guardrailName="lakera_guard"
+        initial='{"severity": "high"}'
+      />,
+    )
+
+    await user.click(screen.getByRole("button", { name: "Add entry" }))
+    await user.type(screen.getByLabelText("Key 2"), "severity_max")
+    await user.tab()
+
+    expect(JSON.parse(held())).toEqual({ severity: "high", severity_max: "" })
+    expect(screen.getByLabelText(/^Value for severity( |$)/)).toHaveValue(
+      "high",
+    )
+  })
+
+  it("shows each row its own name after one above it is removed", async () => {
+    const user = userEvent.setup()
+    render(
+      <Harness
+        parameter="metadata"
+        guardrailName="lakera_guard"
+        initial='{"a": "1", "b": "2", "c": "3"}'
+      />,
+    )
+
+    await user.click(screen.getByRole("button", { name: "Remove a" }))
+    await user.click(screen.getByRole("button", { name: "Remove b" }))
+
+    expect(screen.getByLabelText("Key 1")).toHaveValue("c")
+  })
+
+  it("keeps every row in place while a key that is a number is typed", async () => {
+    // An object lists a key like "1" ahead of the others.
+    const user = userEvent.setup()
+    render(
+      <Harness
+        parameter="metadata"
+        guardrailName="lakera_guard"
+        initial='{"severity": "high"}'
+      />,
+    )
+
+    await user.click(screen.getByRole("button", { name: "Add entry" }))
+    await user.type(screen.getByLabelText("Key 2"), "12")
+    // Tab lands on the value beside it, not on another row's.
+    await user.tab()
+    await user.keyboard("low")
+
+    expect(JSON.parse(held())).toEqual({ severity: "high", 12: "low" })
+    expect(screen.getByLabelText("Key 1")).toHaveValue("severity")
+  })
+
+  it("refuses a name another entry has, without touching that entry", async () => {
+    const user = userEvent.setup()
+    const submitted = vi.fn()
+    render(
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          submitted(held())
+        }}
+      >
+        <Harness
+          parameter="metadata"
+          guardrailName="lakera_guard"
+          initial='{"severity": "high"}'
+        />
+        <button type="submit">Save</button>
+      </form>,
+    )
+
+    await user.click(screen.getByRole("button", { name: "Add entry" }))
+    await user.type(screen.getByLabelText("Key 2"), "severity{Enter}")
+    expect(submitted).not.toHaveBeenCalled()
+    await user.tab()
+    expect(screen.getByText("Another entry has this name.")).toBeVisible()
+    expect(JSON.parse(held())).toEqual({ severity: "high" })
+
+    await user.type(screen.getByLabelText("Key 2"), "_label{Enter}")
+    expect(submitted).toHaveBeenCalledOnce()
+    expect(JSON.parse(held())).toEqual({ severity: "high", severity_label: "" })
+  })
+
+  it("holds every keystroke of a key, so a submit or an Escape finds it", async () => {
+    const user = userEvent.setup()
+    render(
+      <Harness
+        parameter="metadata"
+        guardrailName="lakera_guard"
+        initial='{"region": "eu"}'
+      />,
+    )
+
+    await user.type(screen.getByLabelText("Key 1"), "s")
+
+    expect(JSON.parse(held())).toEqual({ regions: "eu" })
+  })
+
+  it("lets a stored entry be renamed to a free name", async () => {
+    const user = userEvent.setup()
+    render(
+      <Harness
+        parameter="metadata"
+        guardrailName="lakera_guard"
+        initial='{"severity": "high"}'
+      />,
+    )
+
+    await user.clear(screen.getByLabelText("Key 1"))
+    await user.type(screen.getByLabelText("Key 1"), "severity_label")
+    await user.tab()
+
+    expect(JSON.parse(held())).toEqual({ severity_label: "high" })
   })
 
   it("reads a number as a number and text as text", async () => {
@@ -252,6 +488,29 @@ describe("the JSON view", () => {
     expect(screen.getByText("Not valid JSON.")).toBeInTheDocument()
     await user.click(screen.getByRole("radio", { name: "JSON" }))
     expect(screen.getByRole("textbox")).toHaveValue("{not json")
+  })
+
+  it("waits for a refused name, whose entry it would lose", async () => {
+    const user = userEvent.setup()
+    render(
+      <Harness
+        parameter="detection_config"
+        guardrailName="alinia"
+        initial='{"security": true, "custom": {"t": 0.5}}'
+      />,
+    )
+
+    const name = screen.getByLabelText("Other detection 1")
+    await user.clear(name)
+    await user.type(name, "safety")
+    await user.click(screen.getByRole("radio", { name: "JSON" }))
+    expect(screen.getByRole("radio", { name: "Fields" })).toBeChecked()
+
+    await user.clear(name)
+    await user.type(name, "mine")
+    await user.click(screen.getByRole("radio", { name: "JSON" }))
+    expect(JSON.parse(held())).toEqual({ security: true, mine: { t: 0.5 } })
+    expect(screen.getByRole("radio", { name: "JSON" })).toBeChecked()
   })
 
   it("is all a field the registry does not name gets", () => {
