@@ -185,6 +185,35 @@ async def test_function_call_without_a_preceding_assistant_message_opens_one() -
 
 
 @pytest.mark.asyncio
+async def test_interleaved_parallel_tool_results_stay_after_all_calls() -> None:
+    captured: dict[str, Any] = {}
+    input_data = [
+        {"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{}"},
+        {"type": "function_call", "call_id": "call_2", "name": "lookup", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "call_2", "output": "two"},
+        {"type": "function_call", "call_id": "call_3", "name": "lookup", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "call_3", "output": "three"},
+        {"type": "function_call_output", "call_id": "call_1", "output": "one"},
+    ]
+    await _call(captured, _completion({"content": "ok"}), input_data=input_data)
+
+    assert captured["messages"] == [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}},
+                {"id": "call_2", "type": "function", "function": {"name": "lookup", "arguments": "{}"}},
+                {"id": "call_3", "type": "function", "function": {"name": "lookup", "arguments": "{}"}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_2", "content": "two"},
+        {"role": "tool", "tool_call_id": "call_3", "content": "three"},
+        {"role": "tool", "tool_call_id": "call_1", "content": "one"},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_options_translate_and_responses_only_fields_are_dropped() -> None:
     captured: dict[str, Any] = {}
     await _call(
@@ -461,6 +490,38 @@ async def test_tool_images_follow_all_parallel_results_before_the_next_turn() ->
             ],
         },
         {"role": "user", "content": "Compare them."},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_tool_images_wait_for_an_interleaved_batch() -> None:
+    captured: dict[str, Any] = {}
+    await _call(
+        captured,
+        _completion({"content": "ok"}),
+        provider="vllm",
+        input_data=[
+            {"type": "function_call", "call_id": "a", "name": "read", "arguments": "{}"},
+            {"type": "function_call", "call_id": "b", "name": "read", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "b", "output": [_IMAGE_PART]},
+            {"type": "function_call", "call_id": "c", "name": "read", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c", "output": "three"},
+            {"type": "function_call_output", "call_id": "a", "output": "one"},
+            {"type": "function_call", "call_id": "d", "name": "read", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "d", "output": "four"},
+        ],
+    )
+    roles = [
+        (message["role"], [call["id"] for call in message.get("tool_calls") or []]) for message in captured["messages"]
+    ]
+    assert roles == [
+        ("assistant", ["a", "b", "c"]),
+        ("tool", []),
+        ("tool", []),
+        ("tool", []),
+        ("user", []),
+        ("assistant", ["d"]),
+        ("tool", []),
     ]
 
 
