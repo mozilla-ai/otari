@@ -1,0 +1,116 @@
+{
+  "description": "A session starts, runs one turn that calls a tool and answers, and is closed.",
+  "final_state": "closed",
+  "events": [
+    {
+      "schema_version": 1,
+      "event_id": "evt_0001",
+      "session_id": "rs_01",
+      "sequence": 1,
+      "type": "session.created",
+      "occurred_at": "2026-12-17T10:00:01Z",
+      "payload": {
+        "runner_id": "rn_laptop",
+        "project_id": "prj_otari",
+        "agent": "pi",
+        "model": "otari/claude-sonnet"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0002",
+      "session_id": "rs_01",
+      "sequence": 2,
+      "type": "session.ready",
+      "occurred_at": "2026-12-17T10:00:02Z",
+      "payload": {
+        "native_session_id": "0b9f3e2a-pi"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0003",
+      "session_id": "rs_01",
+      "sequence": 3,
+      "type": "turn.started",
+      "occurred_at": "2026-12-17T10:00:03Z",
+      "turn_id": "turn_01",
+      "payload": {
+        "command_id": "cmd_client_0001",
+        "text": "Run the unit tests"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0004",
+      "session_id": "rs_01",
+      "sequence": 4,
+      "type": "tool.started",
+      "occurred_at": "2026-12-17T10:00:04Z",
+      "turn_id": "turn_01",
+      "payload": {
+        "call_id": "call_01",
+        "tool": "bash",
+        "summary": "make test-unit"
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0005",
+      "session_id": "rs_01",
+      "sequence": 5,
+      "type": "tool.completed",
+      "occurred_at": "2026-12-17T10:00:05Z",
+      "turn_id": "turn_01",
+      "payload": {
+        "call_id": "call_01",
+        "is_error": false
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0006",
+      "session_id": "rs_01",
+      "sequence": 6,
+      "type": "agent.message.delta",
+      "occurred_at": "2026-12-17T10:00:06Z",
+      "turn_id": "turn_01",
+      "payload": {
+        "message_id": "msg_01",
+        "text": "All 412 tests "
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0007",
+      "session_id": "rs_01",
+      "sequence": 7,
+      "type": "agent.message",
+      "occurred_at": "2026-12-17T10:00:07Z",
+      "turn_id": "turn_01",
+      "payload": {
+        "message_id": "msg_01",
+        "text": "All 412 tests passed."
+      }
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0008",
+      "session_id": "rs_01",
+      "sequence": 8,
+      "type": "turn.completed",
+      "occurred_at": "2026-12-17T10:00:08Z",
+      "turn_id": "turn_01",
+      "payload": {}
+    },
+    {
+      "schema_version": 1,
+      "event_id": "evt_0009",
+      "session_id": "rs_01",
+      "sequence": 9,
+      "type": "session.closed",
+      "occurred_at": "2026-12-17T10:00:09Z",
+      "payload": {}
+    }
+  ]
+}

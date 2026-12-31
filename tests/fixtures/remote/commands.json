@@ -1,0 +1,18 @@
+{
+  "description": "One example of each command a client sends.",
+  "commands": [
+    {
+      "command_id": "cmd_client_0001",
+      "kind": "message",
+      "text": "Run the unit tests"
+    },
+    {
+      "command_id": "cmd_client_0002",
+      "kind": "interrupt"
+    },
+    {
+      "command_id": "cmd_client_0003",
+      "kind": "close"
+    }
+  ]
+}
