@@ -247,7 +247,8 @@ def test_a_blocked_request_is_recorded_as_a_usage_row(
     explanation = "the prompt tried to override earlier instructions"
     guardrails = _Guardrails(valid=False, explanation=explanation)
 
-    response = _post(client, api_key_header, _REQUEST, guardrails, monkeypatch)
+    headers = {**api_key_header, "x-claude-code-session-id": "conv-a"}
+    response = _post(client, headers, _REQUEST, guardrails, monkeypatch)
 
     assert response.status_code == 403
     request_id = response.headers[REQUEST_ID_HEADER]
@@ -264,6 +265,7 @@ def test_a_blocked_request_is_recorded_as_a_usage_row(
     assert row["status_code"] == 403
     assert row["error_code"] == "guardrail_violation"
     assert row["cost"] is None
+    assert row["source_label"] is not None
     assert "prompt-injection" in row["error_message"]
     assert "ignore previous instructions" not in row["error_message"]
     assert explanation not in row["error_message"]

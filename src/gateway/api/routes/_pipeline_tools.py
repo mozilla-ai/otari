@@ -1277,6 +1277,9 @@ async def _log_guardrail_refusal(adapter: FormatAdapter[Any, Any], ctx: RequestC
         started_at=ctx.started_at,
         request_id=ctx.request_id,
         tags=ctx.tags,
+        workspace_id=ctx.workspace_id,
+        source_label=ctx.source_label,
+        safety_identifier=ctx.upstream_user,
     )
 
 
