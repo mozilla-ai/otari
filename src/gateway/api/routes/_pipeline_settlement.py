@@ -1457,7 +1457,9 @@ def build_streaming_response(
             prices=prices,
             deployment_paid=deployment_paid,
             provider_code_sessions=len(containers),
-            completed_code_sessions_only=adapter.endpoint == "/v1/responses",
+            # An output guardrail refuses an answer the provider completed, and nothing of it was
+            # streamed, so its usage keeps the completed response's session count.
+            completed_code_sessions_only=adapter.endpoint == "/v1/responses" and not isinstance(exc, AnswerRefused),
         )
         if reservation is not None:
             # A stream that died after reporting tokens or running searches still owes for them; a

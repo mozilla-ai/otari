@@ -6257,3 +6257,85 @@ async def test_a_completed_tool_loop_stream_records_every_folded_container(
     stream = _tool_loop_with_two_failed_then_one_completed_container(monkeypatch, rounds, cut=False)
 
     assert await _recorded_code_sessions(monkeypatch, stream, rounds, client_leaves=False) == 3
+
+
+async def _guarded_responses_answer(monkeypatch: pytest.MonkeyPatch, *, refused: bool) -> AsyncIterator[Any]:
+    """A completed Responses stream with one provider code session, held back by an output guardrail
+    that refuses it or lets it through.
+    """
+    from fastapi import Response
+
+    from gateway.api.routes import responses as responses_route
+    from gateway.api.routes._guardrail_answers import guarded_stream
+
+    async def verdict(guardrails: list[GuardrailConfig], text: str, **_: object) -> GuardrailVerdict:
+        return GuardrailVerdict(
+            results=[GuardrailResult(profile=g.profile, mode=g.mode, valid=not refused) for g in guardrails]
+        )
+
+    monkeypatch.setattr("gateway.api.routes._guardrails.run_input_guardrails", verdict)
+    guardrails = RequestGuardrails([GuardrailConfig(profile="mod", mode="block", on=["output"])], response=Response())
+
+    async def upstream() -> AsyncIterator[Any]:
+        yield _responses_code_done_event(call_id="ci_1", container_id="cntr_1")
+        yield _responses_text_delta_event("an answer")
+        yield _responses_completed_event(container_id="cntr_1")
+
+    return guarded_stream(
+        upstream(), guardrails, responses_route._ADAPTER.name, responses_route._ADAPTER.extract_stream_usage
+    )
+
+
+async def _recorded_guarded_code_sessions(monkeypatch: pytest.MonkeyPatch, stream: AsyncIterator[Any]) -> int:
+    """The code sessions the row records, written by the real ``record_usage``."""
+    from gateway.api.routes import _pipeline_settlement as settlement_module
+    from gateway.api.routes import responses as responses_route
+
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+    monkeypatch.setattr(pipeline, "record_usage", settlement_module.record_usage)
+    _stub_pricing(monkeypatch, None)
+
+    async def unpriced_tool_calls(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("no database in this test")
+
+    monkeypatch.setattr(pipeline, "price_tool_calls", unpriced_tool_calls)
+    writer = _FakeLogWriter()
+    response = build_streaming_response(
+        stream=stream,
+        report_refusal=lambda _exc: None,
+        adapter=responses_route._ADAPTER,
+        config=GatewayConfig(),
+        db=cast(Any, object()),
+        log_writer=cast(Any, writer),
+        api_key_id="k1",
+        model="gpt-4o",
+        provider="openai",
+        provider_type="openai",
+        user_id=None,
+        rate_limit_info=None,
+        reservation=_reservation(),
+        prompt_chars=40,
+    )
+    await _drain(response)
+    (row,) = writer.put_rows
+    meters = (row.billing_meters or {}).get("tools", {})
+    return int(meters.get("code_execution", {}).get("billed", 0))
+
+
+@pytest.mark.asyncio
+async def test_a_responses_answer_refused_by_an_output_guardrail_records_its_code_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stream = await _guarded_responses_answer(monkeypatch, refused=True)
+
+    assert await _recorded_guarded_code_sessions(monkeypatch, stream) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_responses_answer_an_output_guardrail_accepts_records_its_code_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stream = await _guarded_responses_answer(monkeypatch, refused=False)
+
+    assert await _recorded_guarded_code_sessions(monkeypatch, stream) == 1
