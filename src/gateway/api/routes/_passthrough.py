@@ -194,6 +194,82 @@ def provider_call_failure(exc: Exception) -> HTTPException:
     return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=ProviderDetail.ERROR)
 
 
+async def _log_early_rejection(
+    exc: HTTPException,
+    *,
+    raw_request: Request,
+    api_key: APIKey | None,
+    api_key_id: str | None,
+    db: AsyncSession,
+    log_writer: LogWriter,
+    model: str,
+    endpoint: str,
+    started_at: float,
+    request_id: str,
+) -> None:
+    if (
+        exc.status_code != status.HTTP_403_FORBIDDEN
+        or api_key is None
+        or await throttle_early_rejection(raw_request, str(api_key.user_id))
+    ):
+        return
+    await log_gateway_rejection(
+        db=db,
+        log_writer=log_writer,
+        api_key_id=api_key_id,
+        user_id=api_key.user_id,
+        model=model,
+        requested_model=model,
+        provider=None,
+        endpoint=endpoint,
+        detail=str(exc.detail),
+        status_code=exc.status_code,
+        started_at=started_at,
+        request_id=request_id,
+        error_code=error_code_of(exc.headers),
+    )
+
+
+def _rejection_logger(
+    *,
+    db: AsyncSession,
+    log_writer: LogWriter,
+    api_key_id: str | None,
+    user_id: str | None,
+    requested_model: str,
+    endpoint: str,
+    started_at: float,
+    request_id: str,
+) -> Callable[..., Awaitable[None]]:
+    async def log_rejection(
+        detail: str,
+        *,
+        row_model: str,
+        row_provider: str | None,
+        status_code: int,
+        error_code: str | None = None,
+        error_reason: str | None = None,
+    ) -> None:
+        await log_gateway_rejection(
+            db=db,
+            log_writer=log_writer,
+            api_key_id=api_key_id,
+            user_id=user_id,
+            model=row_model,
+            requested_model=requested_model,
+            provider=row_provider,
+            endpoint=endpoint,
+            detail=detail,
+            status_code=status_code,
+            started_at=started_at,
+            request_id=request_id,
+            error_code=error_code,
+            error_reason=error_reason,
+        )
+
+    return log_rejection
+
+
 def parse_provider(provider: str) -> LLMProvider:
     try:
         return LLMProvider.from_string(provider)
@@ -484,26 +560,18 @@ async def run_passthrough(
     except HTTPException as exc:
         # This gate precedes check_rate_limit, so the rejection row is charged to the key's own
         # bucket and skipped once throttled.
-        if (
-            exc.status_code == status.HTTP_403_FORBIDDEN
-            and api_key is not None
-            and not await throttle_early_rejection(raw_request, str(api_key.user_id))
-        ):
-            await log_gateway_rejection(
-                db=db,
-                log_writer=log_writer,
-                api_key_id=api_key_id,
-                user_id=api_key.user_id,
-                model=model,
-                requested_model=model,
-                provider=None,
-                endpoint=endpoint,
-                detail=str(exc.detail),
-                status_code=exc.status_code,
-                started_at=started_at,
-                request_id=request_id,
-                error_code=error_code_of(exc.headers),
-            )
+        await _log_early_rejection(
+            exc,
+            raw_request=raw_request,
+            api_key=api_key,
+            api_key_id=api_key_id,
+            db=db,
+            log_writer=log_writer,
+            model=model,
+            endpoint=endpoint,
+            started_at=started_at,
+            request_id=request_id,
+        )
         raise
 
     if not end_user_named and not rate_limit_checked:
@@ -514,31 +582,16 @@ async def run_passthrough(
     # cancellation in the read leaves no hold behind.
     country_gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
 
-    async def _log_rejection(
-        detail: str,
-        *,
-        row_model: str,
-        row_provider: str | None,
-        status_code: int,
-        error_code: str | None = None,
-        error_reason: str | None = None,
-    ) -> None:
-        await log_gateway_rejection(
-            db=db,
-            log_writer=log_writer,
-            api_key_id=api_key_id,
-            user_id=user_id,
-            model=row_model,
-            requested_model=model,
-            provider=row_provider,
-            endpoint=endpoint,
-            detail=detail,
-            status_code=status_code,
-            started_at=started_at,
-            request_id=request_id,
-            error_code=error_code,
-            error_reason=error_reason,
-        )
+    _log_rejection = _rejection_logger(
+        db=db,
+        log_writer=log_writer,
+        api_key_id=api_key_id,
+        user_id=user_id,
+        requested_model=model,
+        endpoint=endpoint,
+        started_at=started_at,
+        request_id=request_id,
+    )
 
     # What the guard below gives back when the request ends before the provider is called.
     open_reservation: ReservationHandle | None = None
@@ -1816,26 +1869,18 @@ async def run_decision(
             raw_request, auth_result, user, budgets=budgets, reject_mismatch=config.reject_user_mismatch
         )
     except HTTPException as exc:
-        if (
-            exc.status_code == status.HTTP_403_FORBIDDEN
-            and api_key is not None
-            and not await throttle_early_rejection(raw_request, str(api_key.user_id))
-        ):
-            await log_gateway_rejection(
-                db=db,
-                log_writer=log_writer,
-                api_key_id=api_key_id,
-                user_id=api_key.user_id,
-                model=selector,
-                requested_model=selector,
-                provider=None,
-                endpoint=DECISIONS_ENDPOINT,
-                detail=str(exc.detail),
-                status_code=exc.status_code,
-                started_at=started_at,
-                request_id=request_id,
-                error_code=error_code_of(exc.headers),
-            )
+        await _log_early_rejection(
+            exc,
+            raw_request=raw_request,
+            api_key=api_key,
+            api_key_id=api_key_id,
+            db=db,
+            log_writer=log_writer,
+            model=selector,
+            endpoint=DECISIONS_ENDPOINT,
+            started_at=started_at,
+            request_id=request_id,
+        )
         raise
 
     if not end_user_named:
@@ -1843,31 +1888,16 @@ async def run_decision(
     if end_user_budget_id is not None:
         response.headers[END_USER_BUDGET_HEADER] = end_user_budget_id
 
-    async def log_rejection(
-        detail: str,
-        *,
-        row_model: str,
-        row_provider: str | None,
-        status_code: int,
-        error_code: str | None = None,
-        error_reason: str | None = None,
-    ) -> None:
-        await log_gateway_rejection(
-            db=db,
-            log_writer=log_writer,
-            api_key_id=api_key_id,
-            user_id=user_id,
-            model=row_model,
-            requested_model=selector,
-            provider=row_provider,
-            endpoint=DECISIONS_ENDPOINT,
-            detail=detail,
-            status_code=status_code,
-            started_at=started_at,
-            request_id=request_id,
-            error_code=error_code,
-            error_reason=error_reason,
-        )
+    log_rejection = _rejection_logger(
+        db=db,
+        log_writer=log_writer,
+        api_key_id=api_key_id,
+        user_id=user_id,
+        requested_model=selector,
+        endpoint=DECISIONS_ENDPOINT,
+        started_at=started_at,
+        request_id=request_id,
+    )
 
     try:
         quote = call.resolve()

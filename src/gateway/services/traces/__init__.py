@@ -33,6 +33,13 @@ from gateway.services.traces._otlp import (
     record_otlp_export,
     record_priced_requests,
 )
+from gateway.services.traces._owners import (
+    DatabaseSessionOwners,
+    NoSessionOwners,
+    is_workspace_member,
+    workspace_members,
+    workspaces_keeping_content_for,
+)
 from gateway.services.traces._retention import run_trace_retention
 from gateway.services.traces._service import TraceService
 from gateway.services.traces._turn_content import TurnContent, read_turn_content
@@ -41,6 +48,7 @@ from gateway.services.traces._writer import TraceWriter
 
 __all__ = [
     "ContextWeights",
+    "DatabaseSessionOwners",
     "AnsweredCall",
     "Dialect",
     "CACHE_WRITE_ATTRIBUTES",
@@ -49,6 +57,7 @@ __all__ = [
     "HOOK_USAGE_SOURCE",
     "MAX_SPANS_PER_EXPORT",
     "LlmCall",
+    "NoSessionOwners",
     "NativeToolAccumulator",
     "NativeToolCapture",
     "NativeToolExtractor",
@@ -70,6 +79,7 @@ __all__ = [
     "TurnFacts",
     "identifier_or_none",
     "is_subagent",
+    "is_workspace_member",
     "cache_in_input",
     "context_of",
     "gate_usage_event_id",
@@ -78,6 +88,8 @@ __all__ = [
     "project_otlp_spans",
     "read_context",
     "read_turn",
+    "workspace_members",
+    "workspaces_keeping_content_for",
     "read_turn_content",
     "record_otlp_export",
     "record_priced_requests",
