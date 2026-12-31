@@ -255,7 +255,7 @@ export function CreateWorkspaceForm({
       submitLabel={entersWorkspace ? "Create and open" : "Create workspace"}
       onSubmit={submit}
       isPending={isPending}
-      isSubmitDisabled={trimmed === ""}
+      isSubmitDisabled={created === undefined && trimmed === ""}
       isDirty={isDirty}
       returnFocusRef={returnFocusRef}
       // A refusal about the name is carried by the name, not by a block above
@@ -267,7 +267,7 @@ export function CreateWorkspaceForm({
     >
       <Field
         label="Name"
-        value={name}
+        value={created?.name ?? name}
         onChange={(next) => {
           setName(next)
           // The refusal was about the name that produced it, so editing the

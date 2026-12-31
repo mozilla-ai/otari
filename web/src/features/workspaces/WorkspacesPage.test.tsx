@@ -490,6 +490,55 @@ describe("WorkspacesPage", () => {
     expect(posts[2]).toEqual(posts[1])
   })
 
+  it("still retries the budget when the name was cleared during the create", async () => {
+    const requests = mockApi({
+      budgets: [budget({ budget_id: "bud-team", name: "Team standard" })],
+      refuseDefaultOnce: true,
+    })
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()
+    let create = () => {}
+    const creating = new Promise<void>((resolve) => {
+      create = resolve
+    })
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (init?.method === "POST" && String(input).endsWith("/workspaces"))
+        await creating
+      return (answer as typeof fetch)(input, init)
+    })
+    const user = userEvent.setup()
+    renderPage(<WorkspacesPage />)
+
+    await user.click(
+      await screen.findByRole("button", { name: "Create workspace" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    const name = within(dialog).getByLabelText("Name")
+    await user.type(name, "Research")
+    await user.click(
+      within(dialog).getByRole("button", { name: /Default member budget/ }),
+    )
+    await user.click(
+      await screen.findByRole("option", { name: /Team standard/ }),
+    )
+    const submit = within(dialog).getByRole("button", {
+      name: "Create workspace",
+    })
+    await user.click(submit)
+    await user.clear(name)
+    await user.tab()
+    create()
+
+    expect(await within(dialog).findByRole("alert")).toBeInTheDocument()
+    expect(name).not.toHaveValue("")
+    await user.click(submit)
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    )
+    expect(
+      requests.filter((request) => request.method === "POST"),
+    ).toHaveLength(3)
+  })
+
   it("moves focus to the budget when it fails after Enter", async () => {
     mockApi({
       budgets: [budget({ budget_id: "bud-team", name: "Team standard" })],
