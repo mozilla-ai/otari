@@ -620,7 +620,8 @@ _CODEX_COMMAND_TOOL_NAMES = frozenset({"Bash", "shell", "local_shell", "exec_com
 
 
 def _applies_a_patch(command: str) -> bool:
-    return _CODEX_PATCH_TOOL_NAME in command and "*** Begin Patch" in command
+    # Codex takes either spelling from a shell.
+    return (_CODEX_PATCH_TOOL_NAME in command or "applypatch" in command) and "*** Begin Patch" in command
 
 
 def _hook_collect_codex_transcript_commands(transcript_path: Path) -> list[str] | None:

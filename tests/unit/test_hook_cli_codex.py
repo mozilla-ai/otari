@@ -414,12 +414,20 @@ _PATCH_SNIPPET = f"await tools.apply_patch(`{_PATCH}`)"
             {
                 "type": "function_call",
                 "name": "shell",
+                "arguments": json.dumps({"command": f"applypatch <<'EOF'\n{_PATCH}\nEOF"}),
+            },
+            [f"applypatch <<'EOF'\n{_PATCH}\nEOF", "ls"],
+        ),
+        (
+            {
+                "type": "function_call",
+                "name": "shell",
                 "arguments": json.dumps({"command": "rg -F '*** Begin Patch' src"}),
             },
             ["make", "rg -F '*** Begin Patch' src", "ls"],
         ),
     ],
-    ids=["patch-tool", "code-mode", "shell", "search-for-the-marker"],
+    ids=["patch-tool", "code-mode", "shell", "shell-alias", "search-for-the-marker"],
 )
 def test_stop_event_counts_only_codex_commands_after_the_last_edit(
     monkeypatch: pytest.MonkeyPatch, repo: Path, tmp_path: Path, edit: dict[str, Any], kept: list[str]
