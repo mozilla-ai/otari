@@ -442,6 +442,8 @@ export interface GroupOutcome {
   spilledFrom: string[]
   /** The attempts that failed before it, when the page holds their rows. Absent when none did. */
   failures?: { selector: string; statusCode: number | null }[]
+  /** The stream was cut off. Absent otherwise. */
+  isInterrupted?: true
 }
 
 // Index the outcome of every group represented in `rows`. Built from rows the page
@@ -483,6 +485,7 @@ export function indexGroupOutcomes(
                 ...(failures.has(row.request_group_id)
                   ? { failures: failures.get(row.request_group_id) }
                   : {}),
+                ...(row.status === "incomplete" ? { isInterrupted: true } : {}),
               },
             ],
           ]
@@ -567,6 +570,8 @@ export function describeAttempt(
   if (entry.status === "absorbed") {
     if (outcome?.servedBy)
       return `${attempt} failed, served by ${outcome.servedBy}`
+    if (outcome?.isInterrupted)
+      return `${attempt} failed, and the request was interrupted`
     // Not "and so did the rest": the group's outcome row is an error, but the walk
     // may have stopped on it (a non-retryable status, a lock-in) with later
     // candidates never called, which is what that row's own sentence says.
@@ -580,6 +585,7 @@ export function describeAttempt(
       ? `${attempt} failed, no further candidate tried`
       : `${attempt} failed, plan exhausted`
   }
+  if (entry.status === "incomplete") return `${attempt} was interrupted`
   const served = reason
     ? `served on ${attempt} (${reason})`
     : `served on ${attempt}`
@@ -599,6 +605,7 @@ export function describeAttemptOutcome(entry: UsageEntry): string {
       : `failed ${entry.status_code}, fell back`
   if (entry.status === "error")
     return entry.status_code === null ? "failed" : `failed ${entry.status_code}`
+  if (entry.status === "incomplete") return "interrupted"
   return "served the request"
 }
 

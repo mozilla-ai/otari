@@ -181,13 +181,23 @@ export function shouldFollowToBottom(params: {
 }
 
 /**
+ * The turns without replies that have no text: some providers refuse a request
+ * holding an empty assistant message.
+ */
+export function withoutFailedReplies(turns: ChatTurn[]): ChatTurn[] {
+  return turns.filter(
+    (turn) => turn.role !== "assistant" || turn.content !== "",
+  )
+}
+
+/**
  * The wire form of a panel's turns: what the model is sent, and nothing else.
  *
  * A question with attachments becomes content parts, its text first and then
  * one file part per attachment, which the gateway resolves by `file_id`.
  */
 export function wireMessages(turns: ChatTurn[]): PlaygroundWireMessage[] {
-  return turns.map((turn) => {
+  return withoutFailedReplies(turns).map((turn) => {
     if (!turn.attachments?.length) {
       return { role: turn.role, content: turn.content }
     }

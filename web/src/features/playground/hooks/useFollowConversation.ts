@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
 
 import { shouldFollowToBottom } from "../helpers/playgroundTurns"
+import type { ChatTurn } from "../helpers/playgroundTypes"
 
 export interface FollowConversation {
   /**
@@ -11,6 +19,11 @@ export interface FollowConversation {
    * nothing below stores it.
    */
   setEndMarker: (node: HTMLDivElement | null) => void
+  /**
+   * Put this on an empty element after everything that sticks to the bottom:
+   * scrolling to the end marker would leave the last lines under the composer.
+   */
+  scrollEndRef: RefObject<HTMLDivElement | null>
   /** Whether the reader has scrolled up away from the newest content. */
   isJumpVisible: boolean
   jumpToLatest: () => void
@@ -31,34 +44,41 @@ export interface FollowConversation {
  * whether the bottom of the conversation is on screen, which is the actual
  * question. It also survives the reflow a streaming reply causes, where a
  * threshold on scroll offsets reads a rewrapped paragraph as the reader
- * scrolling away.
+ * scrolling away. It cannot see a reader moving up by less than the composer
+ * covers, so an upward scroll counts as leaving too.
  *
  * **The marker arrives through a callback ref, not a `useRef`.** It is rendered
  * only once a conversation exists, so on the welcome screen there is no node:
  * an effect that read a ref on mount found nothing, returned, and never ran
  * again, so nothing was ever observed and the jump control never appeared. A
  * callback ref makes the node itself the trigger.
+ *
+ * **Following depends on the turns, not on how many there are.** A reply grows
+ * inside its turn, by text, tool calls or an error.
  */
 export function useFollowConversation(params: {
-  /** Changes whenever the conversation does. */
-  turnCount: number
-  /** The role of the newest turn, which decides whether following is wanted. */
-  lastRole: string | undefined
+  turnsA: ChatTurn[]
+  turnsB: ChatTurn[]
 }): FollowConversation {
-  const { turnCount, lastRole } = params
+  const { turnsA, turnsB } = params
   const [endMarker, setNode] = useState<HTMLDivElement | undefined>(undefined)
   const setEndMarker = useCallback((node: HTMLDivElement | null) => {
     setNode(node ?? undefined)
   }, [])
   const isPinnedRef = useRef(true)
-  const previousCountRef = useRef(turnCount)
+  const previousCountRef = useRef(turnsA.length + turnsB.length)
+  const scrollEndRef = useRef<HTMLDivElement>(null)
   const [isJumpVisible, setIsJumpVisible] = useState(false)
 
+  const scrollToEnd = useCallback(() => {
+    scrollEndRef.current?.scrollIntoView({ block: "end" })
+  }, [])
+
   const jumpToLatest = useCallback(() => {
-    endMarker?.scrollIntoView({ block: "end" })
+    scrollToEnd()
     isPinnedRef.current = true
     setIsJumpVisible(false)
-  }, [endMarker])
+  }, [scrollToEnd])
 
   useEffect(() => {
     if (!endMarker) {
@@ -83,18 +103,48 @@ export function useFollowConversation(params: {
   }, [endMarker])
 
   useEffect(() => {
+    let lastTop = 0
+    const onScroll = (event: Event) => {
+      const scroller = event.target
+      if (!(scroller instanceof Element)) return
+      const end = scrollEndRef.current
+      if (!end || !scroller.contains(end)) return
+      // Where following lands, which the shell's bottom padding can put above
+      // the furthest the page scrolls.
+      const margin = parseFloat(getComputedStyle(end).scrollMarginBottom) || 0
+      const isAtEnd =
+        end.getBoundingClientRect().bottom + margin <=
+        scroller.getBoundingClientRect().bottom + 1
+      if (isAtEnd || scroller.scrollTop < lastTop) {
+        isPinnedRef.current = isAtEnd
+        setIsJumpVisible(!isAtEnd)
+      }
+      lastTop = scroller.scrollTop
+    }
+    // Scroll events do not bubble, and which ancestor scrolls is the shell's.
+    document.addEventListener("scroll", onScroll, {
+      capture: true,
+      passive: true,
+    })
+    return () => document.removeEventListener("scroll", onScroll, true)
+  }, [])
+
+  // Before the paint, or the observer reports a reader left behind by growth.
+  useLayoutEffect(() => {
+    const turnCount = turnsA.length + turnsB.length
     const hasNewTurn = turnCount > previousCountRef.current
     previousCountRef.current = turnCount
+    if (turnCount === 0) return
     if (
       shouldFollowToBottom({
         hasNewTurn,
-        lastRole,
+        lastRole: turnsA.at(-1)?.role,
         isPinnedToBottom: isPinnedRef.current,
       })
     ) {
-      endMarker?.scrollIntoView({ block: "end" })
+      scrollToEnd()
     }
-  }, [turnCount, lastRole, endMarker])
+  }, [turnsA, turnsB, scrollToEnd])
 
-  return { setEndMarker, isJumpVisible, jumpToLatest }
+  return { setEndMarker, scrollEndRef, isJumpVisible, jumpToLatest }
 }

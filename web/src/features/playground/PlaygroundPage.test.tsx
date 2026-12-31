@@ -181,6 +181,8 @@ interface ApiState {
   files?: PlaygroundFiles | ((path: string) => PlaygroundFiles)
   /** Whether the deployment can keep trace content, which offers prompt capture. */
   contentAvailable?: boolean
+  /** When false, the favorite models read never answers. */
+  favoritesAnswer?: boolean
 }
 
 /**
@@ -254,6 +256,7 @@ function mockApi(state: ApiState = {}) {
         return (state.comparisons ?? { data: [] }) as never
       }
       if (path.startsWith("/playground/favorite-models")) {
+        if (state.favoritesAnswer === false) return new Promise(() => {})
         return (state.favorites ?? { model_keys: [] }) as never
       }
       if (path.startsWith("/trace-content/policy")) {
@@ -442,6 +445,21 @@ describe("the Playground before the first question", () => {
     await userEvent.click(screen.getByRole("button", { name: "Model" }))
     expect(screen.queryByText("openai:gpt-4o")).not.toBeInTheDocument()
     expect(screen.queryByText("backup:gpt-4o")).not.toBeInTheDocument()
+  })
+
+  it("does not offer to pin a model before the pins have been read", async () => {
+    mockApi({
+      favoritesAnswer: false,
+      favorites: { model_keys: ["claude-sonnet-4"] },
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+    await user.click(screen.getByRole("button", { name: "Model" }))
+
+    expect(
+      await screen.findByRole("button", { name: "Pin gpt-4o" }),
+    ).toBeDisabled()
   })
 
   it("filters comparison history from the shared History control", async () => {
@@ -1610,6 +1628,102 @@ describe("comparing two models", () => {
 })
 
 describe("state that must not outlive what produced it", () => {
+  it("follows a reply that grows in place, past the composer over it", async () => {
+    mockApi()
+    const stream = openStream()
+    const scrolledTo: Element[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolledTo.push(this)
+    }
+    try {
+      const user = userEvent.setup()
+      renderPage()
+      await screen.findByText("Try a prompt.")
+      await user.type(await screen.findByLabelText("Message"), "hi")
+      await user.click(screen.getByRole("button", { name: "Send message" }))
+      await stream.push(delta("one"))
+      await screen.findByText("one")
+      scrolledTo.length = 0
+
+      await stream.push(delta(" two"))
+      await screen.findByText("one two")
+      expect(scrolledTo).not.toEqual([])
+
+      scrolledTo.length = 0
+      await stream.push(
+        JSON.stringify({
+          choices: [{ delta: {} }],
+          otari_tool_activity: {
+            type: "tool_call",
+            id: "call_1",
+            name: "web_search",
+            arguments: "{}",
+          },
+        }),
+      )
+      await screen.findByRole("button", { name: /web_search/ })
+      const target = scrolledTo.at(-1)
+      const composer = screen.getByLabelText("Message")
+      expect(
+        target &&
+          composer.compareDocumentPosition(target) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+    } finally {
+      Element.prototype.scrollIntoView = original
+      await stream.close()
+    }
+  })
+
+  it("stops following once the reader scrolls up, however little", async () => {
+    mockApi()
+    const stream = openStream()
+    const scrolledTo: Element[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolledTo.push(this)
+    }
+    try {
+      const user = userEvent.setup()
+      const { container } = renderPage()
+      await screen.findByText("Try a prompt.")
+      await user.type(await screen.findByLabelText("Message"), "hi")
+      await user.click(screen.getByRole("button", { name: "Send message" }))
+      await stream.push(delta("one"))
+      await screen.findByText("one")
+
+      const end = scrolledTo[0]
+      if (!end) throw new Error("the reply was not followed")
+      const rect = (bottom: number) => ({ bottom }) as DOMRect
+      container.getBoundingClientRect = () => rect(600)
+      end.getBoundingClientRect = () => rect(1000 - container.scrollTop)
+      container.scrollTop = 400
+      fireEvent.scroll(container)
+      container.scrollTop = 370
+      fireEvent.scroll(container)
+      scrolledTo.length = 0
+      await stream.push(delta(" two"))
+      await screen.findByText("one two")
+      expect(scrolledTo).toEqual([])
+      expect(
+        screen.getByRole("button", { name: "Scroll to latest" }),
+      ).toBeInTheDocument()
+
+      container.scrollTop = 400
+      fireEvent.scroll(container)
+      expect(
+        screen.queryByRole("button", { name: "Scroll to latest" }),
+      ).not.toBeInTheDocument()
+      await stream.push(delta(" three"))
+      await screen.findByText("one two three")
+      expect(scrolledTo).not.toEqual([])
+    } finally {
+      Element.prototype.scrollIntoView = original
+      await stream.close()
+    }
+  })
+
   it("does not start a second reply when Enter is pressed mid-stream", async () => {
     // The send control becomes Stop while a reply is in flight, so the button
     // path is safe and Enter is the one that is not. Two streams into one panel
@@ -1638,6 +1752,24 @@ describe("state that must not outlive what produced it", () => {
 
     expect(stream.spy).toHaveBeenCalledTimes(1)
     await stream.close()
+  })
+
+  it("does not send the Enter that commits an IME candidate", async () => {
+    mockApi()
+    const stream = mockStream([delta("ok"), "[DONE]"])
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+    const composer = await screen.findByLabelText("Message")
+    await user.type(composer, "こんにち")
+    fireEvent.keyDown(composer, { key: "Enter", isComposing: true })
+    // Safari ends the composition first and reports only the key code.
+    fireEvent.keyDown(composer, { key: "Enter", keyCode: 229 })
+    expect(stream).not.toHaveBeenCalled()
+    expect(composer).toHaveValue("こんにち")
+
+    await user.keyboard("{Enter}")
+    await waitFor(() => expect(stream).toHaveBeenCalledTimes(1))
   })
 
   it("cancels a reply in flight before it can land in another layout", async () => {
@@ -1686,6 +1818,31 @@ describe("state that must not outlive what produced it", () => {
 
     expect(await screen.findByText("Try a prompt.")).toBeInTheDocument()
     expect(screen.queryByText("first workspace answer")).not.toBeInTheDocument()
+  })
+
+  it("keeps each workspace's remembered model when switching between them", async () => {
+    localStorage.setItem(
+      `otari.playground.model.${SECOND_WORKSPACE_ID}`,
+      "claude-sonnet-4",
+    )
+    mockApi({ context: twoWorkspaces() })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+    expect(screen.getByLabelText("Model", { exact: true })).toHaveTextContent(
+      "gpt-4o",
+    )
+
+    await user.click(screen.getByRole("button", { name: "Select Second" }))
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("Model", { exact: true })).toHaveTextContent(
+        "claude-sonnet-4",
+      ),
+    )
+    expect(
+      localStorage.getItem(`otari.playground.model.${SECOND_WORKSPACE_ID}`),
+    ).toBe("claude-sonnet-4")
   })
 
   it("asks before switching model with a transcript on screen", async () => {
@@ -1808,6 +1965,184 @@ describe("when a write fails", () => {
     expect(
       await screen.findByText("Conversation not found"),
     ).toBeInTheDocument()
+  })
+
+  it("sends nothing while a saved transcript is still loading", async () => {
+    const SAVED = {
+      id: "conv-1",
+      workspace_id: WORKSPACE_ID,
+      title: "How does OAuth work",
+      model: "gpt-4o",
+      message_count: 2,
+      created_at: "2026-01-01T00:00:00Z",
+    }
+    const { fetchSpy } = mockApi({
+      consent: { store_conversations: true, store_comparisons: true },
+      conversations: { data: [SAVED] },
+      messages: {
+        data: [
+          { role: "user", content: "How does OAuth work", attachments: [] },
+          { role: "assistant", content: "Old reply", attachments: [] },
+        ],
+      },
+    })
+    const previous = fetchSpy.getMockImplementation()
+    let finishLoad = () => {}
+    const loading = new Promise<void>((resolve) => {
+      finishLoad = resolve
+    })
+    fetchSpy.mockImplementation(async (path, init) => {
+      if (path.includes("/messages")) await loading
+      return previous?.(path, init) as never
+    })
+    const stream = mockStream([delta("a new reply"), "[DONE]"])
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+
+    await user.click(await screen.findByRole("button", { name: "History" }))
+    const dialog = await screen.findByRole("dialog")
+    await user.click(
+      within(dialog).getByRole("button", { name: /^How does OAuth work/ }),
+    )
+
+    await user.type(await screen.findByLabelText("Message"), "one more")
+    await user.keyboard("{Enter}")
+    expect(stream).not.toHaveBeenCalled()
+
+    await act(async () => {
+      finishLoad()
+    })
+
+    expect(await screen.findByText("Old reply")).toBeInTheDocument()
+    expect(await screen.findByLabelText("Message")).toHaveValue("one more")
+    expect(stream).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [
+      "starts a new chat",
+      async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(screen.getByRole("button", { name: "New chat" }))
+        await user.click(
+          within(await screen.findByRole("alertdialog")).getByRole("button", {
+            name: "New chat",
+          }),
+        )
+      },
+    ],
+    [
+      "switches model",
+      async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(screen.getByLabelText("Model", { exact: true }))
+        await user.click(await screen.findByText("claude-sonnet-4"))
+        await user.click(
+          await screen.findByRole("button", { name: "Switch model" }),
+        )
+      },
+    ],
+  ])(
+    "drops a conversation still opening when the reader %s",
+    async (_, startOver) => {
+      const { fetchSpy } = mockApi({
+        consent: { store_conversations: true, store_comparisons: true },
+        conversations: {
+          data: [
+            {
+              id: "slow",
+              workspace_id: WORKSPACE_ID,
+              title: "Slow one",
+              model: "gpt-4o",
+              message_count: 1,
+              created_at: "2026-01-01T00:00:00Z",
+            },
+          ],
+        },
+      })
+      const previous = fetchSpy.getMockImplementation()
+      let finishSlow = () => {}
+      const slow = new Promise<void>((resolve) => {
+        finishSlow = resolve
+      })
+      fetchSpy.mockImplementation(async (path, init) => {
+        if (!path.includes("/messages")) return previous?.(path, init) as never
+        await slow
+        return {
+          data: [{ role: "assistant", content: "Slow reply", attachments: [] }],
+        } as never
+      })
+      const stream = mockStream([delta("answered"), "[DONE]"])
+      const user = userEvent.setup()
+      renderPage()
+      await screen.findByText("Try a prompt.")
+      await user.type(await screen.findByLabelText("Message"), "first")
+      await user.click(screen.getByRole("button", { name: "Send message" }))
+      await screen.findByText("answered")
+
+      await user.click(screen.getByRole("button", { name: "History" }))
+      await user.click(
+        within(await screen.findByRole("dialog")).getByRole("button", {
+          name: /^Slow one/,
+        }),
+      )
+      await startOver(user)
+      await user.type(await screen.findByLabelText("Message"), "second")
+      await user.click(screen.getByRole("button", { name: "Send message" }))
+      expect(await screen.findByText("second")).toBeInTheDocument()
+      expect(stream).toHaveBeenCalledTimes(2)
+
+      await act(async () => {
+        finishSlow()
+      })
+      expect(screen.queryByText("Slow reply")).not.toBeInTheDocument()
+      expect(screen.getByText("second")).toBeInTheDocument()
+    },
+  )
+
+  it("shows the conversation picked last when an earlier one arrives after it", async () => {
+    const saved = (id: string, title: string) => ({
+      id,
+      workspace_id: WORKSPACE_ID,
+      title,
+      model: "gpt-4o",
+      message_count: 1,
+      created_at: "2026-01-01T00:00:00Z",
+    })
+    const { fetchSpy } = mockApi({
+      consent: { store_conversations: true, store_comparisons: true },
+      conversations: {
+        data: [saved("slow", "Slow one"), saved("fast", "Fast one")],
+      },
+    })
+    const previous = fetchSpy.getMockImplementation()
+    let finishSlow = () => {}
+    const slow = new Promise<void>((resolve) => {
+      finishSlow = resolve
+    })
+    fetchSpy.mockImplementation(async (path, init) => {
+      if (!path.includes("/messages")) return previous?.(path, init) as never
+      const isSlow = path.includes("/slow/")
+      if (isSlow) await slow
+      const content = isSlow ? "Slow reply" : "Fast reply"
+      return {
+        data: [{ role: "assistant", content, attachments: [] }],
+      } as never
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+    for (const title of [/^Slow one/, /^Fast one/]) {
+      await user.click(await screen.findByRole("button", { name: "History" }))
+      const dialog = await screen.findByRole("dialog")
+      await user.click(within(dialog).getByRole("button", { name: title }))
+    }
+    expect(await screen.findByText("Fast reply")).toBeInTheDocument()
+
+    await act(async () => {
+      finishSlow()
+    })
+    expect(screen.getByText("Fast reply")).toBeInTheDocument()
+    expect(screen.queryByText("Slow reply")).not.toBeInTheDocument()
   })
 })
 
@@ -2221,6 +2556,40 @@ describe("the files dialog", () => {
     expect(fetchSpy).toHaveBeenCalledWith(
       `/playground/files?workspace_id=${WORKSPACE_ID}&after=file-old`,
     )
+  })
+
+  it("keeps the loaded files when loading the next page fails", async () => {
+    const { fetchSpy } = mockApi({
+      tools: FILES_ON,
+      files: { ...listing, has_more: true },
+    })
+    const previous = fetchSpy.getMockImplementation()
+    fetchSpy.mockImplementation(async (path, init) => {
+      if (path.includes("after=file-old")) {
+        throw new apiClient.ApiError(500, "The file list could not be read.")
+      }
+      return previous?.(path, init) as never
+    })
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(await screen.findByRole("button", { name: "Files" }))
+    const dialog = await screen.findByRole("dialog", { name: "Files" })
+    await user.click(
+      within(dialog).getByRole("button", { name: "Load more files" }),
+    )
+
+    expect(
+      await within(dialog).findByText("The file list could not be read."),
+    ).toBeInTheDocument()
+    expect(within(dialog).getByText("notes.pdf")).toBeInTheDocument()
+    expect(
+      within(dialog).getByRole("button", { name: "Attach notes.pdf" }),
+    ).toBeEnabled()
+    // The same control is the retry.
+    expect(
+      within(dialog).getByRole("button", { name: "Load more files" }),
+    ).toBeEnabled()
   })
 
   it("deletes a file after a confirm, and takes it off the next question", async () => {

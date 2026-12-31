@@ -13,9 +13,11 @@ export function PlaygroundConversation({
   setPanelB,
   models,
   pinnedKeys,
+  canTogglePin,
   onTogglePin,
   onRegenerate,
   stopPanel,
+  abandonLoad,
 }: {
   isComparing: boolean
   panelA: PanelState
@@ -24,12 +26,15 @@ export function PlaygroundConversation({
   setPanelB: Dispatch<SetStateAction<PanelState>>
   models: readonly PlaygroundModel[]
   pinnedKeys: readonly string[]
+  /** False until the pins have been read, when a toggle cannot be written. */
+  canTogglePin: boolean
   onTogglePin: (key: string) => void
   onRegenerate: (
     panel: PanelState,
     setPanel: Dispatch<SetStateAction<PanelState>>,
   ) => void
   stopPanel: (setPanel: Dispatch<SetStateAction<PanelState>>) => void
+  abandonLoad: () => void
 }) {
   if (!isComparing)
     return (
@@ -74,6 +79,7 @@ export function PlaygroundConversation({
                 models={models}
                 pinnedKeys={pinnedKeys}
                 onTogglePin={onTogglePin}
+                canTogglePin={canTogglePin}
                 unavailableKeys={other.model ? [other.model] : undefined}
                 // A panel's turns belong to the model that produced them, so
                 // changing either model drops that column's transcript and
@@ -84,6 +90,7 @@ export function PlaygroundConversation({
                 // first; the other column's keeps streaming.
                 onChange={(key) => {
                   if (key === panel.model) return
+                  abandonLoad()
                   stopPanel(setPanel)
                   setPanel((prev) => ({
                     ...prev,

@@ -6,6 +6,7 @@
 // answered from the state that already exists: adding a flag for any of them is
 // how a page comes to show a welcome screen over a conversation.
 
+import { findRatedExchange } from "./playgroundSave"
 import type { PanelState } from "./playgroundTypes"
 
 /**
@@ -65,12 +66,12 @@ export function isAnyPanelBusy(
 
 /**
  * Whether the rating bar is eligible: comparing, nothing streaming, and both
- * panels have answered the latest question.
+ * panels have an answer that can be recorded against the latest question.
  *
  * The last condition is what a `hasRated` flag cannot express. A rating is about
  * one exchange, so the bar has to reappear for the next one and disappear the
- * moment a new question is asked, which is exactly "the last turn in each panel
- * is an assistant's".
+ * moment a new question is asked. A refused request leaves an assistant turn
+ * with no text, and the rating cannot store that, so it is not an answer either.
  */
 export function haveBothPanelsAnswered(
   isComparing: boolean,
@@ -81,10 +82,7 @@ export function haveBothPanelsAnswered(
     isComparing &&
     !panelA.isStreaming &&
     !panelB.isStreaming &&
-    panelA.turns.length > 0 &&
-    panelB.turns.length > 0 &&
-    panelA.turns[panelA.turns.length - 1]?.role === "assistant" &&
-    panelB.turns[panelB.turns.length - 1]?.role === "assistant"
+    findRatedExchange(panelA.turns, panelB.turns) !== undefined
   )
 }
 
