@@ -1241,7 +1241,7 @@ async def test_a_move_that_finds_the_database_refusing_connections_is_not_blamed
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("landed", [False, True], ids=["lost", "landed"])
+@pytest.mark.parametrize("landed", [False, True], ids=["confirmed", "landed"])
 @pytest.mark.parametrize("how", ["settle", "refund"])
 async def test_a_hold_with_no_row_is_ended_after_its_user_is_deleted(
     either_db: AsyncSession, how: str, landed: bool

@@ -253,7 +253,7 @@ class DatabaseTelemetryStorageAdapter(TelemetryStoragePort):
             await db.rollback()
             raise
         if rejected:
-            logger.info("agent_telemetry ingest: refused=%d admitted before their user's erasure", rejected)
+            logger.info("agent_telemetry ingest: refused=%d by the user's erasure or by the database", rejected)
         return IngestResult(accepted=accepted, duplicate=duplicate, rejected=rejected)
 
     async def metric_points(self, *, filters: TelemetryFilter, limit: int) -> tuple[MetricPoint, ...]:
