@@ -10,6 +10,7 @@ import {
   ConnectionTestButton,
   ConnectionTestResult,
 } from "@/features/providers/ConnectionTest"
+import { hostedProviderNameOverride } from "@/features/providers/PlatformConnect"
 import {
   BYO_UNSUPPORTED_PROVIDERS,
   type CredentialFieldValues,
@@ -99,11 +100,12 @@ export function AddHostedProviderForm({
   const [draft, setDraft] = useState<ProviderDraft>(EMPTY_DRAFT)
   const detail = useProviderDetail(draft.provider)
   const selected = detail.data?.id === draft.provider ? detail.data : undefined
-  const name = draft.name.trim()
+  const provider = draft.provider.trim()
+  const defaultName = hostedProviderNameOverride(provider) ?? provider
+  const name = draft.name.trim() || defaultName
   const apiBase = draft.apiBase.trim()
   const needsKey = (selected?.requires_api_key ?? true) && apiBase === ""
   const nameHasDelimiter = /[:/]/.test(name)
-  const effectiveName = name || draft.provider.trim()
 
   const spec = credentialSpecFor(draft.provider)
   const parsedClientArgs = parseClientArgs(draft.clientArgs)
@@ -138,8 +140,8 @@ export function AddHostedProviderForm({
       parsedClientArgs.value,
     )
     return {
-      provider: draft.provider.trim(),
-      ...(name && name !== draft.provider.trim() ? { name } : {}),
+      provider,
+      ...(name !== provider ? { name } : {}),
       ...(draft.apiKey ? { api_key: draft.apiKey } : {}),
       ...(apiBase ? { api_base: apiBase } : {}),
       ...(clientArgs ? { client_args: clientArgs } : {}),
@@ -208,10 +210,10 @@ export function AddHostedProviderForm({
         label="Name"
         value={draft.name}
         onChange={(value) => setDraft({ ...draft, name: value })}
-        placeholder={draft.provider || "openai-eu"}
+        placeholder={defaultName || "openai-eu"}
         description={
           draft.provider
-            ? `Optional. Requests reach it as ${effectiveName}:<model>. Leave blank to name it ${draft.provider}; give a name of its own to serve a second ${draft.provider} endpoint beside the first.`
+            ? `Optional. Requests reach it as ${name}:<model>. Leave blank to use ${defaultName}, or choose a unique name for another endpoint.`
             : "Optional. Requests reach it as <name>:<model>, and it defaults to the provider."
         }
         isInvalid={nameHasDelimiter}
@@ -219,11 +221,11 @@ export function AddHostedProviderForm({
           nameHasDelimiter ? "A name cannot contain ':' or '/'." : undefined
         }
       />
-      {effectiveName !== "" && configuredProviders.includes(effectiveName) ? (
+      {name !== "" && configuredProviders.includes(name) ? (
         <InfoBanner tone="warning">
           <p role="status">
-            {effectiveName} is already defined in config.yml. The provider added
-            here overrides it until it is removed.
+            {name} is already defined in config.yml. The provider added here
+            overrides it until it is removed.
           </p>
         </InfoBanner>
       ) : null}

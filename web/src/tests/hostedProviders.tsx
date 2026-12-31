@@ -289,6 +289,7 @@ export function mockApi(
       return jsonResponse([
         { id: "anthropic", name: "Anthropic" },
         { id: "openai", name: "OpenAI" },
+        { id: "otari", name: "Otari" },
       ])
     }
     if (url.includes(`${API_ROOT}/providers/health`)) {

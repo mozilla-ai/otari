@@ -21,6 +21,7 @@
 import { useState } from "react"
 import { FiList, FiTerminal, FiUsers } from "react-icons/fi"
 import {
+  hostedProviderNameOverride,
   PLATFORM_PROVIDER_NAME,
   usePlatformConnectFlow,
 } from "@/features/providers/PlatformConnect"
@@ -255,6 +256,7 @@ export function FirstRunPage({
     try {
       await createProvider.mutateAsync({
         provider: key.provider,
+        name: hostedProviderNameOverride(key.provider),
         ...(key.apiKey ? { api_key: key.apiKey } : {}),
         ...(key.clientArgs ? { client_args: key.clientArgs } : {}),
         serves_unlisted_models: false,
