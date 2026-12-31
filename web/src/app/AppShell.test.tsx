@@ -1722,6 +1722,24 @@ describe("the telemetry the sidebar records", () => {
     })
   })
 
+  it("records returning to a deployment page from the account menu", async () => {
+    mockMatchMedia(false)
+    window.localStorage.setItem(
+      "otari.dashboard.lastSettingsLocation",
+      "/admin/accounts",
+    )
+    const user = userEvent.setup()
+    await renderShell()
+
+    await screen.findByRole("link", { name: "API keys" })
+    await enterSettings(user)
+
+    expect(recordEvent).toHaveBeenCalledWith(TELEMETRY_EVENTS.TAB_CHANGED, {
+      tab_name: "accounts",
+      context: "deployment_settings",
+    })
+  })
+
   it("records leaving it by the way back", async () => {
     mockMatchMedia(false)
     const user = userEvent.setup()

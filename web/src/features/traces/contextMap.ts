@@ -144,10 +144,7 @@ export function scaleToTotal(
 
 /** `14.8k`, `1.2M`, or a plain integer under a thousand. */
 export function formatBlockTokens(value: number): string {
-  const rounded = Math.round(value)
-  // Rounding a count just under a million to one decimal must not read "1000.0k".
-  if (rounded >= 999_950) return formatTokens(Math.max(rounded, 1_000_000))
-  return formatTokens(rounded)
+  return formatTokens(Math.round(value))
 }
 
 /** A window as the header names it: `200k`, `1M`, no trailing `.0`. */

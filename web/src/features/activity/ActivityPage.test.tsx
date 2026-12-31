@@ -669,6 +669,15 @@ describe("ActivityPage", () => {
     ).toBeInTheDocument()
   })
 
+  it("counts a paid-by filter as one, so an empty result is not called never used", async () => {
+    mockApi({ rows: [], total: 0 })
+    renderPage(<ActivityPage />, "/activity?paid_by=true")
+
+    expect(
+      await screen.findByText("No requests match these filters."),
+    ).toBeInTheDocument()
+  })
+
   it("keeps Next reachable when the count request fails", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input)

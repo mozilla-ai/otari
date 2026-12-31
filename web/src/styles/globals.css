@@ -1746,9 +1746,10 @@ body {
      answer is the hover value rather than a third step down. A third step is
      what the dark ramp is frozen for: it cannot darken without failing its
      ground or its ink, and reduced motion is not a reason to reintroduce one
-     in either theme. */
-  .button--primary,
-  .button--danger {
+     in either theme.
+     Two classes, because the variant rules below set the same variable. */
+  .button.button--primary,
+  .button.button--danger {
     --button-bg-pressed: var(--button-bg-hover);
   }
 }

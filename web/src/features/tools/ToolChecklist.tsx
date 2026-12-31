@@ -227,7 +227,16 @@ export function ToolChecklist({
       ) : null}
 
       <div className="flex flex-wrap items-end gap-2">
-        <div className="min-w-0 flex-1">
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: catches the field's own Enter, which would submit the form without the typed name */}
+        <div
+          className="min-w-0 flex-1"
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.nativeEvent.isComposing) return
+            if (event.altKey || event.ctrlKey || event.metaKey) return
+            event.preventDefault()
+            add()
+          }}
+        >
           <Field
             label={inputLabel}
             value={typed}

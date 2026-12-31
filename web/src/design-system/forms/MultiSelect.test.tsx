@@ -433,6 +433,46 @@ describe("MultiSelect", () => {
       expect(field()).toHaveValue("bob")
     })
 
+    it("keeps an address typed but not yet added beside what is pasted", async () => {
+      const user = userEvent.setup()
+      const onCreate = vi.fn()
+      render(<Typed onCreate={onCreate} />)
+      await user.click(field())
+      await user.type(field(), "bob@acme.com")
+      await user.paste("a@acme.com, c@acme.com")
+      expect(onCreate).toHaveBeenCalledExactlyOnceWith([
+        "bob@acme.com",
+        "a@acme.com",
+        "c@acme.com",
+      ])
+      expect(within(chips()).getAllByRole("listitem")).toHaveLength(3)
+      expect(field()).toHaveValue("")
+    })
+
+    it("leaves an address whole when the paste lands inside it", async () => {
+      const user = userEvent.setup()
+      const onCreate = vi.fn()
+      render(<Typed onCreate={onCreate} />)
+      await user.click(field())
+      await user.type(field(), "bob@acme.com{ArrowLeft>6/}")
+      await user.paste("a@acme.com, c@acme.com")
+      expect(onCreate).toHaveBeenCalledExactlyOnceWith([
+        "bob@acme.com",
+        "a@acme.com",
+        "c@acme.com",
+      ])
+    })
+
+    it("keeps text that is not an address in the field beside what is pasted", async () => {
+      const user = userEvent.setup()
+      render(<Typed />)
+      await user.click(field())
+      await user.type(field(), "ana")
+      await user.paste("a@acme.com, c@acme.com")
+      expect(within(chips()).getAllByRole("listitem")).toHaveLength(2)
+      expect(field()).toHaveValue("ana")
+    })
+
     it("tells the form what is typed, and leaves it there when focus leaves", async () => {
       const user = userEvent.setup()
       const onCreate = vi.fn()

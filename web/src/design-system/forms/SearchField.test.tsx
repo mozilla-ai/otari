@@ -88,6 +88,30 @@ describe("SearchField", () => {
     expect(screen.getByLabelText("Committed")).toHaveTextContent("deepXYseek")
   })
 
+  it("keeps Enter from submitting the form it sits in", async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          onSubmit()
+        }}
+      >
+        <TransitionCaller />
+        <button type="submit">Save</button>
+      </form>,
+    )
+
+    await user.type(screen.getByRole("searchbox", { name: "Search" }), "deep")
+    await user.keyboard("{Enter}{Enter>3/}{Shift>}{Enter}{/Shift}")
+
+    expect(screen.getByRole("searchbox", { name: "Search" })).toHaveValue(
+      "deep",
+    )
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it("empties when the caller clears the value from elsewhere", async () => {
     render(<TransitionCaller initial="deepseek" />)
     const user = userEvent.setup()

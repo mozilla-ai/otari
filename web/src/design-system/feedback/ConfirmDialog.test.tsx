@@ -62,6 +62,20 @@ describe("ConfirmDialog", () => {
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled()
   })
 
+  it("refuses Escape while pending and closes on it once the answer is in", async () => {
+    const onOpenChange = vi.fn()
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <ConfirmDialog {...base} isOpen isPending onOpenChange={onOpenChange} />,
+    )
+    await user.keyboard("{Escape}")
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    rerender(<ConfirmDialog {...base} isOpen onOpenChange={onOpenChange} />)
+    await user.keyboard("{Escape}")
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
   it("holds the confirm back while it is disabled, leaving Cancel live", async () => {
     const onConfirm = vi.fn()
     const user = userEvent.setup()

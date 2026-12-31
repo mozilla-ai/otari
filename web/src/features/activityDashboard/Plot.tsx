@@ -68,6 +68,8 @@ export function Plot({
     blocks?.onPoint(-1)
   }
   const onKeyDown = (event: KeyboardEvent) => {
+    // Browser shortcuts: Alt or Cmd with Left goes back, Ctrl with Home scrolls up.
+    if (event.altKey || event.ctrlKey || event.metaKey) return
     const from = bin < 0 ? drawn : bin
     const next = {
       ArrowLeft: Math.max(0, from - 1),

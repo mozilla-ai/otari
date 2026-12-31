@@ -33,6 +33,44 @@ it("opens the block pointed at, or the day once it is drawn with fewer", async (
   expect(onPick).toHaveBeenCalledExactlyOnceWith(1)
 })
 
+it("leaves the browser's own shortcuts on the arrow, Home and End keys alone", async () => {
+  const onPoint = vi.fn()
+  render(
+    <Plot
+      label="Spent"
+      said=""
+      width={100}
+      height={100}
+      bins={2}
+      drawn={2}
+      now={2}
+      nowName="Today"
+      ticks={[]}
+      pointing={{ bin: -1, onPoint }}
+    >
+      {null}
+    </Plot>,
+  )
+  const slider = screen.getByRole("slider")
+  slider.focus()
+  await userEvent.keyboard("{Alt>}{ArrowLeft}{/Alt}")
+  await userEvent.keyboard("{Meta>}{ArrowLeft}{/Meta}")
+  await userEvent.keyboard("{Control>}{Home}{/Control}")
+  await userEvent.keyboard("{Control>}{End}{/Control}")
+
+  expect(onPoint).not.toHaveBeenCalled()
+  for (const key of ["ArrowLeft", "ArrowRight", "Home", "End"]) {
+    const event = new KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+      cancelable: true,
+    })
+    slider.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+  }
+  expect(onPoint).toHaveBeenCalledTimes(4)
+})
+
 it.each([
   ["well before the end", 20, ["Dec 1", "Dec 15", "Dec 31"]],
   [

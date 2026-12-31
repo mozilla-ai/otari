@@ -304,9 +304,10 @@ export function formatCount(value: number): string {
   return wholeCount.format(value)
 }
 
-// Compact token counts for aggregate tiles: 12.4M / 84.2k / 512.
+// Compact token counts for aggregate tiles: 12.4M / 84.2k / 512. From
+// 999,950 `toFixed(1)` would round the k step up to "1000.0k".
 export function formatTokens(value: number): string {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+  if (value >= 999_950) return `${(value / 1_000_000).toFixed(1)}M`
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`
   return String(value)
 }

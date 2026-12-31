@@ -19,7 +19,8 @@ export function FilterMultiComboBox({
   label: string
   values: string[]
   onChange: (values: string[]) => void
-  options: { value: string; label: string }[]
+  // `name` is what a person would type for an option whose label says more.
+  options: { value: string; label: string; name?: string }[]
   // Shown while nothing is picked (e.g. "All users"); once something is, the
   // input reports the size of the selection instead.
   placeholder?: string
@@ -60,12 +61,27 @@ export function FilterMultiComboBox({
   // not in the list, so the key event is the only signal. Skipped while an option is
   // highlighted (aria-activedescendant), because that Enter belongs to the option
   // and committing the partial query beside it would add two values from one press.
+  //
+  // Text that is exactly an option's value or name adds that option. A name
+  // several options share adds nothing, since it does not say which. Only names
+  // ignore case: two model ids may differ by case alone.
   const onInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (!allowsCustom || event.key !== "Enter") return
     if (event.currentTarget.getAttribute("aria-activedescendant")) return
     const typed = text.trim()
     if (!typed) return
-    add(typed)
+    const byValue = options.find(({ value }) => value === typed)
+    const named = byValue
+      ? [byValue]
+      : options.filter(({ value, label, name }) =>
+          [label, name].some(
+            (one) => one !== value && one?.toLowerCase() === query,
+          ),
+        )
+    const unpicked = named.filter(({ value }) => !values.includes(value))
+    if (unpicked.length > 1) return
+    if (named.length === 0) add(typed)
+    else if (unpicked.length === 1) add(unpicked[0].value)
     setText("")
   }
 
