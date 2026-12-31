@@ -370,11 +370,13 @@ def test_a_provider_that_is_slow_to_answer_discovery_holds_up_no_other_listing_o
 ) -> None:
     """What a build reads from providers is read before it takes its turn, so one slow dial queues nobody."""
     monkeypatch.setattr(client.app.state.config, "model_discovery", True)  # type: ignore[attr-defined]
-    slow_seconds = 3.0
+    dialling, release = threading.Event(), threading.Event()
 
     async def dial(config: Any, provider_filter: str | None = None, **_: Any) -> list[Any]:
         if provider_filter == "slow":
-            await asyncio.sleep(slow_seconds)
+            dialling.set()
+            # Under the listing's own time limit, which would otherwise answer the slow request first.
+            await asyncio.to_thread(release.wait, 20)
         return []
 
     monkeypatch.setattr("gateway.services.merged_catalog_service.discover_all_models", dial)
@@ -383,12 +385,14 @@ def test_a_provider_that_is_slow_to_answer_discovery_holds_up_no_other_listing_o
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         slow = pool.submit(client.get, f"{API_ROOT}/models?provider=slow", headers=slow_key)
-        time.sleep(0.3)
-        for headers in (other_key, slow_key):
-            started = time.monotonic()
-            answered = client.get(f"{API_ROOT}/models", headers=headers)
-            assert answered.status_code == 200
-            assert time.monotonic() - started < slow_seconds / 2
+        try:
+            assert dialling.wait(20), "the slow listing never dialled its provider"
+            for headers in (other_key, slow_key):
+                assert client.get(f"{API_ROOT}/models", headers=headers).status_code == 200
+                # Still held, so neither listing waited for it.
+                assert not slow.done()
+        finally:
+            release.set()
         assert slow.result().status_code == 200
 
 

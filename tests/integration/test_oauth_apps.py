@@ -34,6 +34,9 @@ from .test_growth_signal_lifecycle import RecordingGrowthAdapter
 from .test_organization_member_keys import _World
 from .test_organization_member_keys import world as world
 
+# Only ends a wait that would otherwise hang: a loaded runner takes several seconds to answer one request.
+_PATIENCE_SECONDS = 60
+
 REDIRECT = "http://localhost:5199/oauth/otari"
 VERIFIER = "v" * 43
 
@@ -443,7 +446,7 @@ def test_exchange_does_not_deadlock_or_use_stale_authority_while_waiting_for_wor
         db.execute(select(Workspace).where(col(Workspace.id) == world.workspaces["alpha_one"]).with_for_update())
         pending = executor.submit(redeem, client, code)
         try:
-            assert observed.wait(timeout=5), "exchange did not read the pending grant"
+            assert observed.wait(timeout=_PATIENCE_SECONDS), "exchange did not read the pending grant"
             if change == "delete":
                 db.execute(delete(Workspace).where(col(Workspace.id) == world.workspaces["alpha_one"]))
             elif change == "expire":
@@ -457,7 +460,7 @@ def test_exchange_does_not_deadlock_or_use_stale_authority_while_waiting_for_wor
             db.commit()
         finally:
             db.rollback()  # Release the lock even when an assertion fails, before joining the worker.
-        response = pending.result(timeout=10)
+        response = pending.result(timeout=_PATIENCE_SECONDS)
     assert response.status_code == 400
     assert response.json()["error"] == "invalid_grant"
 
