@@ -417,12 +417,16 @@ async def _group(
             hosted=obj.deployment_managed or served_on_deployment_key(merged.deployment_key_models, obj.id),
         )
         # Pricing is organization-wide. Privacy declarations and metadata overrides
-        # follow the key that serves this caller.
+        # follow the key that serves this caller. ``deployment_key_models`` is
+        # keyed by provider and drops a provider the organization's own key
+        # serves here, so provider membership decides: an unlisted model the
+        # deployment serves is absent from the roster yet still served on the
+        # deployment's key, and must not inherit the organization's declaration.
         declarations = credential
         if (
             credential is CatalogCredential.HOSTED
             and instance != HOSTED_OFFERING_INSTANCE
-            and not served_on_deployment_key(merged.deployment_key_models, obj.id)
+            and instance not in merged.deployment_key_models
         ):
             declarations = CatalogCredential.ORGANIZATION
         declared = zero_retention.declared(instance, declarations.value)
