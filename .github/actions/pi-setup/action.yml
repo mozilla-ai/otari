@@ -37,6 +37,11 @@ runs:
         THINKING: ${{ inputs.thinking }}
         TAGS: ${{ inputs.tags }}
       run: | # zizmor: ignore[adhoc-packages] see the note above
+        # A dependency published minutes ago can be listed before its tarball downloads, so neither install
+        # takes a version published since midnight two days ago, a cutoff that stays clear of a publish in progress.
+        # A pin raised above has to be older than that as well.
+        npm_config_before="$(date -u -d '2 days ago' +%Y-%m-%dT00:00:00Z)"
+        export npm_config_before
         npm install --global --no-fund --no-audit @earendil-works/pi-coding-agent@1.8.0
         export PI_CODING_AGENT_DIR="$RUNNER_TEMP/pi-agent"
         pi install npm:@mozilla-ai/pi-otari@0.9.0
