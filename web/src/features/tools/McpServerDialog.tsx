@@ -1,9 +1,14 @@
 import { useState } from "react"
-import type { McpCredentialMode, McpServerFoldCandidate } from "@/client"
+import type {
+  McpCredentialMode,
+  McpServerFoldCandidate,
+  WorkspaceMcpServer,
+} from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
+import { Checkbox } from "@/design-system/forms/Checkbox"
 import { Field } from "@/design-system/forms/Field"
 import { RadioGroup, type RadioOption } from "@/design-system/forms/RadioGroup"
 import { SecretField } from "@/design-system/forms/SecretField"
@@ -13,6 +18,7 @@ import { ALL_TOOLS, isLiteralToolName } from "@/features/tools/mcpAccess"
 import {
   AVAILABILITY_OPTIONS,
   availabilityFields,
+  availabilityOf,
   type McpAvailability,
 } from "@/features/tools/mcpAvailability"
 import {
@@ -47,7 +53,7 @@ export interface McpServerDraft {
   purpose_hint: string | null
   allowed_tools: string[] | null
   enabled: boolean
-  /** What every key of the workspace may call: `["*"]` or nobody yet, `[]`. */
+  read_tools?: string[] | null
   everyone_tools: string[]
   /** Absent when the box was left blank. */
   authorization_token: string | undefined
@@ -71,7 +77,7 @@ interface FoldStep {
   selected: string[]
 }
 
-type WhoCanUse = "everyone" | "nobody"
+type WhoCanUse = "everyone" | "nobody" | "custom"
 
 // What the form says differs only in whose server it adds. An organization's
 // default policy is where each workspace starts, and its access rules are each
@@ -119,7 +125,24 @@ const SCOPE_COPY: Record<
   },
 }
 
+function copyName(source: string, servers: WorkspaceMcpServer[]) {
+  const taken = new Set(servers.map((server) => server.name))
+  const base = Array.from(source.trim())
+    .slice(0, 128 - 5)
+    .join("")
+  let name: string
+  do {
+    const suffix = Math.floor(Math.random() * 36 ** 4)
+      .toString(36)
+      .padStart(4, "0")
+    name = `${base}-${suffix}`
+  } while (taken.has(name))
+  return name
+}
+
 export interface McpServerDialogProps {
+  servers: WorkspaceMcpServer[]
+  duplicate?: WorkspaceMcpServer
   isOpen: boolean
   onOpenChange: (open: boolean) => void
   /** Whose server this adds, and so where Test connection checks the draft, without storing it. */
@@ -142,30 +165,49 @@ export function McpServerDialog({
   isOpen,
   onOpenChange,
   scope: givenScope,
+  servers,
+  duplicate: source,
   canAddForOrganization = false,
   workspaceName = "this workspace",
   isPending,
   error,
   onSubmit,
 }: McpServerDialogProps) {
-  // The caller remounts this on each open, so the draft is cleared on the way
-  // in and the fields survive the closing animation intact.
-  const [name, setName] = useState("")
-  const [url, setUrl] = useState("")
+  // The caller remounts on each open. A refetch must not change the
+  // permissions or controls of a duplicate already being edited.
+  const [duplicate] = useState(source)
+  const [name, setName] = useState(() =>
+    duplicate ? copyName(duplicate.name, servers) : "",
+  )
+  const [url, setUrl] = useState(duplicate?.url ?? "")
   const [token, setToken] = useState("")
-  const [hint, setHint] = useState("")
-  const [allowedTools, setAllowedTools] = useState("")
-  const [availability, setAvailability] =
-    useState<McpAvailability>("on_request")
-  const [whoCanUse, setWhoCanUse] = useState<WhoCanUse>("everyone")
-  const [mode, setMode] = useState<McpCredentialMode>("shared")
-  const [clientId, setClientId] = useState("")
+  const [hint, setHint] = useState(duplicate?.purpose_hint ?? "")
+  const [denyAllTools, setDenyAllTools] = useState(
+    duplicate?.allowed_tools?.length === 0,
+  )
+  // Only edits in the text field use comma-separated syntax. A stored or
+  // picked tool name may itself contain a comma or be empty.
+  const [allowedTools, setAllowedTools] = useState<string | string[]>(
+    duplicate?.allowed_tools ?? "",
+  )
+  const [availability, setAvailability] = useState<McpAvailability>(
+    duplicate ? availabilityOf(duplicate) : "on_request",
+  )
+  const policy = duplicate?.everyone_tools ?? [ALL_TOOLS]
+  const customPolicy = policy.length > 0 && !policy.includes(ALL_TOOLS)
+  const [whoCanUse, setWhoCanUse] = useState<WhoCanUse>(
+    customPolicy ? "custom" : policy.length ? "everyone" : "nobody",
+  )
+  const [mode, setMode] = useState<McpCredentialMode>(
+    duplicate?.credential_mode ?? "shared",
+  )
+  const [clientId, setClientId] = useState(duplicate?.oauth_client_id ?? "")
   const [clientSecret, setClientSecret] = useState("")
   const offersTarget = canAddForOrganization && givenScope.kind === "workspace"
   // The organization is preselected only where the choice is there from the
   // start: access granted while the draft is open leaves it where it was going.
   const [target, setTarget] = useState<McpAddTarget>(
-    offersTarget ? "organization" : "workspace",
+    offersTarget ? (duplicate?.scope ?? "organization") : "workspace",
   )
   // Once the choice was offered, the draft keeps the destination picked, even
   // if organization access ends: it is then refused rather than added to the
@@ -186,6 +228,7 @@ export function McpServerDialog({
   const [fold, setFold] = useState<FoldStep>()
 
   const isPerUser = mode === "per_user"
+  const showOAuthClient = isPerUser || Boolean(duplicate?.oauth_client_id)
   const typedToken = !isPerUser && token.trim() !== ""
   // A user's own token travels to a per-user server, so it needs https as one with a token does.
   const urlReason = urlProblem(url, typedToken, isPerUser)
@@ -199,6 +242,7 @@ export function McpServerDialog({
     token,
     hint,
     allowedTools,
+    denyAllTools,
     availability,
     whoCanUse,
     mode,
@@ -223,7 +267,11 @@ export function McpServerDialog({
   const testIsCurrent = testedConnection === connection && !test.isPending
   const tested = testIsCurrent ? test.data : undefined
   const listed = tested?.status === "healthy" ? tested : undefined
-  const allowed = parseAllowedTools(allowedTools) ?? []
+  const selection =
+    typeof allowedTools === "string"
+      ? parseAllowedTools(allowedTools)
+      : allowedTools
+  const allowed = denyAllTools ? [] : selection?.length ? selection : null
   const runTest = () => {
     setTestedConnection(connection)
     test.mutate({
@@ -231,7 +279,7 @@ export function McpServerDialog({
       body: {
         url: url.trim(),
         authorization_token: tokenField,
-        allowed_tools: parseAllowedTools(allowedTools),
+        allowed_tools: allowed,
       },
     })
   }
@@ -265,21 +313,27 @@ export function McpServerDialog({
 
   const submit = () => {
     if (isInvalid) return
+    const oauthClientId = showOAuthClient ? clientId.trim() : ""
     store({
       name: name.trim(),
       url: url.trim(),
       purpose_hint: hint.trim() === "" ? null : hint.trim(),
-      allowed_tools: parseAllowedTools(allowedTools),
+      allowed_tools: allowed,
+      read_tools: duplicate?.read_tools_from_server
+        ? null
+        : duplicate?.read_tools,
       ...availabilityFields(availability),
-      everyone_tools: whoCanUse === "everyone" ? [ALL_TOOLS] : [],
+      everyone_tools:
+        whoCanUse === "custom"
+          ? policy
+          : whoCanUse === "everyone"
+            ? [ALL_TOOLS]
+            : [],
       authorization_token: tokenField,
       credential_mode: mode,
-      oauth_client_id:
-        isPerUser && clientId.trim() !== "" ? clientId.trim() : undefined,
+      oauth_client_id: oauthClientId || undefined,
       oauth_client_secret:
-        isPerUser && clientId.trim() !== "" && clientSecret.trim() !== ""
-          ? clientSecret.trim()
-          : undefined,
+        oauthClientId && clientSecret.trim() ? clientSecret.trim() : undefined,
     })
   }
 
@@ -373,6 +427,12 @@ export function McpServerDialog({
           workspace to add it to {workspaceName} instead.
         </InfoBanner>
       ) : null}
+      {duplicate?.has_token || duplicate?.has_oauth_client_secret ? (
+        <InfoBanner>
+          Saved secrets cannot be copied. Re-enter the token or client secret if
+          needed.
+        </InfoBanner>
+      ) : null}
       {wasOffered ? (
         <RadioGroup
           label={ADD_TARGET_LABEL}
@@ -393,6 +453,7 @@ export function McpServerDialog({
         placeholder="github"
         isRequired
         autoFocus
+        selectOnAutoFocus={!!duplicate}
         description={copy.nameHelp}
       />
       <Field
@@ -417,11 +478,22 @@ export function McpServerDialog({
         options={SIGN_IN_MODES}
       />
       {isPerUser ? (
+        <InfoBanner>
+          After adding it, use Check on its page to list its tools. Checking
+          opens a sign-in and connects nobody.
+        </InfoBanner>
+      ) : (
+        <SecretField
+          label="Authorization token"
+          value={token}
+          onChange={setToken}
+          isDisabled={isReading}
+          placeholder="Optional"
+          description="Sent as a bearer token. To sign in for everyone instead, leave this blank and set the account up on the server's page after adding."
+        />
+      )}
+      {showOAuthClient ? (
         <>
-          <InfoBanner>
-            After adding it, use Check on its page to list its tools. Checking
-            opens a sign-in and connects nobody.
-          </InfoBanner>
           <Field
             label="OAuth client ID"
             value={clientId}
@@ -445,20 +517,7 @@ export function McpServerDialog({
             }
           />
         </>
-      ) : (
-        // Masked, like the provider API key it is the sibling of: the gateway
-        // stores this encrypted and never reads it back, so it must not sit in
-        // the clear on the one form that collects it, nor be offered to a
-        // password manager.
-        <SecretField
-          label="Authorization token"
-          value={token}
-          onChange={setToken}
-          isDisabled={isReading}
-          placeholder="Optional"
-          description="Sent as a bearer token. To sign in for everyone instead, leave this blank and set the account up on the server's page after adding."
-        />
-      )}
+      ) : null}
 
       <Field
         label="Purpose hint"
@@ -468,10 +527,23 @@ export function McpServerDialog({
         placeholder="Use for repository and issue lookups"
         description="Helps the model choose this server's tools."
       />
-      {listed ? null : (
+      {duplicate?.allowed_tools?.length === 0 ? (
+        <Checkbox
+          isSelected={denyAllTools}
+          onChange={setDenyAllTools}
+          isDisabled={isReading}
+        >
+          Block all tools
+        </Checkbox>
+      ) : null}
+      {listed || denyAllTools ? null : (
         <Field
           label="Allowed tools"
-          value={allowedTools}
+          value={
+            typeof allowedTools === "string"
+              ? allowedTools
+              : allowedTools.join(", ")
+          }
           onChange={setAllowedTools}
           isDisabled={isReading}
           placeholder="All tools"
@@ -485,7 +557,7 @@ export function McpServerDialog({
             The test failed. {healthDetail(tested)}
           </InfoBanner>
         ) : null}
-        {listed ? (
+        {listed && !denyAllTools ? (
           <div className="flex flex-col gap-2">
             <p className="text-sm text-muted">
               Allowed tools. Pick none to allow every tool the server offers.
@@ -495,9 +567,9 @@ export function McpServerDialog({
               tools={(listed.tools ?? []).filter(isLiteralToolName)}
               descriptions={listed.tool_descriptions ?? {}}
               isKnown
-              selected={allowed}
+              selected={allowed ?? []}
               isDisabled={isReading}
-              onChange={(next) => setAllowedTools(next.join(", "))}
+              onChange={setAllowedTools}
               allowPatterns={false}
             />
           </div>
@@ -517,7 +589,18 @@ export function McpServerDialog({
         value={whoCanUse}
         isDisabled={isReading}
         onChange={(next) => setWhoCanUse(next as WhoCanUse)}
-        options={copy.whoCanUse}
+        options={
+          customPolicy
+            ? [
+                ...copy.whoCanUse,
+                {
+                  value: "custom",
+                  label: "Allow selected tools",
+                  description: policy.join(", "),
+                },
+              ]
+            : copy.whoCanUse
+        }
       />
     </FormDialog>
   )
