@@ -2348,7 +2348,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    # The parsed trees live until the process ends, so every collection rescans millions of nodes and frees
-    # nothing. That was most of the run, and the verifier gate stops it at 30 s.
+    # The parsed trees live until the process ends, so a collection frees nothing, and rescanning them can
+    # push the run past the verifier gate's 30 s limit.
     gc.disable()
     sys.exit(main())
