@@ -28,7 +28,7 @@ import uuid
 from typing import Any
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from gateway.adapters.content_key_adapter import (
     KMS_WRAPPER,
@@ -173,17 +173,17 @@ def _schedule_deletion(kms: Any, alias: str, keys: list[str], alias_created: boo
     if alias_created:
         try:
             kms.delete_alias(AliasName=alias)
-        except ClientError as exc:
+        except (BotoCoreError, ClientError) as exc:
             cleanup_failed = True
-            print(f"Could not delete {alias}: {exc.response['Error']['Code']}", flush=True)
+            print(f"Could not delete {alias}: {exc}", flush=True)
     scheduled = 0
     for key in keys:
         try:
             kms.schedule_key_deletion(KeyId=key, PendingWindowInDays=7)
             scheduled += 1
-        except ClientError as exc:
+        except (BotoCoreError, ClientError) as exc:
             cleanup_failed = True
-            print(f"Could not schedule deletion of {key}: {exc.response['Error']['Code']}", flush=True)
+            print(f"Could not schedule deletion of {key}: {exc}", flush=True)
     if cleanup_failed:
         print(f"Cleanup INCOMPLETE: {scheduled} of {len(keys)} test keys scheduled for deletion", flush=True)
     else:

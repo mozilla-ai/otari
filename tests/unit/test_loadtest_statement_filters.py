@@ -73,5 +73,11 @@ def test_an_added_statement_that_starts_like_another_is_a_regression(tmp_path: P
     assert (judged["base"], judged["head"], judged["verdict"]) == (1.0, 2.0, "regression")
 
 
-def test_no_saved_statement_is_cut_short() -> None:
-    assert not [call for call in _aggregate_calls() if "left(" in call]
+def test_statements_saved_with_the_same_text_are_added_up(tmp_path: Path) -> None:
+    read = "SELECT users.id FROM users"
+    (tmp_path / "statements-base-direct.json").write_text(json.dumps([[1.0, read]]))
+    (tmp_path / "statements-head-direct.json").write_text(json.dumps([[2.0, read], [1.0, read]]))
+
+    judged = _namespace()["_statements"](tmp_path, "direct")
+
+    assert (judged["base"], judged["head"], judged["verdict"]) == (1.0, 3.0, "regression")

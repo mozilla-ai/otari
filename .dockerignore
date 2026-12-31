@@ -23,8 +23,8 @@ htmlcov/
 # Python
 **/__pycache__/
 **/*.py[cod]
-*$py.class
-*.so
+**/*$py.class
+**/*.so
 .Python
 build/
 develop-eggs/
@@ -94,7 +94,7 @@ dmypy.json
 **/.env.*
 **/*.pem
 **/*.key
-service_account.json
+**/service_account.json
 
 # Docker files (keep Dockerfile in context)
 .dockerignore

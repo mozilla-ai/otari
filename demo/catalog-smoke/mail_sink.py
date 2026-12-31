@@ -51,4 +51,5 @@ class Server(socketserver.ThreadingTCPServer):
 
 if __name__ == "__main__":
     with Server(("127.0.0.1", int(sys.argv[1])), Handler) as server:
+        print(f"listening on {sys.argv[1]}", flush=True)
         server.serve_forever()

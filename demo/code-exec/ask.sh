@@ -101,7 +101,9 @@ echo
 
 _log_lines() {
   if [[ -n "${1:-}" ]]; then
-    docker logs "$1" 2>&1 | wc -l | tr -d ' '
+    local lines
+    lines=$(docker logs "$1" 2>&1 | wc -l | tr -d ' ') || lines=0
+    echo "$lines"
   else
     echo 0
   fi

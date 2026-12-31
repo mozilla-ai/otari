@@ -34,11 +34,16 @@ echo "no such container" >&2
 exit 1
 """
 
+_DOCKER_WITHOUT_LOGS = """#!/bin/sh
+[ "$1" = logs ] && exit 1
+echo container-id
+"""
 
-def _run(tmp_path: Path, demo: str) -> subprocess.CompletedProcess[str]:
+
+def _run(tmp_path: Path, demo: str, docker: str = _DOCKER) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("curl", _CURL), ("docker", _DOCKER)):
+    for name, body in (("curl", _CURL), ("docker", docker)):
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
     return subprocess.run(
@@ -59,3 +64,10 @@ def test_an_error_that_arrives_late_is_reported(tmp_path: Path, demo: str) -> No
     assert result.returncode == 2, result.stdout + result.stderr
     assert "the key was refused" in result.stdout
     assert "syntax error" not in result.stderr
+
+
+@pytest.mark.parametrize("demo", _SCRIPTS)
+def test_unreadable_container_logs_do_not_stop_the_question(tmp_path: Path, demo: str) -> None:
+    result = _run(tmp_path, demo, docker=_DOCKER_WITHOUT_LOGS)
+
+    assert "the key was refused" in result.stdout, result.stdout + result.stderr

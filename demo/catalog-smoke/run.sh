@@ -63,6 +63,9 @@ MAIL_PORT=8026
 if [ ! -f "$STATE/config.yml" ]; then
   sed "s|__MASTER_KEY__|$MASTER_KEY|; s|__DB__|$STATE/otari.db|; s|__PUBLIC_BASE_URL__|$PUBLIC_BASE_URL|; s|__MAIL_PORT__|$MAIL_PORT|" \
     "$HERE/config.template.yml" > "$STATE/config.yml"
+elif grep -q 'mail_transport: console' "$STATE/config.yml"; then
+  echo "$STATE/config.yml has no working mail transport; copy your provider keys out of it and run with --reset" >&2
+  exit 1
 fi
 
 if [ "$BUILD" = 1 ]; then
@@ -72,12 +75,22 @@ fi
 
 cd "$ROOT"
 touch "$STATE/mail.txt"
-python3 "$HERE/mail_sink.py" "$MAIL_PORT" "$STATE/mail.txt" 2> "$STATE/mail.log" &
+: > "$STATE/mail.log"
+python3 "$HERE/mail_sink.py" "$MAIL_PORT" "$STATE/mail.txt" >> "$STATE/mail.log" 2>&1 &
 MAIL_SINK=$!
+GATEWAY=
+trap 'kill $GATEWAY "$MAIL_SINK" 2>/dev/null; wait $GATEWAY "$MAIL_SINK" 2>/dev/null' EXIT INT TERM
+# Another process may own the port, so the sink itself has to say it is listening.
+until grep -q '^listening' "$STATE/mail.log"; do
+  if ! kill -0 "$MAIL_SINK" 2>/dev/null; then
+    echo "the mail sink did not start; see $STATE/mail.log" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
 uv run otari serve --config "$STATE/config.yml" --host 0.0.0.0 --port "$PORT" > "$STATE/gateway.log" 2>&1 &
 GATEWAY=$!
 echo "$GATEWAY" > "$STATE/gateway.pid"
-trap 'kill "$GATEWAY" "$MAIL_SINK" 2>/dev/null; wait "$GATEWAY" "$MAIL_SINK" 2>/dev/null' EXIT INT TERM
 
 READY=0
 for _ in $(seq 1 90); do

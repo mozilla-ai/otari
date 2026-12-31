@@ -117,8 +117,10 @@ jobs:
         light/bin/otari --version
         printf '{}' | light/bin/otari hook
         light/bin/otari import claude-code --dry-run --projects-dir "$(mktemp -d)" | grep -q "Nothing to import"
-        # `bash -e` ignores a command negated with `!`.
-        if light/bin/otari serve >/dev/null 2>&1; then
+        # A serve that works never returns, so `timeout` ends it with 124.
+        served=0
+        timeout 60 light/bin/otari serve >/dev/null 2>&1 || served=$?
+        if [ "$served" = 0 ] || [ "$served" = 124 ]; then
           echo "::error::the light CLI install serves, so gateway reached the CLI package"
           exit 1
         fi

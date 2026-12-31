@@ -1043,15 +1043,12 @@ def _below_root_imports(src_root: Path, package: str) -> int:
             if isinstance(node, ast.ImportFrom):
                 module = node.module if node.level == 0 else _resolve_relative(node, src_root / relative_path, src_root)
                 # `from pkg import submodule` reaches below the root too.
-                reaches = module is not None and (
-                    module.startswith(prefix) or (module == root and any(alias.name in members for alias in node.names))
-                )
+                if module == root:
+                    counted += len({alias.name for alias in node.names} & set(members))
+                elif module is not None and module.startswith(prefix):
+                    counted += 1
             elif isinstance(node, ast.Import):
-                reaches = any(alias.name.startswith(prefix) for alias in node.names)
-            else:
-                continue
-            if reaches:
-                counted += 1
+                counted += sum(alias.name.startswith(prefix) for alias in node.names)
     return counted
 
 
