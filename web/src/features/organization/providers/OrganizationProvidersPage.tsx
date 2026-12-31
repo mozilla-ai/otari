@@ -12,6 +12,7 @@ import {
 
 import type {
   CreateOrgProviderKeyRequest,
+  OrganizationPricingOverride,
   OrgProviderKey,
   UpdateOrgProviderKeyRequest,
 } from "@/client"
@@ -173,16 +174,6 @@ function draftFrom(key: OrgProviderKey): KeyDraft {
     endpointAuth: endpointAuthDraftFrom(key.endpoint_auth),
     zeroDataRetention: key.zero_data_retention,
   }
-}
-
-/** The prefix the gateway makes from a key's name when none is given. */
-function slugFromName(name: string): string {
-  return name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[-._]+|[-._]+$/g, "")
-    .slice(0, 64)
 }
 
 function KeyForm({
@@ -428,8 +419,8 @@ function KeyForm({
           label="Request prefix"
           value={draft.slug}
           onChange={(slug) => setDraft({ ...draft, slug })}
-          placeholder={slugFromName(draft.name) || "my-endpoint"}
-          description="Requests reach this key's models as prefix:model. It cannot change later."
+          placeholder="Made from the name"
+          description="Requests reach this key's models as prefix:model. Left blank, one is made from the name and shown after saving. It cannot change later."
         />
       ) : null}
 
@@ -468,6 +459,23 @@ function KeyForm({
         error={clientArgsError}
       />
     </FormDialog>
+  )
+}
+
+/** The period in force, else the next one. The API lists newest start first. */
+function periodToEdit(
+  rows: readonly OrganizationPricingOverride[],
+  modelKey: string,
+): OrganizationPricingOverride | undefined {
+  const now = Date.now()
+  const open = rows.filter(
+    (row) =>
+      row.model_key === modelKey &&
+      (!row.effective_to || Date.parse(row.effective_to) > now),
+  )
+  // Of two in force, requests are billed at the one that started last.
+  return (
+    open.find((row) => Date.parse(row.effective_from) <= now) ?? open.at(-1)
   )
 }
 
@@ -517,6 +525,18 @@ export function OrganizationProvidersPage() {
     canEdit && ratingModelKey !== "",
     ratingModelKey,
   )
+  // The model whose rates were read for this opening. The editor keeps the row
+  // it mounts on, so a cached answer is not enough, and a later reread must not
+  // unmount it.
+  const [ratesReadFor, setRatesReadFor] = useState("")
+  const isRatesAnswerNew =
+    overrides.isSuccess && !overrides.isPlaceholderData && !overrides.isFetching
+  if (
+    ratesReadFor !== ratingModelKey &&
+    (ratingModelKey === "" || isRatesAnswerNew)
+  ) {
+    setRatesReadFor(ratingModelKey)
+  }
 
   // Bumped on each open, and the create form is keyed on it, so the draft (the
   // plaintext secret included) is fresh every time and untouched through the
@@ -973,16 +993,14 @@ export function OrganizationProvidersPage() {
           one is in flight, so opening a second model is a success carrying the
           first model's answer, which holds no row for the second. A read that
           fails leaves it unmounted and says so in the banner above. */}
-      {canEdit && overrides.isSuccess && !overrides.isPlaceholderData ? (
+      {canEdit && ratesReadFor === ratingModelKey ? (
         <PricingOverrideDialog
           key={ratingModelKey}
           isOpen={ratingModelKey !== ""}
           onOpenChange={(open) => {
             if (!open) url.patch({ override: "" })
           }}
-          editing={(overrides.data?.data ?? []).find(
-            (row) => row.model_key === ratingModelKey,
-          )}
+          editing={periodToEdit(overrides.data?.data ?? [], ratingModelKey)}
           initialModelKey={ratingModelKey}
           existing={overrides.data?.data ?? []}
           onSaved={() => url.patch({ override: "" })}

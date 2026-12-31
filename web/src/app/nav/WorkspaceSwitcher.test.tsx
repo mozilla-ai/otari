@@ -1,5 +1,5 @@
 import { Outlet } from "@tanstack/react-router"
-import { screen, within } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { StrictMode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -383,6 +383,37 @@ describe("the organization half of the scope switcher", () => {
     expect(await within(form).findByRole("alert")).toHaveTextContent(
       "Organization not found",
     )
+  })
+
+  it("never says the switch failed on the way out of one that worked", async () => {
+    mockApi()
+    await renderSwitcher()
+
+    const { user, menu } = await openMenu()
+    await user.click(
+      within(menu).getByRole("button", { name: /Create organization/ }),
+    )
+    await user.type(await screen.findByLabelText(/Name/), "Research")
+    const form = await screen.findByRole("dialog")
+    // The closing frames are gone by the time a query could read them.
+    const shown: string[] = []
+    const observer = new MutationObserver((records) =>
+      shown.push(...records.map((record) => record.target.textContent ?? "")),
+    )
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    })
+    await user.click(
+      within(form).getByRole("button", { name: "Create organization" }),
+    )
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    observer.disconnect()
+
+    expect(
+      shown.filter((text) => text.includes("Switching into it failed.")),
+    ).toEqual([])
   })
 
   it("retries only the switch when the switch after a create was refused", async () => {

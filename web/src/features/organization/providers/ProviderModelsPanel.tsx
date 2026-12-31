@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import {
   FiPlus,
   FiRefreshCw,
@@ -141,14 +141,16 @@ export function ProviderModelsPanel({
   // The last refresh's outcome, worth a sentence either way: silence after a
   // press reads as a button that did nothing. Cleared by the next change made
   // here, so it never describes a list that has moved on.
-  const outcome = refreshModels.data
-    ? refreshOutcome(refreshModels.data, "models")
-    : refreshPricing.data
-      ? refreshOutcome(refreshPricing.data, "pricing")
-      : undefined
+  const outcome = [
+    refreshModels.data && refreshOutcome(refreshModels.data, "models"),
+    refreshPricing.data && refreshOutcome(refreshPricing.data, "pricing"),
+  ]
+    .filter(Boolean)
+    .join(" ")
   const clearOutcome = () => {
-    refreshModels.reset()
-    refreshPricing.reset()
+    // Resetting one in flight would drop its spinner and its answer.
+    if (!refreshModels.isPending) refreshModels.reset()
+    if (!refreshPricing.isPending) refreshPricing.reset()
   }
 
   const columns: DataTableColumn<OrgProviderModel>[] = [
@@ -239,6 +241,20 @@ export function ProviderModelsPanel({
     },
   ]
 
+  // Withdrawing a later page's last model leaves nothing on it to page back from.
+  const isPastEnd =
+    page > 0 &&
+    !models.isFetching &&
+    !models.isPlaceholderData &&
+    models.data?.data.length === 0
+  const lastPage = Math.max(
+    0,
+    Math.ceil((models.data?.count ?? 0) / pageSize) - 1,
+  )
+  useEffect(() => {
+    if (isPastEnd) onPageChange(Math.min(page - 1, lastPage))
+  }, [isPastEnd, page, lastPage, onPageChange])
+
   if (models.isPending && !models.data) {
     return <PageLoading label="Loading models…" />
   }
@@ -250,6 +266,7 @@ export function ProviderModelsPanel({
   const isEmptyCatalog =
     !models.error &&
     !models.isPlaceholderData &&
+    page === 0 &&
     rows.length === 0 &&
     kind === "" &&
     serving === "" &&
@@ -409,7 +426,10 @@ export function ProviderModelsPanel({
         onConfirm={() => {
           if (!pendingWithdraw) return
           withdraw.mutate(pendingWithdraw.id, {
-            onSuccess: () => setPendingWithdraw(undefined),
+            onSuccess: () => {
+              clearOutcome()
+              setPendingWithdraw(undefined)
+            },
           })
         }}
       />

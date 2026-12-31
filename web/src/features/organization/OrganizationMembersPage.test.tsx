@@ -1,6 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { render, screen, waitFor, within } from "@testing-library/react"
-import userEvent from "@testing-library/user-event"
+import {
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
+import userEvent, { type UserEvent } from "@testing-library/user-event"
 import type { ReactElement } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type {
@@ -15,6 +21,7 @@ import type {
   WorkspaceMember,
 } from "@/client"
 import { OrganizationMembersPage } from "@/features/organization/OrganizationMembersPage"
+import { useKeys } from "@/shared/api/apiKeys"
 import { API_ROOT } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { ToastProvider } from "@/shared/hooks/useToast"
@@ -172,6 +179,7 @@ function mockApi(opts: {
     if (url.endsWith(`${API_ROOT}/models`)) {
       return jsonResponse({ object: "list", data: catalogModels })
     }
+    if (url.includes("/keys")) return jsonResponse([])
     if (url.includes(`${API_ROOT}/aliases`)) {
       return jsonResponse([])
     }
@@ -241,7 +249,10 @@ function mockApi(opts: {
       return jsonResponse({ data: workspaces, count: workspaces.length })
     }
     if (url.includes(`${API_ROOT}/users`)) {
-      return jsonResponse(method === "PATCH" ? users[0] : users)
+      if (method !== "PATCH") return jsonResponse(users)
+      const id = decodeURIComponent(url.split("/users/")[1])
+      const row = users.find((user) => user.user_id === id)
+      return jsonResponse(Object.assign(row ?? {}, requests.at(-1)?.body))
     }
     if (url.includes(`${API_ROOT}/organizations/me/member-invitations/bulk`)) {
       return jsonResponse(opts.bulkInviteResult)
@@ -311,10 +322,8 @@ function mockApi(opts: {
 function renderPage(
   ui: ReactElement,
   bootstrapOverrides: Partial<DeploymentBootstrap> = {},
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 ) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
   return render(
     <DeploymentProvider value={bootstrap(bootstrapOverrides)}>
       <QueryClientProvider client={client}>
@@ -633,6 +642,50 @@ describe("OrganizationMembersPage", () => {
     )
   })
 
+  it.each([
+    {
+      change: "demoted",
+      act: (actor: UserEvent) =>
+        pickOption(actor, "Organization role for Analyst", "Viewer"),
+      // No workspaces to lose, so the role applies without asking.
+      confirm: null,
+    },
+    {
+      change: "removed",
+      act: (actor: UserEvent) =>
+        pressRowAction(actor, /^Remove…/, rowFor("Analyst")),
+      confirm: "Remove member",
+    },
+  ])("reads the keys again once a member is $change", async (row) => {
+    const requests = mockApi({ members: [OWNER, ANALYST] })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    // The Keys page's read, held by the same client.
+    renderHook(() => useKeys(), {
+      wrapper: ({ children }) => (
+        <DeploymentProvider value={bootstrap()}>
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        </DeploymentProvider>
+      ),
+    })
+    const keyReads = () =>
+      requests.filter((r) => r.url.includes("/keys?")).length
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />, {}, client)
+
+    await screen.findByText("Analyst")
+    await waitFor(() => expect(keyReads()).toBe(1))
+    await row.act(actor)
+    if (row.confirm) {
+      await actor.click(
+        await screen.findByRole("button", { name: row.confirm }),
+      )
+    }
+
+    await waitFor(() => expect(keyReads()).toBe(2))
+  })
+
   it("shows a status rather than offering one to set", async () => {
     mockApi({ members: [OWNER, ANALYST] })
     renderPage(<OrganizationMembersPage />)
@@ -932,6 +985,27 @@ describe("OrganizationMembersPage", () => {
     expect(
       await screen.findByRole("button", { name: "Discard" }),
     ).toBeInTheDocument()
+  })
+
+  it("fills an editor opened before the workspaces arrived", async () => {
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mockApi({
+      members: [OWNER, ANALYST],
+      workspaces: [workspace({ id: "ws-1", name: "Production" })],
+      workspacesGate: gate,
+    })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
+    release()
+
+    const dialog = await screen.findByRole("dialog", { name: "Edit member" })
+    expect(await within(dialog).findByText("Production")).toBeInTheDocument()
   })
 
   it("guards a role change on the invite form, with no address typed", async () => {
@@ -1369,6 +1443,33 @@ describe("OrganizationMembersPage", () => {
       (r) => r.method === "PATCH" && r.url.includes(`${API_ROOT}/users/`),
     )
     expect(patch?.body).toEqual({ blocked: true })
+  })
+
+  it("shows a block and its undo on the row that was pressed", async () => {
+    mockApi({
+      members: [OWNER, ANALYST],
+      users: [
+        user({
+          user_id: ANALYST.attribution_user_id as string,
+          blocked: false,
+        }),
+      ],
+    })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Block/, rowFor("Analyst"))
+    await waitFor(() =>
+      expect(
+        within(rowFor("Analyst")).getByText("BLOCKED"),
+      ).toBeInTheDocument(),
+    )
+
+    await actor.click(screen.getByRole("button", { name: "Undo" }))
+    await waitFor(() =>
+      expect(within(rowFor("Analyst")).getByText("ACTIVE")).toBeInTheDocument(),
+    )
   })
 
   it("undoes a block from its toast", async () => {

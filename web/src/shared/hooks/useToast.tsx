@@ -18,6 +18,8 @@ interface Toasts {
    * out in has ended. See `design/feedback.md`, "Toast".
    */
   show: (input: ToastInput) => string
+  /** Takes a toast away before its time, once what it offers no longer holds. */
+  dismiss: (id: string) => void
 }
 
 const Context = createContext<Toasts | null>(null)
@@ -51,7 +53,7 @@ export function ToastProvider({
   const showInSession = (input: ToastInput) =>
     live.current === era ? show(input) : ""
   return (
-    <Context.Provider value={{ show: showInSession }}>
+    <Context.Provider value={{ show: showInSession, dismiss }}>
       {children}
       <Toaster toasts={toasts} onDismiss={dismiss} />
     </Context.Provider>

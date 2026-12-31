@@ -6,6 +6,7 @@ import type {
   UpdateHealthCheckSettings,
 } from "@/client"
 import { apiFetch } from "@/shared/api/client"
+import { useInvalidateHosted } from "@/shared/api/hostedProviders"
 import { HEALTH_CHECKS, HEALTH_CHECKS_POLL_MS } from "@/shared/api/queryKeys"
 
 /**
@@ -61,12 +62,15 @@ export function useRunHealthChecks() {
  */
 export function useDisableFailingModels() {
   const queryClient = useQueryClient()
+  const invalidateHosted = useInvalidateHosted()
   return useMutation({
     mutationFn: () =>
       apiFetch<HealthCheckDisabled>("/health-checks/disable-failing", {
         method: "POST",
       }),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: [HEALTH_CHECKS] }),
+    onSuccess: () => {
+      invalidateHosted()
+      return queryClient.invalidateQueries({ queryKey: [HEALTH_CHECKS] })
+    },
   })
 }

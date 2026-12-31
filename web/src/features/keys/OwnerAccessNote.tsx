@@ -11,7 +11,8 @@ export function OwnerAccessNote({
   users,
 }: {
   userId: string
-  users: User[]
+  /** Undefined until the users are read, when no owner can be called new. */
+  users: User[] | undefined
 }) {
   const id = userId.trim()
   if (id === "") {
@@ -21,6 +22,7 @@ export function OwnerAccessNote({
       </p>
     )
   }
+  if (!users) return null
   const owner = users.find((user) => user.user_id === id)
   if (!owner) {
     return (

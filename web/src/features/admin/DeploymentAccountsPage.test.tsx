@@ -259,6 +259,30 @@ describe("DeploymentAccountsPage", () => {
     expect(patch?.body).toEqual({ is_active: false })
   })
 
+  it("opens the deactivation without an earlier action's error", async () => {
+    mockApi({ accounts: [ANALYST] })
+    const answer = vi.mocked(fetch).getMockImplementation()
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      init?.method === "PATCH"
+        ? jsonResponse({ detail: "That account cannot be promoted" }, 409)
+        : answer!(input, init),
+    )
+    const user = userEvent.setup()
+    await renderPage(<DeploymentAccountsPage />)
+    await screen.findByText("Analyst")
+    await pressRowAction(user, /^Make operator|operator access/)
+    expect(
+      await screen.findByText("That account cannot be promoted"),
+    ).toBeInTheDocument()
+
+    await pressRowAction(user, "Deactivate Analyst")
+
+    const dialog = await screen.findByRole("alertdialog")
+    expect(
+      within(dialog).queryByText("That account cannot be promoted"),
+    ).not.toBeInTheDocument()
+  })
+
   it("undoes a deactivation from its toast", async () => {
     const requests = mockApi({ accounts: [ANALYST] })
     const user = userEvent.setup()

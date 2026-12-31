@@ -28,6 +28,7 @@ import {
 import { GuardrailParameterFields } from "@/features/guardrails/GuardrailParameterFields"
 import { suggestedCreateKwargs } from "@/features/guardrails/guardrailFieldSuggestions"
 import {
+  parameterErrors,
   parameterLabel,
   seedParameters,
 } from "@/features/guardrails/guardrailParameters"
@@ -84,6 +85,7 @@ export function DefinitionDialog({
   const [name, setName] = useState(definition?.name ?? "")
   // A suggestion follows the guardrail until the user types a name of their own.
   const [isNameTouched, setNameTouched] = useState(isEdit)
+  const [isAdvancedOpen, setAdvancedOpen] = useState(false)
 
   const spec = definableGuardrails(catalog).find(
     (candidate) => candidate.guardrail_name === guardrailName,
@@ -135,7 +137,11 @@ export function DefinitionDialog({
     // text that is not valid JSON leaves the arguments as they were.
     const isTouched =
       JSON.stringify(parameters.values) !== JSON.stringify(seededValues)
-    if ((!isEdit || isTouched) && !parameters.check()) return
+    if ((!isEdit || isTouched) && !parameters.check()) {
+      const refused = parameterErrors(advanced, parameters.values)
+      if (Object.keys(refused).length > 0) setAdvancedOpen(true)
+      return
+    }
     const trimmed = name.trim()
     const done = {
       onSuccess: (saved: OrganizationGuardrailDefinition) => {
@@ -264,7 +270,11 @@ export function DefinitionDialog({
       {/* Only where it holds a field. An argument the form cannot store is
           named inside it, and alone that is not worth a section to open. */}
       {advanced.length > 0 ? (
-        <Disclosure heading="Advanced">
+        <Disclosure
+          heading="Advanced"
+          isExpanded={isAdvancedOpen}
+          onExpandedChange={setAdvancedOpen}
+        >
           <div className="flex flex-col gap-3">
             <GuardrailParameterFields
               specs={advanced}

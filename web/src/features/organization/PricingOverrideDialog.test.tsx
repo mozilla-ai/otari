@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { OrganizationContext, OrganizationPricingOverride } from "@/client"
@@ -197,6 +198,52 @@ describe("PricingOverrideDialog", () => {
     })
   })
 
+  it("saves over the row it opened on when its caller picks another meanwhile", async () => {
+    const requests = mockApi({ overrides: [] })
+    const user = userEvent.setup()
+    const current = pricingOverride({
+      id: "current",
+      input_price_per_million: 2,
+    })
+    const next = pricingOverride({
+      id: "next",
+      effective_from: "2099-01-01T00:00:00Z",
+    })
+    let pick: (row: OrganizationPricingOverride) => void = () => {}
+    function Page() {
+      const [editing, setEditing] = useState(current)
+      pick = setEditing
+      return (
+        <PricingOverrideDialog
+          isOpen
+          onOpenChange={vi.fn()}
+          existing={[]}
+          onSaved={vi.fn()}
+          editing={editing}
+        />
+      )
+    }
+    await renderWithRouter(
+      <QueryClientProvider client={new QueryClient()}>
+        <Page />
+      </QueryClientProvider>,
+      { url: "/organization/provider-keys" },
+    )
+    const input = await screen.findByLabelText(/input, per 1m tokens/i)
+    act(() => pick(next))
+    await user.clear(input)
+    await user.type(input, "4")
+    await user.click(screen.getByRole("button", { name: /^save/i }))
+
+    await waitFor(() =>
+      expect(
+        requests
+          .filter((request) => request.method === "PUT")
+          .map((request) => request.url),
+      ).toEqual([expect.stringMatching(/\/pricing\/current$/)]),
+    )
+  })
+
   it("fills the model key from the catalog, so a rate is not stored under a typo", async () => {
     // The catalog rather than /v1/models/discoverable: this form answers to an
     // organization admin, who is refused the deployment-operator read.
@@ -314,6 +361,65 @@ describe("PricingOverrideDialog", () => {
       expect(write?.body).not.toHaveProperty("model_key")
     })
   })
+  it("keeps an untouched period to the second when only the price is edited", async () => {
+    const stored = pricingOverride({
+      effective_from: "2026-08-01T10:00:37Z",
+      effective_to: "2026-09-30T23:59:59Z",
+    })
+    // Ends in the minute the edited one starts, without overlapping it.
+    const earlier = pricingOverride({
+      id: "22222222-2222-2222-2222-222222222222",
+      effective_from: "2026-07-01T00:00:00Z",
+      effective_to: "2026-08-01T10:00:30Z",
+    })
+    const requests = mockApi({
+      overrides: [stored, earlier],
+      writeStatus: 200,
+    })
+    const user = userEvent.setup()
+
+    await renderDialog([stored, earlier], { editing: stored })
+
+    const input = await screen.findByLabelText(/input, per 1m tokens/i)
+    await user.clear(input)
+    await user.type(input, "4")
+    await user.click(screen.getByRole("button", { name: /save override/i }))
+
+    await waitFor(() => {
+      const write = requests.find((request) => request.method === "PUT")
+      expect(write?.body).toMatchObject({
+        effective_from: "2026-08-01T10:00:37Z",
+        effective_to: "2026-09-30T23:59:59Z",
+      })
+    })
+  })
+
+  it("refuses an end before the stored start in the hour a clock repeats", async () => {
+    vi.stubEnv("TZ", "America/New_York")
+    try {
+      // The second 01:30 of that night; a typed 01:45 is read as the first.
+      const stored = pricingOverride({
+        effective_from: "2026-11-01T06:30:37Z",
+        effective_to: "2026-11-02T00:00:00Z",
+      })
+      mockApi({ overrides: [stored] })
+      await renderDialog([stored], { editing: stored })
+
+      fireEvent.change(await screen.findByLabelText(/applies until/i), {
+        target: { value: "2026-11-01T01:45" },
+      })
+
+      expect(
+        await screen.findByText(/The end must be after the start/),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole("button", { name: /save override/i }),
+      ).toBeDisabled()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it("shows a refused save rather than closing over it", async () => {
     // `RateOverridesCard` asserted this before the merge and took the assertion
     // with it. The mutation lives inside this dialog, so a refusal has nowhere

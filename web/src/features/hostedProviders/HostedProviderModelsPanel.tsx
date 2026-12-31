@@ -282,6 +282,11 @@ export function HostedProviderModelsPanel({
     />
   )
 
+  const refreshModels = () => {
+    setOutcome("")
+    refresh.mutate()
+  }
+
   if (models.isPending && !models.data) {
     return <PageLoading label="Loading models…" />
   }
@@ -320,10 +325,7 @@ export function HostedProviderModelsPanel({
             size="sm"
             className="min-h-11 md:min-h-9"
             isPending={refresh.isPending}
-            onPress={() => {
-              setOutcome("")
-              refresh.mutate()
-            }}
+            onPress={refreshModels}
           >
             <FiRefreshCw aria-hidden className="size-4" />
             Refresh models
@@ -389,7 +391,7 @@ export function HostedProviderModelsPanel({
           title="No models offered yet"
           description="Refresh to offer what the provider lists, or add a model to say what this provider serves and at what price."
           actionLabel="Refresh models"
-          onAction={() => refresh.mutate()}
+          onAction={refreshModels}
           isActionDisabled={refresh.isPending}
         />
       ) : (

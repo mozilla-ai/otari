@@ -435,6 +435,36 @@ describe("what a new key carries", () => {
     )
   }
 
+  it.each([
+    { read: "/users", state: "is still out" },
+    // The roster is half of what says which users the picker may offer.
+    { read: "/members", state: "failed" },
+  ])(
+    "does not call a named owner new while the $read read $state",
+    async ({ read, state }) => {
+      mockApi({ role: "owner", isOperator: true })
+      const answer = vi.mocked(fetch).getMockImplementation()
+      vi.mocked(fetch).mockImplementation(async (input, init) => {
+        const url = String(input)
+        if (!url.includes(read)) return answer!(input, init)
+        return state === "failed"
+          ? json({ detail: "no" }, 500)
+          : new Promise<Response>(() => {})
+      })
+      const { user, dialog } = await openDialog()
+      await moreOptions(user, dialog)
+      await user.type(
+        within(dialog).getByPlaceholderText(/Pick a user/),
+        "alice",
+      )
+      await user.click(within(dialog).getByLabelText("Name"))
+
+      expect(
+        within(dialog).queryByText(/starts unrestricted/),
+      ).not.toBeInTheDocument()
+    },
+  )
+
   it("sends the owner the operator names, and the access narrowed under More options", async () => {
     const writes = mockApi({ role: "owner", isOperator: true })
     const { user, dialog } = await openDialog()

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { screen, waitFor, within } from "@testing-library/react"
+import { renderHook, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -10,6 +10,7 @@ import type {
 } from "@/client"
 import { HealthChecksPage } from "@/features/health/HealthChecksPage"
 import { API_ROOT } from "@/shared/api/client"
+import { useHostedProviders } from "@/shared/api/hostedProviders"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { bootstrap } from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
@@ -141,10 +142,10 @@ function mockApi(
   return requests
 }
 
-function renderPage({ mail = "delivers" as MailReadiness } = {}) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
+function renderPage({
+  mail = "delivers" as MailReadiness,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+} = {}) {
   return renderWithRouter(
     <DeploymentProvider value={bootstrap({ mail })}>
       <QueryClientProvider client={client}>
@@ -249,6 +250,32 @@ describe("HealthChecksPage", () => {
     expect(await screen.findByText(/1 model switched off/)).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByText("bedrock:claude")).toBeNull())
     expect(screen.queryByRole("button", { name: "Disable all" })).toBeNull()
+  })
+
+  it("reads the hosted providers again after switching the failing models off", async () => {
+    const requests = mockApi(status())
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    // The hosted providers page's read, held by the same client.
+    renderHook(() => useHostedProviders(), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    })
+    const hostedReads = () =>
+      requests.filter((r) => r.url.includes("/hosted-providers")).length
+    await renderPage({ client })
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Disable all" }),
+    )
+    await waitFor(() => expect(hostedReads()).toBe(1))
+    await userEvent.click(
+      screen.getByRole("button", { name: "Disable 1 model" }),
+    )
+
+    await waitFor(() => expect(hostedReads()).toBe(2))
   })
 
   it("starts a run on request and says it is starting", async () => {

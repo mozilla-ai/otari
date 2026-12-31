@@ -56,6 +56,7 @@ import { useCreateKey, useKeys } from "@/shared/api/apiKeys"
 import {
   useDeploymentOperator,
   useKeyLifetimeDays,
+  useOrganizationMembers,
 } from "@/shared/api/organizations"
 import { useUsers } from "@/shared/api/users"
 import {
@@ -182,6 +183,7 @@ export function CreateKeyDialog({
   const isManager = useIsOrganizationManager()
   const users = useUsers(isOperator && isOpen)
   const memberLabels = useMemberAttributionLabels()
+  const members = useOrganizationMembers()
   // Every key in the organization, workspace unset: with the member labels it
   // is what says a user belongs here, so the owner picker never offers another
   // tenant's people.
@@ -502,7 +504,14 @@ export function CreateKeyDialog({
             />
           ) : null}
           {isOperator ? (
-            <OwnerAccessNote userId={owner || me || ""} users={ownerOptions} />
+            <OwnerAccessNote
+              userId={owner || me || ""}
+              users={
+                users.data && organizationKeys.data && members.data
+                  ? ownerOptions
+                  : undefined
+              }
+            />
           ) : null}
           <ModelScopeControl
             workspaceId={narrowingWorkspace}

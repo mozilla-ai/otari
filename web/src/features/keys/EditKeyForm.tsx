@@ -278,7 +278,7 @@ export function EditKeyForm({
         />
       ) : null}
       {isDeploymentWide && apiKey.user_id ? (
-        <OwnerAccessNote userId={apiKey.user_id} users={users.data ?? []} />
+        <OwnerAccessNote userId={apiKey.user_id} users={users.data} />
       ) : null}
       <ModelScopeControl
         workspaceId={apiKey.workspace_id ?? undefined}

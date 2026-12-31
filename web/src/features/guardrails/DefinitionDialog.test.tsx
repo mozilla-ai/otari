@@ -598,6 +598,29 @@ describe("DefinitionDialog, editing one", () => {
     expect(calls).toEqual([])
   })
 
+  it("opens the closed section that holds the argument a save is refused for", async () => {
+    const calls = mockApi()
+    renderDialog(withMetadata({}))
+    const user = userEvent.setup()
+    const section = dialog().getByRole("button", { name: "Advanced" })
+    await user.click(section)
+    await user.click(dialog().getByRole("radio", { name: "JSON" }))
+    await user.type(dialog().getByLabelText("Metadata"), "{{")
+    await user.click(dialog().getByRole("radio", { name: "Fields" }))
+    await user.click(section)
+    await user.type(dialog().getByLabelText("Name"), "-2")
+
+    for (const _ of ["first save", "second save"]) {
+      await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
+      expect(section).toHaveAttribute("aria-expanded", "true")
+      expect(await screen.findByText("Not valid JSON.")).toBeVisible()
+      await user.click(section)
+      expect(section).toHaveAttribute("aria-expanded", "false")
+    }
+
+    expect(calls).toEqual([])
+  })
+
   it("asks for the key again when the stored one cannot be read", async () => {
     const calls = mockApi()
     renderDialog({

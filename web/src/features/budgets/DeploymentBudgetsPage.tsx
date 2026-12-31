@@ -71,6 +71,7 @@ function formatDuration(seconds: number | null): string {
   const preset = PERIOD_PRESETS.find((preset) => preset.seconds === seconds)
   if (preset) return preset.label
   if (seconds % DAY === 0) return `Every ${seconds / DAY} days`
+  if (seconds === HOUR) return "Every 1 hour"
   if (seconds % HOUR === 0) return `Every ${seconds / HOUR} hours`
   return `Every ${seconds}s`
 }
