@@ -4,12 +4,13 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
+from any_llm.exceptions import AnyLLMError
 
 from gateway.core.config import GatewayConfig
 from gateway.services import catalog as selectors
 from gateway.services.model_identity import OfferingSeed, group_offerings
 from gateway.services.pricing import bundled_catalog
-from gateway.services.provider_kwargs import resolve_provider_selector
+from gateway.services.provider_kwargs import resolve_catalog_fallback, resolve_provider_selector
 from gateway.types.models_dev import ModelsDevCatalog
 
 _ROWS = [
@@ -621,7 +622,7 @@ def dashed_vendor_index() -> Iterator[selectors.SelectorIndex]:
         "qwen/qwen3.1-7b": ("qwen3.1-7b", ("nebius:Qwen3.1-7B",)),
         "anthropic/claude-opus-5.5": ("claude-opus-5.5", ("openrouter:anthropic/claude-opus-5.5",)),
     }
-    built = selectors.build_selector_index(rows, identities, addressed=["anthropic"])
+    built = selectors.build_selector_index(rows, identities)
     selectors.set_selector_index(built)
     yield built
     selectors.reset_selector_index()
@@ -631,36 +632,64 @@ def dashed_vendor_index() -> Iterator[selectors.SelectorIndex]:
 def test_a_catalog_id_with_a_dashed_version_resolves_as_the_dotted_one(
     dashed_vendor_index: selectors.SelectorIndex, spelling: str
 ) -> None:
-    assert selectors.resolve_catalog_selector(spelling) == "nebius:zai-org/GLM-5.4"
-    assert selectors.resolve_catalog_offerings(spelling) == dashed_vendor_index.offerings["z-ai/glm-5.4"]
+    config = GatewayConfig(master_key="k")
+
+    resolved = resolve_provider_selector(config, spelling)
+
+    assert (resolved.instance, resolved.model, resolved.alias) == ("nebius", "zai-org/GLM-5.4", spelling)
+    assert resolve_catalog_fallback(config, spelling) == dashed_vendor_index.offerings["z-ai/glm-5.4"]
 
 
-@pytest.mark.parametrize(
-    "spelling",
-    [
-        "unknown/glm-5-4",
-        "z-ai/glm-5-5",
-        "acme/twin-1-5-0",
-        "qwen/qwen3-1.7b",
-        "anthropic/claude-opus-5-5",
-    ],
-)
-def test_a_dashed_catalog_id_that_names_no_one_model_of_its_vendor_stays_unresolved(
+@pytest.mark.parametrize("spelling", ["unknown/glm-5-4", "z-ai/glm-5-5", "acme/twin-1-5-0", "qwen/qwen3-1.7b"])
+def test_a_dashed_catalog_id_that_names_no_one_model_of_its_vendor_is_unknown(
     dashed_vendor_index: selectors.SelectorIndex, spelling: str
 ) -> None:
-    assert selectors.resolve_catalog_selector(spelling) is None
-    assert selectors.resolve_catalog_offerings(spelling) == ()
+    config = GatewayConfig(master_key="k")
+
+    assert resolve_catalog_fallback(config, spelling) == ()
+    with pytest.raises((ValueError, AnyLLMError)):
+        resolve_provider_selector(config, spelling)
 
 
-def test_a_vendor_named_like_a_provider_or_a_configured_instance_is_addressed() -> None:
-    from gateway.services.selector_index_service import _addressed_vendors
+def test_a_dashed_catalog_id_whose_vendor_is_a_provider_stays_that_providers_own(
+    dashed_vendor_index: selectors.SelectorIndex,
+) -> None:
+    config = GatewayConfig(master_key="k")
 
-    config = GatewayConfig(
-        master_key="k", providers={"Z-AI": {"provider_type": "openai", "api_key": "x", "api_base": "http://glm"}}
-    )
-    ids = ["z-ai/glm-5.4", "anthropic/claude-opus-5.5", "moonshotai/kimi-k2.5"]
+    resolved = resolve_provider_selector(config, "anthropic/claude-opus-5-5")
 
-    assert _addressed_vendors(config, ids) == {"z-ai", "anthropic"}
+    assert (resolved.instance, resolved.model) == ("anthropic", "claude-opus-5-5")
+    assert resolve_catalog_fallback(config, "anthropic/claude-opus-5-5") == ()
+
+
+@pytest.mark.parametrize("addressed_by", ["instance", "hosted", "key", "endpoint"])
+def test_a_dashed_catalog_id_stays_where_its_vendor_name_can_be_sent(
+    dashed_vendor_index: selectors.SelectorIndex, monkeypatch: pytest.MonkeyPatch, addressed_by: str
+) -> None:
+    from gateway.services import provider_kwargs
+
+    config = GatewayConfig(master_key="k")
+    if addressed_by == "instance":
+        config = GatewayConfig(
+            master_key="k", providers={"z-ai": {"provider_type": "openai", "api_key": "x", "api_base": "http://glm"}}
+        )
+    elif addressed_by == "hosted":
+        monkeypatch.setattr(provider_kwargs, "_hosted_names", lambda name: "openai" if name == "z-ai" else None)
+    elif addressed_by == "key":
+        monkeypatch.setattr(
+            provider_kwargs, "cached_org_slug_provider", lambda _workspace, name: "openai" if name == "z-ai" else None
+        )
+    else:
+        monkeypatch.setattr(
+            provider_kwargs,
+            "_resolve_owned_endpoint",
+            lambda _config, split, *_: split if split is not None and split[0] == "z-ai" else None,
+        )
+
+    assert resolve_catalog_fallback(config, "z-ai/glm-5-4", workspace_id=_WORKSPACE_A) == ()
+    if addressed_by != "endpoint":
+        resolved = resolve_provider_selector(config, "z-ai/glm-5-4", workspace_id=_WORKSPACE_A)
+        assert (resolved.instance, resolved.model) == ("z-ai", "glm-5-4")
 
 
 def test_an_exact_catalog_id_wins_over_a_dotted_one_that_reads_the_same() -> None:
@@ -674,17 +703,14 @@ def test_an_exact_catalog_id_wins_over_a_dotted_one_that_reads_the_same() -> Non
     }
     selectors.set_selector_index(selectors.build_selector_index(rows, identities))
     try:
-        assert selectors.resolve_catalog_selector("acme/foo-1-5") == "nebius:dashed"
-        assert selectors.resolve_catalog_selector("acme/foo-1.5") == "nebius:dotted"
+        assert resolve_provider_selector(GatewayConfig(master_key="k"), "acme/foo-1-5").model == "dashed"
+        assert resolve_provider_selector(GatewayConfig(master_key="k"), "acme/foo-1.5").model == "dotted"
     finally:
         selectors.reset_selector_index()
 
 
-@pytest.mark.parametrize(("key_name", "resolved"), [("mykey", "mykey:foo-1.5"), ("acme", None)])
-def test_a_dashed_catalog_id_reaches_an_organizations_own_key_unless_the_vendor_names_one(
-    key_name: str, resolved: str | None
-) -> None:
-    own = [selectors.OfferingRow(f"{key_name}:foo-1.5", key_name, "openai", 1.0)]
+def test_a_dashed_catalog_id_reaches_only_the_organization_whose_key_serves_it() -> None:
+    own = [selectors.OfferingRow("nebius:foo-1.5", "nebius", "nebius", 1.0)]
     identities: dict[str, tuple[str, tuple[str, ...]]] = {"acme/foo-1.5": ("foo", (own[0].selector,))}
     view = selectors.build_organization_selectors([], own, identities)
     selectors.set_selector_index(
@@ -693,8 +719,8 @@ def test_a_dashed_catalog_id_reaches_an_organizations_own_key_unless_the_vendor_
         )
     )
     try:
-        assert selectors.resolve_catalog_selector("acme/foo-1-5", workspace_id=_WORKSPACE_A) == resolved
-        assert selectors.resolve_catalog_selector("acme/foo-1-5") is None
+        assert selectors.dashed_catalog_id("acme/foo-1-5", workspace_id=_WORKSPACE_A) == "acme/foo-1.5"
+        assert selectors.dashed_catalog_id("acme/foo-1-5") is None
     finally:
         selectors.reset_selector_index()
 

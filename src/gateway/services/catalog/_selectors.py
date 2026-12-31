@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import threading
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from gateway.core.private_inference import is_private_provider
@@ -78,9 +78,6 @@ class OrganizationSelectors:
     dashed: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """``bare`` keyed with every dot written as a dash, kept the same way."""
 
-    addressed: frozenset[str] = frozenset()
-    """The names, lowercased, of the organization's keys."""
-
 
 @dataclass(frozen=True)
 class SelectorIndex:
@@ -115,9 +112,6 @@ class SelectorIndex:
     plus: dict[str, str] = field(default_factory=dict)
     """A catalog ID a ``+`` tier's ID was known by before the ``+`` reached the slug
     (``cohere/cohere-command-r``), lowercased, to that tier's ID (:func:`_plus_aliases`)."""
-
-    addressed: frozenset[str] = frozenset()
-    """The vendors, lowercased, whose slug also names a provider or instance a selector can be sent to."""
 
     organizations: dict[uuid.UUID, OrganizationSelectors] = field(default_factory=dict)
     """Each organization's own view, keyed by organization."""
@@ -218,11 +212,39 @@ def _pinned_plus_spelling(index: SelectorIndex, view: OrganizationSelectors | No
     return None if alias is None else f"{instance}:{alias}"
 
 
+def dashed_catalog_id(spelling: str, *, workspace_id: uuid.UUID | None = None) -> str | None:
+    """The one catalog id ``spelling`` names with dashes for its dots. The caller rules out a prefix
+    the request can be sent to, since that provider may serve the id as written.
+    """
+    index = _index
+    view = _organization_view(index, workspace_id, None)
+    lowered = spelling.lower()
+    _vendor, slash, name = lowered.partition("/")
+    if not slash or ":" in lowered or lowered in index.models:
+        return None
+    if view is not None and lowered in view.models:
+        return None
+    candidates = [
+        catalog_id
+        for catalog_id in _bare_candidates(
+            index.dashed, view.dashed if view is not None else None, name.replace(".", "-")
+        )
+        if _reads_with_dashes(lowered, catalog_id)
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _reads_with_dashes(spelling: str, catalog_id: str) -> bool:
+    """A dash may stand for a dot but not the reverse, since ``qwen3-1.7b`` is not ``qwen3.1-7b``."""
+    return len(spelling) == len(catalog_id) and all(
+        written == listed or (written == "-" and listed == ".")
+        for written, listed in zip(spelling, catalog_id.lower(), strict=True)
+    )
+
+
 def _catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str:
-    if ":" in spelling or spelling in index.models or (view is not None and spelling in view.models):
+    if "/" in spelling or ":" in spelling or spelling in index.models or (view is not None and spelling in view.models):
         return spelling
-    if "/" in spelling:
-        return _dashed_catalog_id(index, view, spelling) or spelling
     return _bare_catalog_id(index, view, spelling) or _bare_plus_catalog_id(index, view, spelling) or spelling
 
 
@@ -234,30 +256,6 @@ def _bare_catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, s
         organization = view.dashed if view is not None else None
         candidates = _bare_candidates(index.dashed, organization, dashed)
     return candidates[0] if len(candidates) == 1 else None
-
-
-def _dashed_catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str | None:
-    """A vendor whose slug also names a provider is left alone: ``anthropic/claude-opus-5-5`` is that
-    provider's own id, and another provider's offering may cost the caller more.
-    """
-    vendor, _slash, name = spelling.partition("/")
-    if vendor in index.addressed or (view is not None and vendor in view.addressed):
-        return None
-    organization = view.dashed if view is not None else None
-    candidates = [
-        catalog_id
-        for catalog_id in _bare_candidates(index.dashed, organization, name.replace(".", "-"))
-        if _reads_with_dashes(spelling, catalog_id)
-    ]
-    return candidates[0] if len(candidates) == 1 else None
-
-
-def _reads_with_dashes(spelling: str, catalog_id: str) -> bool:
-    """A dash may stand for a dot but not the reverse, since ``qwen3-1.7b`` is not ``qwen3.1-7b``."""
-    return len(spelling) == len(catalog_id) and all(
-        written == listed or (written == "-" and listed == ".")
-        for written, listed in zip(spelling, catalog_id.lower(), strict=True)
-    )
 
 
 def _bare_plus_catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str | None:
@@ -487,7 +485,6 @@ def build_selector_index(
     organizations: Mapping[uuid.UUID, OrganizationSelectors] | None = None,
     workspace_organization: Mapping[uuid.UUID, uuid.UUID] | None = None,
     names: Mapping[str, str] | None = None,
-    addressed: Iterable[str] = (),
 ) -> SelectorIndex:
     """A catalog ID whose vendor is also a provider lists that provider's priced offerings first,
     since the caller means that price.
@@ -504,7 +501,6 @@ def build_selector_index(
         bare=maps.bare,
         dashed=maps.dashed,
         plus=maps.plus,
-        addressed=frozenset(name.lower() for name in (*addressed, *(row.instance for row in offerings))),
         organizations=dict(organizations or {}),
         workspace_organization=dict(workspace_organization or {}),
     )
@@ -515,7 +511,6 @@ def build_organization_selectors(
     organization: Sequence[OfferingRow],
     identities: Identities,
     names: Mapping[str, str] | None = None,
-    addressed: Iterable[str] = (),
 ) -> OrganizationSelectors:
     """A catalog ID the organization offers at a price resolves to its own key first, even where
     another offering is cheaper.
@@ -541,5 +536,4 @@ def build_organization_selectors(
         bare={name: slugs for name, slugs in maps.bare.items() if touched.intersection(slugs)},
         dashed={name: slugs for name, slugs in maps.dashed.items() if touched.intersection(slugs)},
         plus={spelling: slug for spelling, slug in maps.plus.items() if slug in touched},
-        addressed=frozenset(name.lower() for name in (*addressed, *instances)),
     )
