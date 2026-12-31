@@ -201,7 +201,9 @@ describe("a switch named by hand that the list already offers", () => {
     await user.tab()
 
     expect(
-      screen.getByText("This one is listed above. Tick it there."),
+      screen.getByText(
+        "This one is listed above. Tick it there and remove this.",
+      ),
     ).toBeVisible()
     expect(screen.getByLabelText("Other detection 1")).toBeInvalid()
     expect(JSON.parse(held())).toEqual({})
@@ -486,6 +488,29 @@ describe("the JSON view", () => {
     expect(screen.getByText("Not valid JSON.")).toBeInTheDocument()
     await user.click(screen.getByRole("radio", { name: "JSON" }))
     expect(screen.getByRole("textbox")).toHaveValue("{not json")
+  })
+
+  it("waits for a refused name, whose entry it would lose", async () => {
+    const user = userEvent.setup()
+    render(
+      <Harness
+        parameter="detection_config"
+        guardrailName="alinia"
+        initial='{"security": true, "custom": {"t": 0.5}}'
+      />,
+    )
+
+    const name = screen.getByLabelText("Other detection 1")
+    await user.clear(name)
+    await user.type(name, "safety")
+    await user.click(screen.getByRole("radio", { name: "JSON" }))
+    expect(screen.getByRole("radio", { name: "Fields" })).toBeChecked()
+
+    await user.clear(name)
+    await user.type(name, "mine")
+    await user.click(screen.getByRole("radio", { name: "JSON" }))
+    expect(JSON.parse(held())).toEqual({ security: true, mine: { t: 0.5 } })
+    expect(screen.getByRole("radio", { name: "JSON" })).toBeChecked()
   })
 
   it("is all a field the registry does not name gets", () => {

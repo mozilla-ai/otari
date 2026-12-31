@@ -544,35 +544,54 @@ describe("DefinitionDialog, editing one", () => {
     })
   })
 
+  const withMetadata = (create_kwargs: Record<string, unknown>) => ({
+    definition: stored({ create_kwargs, create_secrets: {} }),
+    catalog: {
+      guardrails: [
+        guardrail({
+          guardrail_name: "lakera_guard",
+          display_name: "Lakera Guard",
+          vendor: "Lakera",
+          create_parameters: [
+            {
+              name: "metadata",
+              type: "json",
+              required: false,
+              secret: false,
+              storable: true,
+            },
+          ],
+        }),
+      ],
+    },
+  })
+
+  it("opens the closed section that holds the field stopping a save", async () => {
+    const calls = mockApi()
+    renderDialog(withMetadata({ metadata: { "": "x", a: "1" } }))
+    const user = userEvent.setup()
+    const section = dialog().getByRole("button", { name: "Advanced" })
+    expect(section).toHaveAttribute("aria-expanded", "false")
+
+    await user.type(dialog().getByLabelText("Name"), "-2")
+    await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
+
+    expect(section).toHaveAttribute("aria-expanded", "true")
+    expect(calls).toEqual([])
+  })
+
   it("refuses an argument that is not valid JSON rather than dropping it", async () => {
     const calls = mockApi()
-    renderDialog({
-      definition: stored({ create_kwargs: {}, create_secrets: {} }),
-      catalog: {
-        guardrails: [
-          guardrail({
-            guardrail_name: "lakera_guard",
-            display_name: "Lakera Guard",
-            vendor: "Lakera",
-            create_parameters: [
-              {
-                name: "metadata",
-                type: "json",
-                required: false,
-                secret: false,
-                storable: true,
-              },
-            ],
-          }),
-        ],
-      },
-    })
+    renderDialog(withMetadata({}))
     const user = userEvent.setup()
     const advanced = dialog().queryByRole("button", { expanded: false })
     if (advanced) await user.click(advanced)
 
     await user.click(dialog().getByRole("radio", { name: "JSON" }))
     await user.type(dialog().getByLabelText("Metadata"), "{{")
+    // The JSON box itself would refuse the save.
+    await user.click(dialog().getByRole("radio", { name: "Fields" }))
+    await user.type(dialog().getByLabelText("Name"), "-2")
     await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
 
     expect(await screen.findByText("Not valid JSON.")).toBeVisible()

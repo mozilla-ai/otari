@@ -1,5 +1,5 @@
 import { Description, Label, TextArea, TextField } from "@heroui/react"
-import { type ReactNode, useId, useState } from "react"
+import { type ReactNode, useId, useRef, useState } from "react"
 import { FiPlus, FiX } from "react-icons/fi"
 
 import type { GuardrailParameterSpec } from "@/client"
@@ -244,7 +244,11 @@ function MapRows({
           label={`Key ${index + 1}`}
           placeholder="name"
           removeLabel={`Remove ${row.key || `key ${index + 1}`}`}
-          taken="Another entry has this name."
+          taken={
+            row.key === ""
+              ? "Name this one too."
+              : "Another entry has this name."
+          }
           disabled={disabled}
           className="w-1/3"
         >
@@ -396,8 +400,10 @@ function FlagRows({
           removeLabel={`Remove ${row.key || `${noun} ${index + 1}`}`}
           taken={
             known.has(row.key)
-              ? "This one is listed above. Tick it there."
-              : "Another entry has this name."
+              ? "This one is listed above. Tick it there and remove this."
+              : row.key === ""
+                ? "Name this one too."
+                : "Another entry has this name."
           }
           disabled={disabled}
           className="min-w-0 flex-1"
@@ -494,6 +500,16 @@ export function GuardrailJsonField({
   const suggestion = jsonFieldSpec(guardrailName, spec)
   const [view, setView] = useState<View>(suggestion ? "fields" : "json")
   const jsonId = useId()
+  const fieldsRef = useRef<HTMLDivElement>(null)
+
+  const chooseView = (next: View) => {
+    // An entry whose name is refused is not in the value, so the JSON would lose it.
+    const refused = [
+      ...(fieldsRef.current?.querySelectorAll("input") ?? []),
+    ].find((input) => input.validity.customError)
+    if (refused) refused.reportValidity()
+    else setView(next)
+  }
 
   // Only where the field has a vocabulary to be missing from, and only while
   // nothing is set: once a key is chosen the operator has answered it.
@@ -531,7 +547,7 @@ export function GuardrailJsonField({
           <Segmented
             label={`How to edit ${label}`}
             value={view}
-            onChange={(next) => setView(next as View)}
+            onChange={(next) => chooseView(next as View)}
             options={[
               { value: "fields", label: "Fields" },
               { value: "json", label: "JSON" },
@@ -551,7 +567,7 @@ export function GuardrailJsonField({
         </p>
       ) : null}
       {view === "fields" && editable ? (
-        <div className="flex flex-col gap-2.5">
+        <div ref={fieldsRef} className="flex flex-col gap-2.5">
           {kind === "flags" ? (
             <FlagRows
               options={options}
