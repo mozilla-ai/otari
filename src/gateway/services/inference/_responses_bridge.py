@@ -44,7 +44,7 @@ from gateway.services.inference._upstream_errors import (
     upstream_exception_shape,
 )
 from gateway.services.inference._upstream_user import END_USER_OVERRIDES_FIELD, chat_user_fields, end_user_fields
-from gateway.services.providers import acompletion
+from gateway.services.providers import acompletion, recording_dropped_hints
 from gateway.services.tools import is_anthropic_web_search_tool
 from gateway.streaming import IncompleteStreamError, leave_cut_round
 
@@ -320,14 +320,17 @@ def _plan_chat_completion(kwargs: dict[str, Any]) -> tuple[dict[str, Any], _Resp
 async def _run_chat_completion(
     completion_kwargs: dict[str, Any], echo: _ResponseEcho, *, native_capture: NativeToolCapture | None = None
 ) -> Response | AsyncIterator[ResponseStreamEvent]:
+    with recording_dropped_hints() as dropped:
+        answer = await acompletion(**completion_kwargs)
+    echo.fields.update(dict.fromkeys(dropped & {"temperature", "top_p"}))
     if completion_kwargs.get("stream"):
-        chunks = await acompletion(**completion_kwargs)
-        assert not isinstance(chunks, ChatCompletion)
+        assert not isinstance(answer, ChatCompletion)
+        chunks = answer
         if native_capture is not None:
             chunks = native_capture.stream_original(chunks)
         return _stream_events(chunks, echo)
-    completion = await acompletion(**completion_kwargs)
-    assert isinstance(completion, ChatCompletion)
+    assert isinstance(answer, ChatCompletion)
+    completion = answer
     if native_capture is not None:
         native_capture.observe_original(completion)
     return _completion_to_response(completion, echo)
