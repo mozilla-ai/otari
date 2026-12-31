@@ -60,8 +60,10 @@ from gateway.core.config import (
     CONVERSATION_HEADER,
     COST_USD_HEADER,
     DEPLOYMENT_PAID_HEADER,
+    END_USER_BUDGET_HEADER,
     PRICING_SOURCE_HEADER,
     REPORT_UNAVAILABLE_FILES_HEADER,
+    ROUTER_HEADER,
     SPONSORED_HEADER,
     TAGS_HEADER,
     TRACE_CONTENT_HEADER,
@@ -754,6 +756,10 @@ _CORS_ALLOW_HEADERS = (
     REPORT_UNAVAILABLE_FILES_HEADER,
     TRACE_CONTENT_HEADER,
     "Otari-Region",
+    # Read by the model routes, which a listed origin reaches under this policy too.
+    "Idempotency-Key",
+    ROUTER_HEADER,
+    END_USER_BUDGET_HEADER,
     *_SDK_CORS_HEADERS,
 )
 # A speech response carries its cost on headers, and a completion says who paid

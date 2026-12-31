@@ -655,7 +655,7 @@ async def _iter_bounded_decoded_chunks(
     async for raw_chunk in response.aiter_raw(chunk_size=chunk_size):
         received = True
         pending = raw_chunk
-        while pending:
+        while True:
             try:
                 decoded = decompressor.decompress(pending, max_length=chunk_size)
             except zlib.error as exc:
@@ -671,6 +671,9 @@ async def _iter_bounded_decoded_chunks(
             pending = decompressor.unconsumed_tail
             if decoded:
                 yield decoded
+            # A full chunk can leave output held back after all the input is consumed.
+            if not pending and len(decoded) < chunk_size:
+                break
     if received and (not decompressor.eof or decompressor.unused_data):
         raise ContentDecodingError("response content encoding is incomplete or has trailing data")
 

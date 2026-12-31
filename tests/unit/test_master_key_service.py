@@ -76,6 +76,21 @@ def test_setup_link_carries_the_key_in_the_fragment() -> None:
     assert "otari-mk-abc" not in link.split("#", 1)[0]
 
 
+@pytest.mark.parametrize(
+    ("host", "shown"),
+    [
+        ("::1", "http://[::1]:8000"),
+        ("0.0.0.0", "http://localhost:8000"),
+        ("::", "http://localhost:8000"),
+        ("otari.example.com", "http://otari.example.com:8000"),
+    ],
+)
+def test_the_setup_link_brackets_a_bind_address(host: str, shown: str) -> None:
+    config = GatewayConfig(host=host, port=8000)
+
+    assert setup_link(config, "otari-mk-abc") == f"{shown}/setup#key=otari-mk-abc"
+
+
 def test_setup_link_uses_the_interface_address_when_one_is_set() -> None:
     config = GatewayConfig(public_base_url="https://otari.example.com/ui/")
 

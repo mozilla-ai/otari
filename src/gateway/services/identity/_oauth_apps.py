@@ -243,8 +243,7 @@ class OAuthAppService:
             if request.client_id in self.apps:
                 logger.warning("OAuth app exchange refused: client_id=%s reason=redirect", request.client_id)
                 raise OAuthAppGrantError("invalid_grant", "Invalid or expired authorization grant") from None
-            # Any other client_id is caller-sent, line breaks and Rich markup included, so it never
-            # reaches the log.
+            # Any other client_id is caller-sent, line breaks included, so it never reaches the log.
             logger.warning("OAuth app exchange refused: reason=unknown_client")
             raise OAuthAppGrantError("invalid_client", "Unknown app") from None
         try:

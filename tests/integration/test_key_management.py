@@ -223,6 +223,20 @@ def test_list_api_keys_pagination(client: TestClient, master_key_header: dict[st
     assert len(data) <= 3
 
 
+def test_a_page_is_ordered_so_a_copied_key_never_shows_twice(
+    client: TestClient, master_key_header: dict[str, str], api_key_obj: dict[str, Any]
+) -> None:
+    """Read after the order, not through paging: a page boundary needs an order to be stable."""
+    names = [key["key_name"] for key in client.get(f"{API_ROOT}/keys", headers=master_key_header).json()]
+
+    listed = [
+        key["key_name"] for key in client.get(f"{API_ROOT}/keys?skip=1&limit=2", headers=master_key_header).json()
+    ]
+
+    assert names == sorted(names, reverse=True)
+    assert listed == names[1:3]
+
+
 def test_get_api_key(client: TestClient, master_key_header: dict[str, str], api_key_obj: dict[str, Any]) -> None:
     """Test getting specific API key details."""
     response = client.get(f"{API_ROOT}/keys/{api_key_obj['id']}", headers=master_key_header)

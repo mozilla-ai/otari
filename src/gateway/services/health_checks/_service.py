@@ -3,7 +3,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
@@ -199,7 +199,9 @@ class HealthCheckService:
             # waits until it finishes or is abandoned.
             if await self._runs.latest_unfinished(now - ABANDONED_AFTER) is not None:
                 return None
-            number = await self._settings.claim_due_run(now, now + timedelta(minutes=settings.interval_minutes))
+            due, requested = settings.next_run_at, settings.run_requested
+            claimed = now + timedelta(minutes=settings.interval_minutes)
+            number = await self._settings.claim_due_run(now, claimed)
             if number is None:
                 return None
             every = settings.reasoning_every_runs
@@ -212,19 +214,24 @@ class HealthCheckService:
             run = await self._runs.start(now, included_reasoning=include_reasoning)
             run_id = run.id
 
+        probing = False
         try:
             offerings = await list_offerings()
             targets = [offering for offering in offerings if include_reasoning or not offering.reasoning]
             deferred = sorted(
                 offering.selector for offering in offerings if offering.reasoning and not include_reasoning
             )
+            probing = True
             outcomes = await probe_all(
                 targets, prompt=prompt, max_tokens=max_tokens, reasoning_max_tokens=reasoning_max_tokens
             )
-        except BaseException:
+        except BaseException as exc:
             # A shutdown cancels the run mid-probe too, so the delete is shielded; left in place the
             # run would hold the next one back for ``ABANDONED_AFTER``.
             await asyncio.shield(self._forget_run(run_id))
+            # A fault while probing would repeat, and every repeat pays for its probes again.
+            if not probing or isinstance(exc, asyncio.CancelledError):
+                await asyncio.shield(self._give_back_claim(claimed=claimed, due=due, requested=requested))
             raise
 
         finished = self._clock()
@@ -327,6 +334,16 @@ class HealthCheckService:
     async def _forget_run(self, run_id: uuid.UUID) -> None:
         async with self._uow:
             await self._runs.delete_ids([run_id])
+
+    async def _give_back_claim(self, *, claimed: datetime, due: datetime | None, requested: bool) -> None:
+        """A schedule changed or a run asked for since the claim is kept."""
+        async with self._uow:
+            row = await self._settings.get_or_create()
+            changes: dict[str, Any] = {"run_requested": True} if requested else {}
+            if row.next_run_at == claimed:
+                changes["next_run_at"] = due
+            if changes:
+                await self._settings.update(row, changes)
 
     async def _streaks(
         self, selectors: set[str], now: datetime, *, before: uuid.UUID | None = None

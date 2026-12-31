@@ -273,6 +273,11 @@ def _configure_sqlite_pragmas(engine: AsyncEngine) -> None:
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.execute("PRAGMA journal_mode=WAL")
         cursor.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_TIMEOUT_MS}")
+        # SQLite's own lower() folds ASCII only, where PostgreSQL's folds "É" too. An index on
+        # lower() would need rebuilding here; no migration creates one.
+        dbapi_connection.create_function(
+            "lower", 1, lambda value: None if value is None else str.lower(str(value)), deterministic=True
+        )
         cursor.close()
 
 

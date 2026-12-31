@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import codecs
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -115,8 +114,10 @@ def classify_content(response: httpx.Response, content: bytes) -> tuple[ContentK
 def _response_encoding(response: httpx.Response) -> str:
     encoding = response.encoding or "utf-8"
     try:
-        codecs.lookup(encoding)
-    except LookupError:
+        # Python also knows codecs that are no charset (base64, rot13), which only decoding refuses.
+        # Four bytes, so no UTF-16 or UTF-32 unit is cut short; empty input would skip the codec.
+        bytes(4).decode(encoding)
+    except (LookupError, UnicodeError):
         return "utf-8"
     return str(encoding)
 

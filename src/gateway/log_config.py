@@ -12,8 +12,6 @@ logger = logging.getLogger("gateway")
 
 _MAX_LOGGED_TOOL_NAMES = 50
 
-# Not ``[redacted]``: the handler renders Rich markup, which would read that as
-# a style tag and print nothing.
 _LOG_PLACEHOLDER = "<redacted>"
 
 
@@ -206,7 +204,7 @@ def setup_logger(
     # The source column takes a third of an 80-column container log and wraps
     # every message beside it, so it is kept for debugging.
     kwargs.setdefault("show_path", level <= logging.DEBUG)
-    handler = RichHandler(rich_tracebacks=rich_tracebacks, markup=True, **kwargs)
+    handler = RichHandler(rich_tracebacks=rich_tracebacks, markup=False, **kwargs)
     handler.addFilter(CredentialMaskingFilter())
 
     if log_format:

@@ -392,6 +392,69 @@ async def test_a_run_that_breaks_before_probing_does_not_stay_running(
 
 
 @pytest.mark.asyncio
+async def test_a_run_that_breaks_before_probing_keeps_the_run_the_operator_asked_for(
+    async_db: AsyncSession, test_config: GatewayConfig
+) -> None:
+    service = _service(async_db, test_config, _Clock())
+    before = (await service.get_status()).settings
+    await service.request_run()
+
+    async def broken() -> Sequence[HealthCheckOffering]:
+        msg = "catalog unavailable"
+        raise RuntimeError(msg)
+
+    with pytest.raises(RuntimeError):
+        await service.run_if_due(broken)
+
+    settings = (await service.get_status()).settings
+    assert settings.run_requested is True
+    assert settings.next_run_at == before.next_run_at
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_breaks_keeps_a_run_asked_for_and_a_schedule_set_meanwhile(
+    async_db: AsyncSession, test_config: GatewayConfig
+) -> None:
+    clock = _Clock()
+    service = _service(async_db, test_config, clock)
+    await service.update_settings(HealthCheckSettingsUpdate(schedule_enabled=True, interval_minutes=60))
+
+    async def changed_then_broken() -> Sequence[HealthCheckOffering]:
+        await service.update_settings(HealthCheckSettingsUpdate(interval_minutes=15))
+        await service.request_run()
+        raise RuntimeError("catalog unavailable")
+
+    with pytest.raises(RuntimeError):
+        await service.run_if_due(changed_then_broken)
+
+    settings = (await service.get_status()).settings
+    assert settings.run_requested is True
+    assert settings.next_run_at == clock.now + timedelta(minutes=15)
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_breaks_while_probing_waits_for_its_next_slot(
+    async_db: AsyncSession, test_config: GatewayConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every probe is a paid call, so a fault that repeats must not probe again on each poll."""
+
+    async def broken(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("probe fault")
+
+    async def offerings() -> Sequence[HealthCheckOffering]:
+        return []
+
+    monkeypatch.setattr("gateway.services.health_checks._service.probe_all", broken)
+    service = _service(async_db, test_config, _Clock())
+    await service.request_run()
+
+    with pytest.raises(RuntimeError):
+        await service.run_if_due(offerings)
+
+    assert await service.run_if_due(offerings) is None
+
+
+@pytest.mark.asyncio
 async def test_a_run_in_progress_holds_the_next_one_back(async_db: AsyncSession, test_config: GatewayConfig) -> None:
     """A requested run waits for the one in progress, so two runs never email the same change."""
     clock = _Clock()

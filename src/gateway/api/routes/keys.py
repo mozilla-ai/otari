@@ -495,6 +495,8 @@ async def list_keys(
     )
     if workspace_id is not None:
         statement = statement.where(col(APIKey.workspace_id) == workspace_id)
+    # Without an order a page boundary moves as rows are updated, so a key can repeat or be skipped.
+    statement = statement.order_by(col(APIKey.created_at).desc(), col(APIKey.id))
     result = await db.execute(statement.offset(skip).limit(limit))
     keys = result.scalars().all()
 

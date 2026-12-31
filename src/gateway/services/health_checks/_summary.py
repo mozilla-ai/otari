@@ -12,7 +12,8 @@ from gateway.schemas.health_checks import ProviderHealthSummary, ProviderHistory
 def without_model(result: HealthCheckResult) -> str:
     detail = result.error or ""
     _instance, _, model_id = result.selector.partition(":")
-    for spelling in {result.selector, model_id} - {""}:
+    # Longest first, because the selector contains the model id.
+    for spelling in sorted({result.selector, model_id} - {""}, key=len, reverse=True):
         detail = detail.replace(spelling, "<model>")
     return detail
 

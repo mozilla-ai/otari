@@ -15,7 +15,13 @@ from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from gateway.core.config import API_ROOT, DEPLOYMENT_PAID_HEADER, GatewayConfig
+from gateway.core.config import (
+    API_ROOT,
+    DEPLOYMENT_PAID_HEADER,
+    END_USER_BUDGET_HEADER,
+    ROUTER_HEADER,
+    GatewayConfig,
+)
 from gateway.main import _INFERENCE_CORS_PATHS, create_app
 
 MASTER_KEY = "sk-test-master"
@@ -187,6 +193,24 @@ def test_the_dashboard_policy_keeps_its_own_header_list(tmp_path: Path) -> None:
         )
 
     assert response.status_code == 400
+
+
+@pytest.mark.parametrize("header", ["idempotency-key", ROUTER_HEADER, END_USER_BUDGET_HEADER])
+def test_a_listed_origin_may_send_the_headers_the_model_routes_read(tmp_path: Path, header: str) -> None:
+    """A listed dashboard origin stays on the deployment policy even on the model routes."""
+    config = _config(tmp_path, cors_allow_origins=[DASHBOARD], cors_inference_origins=["*"])
+    with TestClient(create_app(config)) as client:
+        response = client.options(
+            CHAT,
+            headers={
+                "Origin": DASHBOARD,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": f"authorization,{header}",
+            },
+        )
+
+    assert response.status_code == 200
+    assert header.lower() in response.headers["access-control-allow-headers"].lower()
 
 
 def test_a_named_origin_is_opened_and_no_other(tmp_path: Path) -> None:

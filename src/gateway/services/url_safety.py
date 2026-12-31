@@ -215,7 +215,9 @@ async def _resolve_all_async(host: str) -> list[ipaddress.IPv4Address | ipaddres
     loop = asyncio.get_running_loop()
     try:
         infos = await loop.getaddrinfo(host, None)
-    except socket.gaierror:
+    except (socket.gaierror, UnicodeError):
+        # getaddrinfo refuses a name that cannot be IDNA-encoded (an empty label, a label over
+        # 63 characters) with UnicodeError rather than gaierror.
         return []
     out: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
     for info in infos:
