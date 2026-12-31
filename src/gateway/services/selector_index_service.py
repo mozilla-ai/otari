@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from functools import cache
 from typing import Any
 
+from any_llm import LLMProvider
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.config import REGION_SEPARATOR, GatewayConfig
@@ -586,6 +587,7 @@ async def _organization_views(
             ],
             _identities(union.values()),
             _names(union.values()),
+            addressed=named[1] or (),
         )
         built[organization_id] = _BuiltView(named, own, shared, priced, view)
         # An organization's view is computed without a wait, so hand the loop back between them.
@@ -642,8 +644,15 @@ async def rebuild_selector_index(
             organizations=organizations,
             workspace_organization=workspace_organization,
             names=_names(grouped),
+            addressed=_addressed_vendors(config, identities),
         )
     )
+
+
+def _addressed_vendors(config: GatewayConfig, catalog_ids: Iterable[str]) -> set[str]:
+    configured = {name.lower() for name in config.providers} | {provider.value for provider in LLMProvider}
+    vendors = {catalog_id.partition("/")[0].lower() for catalog_id in catalog_ids if "/" in catalog_id}
+    return {vendor for vendor in vendors if vendor in configured or hosted_implementation(vendor) is not None}
 
 
 SELECTOR_INDEX_INTERVAL_SECONDS = 60.0

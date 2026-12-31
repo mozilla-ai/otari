@@ -610,6 +610,7 @@ def dashed_vendor_index() -> Iterator[selectors.SelectorIndex]:
         selectors.OfferingRow("nebius:other/glm-5.4", "nebius", "nebius", 0.5),
         selectors.OfferingRow("nebius:twin-1.5-0", "nebius", "nebius", 1.0),
         selectors.OfferingRow("nebius:twin-1-5.0", "nebius", "nebius", 1.0),
+        selectors.OfferingRow("nebius:Qwen3.1-7B", "nebius", "nebius", 1.0),
         selectors.OfferingRow("openrouter:anthropic/claude-opus-5.5", "openrouter", "openrouter", 5.0),
     ]
     identities: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -617,9 +618,10 @@ def dashed_vendor_index() -> Iterator[selectors.SelectorIndex]:
         "other/glm-5.4": ("other-glm-5.4", ("nebius:other/glm-5.4",)),
         "acme/twin-1.5-0": ("twin-a", ("nebius:twin-1.5-0",)),
         "acme/twin-1-5.0": ("twin-b", ("nebius:twin-1-5.0",)),
+        "qwen/qwen3.1-7b": ("qwen3.1-7b", ("nebius:Qwen3.1-7B",)),
         "anthropic/claude-opus-5.5": ("claude-opus-5.5", ("openrouter:anthropic/claude-opus-5.5",)),
     }
-    built = selectors.build_selector_index(rows, identities)
+    built = selectors.build_selector_index(rows, identities, addressed=["anthropic"])
     selectors.set_selector_index(built)
     yield built
     selectors.reset_selector_index()
@@ -639,6 +641,7 @@ def test_a_catalog_id_with_a_dashed_version_resolves_as_the_dotted_one(
         "unknown/glm-5-4",
         "z-ai/glm-5-5",
         "acme/twin-1-5-0",
+        "qwen/qwen3-1.7b",
         "anthropic/claude-opus-5-5",
     ],
 )
@@ -647,6 +650,53 @@ def test_a_dashed_catalog_id_that_names_no_one_model_of_its_vendor_stays_unresol
 ) -> None:
     assert selectors.resolve_catalog_selector(spelling) is None
     assert selectors.resolve_catalog_offerings(spelling) == ()
+
+
+def test_a_vendor_named_like_a_provider_or_a_configured_instance_is_addressed() -> None:
+    from gateway.services.selector_index_service import _addressed_vendors
+
+    config = GatewayConfig(
+        master_key="k", providers={"Z-AI": {"provider_type": "openai", "api_key": "x", "api_base": "http://glm"}}
+    )
+    ids = ["z-ai/glm-5.4", "anthropic/claude-opus-5.5", "moonshotai/kimi-k2.5"]
+
+    assert _addressed_vendors(config, ids) == {"z-ai", "anthropic"}
+
+
+def test_an_exact_catalog_id_wins_over_a_dotted_one_that_reads_the_same() -> None:
+    rows = [
+        selectors.OfferingRow("nebius:dotted", "nebius", "nebius", 1.0),
+        selectors.OfferingRow("nebius:dashed", "nebius", "nebius", 1.0),
+    ]
+    identities: dict[str, tuple[str, tuple[str, ...]]] = {
+        "acme/foo-1.5": ("dotted", ("nebius:dotted",)),
+        "acme/foo-1-5": ("dashed", ("nebius:dashed",)),
+    }
+    selectors.set_selector_index(selectors.build_selector_index(rows, identities))
+    try:
+        assert selectors.resolve_catalog_selector("acme/foo-1-5") == "nebius:dashed"
+        assert selectors.resolve_catalog_selector("acme/foo-1.5") == "nebius:dotted"
+    finally:
+        selectors.reset_selector_index()
+
+
+@pytest.mark.parametrize(("key_name", "resolved"), [("mykey", "mykey:foo-1.5"), ("acme", None)])
+def test_a_dashed_catalog_id_reaches_an_organizations_own_key_unless_the_vendor_names_one(
+    key_name: str, resolved: str | None
+) -> None:
+    own = [selectors.OfferingRow(f"{key_name}:foo-1.5", key_name, "openai", 1.0)]
+    identities: dict[str, tuple[str, tuple[str, ...]]] = {"acme/foo-1.5": ("foo", (own[0].selector,))}
+    view = selectors.build_organization_selectors([], own, identities)
+    selectors.set_selector_index(
+        selectors.build_selector_index(
+            [], {}, organizations={_ORG_A: view}, workspace_organization={_WORKSPACE_A: _ORG_A}
+        )
+    )
+    try:
+        assert selectors.resolve_catalog_selector("acme/foo-1-5", workspace_id=_WORKSPACE_A) == resolved
+        assert selectors.resolve_catalog_selector("acme/foo-1-5") is None
+    finally:
+        selectors.reset_selector_index()
 
 
 def test_a_bare_name_reaches_an_organizations_own_key_first() -> None:
