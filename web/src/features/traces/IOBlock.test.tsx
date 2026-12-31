@@ -34,4 +34,52 @@ describe("IOBlock", () => {
       "overscroll-x-contain",
     )
   })
+
+  it("draws a list that is not all messages as JSON", () => {
+    const { container } = render(
+      <IOBlock label="Output" value="[1, null]" format="formatted" />,
+    )
+
+    expect(container.querySelector("pre")?.textContent).toBe(
+      "[\n  1,\n  null\n]",
+    )
+  })
+
+  it("reads a record's message key only when that key is all it has", () => {
+    render(
+      <IOBlock
+        label="Output"
+        value={'{"message":"done","files":["a"]}'}
+        format="formatted"
+      />,
+    )
+
+    expect(screen.getByText(/"files"/).closest("pre")).toBeInTheDocument()
+    expect(screen.getByText(/"done"/)).toBeInTheDocument()
+  })
+
+  it("keeps every field of a record that has content but no role", () => {
+    render(
+      <IOBlock
+        label="Output"
+        value={[{ content: "text", path: "a.txt" }]}
+        format="formatted"
+      />,
+    )
+
+    expect(screen.getByText(/"a\.txt"/)).toBeInTheDocument()
+  })
+
+  it("draws an object under message as JSON rather than as its text", () => {
+    render(
+      <IOBlock
+        label="Output"
+        value={'{"message":{"id":1}}'}
+        format="formatted"
+      />,
+    )
+
+    expect(screen.queryByText("[object Object]")).not.toBeInTheDocument()
+    expect(screen.getByText(/"id"/).closest("pre")).toBeInTheDocument()
+  })
 })

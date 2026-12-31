@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
 
 import { shouldFollowToBottom } from "../helpers/playgroundTurns"
 
@@ -11,6 +18,11 @@ export interface FollowConversation {
    * nothing below stores it.
    */
   setEndMarker: (node: HTMLDivElement | null) => void
+  /**
+   * Put this on an empty element after everything that sticks to the bottom:
+   * scrolling to the end marker would leave the last lines under the composer.
+   */
+  scrollEndRef: RefObject<HTMLDivElement | null>
   /** Whether the reader has scrolled up away from the newest content. */
   isJumpVisible: boolean
   jumpToLatest: () => void
@@ -38,27 +50,39 @@ export interface FollowConversation {
  * an effect that read a ref on mount found nothing, returned, and never ran
  * again, so nothing was ever observed and the jump control never appeared. A
  * callback ref makes the node itself the trigger.
+ *
+ * **`contentLength` is a dependency of following, not only the turn count.** A
+ * reply grows inside its turn after the first token, so without it the view
+ * stops following a long answer while still claiming to, and the observer then
+ * reports the reader as having scrolled away.
  */
 export function useFollowConversation(params: {
   /** Changes whenever the conversation does. */
   turnCount: number
   /** The role of the newest turn, which decides whether following is wanted. */
   lastRole: string | undefined
+  /** Everything the conversation holds, so a reply growing in place counts too. */
+  contentLength: number
 }): FollowConversation {
-  const { turnCount, lastRole } = params
+  const { turnCount, lastRole, contentLength } = params
   const [endMarker, setNode] = useState<HTMLDivElement | undefined>(undefined)
   const setEndMarker = useCallback((node: HTMLDivElement | null) => {
     setNode(node ?? undefined)
   }, [])
   const isPinnedRef = useRef(true)
   const previousCountRef = useRef(turnCount)
+  const scrollEndRef = useRef<HTMLDivElement>(null)
   const [isJumpVisible, setIsJumpVisible] = useState(false)
 
+  const scrollToEnd = useCallback(() => {
+    scrollEndRef.current?.scrollIntoView({ block: "end" })
+  }, [])
+
   const jumpToLatest = useCallback(() => {
-    endMarker?.scrollIntoView({ block: "end" })
+    scrollToEnd()
     isPinnedRef.current = true
     setIsJumpVisible(false)
-  }, [endMarker])
+  }, [scrollToEnd])
 
   useEffect(() => {
     if (!endMarker) {
@@ -82,9 +106,12 @@ export function useFollowConversation(params: {
     return () => observer.disconnect()
   }, [endMarker])
 
-  useEffect(() => {
+  // Before the paint, so the observer never sees the reader left behind by a
+  // reply that grew.
+  useLayoutEffect(() => {
     const hasNewTurn = turnCount > previousCountRef.current
     previousCountRef.current = turnCount
+    if (contentLength === 0) return
     if (
       shouldFollowToBottom({
         hasNewTurn,
@@ -92,9 +119,9 @@ export function useFollowConversation(params: {
         isPinnedToBottom: isPinnedRef.current,
       })
     ) {
-      endMarker?.scrollIntoView({ block: "end" })
+      scrollToEnd()
     }
-  }, [turnCount, lastRole, endMarker])
+  }, [turnCount, lastRole, contentLength, scrollToEnd])
 
-  return { setEndMarker, isJumpVisible, jumpToLatest }
+  return { setEndMarker, scrollEndRef, isJumpVisible, jumpToLatest }
 }

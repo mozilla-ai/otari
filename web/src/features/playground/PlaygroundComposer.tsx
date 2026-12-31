@@ -38,6 +38,8 @@ export interface ComposerProps {
   onAttachFiles: (files: File[]) => void
   onRemoveAttachment: (key: string) => void
   isUploading: boolean
+  /** A saved conversation is on its way, and would replace the question. */
+  isLoadingConversation: boolean
   uploadError: unknown
 }
 
@@ -71,6 +73,7 @@ export function PlaygroundComposer({
   onAttachFiles,
   onRemoveAttachment,
   isUploading,
+  isLoadingConversation,
   uploadError,
 }: ComposerProps) {
   // Narrow enough to fit beside the controls from `lg` up, and under the frame
@@ -178,7 +181,11 @@ export function PlaygroundComposer({
               isIconOnly
               className={`ml-auto shrink-0 ${sendMargin} md:min-h-8 md:min-w-8`}
               isDisabled={
-                !draft.trim() || !canChat || !!missingModel || isUploading
+                !draft.trim() ||
+                !canChat ||
+                !!missingModel ||
+                isUploading ||
+                isLoadingConversation
               }
             >
               <FiArrowUp aria-hidden className="size-4" />

@@ -93,6 +93,22 @@ describe("buildConversationRequest", () => {
       model: "openai:gpt-4o",
     })
   })
+
+  it("stores nothing for a reply that failed before it said anything", () => {
+    const failed = buildConversationRequest({
+      workspaceId: "ws-1",
+      model: "openai:gpt-4o",
+      turns: [
+        { role: "user", content: "hi" },
+        {
+          role: "assistant",
+          content: "",
+          error: { message: "refused", code: "" },
+        },
+      ],
+    })
+    expect(failed.messages).toEqual([{ role: "user", content: "hi" }])
+  })
 })
 
 describe("findRatedExchange", () => {
@@ -123,6 +139,30 @@ describe("findRatedExchange", () => {
 
   it("is undefined when nothing was asked", () => {
     expect(findRatedExchange([], [])).toBeUndefined()
+  })
+
+  it("pairs each panel's answer to its own copy of the latest question", () => {
+    // Changing one panel's model clears that panel and keeps the other's
+    // history, so the next question sits at a different index in each. Indexing
+    // both panels from A's copy would answer the new question with B's reply to
+    // the earlier one.
+    const earlier: ChatTurn = { role: "user", content: "earlier" }
+    expect(
+      findRatedExchange(
+        [question, answerA],
+        [earlier, answerB, question, answerB],
+      ),
+    ).toEqual({ question: "which?", answerA: "A says", answerB: "B says" })
+  })
+
+  it("is undefined when the panels last asked different questions", () => {
+    const other: ChatTurn = { role: "user", content: "something else" }
+    expect(
+      findRatedExchange([other, answerA], [question, answerB]),
+    ).toBeUndefined()
+    expect(
+      findRatedExchange([question, answerA], [other, answerB]),
+    ).toBeUndefined()
   })
 })
 

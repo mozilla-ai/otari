@@ -177,6 +177,10 @@ export function usePlayground() {
   // has no mutation state to read: it is kept here and reported beside the
   // page's other write failures.
   const [loadError, setLoadError] = useState<unknown>(undefined)
+  // A transcript being fetched: its reply would land on the transcript that is
+  // about to replace it, and a question asked meanwhile would be lost with it.
+  const [isLoadingConversation, setIsLoadingConversation] = useState(false)
+  const latestLoadRef = useRef(0)
   // The model a reader picked while a transcript was on screen, held until they
   // confirm losing it.
   const [pendingModelChange, setPendingModelChange] = useState<
@@ -246,7 +250,11 @@ export function usePlayground() {
     )
   }, [defaultModel, workspaceId, models])
 
+  const rememberedWorkspaceRef = useRef(workspaceId)
   useEffect(() => {
+    const isSwitch = rememberedWorkspaceRef.current !== workspaceId
+    rememberedWorkspaceRef.current = workspaceId
+    if (isSwitch) return
     if (panelA.model && workspaceId) rememberModel(workspaceId, panelA.model)
   }, [panelA.model, workspaceId])
 
@@ -360,7 +368,8 @@ export function usePlayground() {
       // The send *button* becomes Stop while a reply is in flight, so the only
       // way in here is the Enter key, and a second stream into the same panel
       // interleaves two replies into one turn.
-      if (isBusy || isUploading || (isComparing && !panelB.model)) return
+      if (isBusy || isUploading || isLoadingConversation) return
+      if (isComparing && !panelB.model) return
       const sent: ChatAttachment[] = attachments.flatMap((attachment) =>
         attachment.status === "ready"
           ? [
@@ -410,6 +419,7 @@ export function usePlayground() {
       isComparing,
       isBusy,
       isUploading,
+      isLoadingConversation,
       attachments,
       setAttachments,
       streamReply,
@@ -419,13 +429,13 @@ export function usePlayground() {
 
   const regenerate = useCallback(
     (panel: PanelState, setPanel: typeof setPanelA) => {
-      if (!panel.model || panel.isStreaming) return
+      if (!panel.model || panel.isStreaming || isLoadingConversation) return
       const base = turnsForRegenerate(panel.turns)
       if (base[base.length - 1]?.role !== "user") return
       invalidateSavedState()
       void streamReply(setPanel, panel.model, base, panel.sessionId)
     },
-    [streamReply, invalidateSavedState],
+    [streamReply, invalidateSavedState, isLoadingConversation],
   )
 
   const submit = (event: FormEvent) => {
@@ -436,6 +446,9 @@ export function usePlayground() {
   // Enter sends, Shift+Enter breaks the line, which is what a chat composer is
   // expected to do and what every model of this control does elsewhere.
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // The Enter that commits an IME candidate is not a send. Safari reports it
+    // with keyCode 229 and a composition that has already ended.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault()
       void send(draft)
@@ -557,6 +570,9 @@ export function usePlayground() {
     // Before the fetch, not after: a reply still streaming would otherwise
     // patch its next fragment onto the transcript that replaced it.
     stop()
+    setIsLoadingConversation(true)
+    latestLoadRef.current += 1
+    const load = latestLoadRef.current
     let loaded: Awaited<ReturnType<typeof fetchPlaygroundConversation>>
     try {
       loaded = await fetchPlaygroundConversation(conversationId)
@@ -564,9 +580,15 @@ export function usePlayground() {
       // Reported rather than thrown: the caller is a click handler, so a
       // rejection here would be an unhandled one and the reader would be left
       // with a dialog that did nothing.
-      setLoadError(error)
+      if (load === latestLoadRef.current) {
+        setLoadError(error)
+        setIsLoadingConversation(false)
+      }
       return
     }
+    // A conversation picked after this one is the one to show.
+    if (load !== latestLoadRef.current) return
+    setIsLoadingConversation(false)
     setIsComparing(false)
     setPanelB(EMPTY_PANEL)
     setPanelA({
@@ -640,6 +662,9 @@ export function usePlayground() {
   }
 
   const togglePin = (modelKey: string) => {
+    // A write from an unread list would replace the pins already stored, and a
+    // refused one could not roll back to a list this never had.
+    if (pinned.data === undefined) return
     replacePinned.mutate(togglePinnedModel(pinnedKeys, modelKey))
   }
 
@@ -679,6 +704,7 @@ export function usePlayground() {
     attachUploaded,
     removeAttachment,
     isUploading,
+    isLoadingConversation,
     uploadError,
 
     // Uploaded files
@@ -711,6 +737,7 @@ export function usePlayground() {
     // Models
     models,
     pinnedKeys,
+    arePinnedModelsRead: pinned.data !== undefined,
     togglePin,
     selectPanelAModel,
     pendingModelChange,

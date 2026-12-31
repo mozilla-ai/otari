@@ -44,8 +44,8 @@ function Tree({
   )
 }
 
-const rowOf = (name: string) =>
-  screen.getByRole("button", { name: new RegExp(`^Span, ${name},`) })
+const rowOf = (name: string, type = "Span") =>
+  screen.getByRole("button", { name: new RegExp(`^${type}, ${name},`) })
     .parentElement as HTMLElement
 
 const arriving = (name: string) =>
@@ -212,5 +212,33 @@ describe("TraceTreeView private requests", () => {
     expect(
       screen.getByRole("button", { name: /^Span, deepseek, TEE,/ }),
     ).toHaveTextContent("TEE")
+  })
+})
+
+describe("TraceTreeView search results", () => {
+  it("shows a tool's estimated cost as the tree does", () => {
+    // A tool span has no cost and no tokens of its own, so the estimate is the
+    // only figure it has, and searching must not hide it.
+    const tool: Observation = {
+      ...obs("web_search"),
+      type: "TOOL",
+      estimate: {
+        span_id: "web_search",
+        calling: 0,
+        writing: 0,
+        rereading: 0.0012,
+        result_tokens: 0,
+        later_requests: 0,
+        calls_sharing_request: 1,
+        calls_sharing_result: 1,
+        subagent: null,
+        total: 0.0012,
+      },
+    }
+    const { rerender } = render(<Tree value={trace([tool])} />)
+    expect(rowOf("web_search", "Tool")).toHaveTextContent("≈ $0.0012")
+
+    rerender(<Tree value={trace([tool])} query="web" />)
+    expect(rowOf("web_search", "Tool")).toHaveTextContent("≈ $0.0012")
   })
 })

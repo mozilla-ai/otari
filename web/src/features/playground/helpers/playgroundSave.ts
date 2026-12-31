@@ -14,6 +14,7 @@ import type {
   SavePlaygroundConversationRequest,
 } from "@/client"
 
+import { withoutFailedReplies } from "./playgroundTurns"
 import type { ChatTurn } from "./playgroundTypes"
 
 /** The longest title kept before it is truncated for the history list. */
@@ -45,10 +46,9 @@ export function buildConversationRequest(params: {
     workspace_id: params.workspaceId,
     model: params.model,
     title: buildConversationTitle(params.turns),
-    // A turn with no reasoning omits the field rather than sending an explicit
-    // null: the schema defaults it, and this way the request carries only what
-    // the conversation actually had.
-    messages: params.turns.map((turn) => ({
+    // A reply that failed before it said anything records a refusal, not an
+    // answer: storing it would show a blank reply after a reload.
+    messages: withoutFailedReplies(params.turns).map((turn) => ({
       role: turn.role,
       content: turn.content,
       ...(turn.reasoning === undefined ? {} : { reasoning: turn.reasoning }),
@@ -93,27 +93,31 @@ export interface RatedExchange {
  * The latest question and both answers to it, or undefined when there is
  * nothing rateable yet.
  *
- * Found from panel A's last question rather than from either panel's end,
- * because the two panels can be a turn out of step while one is still
- * streaming: the question is asked once and sent to both, so A's copy of it is
- * the anchor and each panel's first assistant turn after that index is its
- * answer. Undefined when either panel has not answered, which is what keeps the
- * rating bar from recording half a comparison.
+ * Each panel's own last question is the anchor, and the two must be the same
+ * question: a panel whose model changed starts a new transcript while the other
+ * keeps its history, so the panels are not always the same number of turns deep
+ * and a shared index would find one panel's answer to an earlier question.
+ * Each panel's first assistant turn after its own question is its answer.
+ * Undefined when either panel has not answered, which is what keeps the rating
+ * bar from recording half a comparison.
  */
 export function findRatedExchange(
   turnsA: ChatTurn[],
   turnsB: ChatTurn[],
 ): RatedExchange | undefined {
-  const questionIndex = turnsA.map((turn) => turn.role).lastIndexOf("user")
-  if (questionIndex === -1) return undefined
-  const question = turnsA[questionIndex]?.content
-  if (question === undefined) return undefined
+  const questionIndexA = turnsA.map((turn) => turn.role).lastIndexOf("user")
+  const questionIndexB = turnsB.map((turn) => turn.role).lastIndexOf("user")
+  if (questionIndexA === -1 || questionIndexB === -1) return undefined
+  const question = turnsA[questionIndexA]?.content
+  if (question === undefined || turnsB[questionIndexB]?.content !== question) {
+    return undefined
+  }
 
   const answerA = turnsA
-    .slice(questionIndex + 1)
+    .slice(questionIndexA + 1)
     .find((turn) => turn.role === "assistant")?.content
   const answerB = turnsB
-    .slice(questionIndex + 1)
+    .slice(questionIndexB + 1)
     .find((turn) => turn.role === "assistant")?.content
   if (!answerA || !answerB) return undefined
 

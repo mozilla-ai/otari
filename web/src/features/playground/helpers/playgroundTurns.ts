@@ -181,13 +181,27 @@ export function shouldFollowToBottom(params: {
 }
 
 /**
+ * A copy of `turns` without the replies that failed before they said anything.
+ *
+ * Such a turn records the refusal rather than an answer, so sending it back puts
+ * an empty assistant message in the next request, which some providers refuse,
+ * and saving it stores a blank reply. The question that got no answer stays, so
+ * the history still reads as what was asked.
+ */
+export function withoutFailedReplies(turns: ChatTurn[]): ChatTurn[] {
+  return turns.filter(
+    (turn) => turn.role !== "assistant" || turn.content !== "",
+  )
+}
+
+/**
  * The wire form of a panel's turns: what the model is sent, and nothing else.
  *
  * A question with attachments becomes content parts, its text first and then
  * one file part per attachment, which the gateway resolves by `file_id`.
  */
 export function wireMessages(turns: ChatTurn[]): PlaygroundWireMessage[] {
-  return turns.map((turn) => {
+  return withoutFailedReplies(turns).map((turn) => {
     if (!turn.attachments?.length) {
       return { role: turn.role, content: turn.content }
     }

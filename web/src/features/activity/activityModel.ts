@@ -599,6 +599,7 @@ export function describeAttemptOutcome(entry: UsageEntry): string {
       : `failed ${entry.status_code}, fell back`
   if (entry.status === "error")
     return entry.status_code === null ? "failed" : `failed ${entry.status_code}`
+  if (entry.status === "incomplete") return "interrupted"
   return "served the request"
 }
 

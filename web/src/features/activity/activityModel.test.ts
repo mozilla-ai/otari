@@ -616,6 +616,12 @@ describe("describeAttemptOutcome", () => {
       describeAttemptOutcome(attempt({ status: "error", status_code: null })),
     ).toBe("failed")
   })
+
+  it("says an interrupted attempt was interrupted, not served", () => {
+    expect(describeAttemptOutcome(attempt({ status: "incomplete" }))).toBe(
+      "interrupted",
+    )
+  })
 })
 
 describe("sortPlanRows", () => {

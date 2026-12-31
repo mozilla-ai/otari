@@ -70,12 +70,15 @@ export function PlaygroundFiles({
         <DialogSection>
           <div className="max-h-[min(28rem,55dvh)] overflow-y-auto">
             {error ? (
-              <ErrorBanner error={error} />
-            ) : isLoading ? (
+              <div className="p-4">
+                <ErrorBanner error={error} />
+              </div>
+            ) : null}
+            {isLoading ? (
               <p role="status" className="p-4 text-caption">
                 Loading files…
               </p>
-            ) : files.length === 0 ? (
+            ) : files.length === 0 && !error ? (
               <p className="p-4 text-caption">No uploaded files yet.</p>
             ) : (
               <ul>
@@ -128,7 +131,7 @@ export function PlaygroundFiles({
                 ))}
               </ul>
             )}
-            {hasMore && !error ? (
+            {hasMore ? (
               <div className="border-t border-border-subtle px-4 py-2">
                 <Button
                   size="sm"

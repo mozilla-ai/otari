@@ -13,6 +13,7 @@ export function PlaygroundConversation({
   setPanelB,
   models,
   pinnedKeys,
+  canTogglePin,
   onTogglePin,
   onRegenerate,
   stopPanel,
@@ -24,6 +25,8 @@ export function PlaygroundConversation({
   setPanelB: Dispatch<SetStateAction<PanelState>>
   models: readonly PlaygroundModel[]
   pinnedKeys: readonly string[]
+  /** False until the pins have been read, when a toggle cannot be written. */
+  canTogglePin: boolean
   onTogglePin: (key: string) => void
   onRegenerate: (
     panel: PanelState,
@@ -74,6 +77,7 @@ export function PlaygroundConversation({
                 models={models}
                 pinnedKeys={pinnedKeys}
                 onTogglePin={onTogglePin}
+                canTogglePin={canTogglePin}
                 unavailableKeys={other.model ? [other.model] : undefined}
                 // A panel's turns belong to the model that produced them, so
                 // changing either model drops that column's transcript and

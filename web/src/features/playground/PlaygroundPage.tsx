@@ -24,9 +24,15 @@ import { CHAT_COLUMN } from "./playgroundLayout"
 export function PlaygroundPage() {
   useDocumentTitle("Playground")
   const playground = usePlayground()
+  const turns = [...playground.panelA.turns, ...playground.panelB.turns]
   const follow = useFollowConversation({
-    turnCount: playground.panelA.turns.length + playground.panelB.turns.length,
+    turnCount: turns.length,
     lastRole: playground.panelA.turns[playground.panelA.turns.length - 1]?.role,
+    contentLength: turns.reduce(
+      (total, turn) =>
+        total + turn.content.length + (turn.reasoning?.length ?? 0),
+      0,
+    ),
   })
   const drop = useFileDrop({
     isEnabled: playground.canAttachFiles && playground.canChat,
@@ -55,6 +61,7 @@ export function PlaygroundPage() {
         models={playground.models}
         pinnedKeys={playground.pinnedKeys}
         onTogglePin={playground.togglePin}
+        canTogglePin={playground.arePinnedModelsRead}
         onChange={playground.selectPanelAModel}
         size="sm"
         className="min-w-0 max-w-full"
@@ -81,6 +88,7 @@ export function PlaygroundPage() {
     onAttachFiles: playground.attachFiles,
     onRemoveAttachment: playground.removeAttachment,
     isUploading: playground.isUploading,
+    isLoadingConversation: playground.isLoadingConversation,
     uploadError: playground.uploadError,
   }
 
@@ -185,6 +193,7 @@ export function PlaygroundPage() {
             setPanelB={playground.setPanelB}
             models={playground.models}
             pinnedKeys={playground.pinnedKeys}
+            canTogglePin={playground.arePinnedModelsRead}
             onTogglePin={playground.togglePin}
             onRegenerate={playground.regenerate}
             stopPanel={playground.stopPanel}
@@ -219,6 +228,12 @@ export function PlaygroundPage() {
               </div>
             ) : null}
           </div>
+          {/* The margin is the padding the composer reaches into, above. */}
+          <div
+            ref={follow.scrollEndRef}
+            aria-hidden
+            className="h-0 scroll-mb-5 md:scroll-mb-6"
+          />
         </>
       )}
       <ConfirmDialog

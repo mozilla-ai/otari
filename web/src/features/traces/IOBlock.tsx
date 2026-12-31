@@ -27,6 +27,15 @@ export function hasFormattedForm(value: unknown): boolean {
   )
 }
 
+function isMessage(value: unknown): boolean {
+  return typeof value === "object" && value !== null && "role" in value
+}
+
+function asMessages(value: unknown): unknown[] | null {
+  if (Array.isArray(value)) return value.every(isMessage) ? value : null
+  return isMessage(value) ? [value] : null
+}
+
 // One chat message: its text as prose, or its JSON when the content is
 // structured.
 function MessageContent({ message }: { message: unknown }) {
@@ -58,14 +67,16 @@ export function IOBlock({
       ? tryJson(value)
       : undefined
   if (parsed !== undefined) value = parsed
-  const messages = Array.isArray(value)
-    ? value
-    : value && typeof value === "object" && "role" in (value as object)
-      ? [value]
+  const messages = asMessages(value)
+  const messageValue =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
       : null
   const rawText =
-    value && typeof value === "object" && "message" in (value as object)
-      ? String((value as { message: unknown }).message)
+    messageValue &&
+    typeof messageValue.message === "string" &&
+    Object.keys(messageValue).length === 1
+      ? messageValue.message
       : null
   const embedded =
     format === "formatted" && rawText !== null ? tryJson(rawText) : undefined
