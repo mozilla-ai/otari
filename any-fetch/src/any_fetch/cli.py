@@ -19,7 +19,7 @@ def _seconds(value: str) -> float:
     except ValueError:
         raise argparse.ArgumentTypeError("must be a number of seconds") from None
     if not 0 < seconds < math.inf:
-        raise argparse.ArgumentTypeError("must be above 0")
+        raise argparse.ArgumentTypeError("must be a finite number above 0")
     return seconds
 
 
