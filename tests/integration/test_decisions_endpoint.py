@@ -480,8 +480,8 @@ def _post_dropped(client: TestClient, headers: dict[str, str], request: _Request
         client.post(f"{API_ROOT}/decisions", json=PAYLOAD, headers=headers)
 
 
-@pytest.mark.parametrize("cancelled_on", ["first-settle", "second-settle"])
-def test_a_served_decision_cancelled_while_it_settles_is_still_charged(
+@pytest.mark.parametrize("cancelled_on", ["first-settle", "second-settle", "second-settle-that-fails"])
+def test_a_served_decision_cancelled_while_it_settles_ends_on_the_cancellation(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
@@ -501,22 +501,25 @@ def test_a_served_decision_cancelled_while_it_settles_is_still_charged(
         nonlocal claims
         claimed = await claim(db, reservation_id, status)
         claims += 1
-        if cancelled_on == "second-settle" and claims == 1:
+        if cancelled_on != "first-settle" and claims == 1:
             raise RuntimeError("settlement lost")
         if claims == (1 if cancelled_on == "first-settle" else 2):
             request.cancel()
             await asyncio.sleep(0.05)
+            if cancelled_on == "second-settle-that-fails":
+                raise RuntimeError("settlement lost again")
         return claimed
 
     with patch.object(ledger, "try_terminate", claiming):
         _post_dropped(client, headers, request)
 
+    charged = cancelled_on != "second-settle-that-fails"
     user = client.get(f"{API_ROOT}/users/dropped", headers=master_key_header).json()
-    assert user["spend"] == pytest.approx(0.0021)
+    assert user["spend"] == pytest.approx(0.0021 if charged else 0.0)
     assert user["reserved"] == pytest.approx(0.0)
     assert [row["status"] for row in _decision_rows(client, master_key_header, "dropped")] == ["success"]
     with db_session_factory() as db:
-        assert list(db.scalars(select(BudgetReservation.status))) == ["settled"]
+        assert list(db.scalars(select(BudgetReservation.status))) == ["settled" if charged else "released"]
 
 
 def test_a_failed_decision_cancelled_while_its_row_is_written_holds_nothing(

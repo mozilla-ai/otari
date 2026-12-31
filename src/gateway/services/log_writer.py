@@ -72,7 +72,8 @@ class SingleLogWriter:
                 ROWS.labels(writer="single", result="written").inc()
                 return True
             except DATABASE_IO_ERRORS as e:  # pragma: no cover - defensive logging
-                await db.rollback()
+                with contextlib.suppress(*DATABASE_IO_ERRORS):
+                    await db.rollback()
                 logger.error("SingleLogWriter failed: %s", e)
                 ROWS.labels(writer="single", result="dropped").inc()
                 return False
@@ -231,13 +232,23 @@ class BatchLogWriter:
             return
 
     async def _salvage(self, batch: list[UsageLog]) -> None:
+        # Shared by the rows until a write succeeds, so a lasting outage is not waited out once per row.
+        failures = 0
         for log in batch:
-            try:
-                await self._write([log], again=True)
-                ROWS.labels(writer="batch", result="written").inc()
-            except DATABASE_IO_ERRORS as e:
-                logger.error("BatchLogWriter dropped a usage row: %s", e)
-                ROWS.labels(writer="batch", result="dropped").inc()
+            while True:
+                try:
+                    await self._write([log], again=True)
+                except DATABASE_IO_ERRORS as e:
+                    if not isinstance(e, DATA_ERRORS) and failures < self._retries:
+                        await asyncio.sleep(self._retry_backoff * 2**failures)
+                        failures += 1
+                        continue
+                    logger.error("BatchLogWriter dropped a usage row: %s", e)
+                    ROWS.labels(writer="batch", result="dropped").inc()
+                else:
+                    failures = 0
+                    ROWS.labels(writer="batch", result="written").inc()
+                break
 
     async def _flush_all(self) -> None:
         """Draining once is not enough: a request finishing mid-write still hands the writer its

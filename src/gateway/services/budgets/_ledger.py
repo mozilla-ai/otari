@@ -10,6 +10,7 @@ import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from enum import Enum
 from typing import TYPE_CHECKING
 
 from sqlalchemy import case, update
@@ -149,25 +150,35 @@ async def grow(
     return True
 
 
+class RequestClaim(Enum):
+    HELD = "held"
+    SETTLED = "settled"
+    # The user's row is gone, and a claim cannot be written without it.
+    UNWRITABLE = "unwritable"
+
+
 async def claim_request(
     db: AsyncSession, reservation_id: str, *, user_id: str, ttl_seconds: int, counts_toward_budget: bool
-) -> bool:
-    """Claims a holdless request so a retry after a commit that landed but reported failure does not
-    record spend twice. Never commits, so claim and spend land together; no claim when spend does
-    not count toward a budget.
+) -> RequestClaim:
+    """Claims a request with no ledger row, so a retry after a commit that landed but reported failure
+    neither records spend nor releases a hold twice. Never commits, so claim and spend land together;
+    no claim when spend does not count toward a budget.
     """
     if not counts_toward_budget:
         # An exempt key moves no counter, so there is no spend for a claim to make land once and the
         # ledger keeps no row for it.
-        return True
+        return RequestClaim.HELD
     repository = ReservationRepository(db)
     if await repository.add_claim(
         reservation_id, user_id=user_id, expires_at=datetime.now(UTC) + timedelta(seconds=ttl_seconds)
     ):
-        return True
+        return RequestClaim.HELD
+    status = await repository.status(reservation_id)
+    if status is None:
+        return RequestClaim.UNWRITABLE
     # Its id is taken, so this settlement is a retry of one that wrote the claim. A claim still
     # active one wrote but never settled is this one's to finish instead.
-    return (await repository.status(reservation_id)) != RESERVATION_SETTLED
+    return RequestClaim.SETTLED if status == RESERVATION_SETTLED else RequestClaim.HELD
 
 
 async def try_terminate(db: AsyncSession, reservation_id: str | None, status: ReservationStatus) -> bool:

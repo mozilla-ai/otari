@@ -415,7 +415,12 @@ async def tinfoil_relay(
         )
     except HTTPException as exc:
         if exc.status_code != status.HTTP_404_NOT_FOUND:
-            await refuse(str(exc.detail), exc.status_code, provider=resolved.instance)
+            await refuse(
+                str(exc.detail),
+                exc.status_code,
+                provider=resolved.instance,
+                headers=dict(exc.headers) if exc.headers else None,
+            )
         raise
 
     deployment_charge: DeploymentCharge | None = None

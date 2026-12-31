@@ -81,7 +81,7 @@ from gateway.core.config import (
     END_USER_BUDGET_HEADER,
     GatewayConfig,
 )
-from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
+from gateway.core.database import DATABASE_ERRORS, DATABASE_IO_ERRORS, describe_database_error, release_session
 from gateway.core.error_codes import (
     BUDGET_EXCEEDED,
     INSUFFICIENT_FUNDS,
@@ -1358,7 +1358,7 @@ async def move_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) ->
         raise HTTPException(
             status_code=refusal.status_code, detail=budget_exhausted_mid_failover_detail(), headers=refusal.headers
         ) from exc
-    except DATABASE_ERRORS as exc:
+    except DATABASE_IO_ERRORS as exc:
         logger.error(
             "Could not move the reservation for candidate %s:%s; stopping the chain: %s",
             attempt.instance,
@@ -1519,13 +1519,13 @@ class ReservationToolGate:
             held = await _facade_attr("hold_tool_call", hold_tool_call, _orig_hold_tool_call)(
                 ctx.db, handle, unit, strategy=ctx.config.budget_strategy, calls=call.calls
             )
-        except DATABASE_ERRORS as exc:
+        except DATABASE_IO_ERRORS as exc:
             logger.error(
                 "Could not hold gateway tool call %s on the budget; not running it: %s",
                 call.tool,
                 describe_database_error(exc),
             )
-            with contextlib.suppress(*DATABASE_ERRORS):
+            with contextlib.suppress(*DATABASE_IO_ERRORS):
                 await ctx.db.rollback()
             return False
         if held is None:
@@ -1609,12 +1609,12 @@ class ReservationRoundGate:
                 model_is_free=cost <= ZERO,
                 strategy=ctx.config.budget_strategy,
             )
-        except DATABASE_ERRORS as exc:
+        except DATABASE_IO_ERRORS as exc:
             logger.error(
                 "Could not hold a tool-loop round on the budget; sending it as the last: %s",
                 describe_database_error(exc),
             )
-            with contextlib.suppress(*DATABASE_ERRORS):
+            with contextlib.suppress(*DATABASE_IO_ERRORS):
                 await ctx.db.rollback()
             return False
         if held is None:
