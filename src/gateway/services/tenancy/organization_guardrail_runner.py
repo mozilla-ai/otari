@@ -353,10 +353,11 @@ def _remove(key: tuple[uuid.UUID, uuid.UUID], *, read_at: int) -> None:
     """A removal outlives the entry, so a build from an earlier read cannot bring the definition back.
     It carries its read's mark, since a read can be answered after a later one.
     """
-    _removed[key] = max(_removed.get(key, 0), read_at)
     held = _held.get(key)
-    if held is not None and held.read_at <= read_at:
-        del _held[key]
+    if held is not None and held.read_at > read_at:
+        return
+    _removed[key] = max(_removed.get(key, 0), read_at)
+    _held.pop(key, None)
 
 
 async def _build(definition: OrganizationGuardrailDefinition, *, seconds: float | None = None) -> _Held | None:

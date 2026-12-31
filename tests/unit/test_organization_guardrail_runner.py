@@ -998,10 +998,14 @@ def test_a_removal_is_forgotten_once_no_read_is_older_than_it() -> None:
     assert runner._removed == {}
 
 
-def test_a_build_from_an_earlier_read_does_not_let_a_late_disable_remove_the_definition() -> None:
+@pytest.mark.parametrize("disable_answers_first", [False, True])
+def test_a_disable_read_before_an_enable_does_not_cost_the_definition_its_build(disable_answers_first: bool) -> None:
     with runner._reading() as earliest, runner._reading() as disabled_at:
         _apply_now("failed", _EARLIER)
+        if disable_answers_first:
+            runner._remove(_KEY, read_at=disabled_at)
         runner._apply(_KEY, _EARLIER, _build_result("built", _EARLIER), read_at=earliest)
-        runner._remove(_KEY, read_at=disabled_at)
+        if not disable_answers_first:
+            runner._remove(_KEY, read_at=disabled_at)
 
     assert runner._held[_KEY].guardrail is not None
