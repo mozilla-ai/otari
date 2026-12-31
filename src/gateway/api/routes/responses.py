@@ -38,6 +38,7 @@ from gateway.api.routes._helpers import (
     billed_input_chars,
     opening_digest,
     routing_signal,
+    task_text,
     with_retry_hint,
 )
 from gateway.api.routes._idempotency import IdempotencyGuardDep, IdempotentReplay
@@ -576,6 +577,7 @@ async def create_response(
             streaming=bool(request_body.stream),
             routing_signal=lambda: routing_signal(
                 raw_request,
+                task_text(request_body.input),
                 prompt_cache_key=request_body.prompt_cache_key,
                 opening=None
                 if request_body.previous_response_id or request_body.conversation

@@ -1161,7 +1161,15 @@ async def _stage_settlement(
     # retry.
     await _confirm_row(db, handle)
     row = handle.reservation_id
-    if row is None and handle.holds_nothing:
+    if row is None and (
+        handle.holds_nothing
+        or (
+            not handle.reserved
+            and handle.scoped_estimate == ZERO
+            and handle.scoped_token_estimate == 0
+            and handle.scoped_request_estimate == 0
+        )
+    ):
         row = handle.claim_id
         if not await ledger.claim_request(
             db,
@@ -1235,6 +1243,51 @@ async def _stage_settlement(
         held_requests=0 if reclaimed_early else handle.scoped_request_estimate,
         counts_toward_budget=handle.counts_toward_budget,
         commit=False,
+    )
+
+
+async def prepare_direct_spend_handle(
+    db: AsyncSession,
+    user_id: str,
+    *,
+    strategy: str,
+    counts_toward_budget: bool = True,
+    scope: BudgetScopeRequest | None = None,
+) -> ReservationHandle:
+    """Build an unreserved settlement handle after rolling any expired user or scoped windows.
+
+    Settles already-incurred side-call costs against ``users.spend`` and applicable scoped ceilings
+    without taking a refundable hold.
+    """
+    normalized = _normalize_strategy(strategy)
+    if not counts_toward_budget:
+        return ReservationHandle(
+            user_id=user_id,
+            estimate=ZERO,
+            reserved=False,
+            strategy=normalized,
+            counts_toward_budget=False,
+            scope_ceilings=(),
+        )
+    loaded = await _active_user_with_budget(db, user_id)
+    user, budget = loaded if loaded is not None else (None, None)
+    if user is not None and budget is not None:
+        now = datetime.now(UTC)
+        if user.next_budget_reset_at and now >= user.next_budget_reset_at:
+            await _cas_reset_user_budget(db, user, budget, now)
+    ceilings: tuple[ApplicableCeiling, ...] = ()
+    scoped: tuple[ApplicableBudget, ...] = ()
+    if scope is not None:
+        ceilings = await get_scope_ceilings(db, user_id=user_id, scope=scope)
+        scoped = await roll_and_list_applicable(db, get_provider_ceilings(ceilings, scope.provider_instance))
+    return ReservationHandle(
+        user_id=user_id,
+        estimate=ZERO,
+        reserved=False,
+        strategy=normalized,
+        counts_toward_budget=True,
+        scoped_budgets=scoped,
+        scope_ceilings=ceilings,
     )
 
 

@@ -49,6 +49,7 @@ const TITLES: Record<Intent, string> = {
   fallback: "New fallback",
   weighted: "New traffic split",
   priority: "New spill-over policy",
+  decisions: "New smart-routing policy",
   tierdown: "New budget tier-down",
 }
 
@@ -56,6 +57,7 @@ const DESCRIPTIONS: Record<Intent, string> = {
   fallback: "the model that serves it, and the backups tried when it fails.",
   weighted: "and the models its traffic is split across.",
   priority: "and the models tried in order as each fills up.",
+  decisions: "the decision model that picks one of them, and your criteria.",
   tierdown: "its main model, and the cheaper one used once the budget fills.",
 }
 
@@ -370,6 +372,7 @@ export function CreatePolicyDialog({
                 ? {
                     backend: draft.pool.backend,
                     size: draft.pool.models.length,
+                    decidedBy: draft.pool.decisionModel.trim(),
                   }
                 : undefined
             }

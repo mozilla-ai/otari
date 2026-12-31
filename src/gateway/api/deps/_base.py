@@ -34,7 +34,7 @@ def reset_config() -> None:
     global _config  # noqa: PLW0603
     _config = None
     # Router backends are cached per config signature with a per-process decision cache, so a test
-    # that swaps config must not inherit stickiness.
+    # that swaps config must not inherit stickiness or smart-routing session memory.
     clear_router_backend_cache()
 
 

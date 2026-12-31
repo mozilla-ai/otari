@@ -22,6 +22,8 @@ from gateway.schemas.routing import (
     AgentRecommenderPublic,
     AgentRecommendersPublic,
     AgentRecommenderUpdate,
+    DecisionModelPublic,
+    DecisionModelsPublic,
 )
 from gateway.services.providers import last4, normalize_api_base, public_api_base
 from gateway.services.routing._agent_recommender_price import RecommenderPrice
@@ -59,16 +61,41 @@ class AgentRecommenderService:
             rows = await self._rows.list_all()
         return AgentRecommendersPublic(data=[_public(row) for row in rows])
 
+    async def decision_models(self) -> DecisionModelsPublic:
+        """The decision models a smart-routing policy may name, by selector.
+
+        The same rows, known by their provider and model rather than by their id,
+        and without a key or a price: this is what a policy form offers and what a
+        policy write is checked against. Read from the database rather than from
+        this worker's copy of it, so a decision model another worker just added can
+        be named in a policy at once.
+        """
+        async with self._uow:
+            rows = await self._rows.list_all()
+        return DecisionModelsPublic(
+            data=[
+                DecisionModelPublic(
+                    provider=row.provider.strip(),
+                    model=row.model.strip(),
+                    selector=f"{row.provider.strip()}:{row.model.strip()}",
+                    enabled=row.enabled,
+                )
+                for row in rows
+            ]
+        )
+
     async def create(self, body: AgentRecommenderCreate) -> AgentRecommenderPublic:
+        provider = body.provider.strip()
+        model = body.model.strip()
         api_base = normalize_api_base(body.api_base)
         price = RecommenderPrice(to_usd(body.input_price_per_million), to_usd(body.output_price_per_million))
-        await self._check(provider=body.provider, has_api_key=body.api_key is not None, api_base=api_base, price=price)
+        await self._check(provider=provider, has_api_key=body.api_key is not None, api_base=api_base, price=price)
         encrypted = self._encrypt(body.api_key)
         async with self._uow:
             rows = await self._rows.list_all()
             row = await self._rows.insert(
-                provider=body.provider,
-                model=body.model,
+                provider=provider,
+                model=model,
                 api_base=api_base,
                 encrypted_api_key=encrypted,
                 api_key_last4=last4(body.api_key) if body.api_key is not None else None,
@@ -88,8 +115,9 @@ class AgentRecommenderService:
             row = await self._get(recommender_id)
         # Readable after the block: the session does not expire on commit.
         api_base = self._api_base(patch, stored=row.api_base)
-        provider = patch.provider or row.provider
-        keeps_key = patch.api_key is None and provider == row.provider and api_base == row.api_base
+        provider = patch.provider.strip() if patch.provider is not None else row.provider.strip()
+        model = patch.model.strip() if patch.model is not None else row.model.strip()
+        keeps_key = patch.api_key is None and provider == row.provider.strip() and api_base == row.api_base
         has_key = patch.api_key is not None or (keeps_key and row.encrypted_api_key is not None)
         price = RecommenderPrice(
             _or(patch.input_price_per_million, row.input_price_per_million),
@@ -99,7 +127,7 @@ class AgentRecommenderService:
         encrypted = row.encrypted_api_key if keeps_key else self._encrypt(patch.api_key)
         async with self._uow:
             row.provider = provider
-            row.model = patch.model or row.model
+            row.model = model or row.model.strip()
             row.api_base = api_base
             if not keeps_key:
                 row.encrypted_api_key = encrypted

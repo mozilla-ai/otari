@@ -181,6 +181,9 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     providers.router,
     hosted_providers.router,
     agent_recommenders.router,
+    # The same models, by name only, for the policy form's chooser: an
+    # organization's owner or admin writes policies and administers nothing.
+    agent_recommenders.decision_models_router,
     keys.router,
     end_users.router,
     end_users.budgets_router,

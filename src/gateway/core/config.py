@@ -101,7 +101,7 @@ MESSAGES_API_VALUES = ("completions", "responses")
 OTARI_CONFIG_YAML_ENV = "OTARI_CONFIG_YAML"
 OTARI_CONFIG_B64_ENV = "OTARI_CONFIG_B64"
 # The variable replaces the file's block whole rather than merging per entry.
-JSON_ENV_FIELDS = ("hosted_providers", "provider_supported_countries", "automatic_routing")
+JSON_ENV_FIELDS = ("hosted_providers", "provider_supported_countries", "automatic_routing", "smart_routing")
 # Read sites still consult otari_env(), so load_config bridges YAML-set values into the environment
 # or they would be silently ignored.
 ENV_BRIDGED_FIELDS = (

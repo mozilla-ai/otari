@@ -1,5 +1,6 @@
 """The scaffold asks for a price synchronously with no session, so each worker keeps a copy,
-reloaded every ``REFRESH_SECONDS``.
+reloaded every ``REFRESH_SECONDS``. Every row is kept so routing policies can name any stored
+decision model regardless of the subagent switch.
 """
 
 import uuid
@@ -26,16 +27,26 @@ class StoredRecommender:
     api_base: str | None
     price: RecommenderPrice
     api_key: str | None = field(default=None, repr=False)
+    enabled: bool = False
+    """Whether it answers subagent recommendations. It answers a policy whether or not it is on."""
+
+    @property
+    def selector(self) -> str:
+        """The name a policy writes to name this decision model, as the decisions endpoint spells one."""
+        return f"{self.provider.strip()}:{self.model.strip()}"
 
 
 @dataclass(frozen=True)
 class _RecommenderSnapshot:
+    """Every stored decision model, and the one switched on for subagent recommendations."""
+
     active: StoredRecommender | None = None
+    stored: tuple[StoredRecommender, ...] = ()
 
 
 def _snapshot_from_rows(rows: Sequence[AgentRecommender]) -> _RecommenderSnapshot:
-    enabled = next((row for row in rows if row.enabled), None)
-    return _RecommenderSnapshot(active=_from_row(enabled) if enabled is not None else None)
+    stored = tuple(row for row in (_from_row(item) for item in rows) if row is not None)
+    return _RecommenderSnapshot(active=next((row for row in stored if row.enabled), None), stored=stored)
 
 
 async def _load_recommender_snapshot() -> _RecommenderSnapshot:
@@ -63,6 +74,20 @@ def active_agent_recommender() -> StoredRecommender | None:
     return _store.snapshot.active
 
 
+def stored_decision_model(selector: str) -> StoredRecommender | None:
+    """The stored decision model ``selector`` names, or None when no row matches.
+
+    Matched on ``<provider>:<model>`` as the decisions endpoint spells one. The
+    switched-on row wins when two rows name the same pair, so a policy and a
+    subagent recommendation never disagree about which row answers.
+    """
+    wanted = selector.strip().lower()
+    matches = [row for row in _store.snapshot.stored if row.selector.strip().lower() == wanted]
+    if not matches:
+        return None
+    return next((row for row in matches if row.enabled), matches[0])
+
+
 def _from_row(row: AgentRecommender) -> StoredRecommender | None:
     api_key = None
     if row.encrypted_api_key is not None:
@@ -70,18 +95,22 @@ def _from_row(row: AgentRecommender) -> StoredRecommender | None:
             api_key = decrypt_secret(row.encrypted_api_key)
         except (SecretDecryptionError, SecretBoxUnavailableError):
             logger.error(
-                "The subagent router's key cannot be decrypted with OTARI_SECRET_KEY; no recommendation is served"
+                "The decision model '%s:%s' has a key that cannot be decrypted with OTARI_SECRET_KEY; "
+                "it cannot answer, for a subagent or for a routing policy",
+                row.provider,
+                row.model,
             )
             return None
     return StoredRecommender(
         id=row.id,
-        provider=row.provider,
-        model=row.model,
+        provider=row.provider.strip(),
+        model=row.model.strip(),
         api_base=row.api_base,
         price=RecommenderPrice(
             input_price_per_million=row.input_price_per_million, output_price_per_million=row.output_price_per_million
         ),
         api_key=api_key,
+        enabled=row.enabled,
     )
 
 

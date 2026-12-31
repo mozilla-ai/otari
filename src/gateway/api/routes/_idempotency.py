@@ -132,6 +132,23 @@ class IdempotencyGuard:
         self._claimed: Claimed | None = None
         self._heartbeat: asyncio.Task[None] | None = None
 
+    async def peek_replay(
+        self, *, endpoint: str, user_id: str, api_key_id: str | None
+    ) -> Admission | InvalidKey | None:
+        if self._service is None or self._key is None:
+            return None
+        request = IdempotentRequest.of(
+            self._key,
+            endpoint=endpoint,
+            body=await self._raw_request.body(),
+            options=_shaping_options(self._raw_request, endpoint),
+            user_id=user_id,
+            api_key_id=api_key_id,
+        )
+        if isinstance(request, InvalidKey):
+            return request
+        return await self._service.peek_replay(request)
+
     async def admit(self, *, endpoint: str, user_id: str, api_key_id: str | None) -> Admission | InvalidKey | None:
         if self._service is None or self._key is None:
             return None

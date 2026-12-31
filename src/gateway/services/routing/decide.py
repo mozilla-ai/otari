@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from any_llm.exceptions import AnyLLMError
@@ -17,7 +18,9 @@ from gateway.models.routing import PolicySpec
 from gateway.services.model_access import is_model_allowed
 from gateway.services.provider_kwargs import resolve_provider_selector
 from gateway.services.routing.backends import (
+    DecisionBillingError,
     RoutingContext,
+    backend_is_decisions,
     backend_is_priority,
     backend_is_weighted,
     get_router_backend,
@@ -26,6 +29,7 @@ from gateway.services.routing.backends import (
 )
 from gateway.services.routing.compiler import DroppedCandidate, RouterOrdering
 from gateway.services.routing.weighted import declared_shares, describe_split, explain_ordering
+from gateway.types.decision_charge import DecisionCharge
 
 __all__ = [
     "ROUTER_DEADLINE_SECONDS",
@@ -44,6 +48,14 @@ ROUTER_DEADLINE_SECONDS = 5.0
 class RoutingSignal:
     conversation_id: str | None = None
     """The client's ``Otari-Conversation-Id``."""
+    task: str | None = None
+    """What the request asks for, as plain text: its first user message.
+
+    The task a decision model is asked about (``router: decisions``). Absent on a
+    surface that has no prompt, and on a request whose messages carry no user text:
+    the decision is then asked under the criteria alone, with a statement that no
+    task was given, and no task digest can key a remembered answer.
+    """
     prompt_cache_key: str | None = None
     """The caller's own ``prompt_cache_key``, which automatic routing keeps a conversation on without a session."""
     opening: str | None = None
@@ -71,6 +83,7 @@ async def decide_ordering(
     allowlist: list[str] | None,
     signal: RoutingSignal | None,
     workspace_id: uuid.UUID | None = None,
+    on_charge: Callable[[DecisionCharge], Awaitable[None]] | None = None,
 ) -> RouterOrdering | None:
     """Returns ``None`` for no router, unknown backend or no request; an empty ordering means the
     router declined.
@@ -104,17 +117,30 @@ async def decide_ordering(
     if not pool:
         return RouterOrdering([], rationale="no candidate in the pool is usable by this caller", dropped=dropped)
 
+    # The decision model and criteria are the decisions backend's parameters, and
+    # the schema guarantees they are there whenever it is the named backend.
+    decisions = backend_is_decisions(backend_name)
+    entry = spec.router_entry if decisions else None
     context = RoutingContext(
         user_id=user_id or "",
         default_model=default_model,
         candidate_pool=pool,
         workspace_id=workspace_id,
         weights=spec.router_weights,
+        policy_name=policy_name,
+        decision_model=entry.model if entry is not None else None,
+        criteria=entry.criteria if entry is not None else None,
+        task=signal.task,
+        session_id=signal.conversation_id,
+        session_ttl_seconds=float(config.smart_routing.session_ttl_seconds),
         affinity=_affinity(signal),
+        on_charge=on_charge,
     )
     try:
         async with asyncio.timeout(ROUTER_DEADLINE_SECONDS):
             decision = await backend.rank(context)
+    except DecisionBillingError as exc:
+        raise exc.cause from exc
     except Exception as exc:
         logger.warning(
             "Router '%s' on policy '%s' failed or timed out (%s); serving '%s'",
@@ -138,6 +164,7 @@ async def decide_ordering(
         confidence=decision.confidence,
         rationale=decision.rationale,
         dropped=dropped,
+        charge=decision.charge,
     )
 
 
@@ -167,6 +194,20 @@ def explain_router_ordering(
         declared = spec.router_candidates
         rationale = f"priority order ({', '.join(declared)})"
         ordering = RouterOrdering(selectors=declared, confidence=1.0, rationale=rationale)
+        return ordering, []
+    if backend_is_decisions(spec.router_backend):
+        # The order is the decision model's, which needs a request's task to answer.
+        # So this shows the pool as declared, which is what the compiler would walk
+        # if the decision declined, and says where the real order comes from.
+        declared = spec.router_candidates
+        ordering = RouterOrdering(
+            selectors=declared,
+            confidence=0.0,
+            rationale=(
+                f"asks decision model '{spec.router_entry.model if spec.router_entry else ''}' for one of these, "
+                "per session; shown as declared"
+            ),
+        )
         return ordering, []
     if not backend_is_weighted(spec.router_backend):
         return None, []
