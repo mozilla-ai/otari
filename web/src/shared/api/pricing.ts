@@ -183,7 +183,9 @@ export function useOrganizationPricing(
           modelKey ? `&model_key=${encodeURIComponent(modelKey)}` : ""
         }`,
       ),
-    staleTime: 60_000,
+    // The rate editor saves over what it reads here, so it never starts from a
+    // cached answer.
+    staleTime: modelKey ? 0 : 60_000,
     // Kept across a page change and dropped across an organization change, for
     // the reason `useOrganizationSpendCeilings` gives.
     placeholderData: (previous, previousQuery) =>

@@ -1445,6 +1445,12 @@ describe("OrganizationProvidersPage", () => {
       input: "2",
     },
     {
+      stored: "two periods in force",
+      overrides: [period(4, "2002-01-01", null), current],
+      title: "Edit rate override",
+      input: "4",
+    },
+    {
       stored: "a scheduled and an ended period",
       overrides: [scheduled, ended],
       title: "Edit rate override",
@@ -1524,6 +1530,51 @@ describe("OrganizationProvidersPage", () => {
       expect(within(second).getByLabelText("Input, per 1M tokens")).toHaveValue(
         "0.15",
       ),
+    )
+  })
+
+  it("starts a new override once the rate it was opened on is cleared", async () => {
+    const user = userEvent.setup()
+    const overrides = [organizationPricingOverride()]
+    const requests = mockApi({
+      keys: [orgProviderKey({ id: KEY_ID, name: "Production" })],
+      models: [
+        orgProviderModel({
+          id: "m1",
+          model: "gpt-4o",
+          price_source: "organization",
+          pricing_id: overrides[0].id,
+        }),
+      ],
+      overrides,
+    })
+    await renderPage(
+      <OrganizationProvidersPage />,
+      `/organization/provider-keys?provider=${KEY_ID}`,
+    )
+
+    await screen.findByRole("grid", { name: "Models on Production" })
+    await screen.findByText("gpt-4o")
+    await pressRowAction(user, "Set your rate for gpt-4o")
+    await screen.findByRole("dialog", { name: "Edit rate override" })
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+
+    await pressRowAction(user, "Use the default rate for gpt-4o…")
+    overrides.length = 0
+    await user.click(await screen.findByRole("button", { name: "Use default" }))
+    await waitFor(() =>
+      expect(requests.some((request) => request.method === "DELETE")).toBe(
+        true,
+      ),
+    )
+    await pressRowAction(user, "Set your rate for gpt-4o")
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "New rate override",
+    })
+    expect(within(dialog).getByLabelText("Input, per 1M tokens")).toHaveValue(
+      "",
     )
   })
 

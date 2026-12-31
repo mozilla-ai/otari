@@ -241,7 +241,10 @@ export function ProviderModelsPanel({
 
   // Withdrawing a later page's last model leaves nothing on it to page back from.
   const isPastEnd =
-    page > 0 && !models.isFetching && models.data?.data.length === 0
+    page > 0 &&
+    !models.isFetching &&
+    !models.isPlaceholderData &&
+    models.data?.data.length === 0
   const lastPage = Math.max(
     0,
     Math.ceil((models.data?.count ?? 0) / pageSize) - 1,

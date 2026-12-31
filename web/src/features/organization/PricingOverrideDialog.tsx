@@ -246,7 +246,6 @@ export function PricingOverrideDialog({
     managed,
     isDeploymentOperator: isOperator,
   })
-  const periodReason = periodBlockedReason(from, to)
   // An untouched end of the period keeps the stored instant: the inputs hold
   // minutes, and a replacement would otherwise move it.
   const fromSent =
@@ -257,6 +256,11 @@ export function PricingOverrideDialog({
     editing && to === seed.to
       ? (editing.effective_to ?? null)
       : fromLocalInput(to)
+  // The typed values, then the instants sent: a clock set back reads one hour
+  // twice, so the first can be in order while the second are not.
+  const periodReason =
+    periodBlockedReason(from, to) ??
+    periodBlockedReason(fromSent ?? "", toSent ?? "")
   const fromMs = fromSent === null ? Date.now() : Date.parse(fromSent)
   const toMs = toSent === null ? undefined : Date.parse(toSent)
   const clash =

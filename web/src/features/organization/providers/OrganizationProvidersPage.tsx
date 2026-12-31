@@ -468,13 +468,15 @@ function periodToEdit(
   modelKey: string,
 ): OrganizationPricingOverride | undefined {
   const now = Date.now()
-  return rows
-    .filter(
-      (row) =>
-        row.model_key === modelKey &&
-        (!row.effective_to || Date.parse(row.effective_to) > now),
-    )
-    .at(-1)
+  const open = rows.filter(
+    (row) =>
+      row.model_key === modelKey &&
+      (!row.effective_to || Date.parse(row.effective_to) > now),
+  )
+  // Of two in force, requests are billed at the one that started last.
+  return (
+    open.find((row) => Date.parse(row.effective_from) <= now) ?? open.at(-1)
+  )
 }
 
 export function OrganizationProvidersPage() {
@@ -523,6 +525,18 @@ export function OrganizationProvidersPage() {
     canEdit && ratingModelKey !== "",
     ratingModelKey,
   )
+  // The model whose rates were read for this opening. The editor keeps the row
+  // it mounts on, so a cached answer is not enough, and a later reread must not
+  // unmount it.
+  const [ratesReadFor, setRatesReadFor] = useState("")
+  const isRatesAnswerNew =
+    overrides.isSuccess && !overrides.isPlaceholderData && !overrides.isFetching
+  if (
+    ratesReadFor !== ratingModelKey &&
+    (ratingModelKey === "" || isRatesAnswerNew)
+  ) {
+    setRatesReadFor(ratingModelKey)
+  }
 
   // Bumped on each open, and the create form is keyed on it, so the draft (the
   // plaintext secret included) is fresh every time and untouched through the
@@ -979,7 +993,7 @@ export function OrganizationProvidersPage() {
           one is in flight, so opening a second model is a success carrying the
           first model's answer, which holds no row for the second. A read that
           fails leaves it unmounted and says so in the banner above. */}
-      {canEdit && overrides.isSuccess && !overrides.isPlaceholderData ? (
+      {canEdit && ratesReadFor === ratingModelKey ? (
         <PricingOverrideDialog
           key={ratingModelKey}
           isOpen={ratingModelKey !== ""}

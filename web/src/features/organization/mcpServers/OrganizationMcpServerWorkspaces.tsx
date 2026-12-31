@@ -1,4 +1,4 @@
-import { useRef, useState } from "react"
+import { useState } from "react"
 import { FiRotateCcw, FiSliders } from "react-icons/fi"
 
 import type {
@@ -44,6 +44,9 @@ function workspaceSideLabel(row: OrganizationMcpServerWorkspace): string {
   if (row.narrowed) return "Customized by its admins"
   return "As set here"
 }
+
+// The toast offering to undo each lift. Here because a toast outlives the page.
+const undoToasts = new Map<string, string>()
 
 /**
  * Sets the organization's limit for one workspace: the most its callers reach
@@ -140,13 +143,12 @@ export function OrganizationMcpServerWorkspaces({
   // Bumped on each open and used as the dialog's key, so a draft never
   // survives into the next one.
   const [openCount, setOpenCount] = useState(0)
-  // The toast offering to undo each workspace's lift. A newer write takes it
-  // away, so its Undo never replaces that write.
-  const undoToasts = useRef(new Map<string, string>())
+  // A newer write takes the lift's toast away, so its Undo never replaces that.
   const withdrawUndo = (workspaceId: string) => {
-    const id = undoToasts.current.get(workspaceId)
+    const lift = `${server.id}:${workspaceId}`
+    const id = undoToasts.get(lift)
     if (id !== undefined) toast.dismiss(id)
-    undoToasts.current.delete(workspaceId)
+    undoToasts.delete(lift)
   }
   const rows = query.data?.data ?? []
 
@@ -245,7 +247,7 @@ export function OrganizationMcpServerWorkspaces({
                             tools: organization_tools,
                           }),
                       })
-                      undoToasts.current.set(workspace_id, id)
+                      undoToasts.set(`${server.id}:${workspace_id}`, id)
                     })
                     .catch(() => {})
                 }}

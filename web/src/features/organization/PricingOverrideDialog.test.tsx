@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -392,6 +392,32 @@ describe("PricingOverrideDialog", () => {
         effective_to: "2026-09-30T23:59:59Z",
       })
     })
+  })
+
+  it("refuses an end before the stored start in the hour a clock repeats", async () => {
+    vi.stubEnv("TZ", "America/New_York")
+    try {
+      // The second 01:30 of that night; a typed 01:45 is read as the first.
+      const stored = pricingOverride({
+        effective_from: "2026-11-01T06:30:37Z",
+        effective_to: "2026-11-02T00:00:00Z",
+      })
+      mockApi({ overrides: [stored] })
+      await renderDialog([stored], { editing: stored })
+
+      fireEvent.change(await screen.findByLabelText(/applies until/i), {
+        target: { value: "2026-11-01T01:45" },
+      })
+
+      expect(
+        await screen.findByText(/The end must be after the start/),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole("button", { name: /save override/i }),
+      ).toBeDisabled()
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it("shows a refused save rather than closing over it", async () => {

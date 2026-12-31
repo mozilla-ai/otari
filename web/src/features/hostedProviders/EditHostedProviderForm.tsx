@@ -29,7 +29,7 @@ import {
   useUpdateHostedProvider,
 } from "@/shared/api/hostedProviders"
 import { DataLocationField } from "./DataLocationField"
-import { movesToAnotherOrigin } from "./endpointOrigin"
+import { movesToAnotherOrigin, originOf } from "./endpointOrigin"
 import { PolicyUrlFields } from "./PolicyUrlFields"
 import { policyUrlError, policyUrlValue } from "./policyUrls"
 import { ServesUnlistedModelsField } from "./ServesUnlistedModelsField"
@@ -136,7 +136,7 @@ export function EditHostedProviderForm({
   const hasMoved =
     draft.apiKey !== "" &&
     !apiBaseChanged &&
-    movesToAnotherOrigin(opened.apiBase, provider.api_base ?? "")
+    originOf(opened.apiBase) !== originOf(provider.api_base ?? "")
   const canSubmit =
     parsedClientArgs.ok &&
     countries.ok &&
