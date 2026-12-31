@@ -293,7 +293,7 @@ describe("OrganizationMcpServerDetailPage", () => {
     )
   })
 
-  it("leaves a limit set after the lift alone when the lift's Undo is pressed", async () => {
+  it("takes the lift's Undo away once another limit is saved", async () => {
     const calls = mockApi()
     const user = userEvent.setup()
     renderPage()
@@ -312,7 +312,9 @@ describe("OrganizationMcpServerDetailPage", () => {
         screen.queryByRole("dialog", { name: "Limit for Beta" }),
       ).toBeNull(),
     )
-    await user.click(screen.getByRole("button", { name: "Undo" }))
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Undo" })).toBeNull(),
+    )
 
     expect(
       calls.filter((call) => call.method === "PUT").map((call) => call.body),

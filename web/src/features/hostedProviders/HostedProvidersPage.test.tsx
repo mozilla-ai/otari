@@ -182,6 +182,53 @@ describe("HostedProvidersPage", () => {
     },
   )
 
+  it("keeps Connect otari.ai in view when the configured providers cannot be read", async () => {
+    mockApi({ providers: [] })
+    const answer = vi.mocked(fetch).getMockImplementation()
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith("/providers") && !url.includes("/hosted-providers"))
+        return jsonResponse({ detail: "Could not read the providers" }, 500)
+      return answer!(input, init)
+    })
+    await renderPage({ platform_connect: true })
+
+    expect(
+      await screen.findByText("Could not read the providers"),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Connect otari.ai" }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("The providers could not be read."),
+    ).toBeInTheDocument()
+    expect(screen.queryByText("No rows.")).not.toBeInTheDocument()
+  })
+
+  it("shows a refused switch while the configured providers cannot be read", async () => {
+    mockApi()
+    const answer = vi.mocked(fetch).getMockImplementation()
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith("/providers") && !url.includes("/hosted-providers"))
+        return jsonResponse({ detail: "Could not read the providers" }, 500)
+      if (init?.method === "PATCH")
+        return jsonResponse({ detail: "This provider is locked" }, 409)
+      return answer!(input, init)
+    })
+    const user = userEvent.setup()
+    await renderPage()
+    await screen.findByText("Could not read the providers")
+
+    await user.click(
+      await screen.findByRole("switch", { name: "Serve traffic on openai" }),
+    )
+
+    expect(
+      await screen.findByText("This provider is locked"),
+    ).toBeInTheDocument()
+  })
+
   it("offers default pricing on first run while pricing is required and unset", async () => {
     const requests = mockApi({
       providers: [],

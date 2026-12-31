@@ -138,11 +138,14 @@ export interface PricingOverrideDialogProps {
 export function PricingOverrideDialog({
   isOpen,
   onOpenChange,
-  editing,
+  editing: opened,
   initialModelKey = "",
   existing,
   onSaved,
 }: PricingOverrideDialogProps) {
+  // Held, so a caller that picks another row meanwhile cannot turn this draft
+  // into a save over that one.
+  const [editing] = useState(opened)
   // Below the caller's key with the draft, so a refused save cannot greet the
   // next open (dialogs.md: the component that renders the FormDialog owns the
   // draft *and* its mutation).

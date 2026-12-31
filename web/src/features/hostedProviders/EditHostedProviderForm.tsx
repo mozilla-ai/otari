@@ -132,13 +132,19 @@ export function EditHostedProviderForm({
     draft.apiKey === "" &&
     apiBaseChanged &&
     movesToAnotherOrigin(provider.api_base ?? "", draft.apiBase)
+  // Saved now, a typed key would go to an address this dialog never showed.
+  const hasMoved =
+    draft.apiKey !== "" &&
+    !apiBaseChanged &&
+    movesToAnotherOrigin(opened.apiBase, provider.api_base ?? "")
   const canSubmit =
     parsedClientArgs.ok &&
     countries.ok &&
     policyUrlError(draft.termsUrl) === undefined &&
     policyUrlError(draft.privacyUrl) === undefined &&
     Object.keys(credentialErrors).length === 0 &&
-    !needsKey
+    !needsKey &&
+    !hasMoved
 
   const buildTest = (): TestHostedProviderRequest | null => {
     if (!canSubmit || !parsedClientArgs.ok) return null
@@ -238,6 +244,12 @@ export function EditHostedProviderForm({
         onChange={(apiBase) => setDraft({ ...draft, apiBase })}
         placeholder="Leave blank for the provider's default endpoint"
         description="Pointing this at another host needs the key retyped above."
+        isInvalid={hasMoved}
+        errorMessage={
+          hasMoved
+            ? "Somebody changed this address while you were editing. Close this and open it again before you save a key."
+            : undefined
+        }
       />
       <ServesUnlistedModelsField
         isSelected={draft.servesUnlistedModels}

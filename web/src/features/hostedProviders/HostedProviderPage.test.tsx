@@ -212,6 +212,77 @@ describe("HostedProviderPage", () => {
     const requests = mockApi({
       providers: [
         hostedProvider({
+          api_base: "https://old.example.com/v2",
+          client_args: { timeout: 20 },
+          serves_unlisted_models: false,
+          zero_data_retention: false,
+          supported_countries: ["DE"],
+          terms_url: "https://openai.example/terms-v2",
+          privacy_url: "https://openai.example/privacy-v2",
+        }),
+      ],
+    })
+    const answer = vi.mocked(fetch).getMockImplementation()
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (
+        String(input).includes("/hosted-providers") &&
+        (init?.method ?? "GET") === "GET"
+      )
+        await held
+      return answer!(input, init)
+    })
+    const user = userEvent.setup()
+    renderHosted(
+      <HostedProviderPage name="openai" />,
+      "/admin/hosted-providers/openai",
+      {},
+      [],
+      (client) =>
+        client.setQueryData(["hosted-providers", "list"], {
+          data: [stale],
+          count: 1,
+        }),
+    )
+
+    await user.click(await screen.findByRole("button", { name: "Edit openai" }))
+    const dialog = await screen.findByRole("dialog")
+    release()
+    // The page behind the dialog shows the fresh row before anything is saved.
+    expect(
+      await screen.findByText("https://old.example.com/v2"),
+    ).toBeInTheDocument()
+    await user.type(within(dialog).getByLabelText(/API key/), "sk-new")
+    await user.clear(
+      within(dialog).getByRole("textbox", { name: "Privacy policy URL" }),
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Save" }))
+
+    await waitFor(() =>
+      expect(hostedRequests(requests, "PATCH")).toHaveLength(1),
+    )
+    expect(hostedRequests(requests, "PATCH")[0].body).toEqual({
+      api_key: "sk-new",
+      privacy_url: null,
+    })
+  })
+
+  it("holds back a key typed beside an address somebody has since moved", async () => {
+    const stale = hostedProvider({
+      api_base: "https://old.example.com/v1",
+      client_args: { timeout: 10 },
+      serves_unlisted_models: true,
+      zero_data_retention: true,
+      supported_countries: ["US"],
+      terms_url: "https://openai.example/terms",
+      privacy_url: "https://openai.example/privacy",
+    })
+    const requests = mockApi({
+      providers: [
+        hostedProvider({
           api_base: "https://new.example.com/v1",
           client_args: { timeout: 20 },
           serves_unlisted_models: false,
@@ -256,18 +327,12 @@ describe("HostedProviderPage", () => {
       await screen.findByText("https://new.example.com/v1"),
     ).toBeInTheDocument()
     await user.type(within(dialog).getByLabelText(/API key/), "sk-new")
-    await user.clear(
-      within(dialog).getByRole("textbox", { name: "Privacy policy URL" }),
-    )
     await user.click(within(dialog).getByRole("button", { name: "Save" }))
 
-    await waitFor(() =>
-      expect(hostedRequests(requests, "PATCH")).toHaveLength(1),
-    )
-    expect(hostedRequests(requests, "PATCH")[0].body).toEqual({
-      api_key: "sk-new",
-      privacy_url: null,
-    })
+    expect(
+      within(dialog).getByText(/Somebody changed this address/),
+    ).toBeVisible()
+    expect(hostedRequests(requests, "PATCH")).toEqual([])
   })
 
   it("shows how the provider is reached and who it serves", async () => {

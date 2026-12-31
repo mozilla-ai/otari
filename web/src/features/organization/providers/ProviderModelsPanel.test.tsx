@@ -556,6 +556,16 @@ describe("ProviderModelsPanel", () => {
     expect(screen.queryByText("No models offered yet")).not.toBeInTheDocument()
   })
 
+  it("goes straight to the last page from one far past it", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse({ count: 30, data: [], type_counts: {} }),
+    )
+    const onPageChange = vi.fn()
+    await renderPanel(true, vi.fn(), { page: 400, onPageChange })
+
+    await waitFor(() => expect(onPageChange).toHaveBeenCalledWith(1))
+  })
+
   it("reports a provider's own refusal beside a list that is still standing", async () => {
     mockApi({
       refresh: {

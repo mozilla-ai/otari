@@ -402,8 +402,11 @@ export function HostedProvidersPage() {
     !providers.isPending &&
     configured.isSuccess &&
     tableRows.length === 0
+  const isListUnknown =
+    tableRows.length === 0 && (providers.isError || configured.isError)
   const isConnectInHeader =
-    isConnectOffered && (tableRows.length > 0 || answeredOwnKeys)
+    isConnectOffered &&
+    (tableRows.length > 0 || answeredOwnKeys || isListUnknown)
 
   const hostedColumns: DataTableColumn<HostedProvider>[] = [
     {
@@ -546,11 +549,11 @@ export function HostedProvidersPage() {
       <ErrorBanner
         error={
           providers.error ??
-          configured.error ??
           update.error ??
           remove.error ??
           catalogUpdate.error ??
-          updateSettings.error
+          updateSettings.error ??
+          configured.error
         }
       />
       {isKeyEncryptionMissing ? <SecretKeyMissingBanner /> : null}
@@ -611,6 +614,9 @@ export function HostedProvidersPage() {
               // row id, and a hosted provider may share a configured instance's name.
               getRowKey={(row) => `${row.kind}:${row.name}`}
               isLoading={providers.isLoading || configured.isLoading}
+              emptyContent={
+                isListUnknown ? "The providers could not be read." : undefined
+              }
             />
           </TableScrollFrame>
         </>
@@ -665,7 +671,9 @@ export function HostedProvidersPage() {
       <ConfirmDialog
         isOpen={pendingDelete !== ""}
         onOpenChange={(open) => {
-          if (!open) setPendingDelete("")
+          if (open) return
+          setPendingDelete("")
+          remove.reset()
         }}
         heading="Remove this hosted provider?"
         body={

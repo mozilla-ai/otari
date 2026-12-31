@@ -242,9 +242,13 @@ export function ProviderModelsPanel({
   // Withdrawing a later page's last model leaves nothing on it to page back from.
   const isPastEnd =
     page > 0 && !models.isFetching && models.data?.data.length === 0
+  const lastPage = Math.max(
+    0,
+    Math.ceil((models.data?.count ?? 0) / pageSize) - 1,
+  )
   useEffect(() => {
-    if (isPastEnd) onPageChange(page - 1)
-  }, [isPastEnd, page, onPageChange])
+    if (isPastEnd) onPageChange(Math.min(page - 1, lastPage))
+  }, [isPastEnd, page, lastPage, onPageChange])
 
   if (models.isPending && !models.data) {
     return <PageLoading label="Loading models…" />

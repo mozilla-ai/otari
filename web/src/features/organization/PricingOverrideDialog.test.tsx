@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { screen, waitFor } from "@testing-library/react"
+import { act, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { OrganizationContext, OrganizationPricingOverride } from "@/client"
@@ -195,6 +196,52 @@ describe("PricingOverrideDialog", () => {
         output_price_per_million: 15,
       })
     })
+  })
+
+  it("saves over the row it opened on when its caller picks another meanwhile", async () => {
+    const requests = mockApi({ overrides: [] })
+    const user = userEvent.setup()
+    const current = pricingOverride({
+      id: "current",
+      input_price_per_million: 2,
+    })
+    const next = pricingOverride({
+      id: "next",
+      effective_from: "2099-01-01T00:00:00Z",
+    })
+    let pick: (row: OrganizationPricingOverride) => void = () => {}
+    function Page() {
+      const [editing, setEditing] = useState(current)
+      pick = setEditing
+      return (
+        <PricingOverrideDialog
+          isOpen
+          onOpenChange={vi.fn()}
+          existing={[]}
+          onSaved={vi.fn()}
+          editing={editing}
+        />
+      )
+    }
+    await renderWithRouter(
+      <QueryClientProvider client={new QueryClient()}>
+        <Page />
+      </QueryClientProvider>,
+      { url: "/organization/provider-keys" },
+    )
+    const input = await screen.findByLabelText(/input, per 1m tokens/i)
+    act(() => pick(next))
+    await user.clear(input)
+    await user.type(input, "4")
+    await user.click(screen.getByRole("button", { name: /^save/i }))
+
+    await waitFor(() =>
+      expect(
+        requests
+          .filter((request) => request.method === "PUT")
+          .map((request) => request.url),
+      ).toEqual([expect.stringMatching(/\/pricing\/current$/)]),
+    )
   })
 
   it("fills the model key from the catalog, so a rate is not stored under a typo", async () => {

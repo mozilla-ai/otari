@@ -53,12 +53,12 @@ function workspaceSideLabel(row: OrganizationMcpServerWorkspace): string {
 function LimitDialog({
   server,
   workspace,
-  onSaved,
+  onSave,
   onClose,
 }: {
   server: WorkspaceMcpServer
   workspace: OrganizationMcpServerWorkspace
-  onSaved: () => void
+  onSave: () => void
   onClose: () => void
 }) {
   const set = useSetOrganizationMcpServerLimit()
@@ -89,18 +89,14 @@ function LimitDialog({
       submitLabel="Save limit"
       onSubmit={() => {
         if (!isDraftComplete(mode, picked)) return
+        onSave()
         set.mutate(
           {
             serverId: server.id,
             workspaceId: workspace.workspace_id,
             tools: next,
           },
-          {
-            onSuccess: () => {
-              onSaved()
-              onClose()
-            },
-          },
+          { onSuccess: onClose },
         )
       }}
       isPending={set.isPending}
@@ -144,12 +140,13 @@ export function OrganizationMcpServerWorkspaces({
   // Bumped on each open and used as the dialog's key, so a draft never
   // survives into the next one.
   const [openCount, setOpenCount] = useState(0)
-  // Writes per workspace, so a toast's Undo never replaces a newer limit.
-  const limitWrites = useRef(new Map<string, number>())
-  const countWrite = (workspaceId: string) => {
-    const count = (limitWrites.current.get(workspaceId) ?? 0) + 1
-    limitWrites.current.set(workspaceId, count)
-    return count
+  // The toast offering to undo each workspace's lift. A newer write takes it
+  // away, so its Undo never replaces that write.
+  const undoToasts = useRef(new Map<string, string>())
+  const withdrawUndo = (workspaceId: string) => {
+    const id = undoToasts.current.get(workspaceId)
+    if (id !== undefined) toast.dismiss(id)
+    undoToasts.current.delete(workspaceId)
   }
   const rows = query.data?.data ?? []
 
@@ -228,7 +225,7 @@ export function OrganizationMcpServerWorkspaces({
                 onPress={() => {
                   const { name, workspace_id, organization_tools } = row
                   if (organization_tools === null) return
-                  const lifted = countWrite(workspace_id)
+                  withdrawUndo(workspace_id)
                   // The call's own promise, which still settles after the page
                   // is left, where a per-call `onSuccess` would not run.
                   lift
@@ -236,22 +233,20 @@ export function OrganizationMcpServerWorkspaces({
                       serverId: server.id,
                       workspaceId: workspace_id,
                     })
-                    .then(() =>
-                      toast.show({
+                    .then(() => {
+                      const id = toast.show({
                         title: "Limit lifted",
                         description: name,
                         actionLabel: "Undo",
-                        onAction: () => {
-                          if (limitWrites.current.get(workspace_id) !== lifted)
-                            return
+                        onAction: () =>
                           restore.mutate({
                             serverId: server.id,
                             workspaceId: workspace_id,
                             tools: organization_tools,
-                          })
-                        },
-                      }),
-                    )
+                          }),
+                      })
+                      undoToasts.current.set(workspace_id, id)
+                    })
                     .catch(() => {})
                 }}
               />
@@ -290,7 +285,7 @@ export function OrganizationMcpServerWorkspaces({
           key={openCount}
           server={server}
           workspace={editing}
-          onSaved={() => countWrite(editing.workspace_id)}
+          onSave={() => withdrawUndo(editing.workspace_id)}
           onClose={() => setEditing(undefined)}
         />
       ) : null}
