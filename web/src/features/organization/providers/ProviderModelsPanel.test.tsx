@@ -26,6 +26,8 @@ interface MockOpts {
   models?: OrgProviderModel[]
   /** What a refresh answers, which is where a provider's own refusal arrives. */
   refresh?: Record<string, unknown>
+  /** Holds a refresh's answer until it settles. */
+  refreshing?: Promise<void>
   listFails?: boolean
 }
 
@@ -50,6 +52,7 @@ function mockApi(opts: MockOpts = {}) {
       return new Response(null, { status: 204 })
     }
     if (url.includes("/models/refresh") || url.includes("/pricing/refresh")) {
+      await opts.refreshing
       return jsonResponse(
         opts.refresh ?? { added: [], repriced: [], count: models.length },
       )
@@ -520,6 +523,104 @@ describe("ProviderModelsPanel", () => {
     expect(
       await screen.findByText("Every default rate is already current."),
     ).toBeInTheDocument()
+  })
+
+  it("drops the refresh's sentence once a model is withdrawn", async () => {
+    mockApi({ refresh: { added: [], repriced: [], count: 1 } })
+    const user = userEvent.setup()
+    await renderPanel()
+
+    await user.click(
+      await screen.findByRole("button", { name: /Refresh models/ }),
+    )
+    await screen.findByText("The provider lists nothing new.")
+    await pressRowAction(user, "Stop offering gpt-4o")
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Stop offering",
+      }),
+    )
+
+    await waitFor(() =>
+      expect(
+        screen.queryByText("The provider lists nothing new."),
+      ).not.toBeInTheDocument(),
+    )
+  })
+
+  it("keeps a refresh still running when a model is withdrawn", async () => {
+    let answer = () => {}
+    const refreshing = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const requests = mockApi({
+      refresh: { added: [], repriced: [], count: 1 },
+      refreshing,
+    })
+    const user = userEvent.setup()
+    await renderPanel()
+
+    await user.click(
+      await screen.findByRole("button", { name: /Refresh models/ }),
+    )
+    await pressRowAction(user, "Stop offering gpt-4o")
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Stop offering",
+      }),
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+    )
+    expect(requests.some(({ method }) => method === "DELETE")).toBe(true)
+    answer()
+
+    expect(
+      await screen.findByText("The provider lists nothing new."),
+    ).toBeInTheDocument()
+  })
+
+  it("says what both refreshes did when they ran together", async () => {
+    let answer = () => {}
+    const refreshing = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    mockApi({ refresh: { added: [], repriced: [], count: 1 }, refreshing })
+    const user = userEvent.setup()
+    await renderPanel()
+
+    await user.click(
+      await screen.findByRole("button", { name: /Refresh models/ }),
+    )
+    await user.click(screen.getByRole("button", { name: /Refresh pricing/ }))
+    answer()
+
+    expect(
+      await screen.findByText(
+        "The provider lists nothing new. Every default rate is already current.",
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it("steps back from a page its last model left", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse({ count: 25, data: [], type_counts: {} }),
+    )
+    const onPageChange = vi.fn()
+    await renderPanel(true, vi.fn(), { page: 1, onPageChange })
+
+    await waitFor(() => expect(onPageChange).toHaveBeenCalledWith(0))
+    expect(screen.queryByText("No models offered yet")).not.toBeInTheDocument()
+  })
+
+  it("goes straight to the last page from one far past it", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse({ count: 30, data: [], type_counts: {} }),
+    )
+    const onPageChange = vi.fn()
+    await renderPanel(true, vi.fn(), { page: 400, onPageChange })
+
+    await waitFor(() => expect(onPageChange).toHaveBeenCalledWith(1))
   })
 
   it("reports a provider's own refusal beside a list that is still standing", async () => {

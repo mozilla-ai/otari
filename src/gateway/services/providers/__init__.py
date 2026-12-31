@@ -70,6 +70,7 @@ from gateway.services.providers._provider_clients import (
     amessages,
     aresponses,
     provider_for,
+    recording_dropped_hints,
 )
 from gateway.services.providers._provider_endpoint_cache import (
     OwnedEndpoint,
@@ -186,6 +187,7 @@ __all__ = [
     "owned_endpoint_sdk_client",
     "provider_for",
     "public_api_base",
+    "recording_dropped_hints",
     "refresh_provider_endpoint_cache",
     "refresh_workspace_hosted_access_cache",
     "refuse_unsafe_configured_endpoints",

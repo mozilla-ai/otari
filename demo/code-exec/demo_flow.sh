@@ -323,10 +323,11 @@ show_what_llm_receives() {
   docker exec $OTARI_CONTAINER python -c "
 import sys
 sys.path.insert(0, '/app/src')
+from gateway.adapters.code_execution_adapter import ProtocolCodeExecutionAdapter
 from gateway.services.mcp_loop import inject_purpose_hints
 from gateway.services.sandbox_backend import SandboxBackend
 
-backend = SandboxBackend(sandbox_url='http://sandbox:8080')
+backend = SandboxBackend(port=ProtocolCodeExecutionAdapter('http://sandbox:8080'))
 print(inject_purpose_hints(
     [{'role': 'user', 'content': sys.argv[1]}],
     backend.purpose_hints(),
@@ -348,11 +349,12 @@ print(inject_purpose_hints(
   docker exec $OTARI_CONTAINER python -c "
 import sys
 sys.path.insert(0, '/app/src')
+from gateway.adapters.code_execution_adapter import ProtocolCodeExecutionAdapter
 from gateway.services.mcp_loop import inject_purpose_hints
 from gateway.services.sandbox_backend import SandboxBackend
 
 backend = SandboxBackend(
-    sandbox_url='http://sandbox:8080',
+    port=ProtocolCodeExecutionAdapter('http://sandbox:8080'),
     purpose_hint='Only use code_execution for math involving large numbers.',
 )
 print(inject_purpose_hints(

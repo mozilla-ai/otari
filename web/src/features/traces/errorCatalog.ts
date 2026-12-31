@@ -85,9 +85,16 @@ export const ERROR_CATALOG: readonly CatalogEntry[] = [
   {
     id: "thinking-budget-over-max-tokens",
     message:
-      /budget_tokens.{0,80}(?:less than|smaller than|below|must be <|exceeds?|greater than|>=?).{0,30}max_tokens/i,
+      /budget_tokens.{0,80}(?:less than|smaller than|below|must be <|exceeds?|greater than|>=?).{0,30}max_tokens|max_tokens.{0,30}must be greater than.{0,30}budget_tokens/i,
     explanation: "The thinking budget has to be smaller than max_tokens.",
     next: "Lower the thinking budget below max_tokens.",
+  },
+  {
+    id: "context-overflow-with-output",
+    message: /exceed context limit/i,
+    explanation:
+      "The request's input plus the output it asked for was longer than {model}'s context window.",
+    next: "Compact or shorten the conversation, then send it again.",
   },
   {
     id: "max-tokens-over-model-limit",
@@ -96,6 +103,13 @@ export const ERROR_CATALOG: readonly CatalogEntry[] = [
     explanation:
       "The request asked for more output tokens than {model} can write.",
     next: "Lower max_tokens in your agent's settings.",
+  },
+  {
+    id: "invalid-tool-schema",
+    message: /Invalid schema for function '(?<tool>[\w-]{1,64})'/i,
+    explanation:
+      "The {tool} tool's parameters do not match the schema {provider} accepts.",
+    next: "Correct the parameters of the {tool} tool in your agent's request.",
   },
   {
     id: "invalid-field",
@@ -114,7 +128,7 @@ export const ERROR_CATALOG: readonly CatalogEntry[] = [
   },
   {
     id: "response-format-rejected",
-    message: /response_format|json_schema|Invalid schema/i,
+    message: /response_format|json_schema/i,
     explanation:
       "{provider} rejected the response format this request asked for.",
     next: "Simplify the JSON schema in response_format to what {provider} supports.",
@@ -429,8 +443,12 @@ export function lookUpError(input: CatalogInput): CatalogMatch | null {
     const groups = found === true ? {} : { ...found.groups }
     // Provider prose must stay in the untrusted message, never in an instruction.
     if (
-      Object.values(groups).some(
-        (value) => !/^[a-zA-Z_][\w.[\]-]{0,95}$/.test(value),
+      Object.entries(groups).some(
+        // Only a tool's name may start with a digit or a hyphen.
+        ([name, value]) =>
+          !(
+            name === "tool" ? /^[\w.[\]-]{1,96}$/ : /^[a-zA-Z_][\w.[\]-]{0,95}$/
+          ).test(value),
       )
     )
       continue

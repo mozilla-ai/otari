@@ -16,7 +16,7 @@ gates:
       restates what the code already says, narrates the change being made
       (e.g. "added X", "now does Y", "changed from Z"), or records what the
       code used to do or why it differs from a prior version. The rule
-      (AGENTS.md, "Repository conventions"): add a comment only where the
+      (AGENTS.md, "Code & Style Conventions"): add a comment only where the
       logic is not obvious; keep a docstring concise and meaningful;
       narration, repeated rationale, and implementation history belong in
       the commit message, not left in the code. Fail only on a comment or
@@ -28,7 +28,7 @@ gates:
     message: >-
       This diff may add a comment that restates the code, narrates the
       change, or records prior behavior instead of explaining a non-obvious
-      WHY (see AGENTS.md, "Repository conventions"): that belongs in the
+      WHY (see AGENTS.md, "Code & Style Conventions"): that belongs in the
       commit message, not left in the code.
 
   # One rubric covers both writing rules, so a turn pays for one model call.
@@ -41,7 +41,7 @@ gates:
     rubric: >-
       Flag two things in prose (README, docs, doc comments, docstrings,
       commit messages, PR descriptions, user-visible UI copy), per AGENTS.md
-      "Writing style": (1) an em dash (—) or a double hyphen (--) used as a
+      "Code & Style Conventions": (1) an em dash (—) or a double hyphen (--) used as a
       sentence separator, where a comma, semicolon, colon, parenthesis,
       period, or rephrasing should be used instead; do not flag code, a CLI
       flag like --all, or an en-dash numeric range like 3–4. (2) A
@@ -52,7 +52,7 @@ gates:
       conclusion), a value that travels on the wire or into a database, or a
       third-party product's own name.
     accept_warnings: [judge-gate-cap]
-    message: 'AGENTS.md Writing style: avoid em dashes/double hyphens as prose separators,
+    message: 'AGENTS.md Code & Style Conventions: avoid em dashes/double hyphens as prose separators,
       and spell prose in US English (identifiers, wire values, and third-party names
       borrowed from elsewhere keep their original spelling).'
 
@@ -70,5 +70,5 @@ gates:
       a raw credential.
     accept_warnings: [judge-gate-cap]
     message: 'Possible secret/token/API-key leak in logs or an internal detail exposed
-      in a public error response (AGENTS.md § Repository conventions: ''Preserve security-relevant
-      behavior ... never log secrets, tokens, or raw API keys'').'
+      in a public error response (AGENTS.md, "Code & Style Conventions": never log
+      secrets, tokens, or raw API keys).'

@@ -274,6 +274,7 @@ export function DeploymentAccountsPage() {
                 }
                 onPress={() => {
                   if (account.is_active) {
+                    update.reset()
                     setDeactivating(account)
                     return
                   }

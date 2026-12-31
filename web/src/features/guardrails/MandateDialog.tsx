@@ -193,6 +193,13 @@ export function MandateDialog({
     }
   }
 
+  // Each shape names a different thing, so neither takes the other's name.
+  const chooseShape = (next: MandateShape) => {
+    setShapeChoice(next)
+    setProfile(next === "definition" ? (definition?.name ?? "") : "")
+    setProfileTouched(false)
+  }
+
   const named = profile.trim()
   const isPending = create.isPending || update.isPending
   // The stored credential and secret parameters were entered for where the
@@ -330,7 +337,7 @@ export function MandateDialog({
           <Select
             label="Runs on"
             value={shape}
-            onChange={(next) => setShapeChoice(next as MandateShape)}
+            onChange={(next) => chooseShape(next as MandateShape)}
             // Held until the definitions read answers, so the default does
             // not move under the cursor.
             isDisabled={!isDefinitionsSettled}

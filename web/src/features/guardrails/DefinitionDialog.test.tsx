@@ -494,6 +494,133 @@ describe("DefinitionDialog, editing one", () => {
     })
   })
 
+  it.each([
+    ["still loading", undefined, true],
+    ["failed to load", {}, false],
+    ["has loaded", CATALOG, false],
+  ])(
+    "renames without touching the stored arguments when the catalog %s",
+    async (_state, catalog, isCatalogPending) => {
+      const calls = mockApi()
+      renderDialog({
+        definition: stored({ create_secrets: {}, secrets_decryptable: false }),
+        catalog,
+        isCatalogPending,
+      })
+      const user = userEvent.setup()
+
+      await user.clear(dialog().getByLabelText("Name"))
+      await user.type(dialog().getByLabelText("Name"), "eu-lakera")
+      await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
+
+      await waitFor(() =>
+        expect(calls.some((call) => call.method === "PATCH")).toBe(true),
+      )
+      expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({
+        name: "eu-lakera",
+      })
+    },
+  )
+
+  it("sends the typed key with a rename", async () => {
+    const calls = mockApi()
+    renderDialog({ definition: stored() })
+    const user = userEvent.setup()
+
+    await user.clear(dialog().getByLabelText("Name"))
+    await user.type(dialog().getByLabelText("Name"), "eu-lakera")
+    await user.type(dialog().getByLabelText("Api key"), "typed-again")
+    await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
+
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "PATCH")).toBe(true),
+    )
+    expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({
+      name: "eu-lakera",
+      create_kwargs: {
+        api_key: "typed-again",
+        endpoint: "https://api.lakera.ai",
+      },
+    })
+  })
+
+  const withMetadata = (create_kwargs: Record<string, unknown>) => ({
+    definition: stored({ create_kwargs, create_secrets: {} }),
+    catalog: {
+      guardrails: [
+        guardrail({
+          guardrail_name: "lakera_guard",
+          display_name: "Lakera Guard",
+          vendor: "Lakera",
+          create_parameters: [
+            {
+              name: "metadata",
+              type: "json",
+              required: false,
+              secret: false,
+              storable: true,
+            },
+          ],
+        }),
+      ],
+    },
+  })
+
+  it("opens the closed section that holds the field stopping a save", async () => {
+    const calls = mockApi()
+    renderDialog(withMetadata({ metadata: { "": "x", a: "1" } }))
+    const user = userEvent.setup()
+    const section = dialog().getByRole("button", { name: "Advanced" })
+    expect(section).toHaveAttribute("aria-expanded", "false")
+
+    await user.type(dialog().getByLabelText("Name"), "-2")
+    await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
+
+    expect(section).toHaveAttribute("aria-expanded", "true")
+    expect(calls).toEqual([])
+  })
+
+  it("refuses an argument that is not valid JSON rather than dropping it", async () => {
+    const calls = mockApi()
+    renderDialog(withMetadata({}))
+    const user = userEvent.setup()
+    const advanced = dialog().queryByRole("button", { expanded: false })
+    if (advanced) await user.click(advanced)
+
+    await user.click(dialog().getByRole("radio", { name: "JSON" }))
+    await user.type(dialog().getByLabelText("Metadata"), "{{")
+    // The JSON box itself would refuse the save.
+    await user.click(dialog().getByRole("radio", { name: "Fields" }))
+    await user.type(dialog().getByLabelText("Name"), "-2")
+    await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
+
+    expect(await screen.findByText("Not valid JSON.")).toBeVisible()
+    expect(calls).toEqual([])
+  })
+
+  it("opens the closed section that holds the argument a save is refused for", async () => {
+    const calls = mockApi()
+    renderDialog(withMetadata({}))
+    const user = userEvent.setup()
+    const section = dialog().getByRole("button", { name: "Advanced" })
+    await user.click(section)
+    await user.click(dialog().getByRole("radio", { name: "JSON" }))
+    await user.type(dialog().getByLabelText("Metadata"), "{{")
+    await user.click(dialog().getByRole("radio", { name: "Fields" }))
+    await user.click(section)
+    await user.type(dialog().getByLabelText("Name"), "-2")
+
+    for (const _ of ["first save", "second save"]) {
+      await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
+      expect(section).toHaveAttribute("aria-expanded", "true")
+      expect(await screen.findByText("Not valid JSON.")).toBeVisible()
+      await user.click(section)
+      expect(section).toHaveAttribute("aria-expanded", "false")
+    }
+
+    expect(calls).toEqual([])
+  })
+
   it("asks for the key again when the stored one cannot be read", async () => {
     const calls = mockApi()
     renderDialog({
@@ -504,6 +631,7 @@ describe("DefinitionDialog, editing one", () => {
     expect(
       dialog().getByText(/cannot read the stored credentials/),
     ).toBeVisible()
+    await user.type(dialog().getByLabelText("Endpoint"), "/v2")
     await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
 
     expect(

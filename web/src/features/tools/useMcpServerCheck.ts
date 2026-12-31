@@ -35,6 +35,7 @@ export function useMcpServerCheck({
       signIn.start(server.id, "check")
       return
     }
+    signIn.clearError()
     check.mutate({ scope, serverId: server.id })
   }
 

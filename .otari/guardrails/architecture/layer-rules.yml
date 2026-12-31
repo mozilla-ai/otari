@@ -9,7 +9,16 @@ gates:
     type: verifier
     runs: [stop.verifier]
     enforcement: required
-    when_changed: ["cli/src/otari_agent/**", "scripts/check_architecture.py", "src/**", "tests/**"]
+    when_changed:
+      [
+        "cli/src/otari_agent/**",
+        "scripts/check_architecture.py",
+        "src/**",
+        "tests/**",
+        "any-search/**",
+        "any-fetch/**",
+        "any-vector/**",
+      ]
     verifier: .otari/verifiers/check-architecture.sh
     message: >-
       The layer and import rules check failed. Fix each reported violation

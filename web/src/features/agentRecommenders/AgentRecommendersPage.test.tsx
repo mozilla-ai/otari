@@ -215,6 +215,44 @@ describe("AgentRecommendersPage", () => {
     expect(patch.body).toEqual({ enabled: true })
   })
 
+  it("opens the next router's removal without the last one's failure", async () => {
+    mockApi({
+      rows: [
+        recommender(),
+        recommender({
+          id: "22222222-2222-4222-8222-222222222222",
+          model: "local-decider",
+        }),
+      ],
+    })
+    const answer = vi.mocked(fetch).getMockImplementation()
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      init?.method === "DELETE"
+        ? jsonResponse({ detail: "The router is in use" }, 409)
+        : answer!(input, init),
+    )
+    const user = userEvent.setup()
+    await renderPage()
+
+    await pressRowAction(user, "Remove stored-decider")
+    let dialog = await screen.findByRole("alertdialog")
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove router" }),
+    )
+    expect(
+      await within(dialog).findByText("The router is in use"),
+    ).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+
+    await pressRowAction(user, "Remove local-decider")
+
+    dialog = await screen.findByRole("alertdialog")
+    expect(
+      within(dialog).queryByText("The router is in use"),
+    ).not.toBeInTheDocument()
+  })
+
   it("removes a router only once the removal is confirmed", async () => {
     const user = userEvent.setup()
     const requests = mockApi()

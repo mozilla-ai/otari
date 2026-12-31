@@ -50,6 +50,28 @@ it("opens on the saved tile setting when the logo loaded after the page", async 
   expect(await screen.findByRole("radio", { name: "Always" })).toBeChecked()
 })
 
+it("does not offer to save Auto over a stored tile the logo arrived with", async () => {
+  const user = userEvent.setup()
+  const button = (logo: WorkspaceMcpServerLogo | undefined) =>
+    withQueries(
+      <McpServerLogoButton
+        workspaceId="w-1"
+        serverId="s-1"
+        name="github"
+        logo={logo}
+      />,
+    )
+  const { rerender } = render(button(undefined))
+
+  await user.click(
+    screen.getByRole("button", { name: "Change the logo of github" }),
+  )
+  rerender(button(LOGO))
+
+  expect(await screen.findByRole("radio", { name: "Always" })).toBeChecked()
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+})
+
 it("keeps Save off while a newly picked image is still being prepared", async () => {
   const user = userEvent.setup()
   const prepared = (name: string): PreparedLogo => ({

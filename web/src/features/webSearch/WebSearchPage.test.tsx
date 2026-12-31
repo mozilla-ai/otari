@@ -772,6 +772,23 @@ describe("WebSearchPage", () => {
     )
   })
 
+  it("does not blame the configuration file when turning search on is refused", async () => {
+    const user = userEvent.setup()
+    mockApi({
+      settings: { web_search_default_tool: "none" },
+      settingsRefusal: "Could not be saved.",
+    })
+    await renderPage()
+
+    await user.click(
+      await screen.findByRole("switch", { name: "The model can search" }),
+    )
+    expect(await screen.findByText("Could not be saved.")).toBeInTheDocument()
+    expect(
+      screen.queryByText(/configuration file sets none/),
+    ).not.toBeInTheDocument()
+  })
+
   it("adds a search tool with its price, and says what the create changed", async () => {
     const user = userEvent.setup()
     const requests = mockApi()

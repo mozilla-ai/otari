@@ -1563,8 +1563,9 @@ export function OrganizationMembersPage() {
 
       {/* Keyed on the row and the opening: its fields seed from the member on
           mount only, so the next Edit has to arrive at a fresh form. Kept
-          mounted through the exit, which `isOpen` plays. */}
-      {editingRow ? (
+          mounted through the exit, which `isOpen` plays. The workspaces seed it too,
+          so it waits for that read. */}
+      {editingRow && !workspaces.isPending ? (
         <MemberEditor
           key={`${memberRowKey(editingRow)}:${editing.generation}`}
           isOpen={editing.isOpen}

@@ -398,9 +398,15 @@ export function HostedProvidersPage() {
   // A failed list is not an empty one: rendering "none configured" over a 500
   // would tell an operator their live providers are gone.
   const isEmpty =
-    !providers.error && !providers.isPending && tableRows.length === 0
+    !providers.error &&
+    !providers.isPending &&
+    configured.isSuccess &&
+    tableRows.length === 0
+  const isListUnknown =
+    tableRows.length === 0 && (providers.isError || configured.isError)
   const isConnectInHeader =
-    isConnectOffered && (tableRows.length > 0 || answeredOwnKeys)
+    isConnectOffered &&
+    (tableRows.length > 0 || answeredOwnKeys || isListUnknown)
 
   const hostedColumns: DataTableColumn<HostedProvider>[] = [
     {
@@ -509,6 +515,8 @@ export function HostedProvidersPage() {
               isPending={catalogUpdate.isPending}
               onPress={() => {
                 setCleanup(false)
+                // Only a refusal: a reset would also drop the last update's report.
+                if (catalogUpdate.isError) catalogUpdate.reset()
                 setUpdateOpenCount((n) => n + 1)
                 setIsUpdateOpen(true)
               }}
@@ -544,7 +552,8 @@ export function HostedProvidersPage() {
           update.error ??
           remove.error ??
           catalogUpdate.error ??
-          updateSettings.error
+          updateSettings.error ??
+          configured.error
         }
       />
       {isKeyEncryptionMissing ? <SecretKeyMissingBanner /> : null}
@@ -604,7 +613,10 @@ export function HostedProvidersPage() {
               // The kind and the name, not the id: a configured provider has no
               // row id, and a hosted provider may share a configured instance's name.
               getRowKey={(row) => `${row.kind}:${row.name}`}
-              isLoading={providers.isLoading}
+              isLoading={providers.isLoading || configured.isLoading}
+              emptyContent={
+                isListUnknown ? "The providers could not be read." : undefined
+              }
             />
           </TableScrollFrame>
         </>
@@ -659,7 +671,9 @@ export function HostedProvidersPage() {
       <ConfirmDialog
         isOpen={pendingDelete !== ""}
         onOpenChange={(open) => {
-          if (!open) setPendingDelete("")
+          if (open) return
+          setPendingDelete("")
+          remove.reset()
         }}
         heading="Remove this hosted provider?"
         body={

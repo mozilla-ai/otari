@@ -146,6 +146,89 @@ describe("HostedProvidersPage", () => {
     ).toBeInTheDocument()
   })
 
+  it.each([
+    {
+      read: "is still out",
+      answer: () => new Promise<Response>(() => {}),
+      banner: null,
+    },
+    {
+      read: "failed",
+      answer: async () =>
+        jsonResponse({ detail: "Could not read the providers" }, 500),
+      banner: "Could not read the providers",
+    },
+  ])(
+    "does not walk a first provider in while the configured providers' read $read",
+    async ({ answer: configured, banner }) => {
+      const requests = mockApi({ providers: [] })
+      const answer = vi.mocked(fetch).getMockImplementation()
+      vi.mocked(fetch).mockImplementation(async (input, init) =>
+        String(input).endsWith("/providers") &&
+        !String(input).includes("/hosted-providers")
+          ? configured()
+          : answer!(input, init),
+      )
+      await renderPage()
+
+      await screen.findByRole("grid", { name: "Hosted providers" })
+      await waitFor(() =>
+        expect(hostedRequests(requests, "GET")).not.toHaveLength(0),
+      )
+      if (banner) {
+        expect(await screen.findByText(banner)).toBeInTheDocument()
+      }
+      expect(screen.queryByText("Welcome to Otari")).not.toBeInTheDocument()
+    },
+  )
+
+  it("keeps Connect otari.ai in view when the configured providers cannot be read", async () => {
+    mockApi({ providers: [] })
+    const answer = vi.mocked(fetch).getMockImplementation()
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith("/providers") && !url.includes("/hosted-providers"))
+        return jsonResponse({ detail: "Could not read the providers" }, 500)
+      return answer!(input, init)
+    })
+    await renderPage({ platform_connect: true })
+
+    expect(
+      await screen.findByText("Could not read the providers"),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Connect otari.ai" }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("The providers could not be read."),
+    ).toBeInTheDocument()
+    expect(screen.queryByText("No rows.")).not.toBeInTheDocument()
+  })
+
+  it("shows a refused switch while the configured providers cannot be read", async () => {
+    mockApi()
+    const answer = vi.mocked(fetch).getMockImplementation()
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith("/providers") && !url.includes("/hosted-providers"))
+        return jsonResponse({ detail: "Could not read the providers" }, 500)
+      if (init?.method === "PATCH")
+        return jsonResponse({ detail: "This provider is locked" }, 409)
+      return answer!(input, init)
+    })
+    const user = userEvent.setup()
+    await renderPage()
+    await screen.findByText("Could not read the providers")
+
+    await user.click(
+      await screen.findByRole("switch", { name: "Serve traffic on openai" }),
+    )
+
+    expect(
+      await screen.findByText("This provider is locked"),
+    ).toBeInTheDocument()
+  })
+
   it("offers default pricing on first run while pricing is required and unset", async () => {
     const requests = mockApi({
       providers: [],
@@ -754,6 +837,39 @@ describe("HostedProvidersPage", () => {
     await waitFor(() => expect(confirm).toBeEnabled())
     expect(previewsOf(requests)).toHaveLength(2)
     expect(updates(requests)).toEqual([])
+  })
+
+  it("opens the next update without the last one's refusal", async () => {
+    mockApi()
+    const answer = vi.mocked(fetch).getMockImplementation()
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      String(input).endsWith("/catalog-update")
+        ? jsonResponse({ detail: "The preview is out of date" }, 409)
+        : answer!(input, init),
+    )
+    const user = userEvent.setup()
+    await renderPage()
+
+    await user.click(
+      await screen.findByRole("button", { name: "Update catalog" }),
+    )
+    let dialog = await screen.findByRole("alertdialog")
+    const confirm = within(dialog).getByRole("button", {
+      name: "Update catalog",
+    })
+    await waitFor(() => expect(confirm).toBeEnabled())
+    await user.click(confirm)
+    expect(
+      await within(dialog).findByText("The preview is out of date"),
+    ).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+
+    await user.click(screen.getByRole("button", { name: "Update catalog" }))
+    dialog = await screen.findByRole("alertdialog")
+    expect(
+      within(dialog).queryByText("The preview is out of date"),
+    ).not.toBeInTheDocument()
   })
 
   it("never confirms an update whose preview failed", async () => {

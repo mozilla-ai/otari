@@ -1,4 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite"
+import { useState } from "react"
+
+import { Button } from "@/design-system/actions/Button"
 
 import { Disclosure } from "./Disclosure"
 
@@ -62,6 +65,25 @@ export const Flush: Story = {
       </Disclosure>
     </div>
   ),
+}
+
+/** Opened by its caller as well, for a form that finds a problem inside it. */
+export const OpenedByItsCaller: Story = {
+  render: function OpenedByItsCaller() {
+    const [isExpanded, setExpanded] = useState(false)
+    return (
+      <div className="flex w-96 flex-col gap-2">
+        <Disclosure
+          heading="Advanced"
+          isExpanded={isExpanded}
+          onExpandedChange={setExpanded}
+        >
+          <p className="text-body">Not valid JSON.</p>
+        </Disclosure>
+        <Button onPress={() => setExpanded(true)}>Save</Button>
+      </div>
+    )
+  },
 }
 
 /**

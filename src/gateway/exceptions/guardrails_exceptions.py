@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
@@ -263,6 +264,14 @@ class AnswerRefused(HTTPException):
         self.usage: CompletionUsage | None = None
 
 
+class RequestRefused(HTTPException):
+    """An input guardrail in block mode refused the request before dispatch."""
+
+    def __init__(self, detail: dict[str, Any], profiles: Sequence[str]) -> None:
+        super().__init__(status.HTTP_403_FORBIDDEN, detail=detail, headers=error_headers(GUARDRAIL_VIOLATION))
+        self.profiles = tuple(profiles)
+
+
 __all__ = [
     "AnswerRefused",
     "OrganizationGuardrailAlreadyExistsError",
@@ -290,4 +299,5 @@ __all__ = [
     "OrganizationGuardrailSingleBackendError",
     "OrganizationGuardrailTestsItsDefinitionError",
     "OrganizationGuardrailUnsafeUrlError",
+    "RequestRefused",
 ]

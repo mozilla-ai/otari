@@ -117,7 +117,13 @@ jobs:
         light/bin/otari --version
         printf '{}' | light/bin/otari hook
         light/bin/otari import claude-code --dry-run --projects-dir "$(mktemp -d)" | grep -q "Nothing to import"
-        ! light/bin/otari serve >/dev/null 2>&1
+        # A serve that works never returns, so `timeout` ends it with 124.
+        served=0
+        timeout 60 light/bin/otari serve >/dev/null 2>&1 || served=$?
+        if [ "$served" = 0 ] || [ "$served" = 124 ]; then
+          echo "::error::the light CLI install serves, so gateway reached the CLI package"
+          exit 1
+        fi
         light/bin/python -c "import sys, otari_agent.cli; assert 'gateway' not in sys.modules"
 
     # Runtime dependencies only, no dev group: that is what lets the smoke detect

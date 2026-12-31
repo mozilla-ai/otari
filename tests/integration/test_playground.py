@@ -53,6 +53,7 @@ from gateway.models.users import User as BillingUser
 from gateway.services import playground_service
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.file_extractors import ExtractionResult
+from gateway.services.guardrails import GuardrailResult
 from gateway.services.inference import upstream_user_identifier
 from gateway.services.secret_box import encrypt_secret, generate_secret_key
 
@@ -1038,6 +1039,38 @@ def test_a_completion_is_billed_to_the_caller_with_no_api_key(
     # cannot touch it: the surface it came from is a different question from
     # who served it.
     assert row.source == SERVED_HERE_SLUG
+
+
+def test_a_prompt_a_guardrail_refuses_is_recorded_in_the_callers_workspace(
+    client: TestClient,
+    world: _World,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OTARI_GUARDRAILS_URL", "http://guardrails.example")
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> GuardrailResult:
+        return GuardrailResult(profile="prompt-injection", mode="block", valid=False)
+
+    monkeypatch.setattr("gateway.services.guardrails._validate_one", refuse)
+    code, body = _request(
+        client,
+        world,
+        "outsider",
+        "POST",
+        f"{API_ROOT}/organizations/me/guardrails",
+        json={"profile": "prompt-injection", "mode": "block", "workspace_ids": [str(world.workspaces["beta_one"])]},
+    )
+    assert code == status.HTTP_201_CREATED, body
+
+    code, body = _chat(client, world, "outsider", workspace="beta_one")
+
+    assert code == status.HTTP_403_FORBIDDEN, body
+    row = db_session.query(UsageLog).one()
+    assert row.error_code == "guardrail_violation"
+    assert row.workspace_id == world.workspaces["beta_one"]
+    assert row.user_id == str(world.users["outsider"])
+    assert row.safety_identifier is not None
 
 
 def test_a_viewer_cannot_run_a_completion(

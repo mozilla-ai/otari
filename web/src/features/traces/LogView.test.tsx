@@ -40,3 +40,27 @@ describe("LogView", () => {
     )
   })
 })
+
+describe("LogView failure marks", () => {
+  it("marks a row with the failure its chip names, as the tree does", () => {
+    render(
+      <LogView
+        trace={trace([
+          {
+            id: "obs-1",
+            parentObservationId: null,
+            type: "SPAN",
+            name: "request",
+            startMs: 0,
+            endMs: 10,
+            level: "DEFAULT",
+            chip: { label: "Fell back", tone: "warning" },
+          },
+        ])}
+        format="raw"
+      />,
+    )
+
+    expect(screen.getByText("Fell back")).toBeInTheDocument()
+  })
+})

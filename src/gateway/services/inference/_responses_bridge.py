@@ -44,7 +44,7 @@ from gateway.services.inference._upstream_errors import (
     upstream_exception_shape,
 )
 from gateway.services.inference._upstream_user import END_USER_OVERRIDES_FIELD, chat_user_fields, end_user_fields
-from gateway.services.providers import acompletion
+from gateway.services.providers import acompletion, recording_dropped_hints
 from gateway.services.tools import is_anthropic_web_search_tool
 from gateway.streaming import IncompleteStreamError, leave_cut_round
 
@@ -320,14 +320,17 @@ def _plan_chat_completion(kwargs: dict[str, Any]) -> tuple[dict[str, Any], _Resp
 async def _run_chat_completion(
     completion_kwargs: dict[str, Any], echo: _ResponseEcho, *, native_capture: NativeToolCapture | None = None
 ) -> Response | AsyncIterator[ResponseStreamEvent]:
+    with recording_dropped_hints() as dropped:
+        answer = await acompletion(**completion_kwargs)
+    echo.fields.update(dict.fromkeys(dropped & {"temperature", "top_p"}))
     if completion_kwargs.get("stream"):
-        chunks = await acompletion(**completion_kwargs)
-        assert not isinstance(chunks, ChatCompletion)
+        assert not isinstance(answer, ChatCompletion)
+        chunks = answer
         if native_capture is not None:
             chunks = native_capture.stream_original(chunks)
         return _stream_events(chunks, echo)
-    completion = await acompletion(**completion_kwargs)
-    assert isinstance(completion, ChatCompletion)
+    assert isinstance(answer, ChatCompletion)
+    completion = answer
     if native_capture is not None:
         native_capture.observe_original(completion)
     return _completion_to_response(completion, echo)
@@ -443,6 +446,9 @@ def _messages(
         return messages
     # Chat tool replies are text-only and must stay together after parallel calls.
     tool_images: list[dict[str, Any]] = []
+    # Later calls join this turn until every call in it has a result.
+    turn: dict[str, Any] | None = None
+    unanswered: set[str] = set()
 
     def flush_tool_images() -> None:
         if tool_images:
@@ -457,13 +463,20 @@ def _messages(
         if not isinstance(item, dict):
             raise UnsupportedParameterError("input", provider, _BRIDGE_NOTE)
         item_type = item.get("type") or ("message" if "role" in item else None)
-        if item_type not in ("function_call_output", "reasoning"):
-            flush_tool_images()
         if item_type == "message":
+            flush_tool_images()
             messages.append(_chat_message(item, provider))
+            turn = messages[-1] if messages[-1]["role"] == "assistant" else None
+            unanswered.clear()
         elif item_type == "function_call":
-            _append_tool_call(messages, item, provider, identities)
+            if turn is None or (messages[-1] is not turn and not unanswered):
+                flush_tool_images()
+                turn = {"role": "assistant", "content": None}
+                messages.append(turn)
+            turn.setdefault("tool_calls", []).append(_chat_tool_call(item, provider, identities))
+            unanswered.add(str(item.get("call_id")))
         elif item_type == "function_call_output":
+            unanswered.discard(str(item.get("call_id")))
             messages.append(
                 {
                     "role": "tool",
@@ -534,9 +547,9 @@ def _qualified_name(namespace: str, name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]", "_", qualified[:47]) + "_" + digest
 
 
-def _append_tool_call(
-    messages: list[dict[str, Any]], item: dict[str, Any], provider: str, identities: dict[str, tuple[str | None, str]]
-) -> None:
+def _chat_tool_call(
+    item: dict[str, Any], provider: str, identities: dict[str, tuple[str | None, str]]
+) -> dict[str, Any]:
     name, namespace = item.get("name"), item.get("namespace")
     if isinstance(name, str):
         identity = (namespace, name)
@@ -544,15 +557,11 @@ def _append_tool_call(
             name = _qualified_name(namespace, name)
         if identities.setdefault(name, identity) != identity:
             raise UnsupportedParameterError("ambiguous namespace tool", provider, _BRIDGE_NOTE)
-    call = {
+    return {
         "id": item.get("call_id"),
         "type": "function",
         "function": {"name": name, "arguments": item.get("arguments") or "{}"},
     }
-    if messages and messages[-1].get("role") == "assistant":
-        messages[-1].setdefault("tool_calls", []).append(call)
-        return
-    messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
 
 
 def _chat_tools(tools: list[Any], provider: str, echo: _ResponseEcho) -> list[dict[str, Any]]:

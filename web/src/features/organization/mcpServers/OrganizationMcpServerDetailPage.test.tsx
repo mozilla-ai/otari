@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type {
@@ -118,6 +119,14 @@ function mockApi({
   return calls
 }
 
+/** Leaves the page and opens it again, which keeps the toasts. */
+let reopen = () => {}
+function Visits() {
+  const [visit, setVisit] = useState(1)
+  reopen = () => setVisit((current) => current + 1)
+  return <OrganizationMcpServerDetailPage key={visit} serverId={SERVER.id} />
+}
+
 function renderPage(
   client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -126,7 +135,7 @@ function renderPage(
   return render(
     <DeploymentProvider value={bootstrap()}>
       <QueryClientProvider client={client}>
-        <OrganizationMcpServerDetailPage serverId={SERVER.id} />
+        <Visits />
       </QueryClientProvider>
     </DeploymentProvider>,
     {
@@ -291,6 +300,82 @@ describe("OrganizationMcpServerDetailPage", () => {
         calls.filter((call) => call.method === "PUT").map((call) => call.body),
       ).toEqual([{ tools: [] }]),
     )
+  })
+
+  it.each([
+    { visit: "on the same visit", isReopened: false },
+    { visit: "after the page is opened again", isReopened: true },
+  ])(
+    "takes the lift's Undo away once another limit is saved $visit",
+    async ({ isReopened }) => {
+      const calls = mockApi()
+      const user = userEvent.setup()
+      renderPage()
+      let table = await workspacesTable()
+
+      await pressRowAction(user, "Lift the limit for Beta", table)
+      expect(await screen.findByText("Limit lifted")).toBeInTheDocument()
+      if (isReopened) {
+        act(() => reopen())
+        table = await workspacesTable()
+      }
+      await pressRowAction(user, "Set the limit for Beta", table)
+      const dialog = await screen.findByRole("dialog", {
+        name: "Limit for Beta",
+      })
+      await user.click(
+        within(dialog).getByRole("radio", { name: /Read tools only/ }),
+      )
+      await user.click(
+        within(dialog).getByRole("button", { name: "Save limit" }),
+      )
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: "Limit for Beta" }),
+        ).toBeNull(),
+      )
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Undo" })).toBeNull(),
+      )
+
+      expect(
+        calls.filter((call) => call.method === "PUT").map((call) => call.body),
+      ).toEqual([{ tools: ["@read"] }])
+      expect(
+        within(table).getByRole("row", { name: /Beta/ }),
+      ).toHaveTextContent("Read tools")
+    },
+  )
+
+  it("offers no Undo for a lift that lands after another limit was saved", async () => {
+    let land = () => {}
+    const landing = new Promise<void>((resolve) => {
+      land = resolve
+    })
+    const calls = mockApi({ lift: () => landing })
+    const user = userEvent.setup()
+    renderPage()
+    let table = await workspacesTable()
+
+    await pressRowAction(user, "Lift the limit for Beta", table)
+    act(() => reopen())
+    table = await workspacesTable()
+    await pressRowAction(user, "Set the limit for Beta", table)
+    const dialog = await screen.findByRole("dialog", { name: "Limit for Beta" })
+    await user.click(
+      within(dialog).getByRole("radio", { name: /Read tools only/ }),
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Save limit" }))
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "PUT")).toHaveLength(1),
+    )
+    await act(async () => {
+      land()
+      await landing
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+
+    expect(screen.queryByText("Limit lifted")).not.toBeInTheDocument()
   })
 
   it("holds a row's Set limit while its lift is in flight, until the table is read again", async () => {

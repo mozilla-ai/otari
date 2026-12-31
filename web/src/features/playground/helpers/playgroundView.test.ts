@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { EMPTY_PANEL, type PanelState } from "./playgroundTypes"
+import { type ChatTurn, EMPTY_PANEL, type PanelState } from "./playgroundTypes"
 import {
   derivePlaygroundGate,
   haveBothPanelsAnswered,
@@ -122,6 +122,37 @@ describe("haveBothPanelsAnswered", () => {
 
   it("is false when one panel has not answered at all", () => {
     expect(haveBothPanelsAnswered(true, answered, EMPTY_PANEL)).toBe(false)
+  })
+
+  it("is false when a refused request left the panel's answer empty", () => {
+    // The bar would offer a rating that cannot be recorded: there is no text to
+    // store against that panel.
+    const refused: PanelState = {
+      ...answered,
+      turns: [
+        answered.turns[0] as ChatTurn,
+        {
+          role: "assistant",
+          content: "",
+          error: { message: "refused", code: "" },
+        },
+      ],
+    }
+    expect(haveBothPanelsAnswered(true, answered, refused)).toBe(false)
+  })
+
+  it("is false while the panels last asked different questions", () => {
+    // One model switched, so its transcript restarted and the two panels hold
+    // different conversations. Rating would record one question beside the
+    // other panel's answer to a different one.
+    const restarted: PanelState = {
+      ...answered,
+      turns: [
+        { role: "user", content: "a new question" },
+        { role: "assistant", content: "a new answer" },
+      ],
+    }
+    expect(haveBothPanelsAnswered(true, restarted, answered)).toBe(false)
   })
 })
 

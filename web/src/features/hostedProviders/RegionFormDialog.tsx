@@ -53,6 +53,12 @@ const KEY_OPTIONS = [
   { value: "own", label: "Its own key" },
 ] as const
 
+// Offered only for a region stored with an empty list, which a blank box cannot express.
+const COUNTRY_OPTIONS = [
+  { value: "provider", label: "Use the shared countries" },
+  { value: "own", label: "Its own countries" },
+] as const
+
 interface RegionDraft {
   label: string
   slug: string
@@ -62,6 +68,7 @@ interface RegionDraft {
   apiKey: string
   clientArgs: string
   supportedCountries: string
+  countryMode: KeyMode
   primaryLabel: string
   primarySlug: string
   /** The id was typed, so it no longer follows the name. */
@@ -87,6 +94,7 @@ function draftFrom(
     apiKey: "",
     clientArgs: formatClientArgs(region?.client_args),
     supportedCountries: formatCountries(region?.supported_countries),
+    countryMode: region?.supported_countries?.length === 0 ? "own" : "provider",
     primaryLabel: primaryLabelFor(provider),
     primarySlug: primarySlugFor(provider),
     isSlugEdited: false,
@@ -145,6 +153,8 @@ export function RegionFormDialog({
       : undefined
   const parsedClientArgs = parseClientArgs(draft.clientArgs)
   const countries = parseCountries(draft.supportedCountries)
+  const admitsNone = opened?.supported_countries?.length === 0
+  const sharesCountries = admitsNone && draft.countryMode === "provider"
   // A key of its own that is not stored yet has to be typed.
   const needsKey =
     draft.keyMode === "own" && !region?.has_api_key && draft.apiKey === ""
@@ -221,10 +231,12 @@ export function RegionFormDialog({
       formatClientArgs(current.client_args).trim()
         ? {}
         : { client_args: parsedClientArgs.value }),
-      ...(draft.supportedCountries.trim() ===
-      formatCountries(current.supported_countries)
-        ? {}
-        : { supported_countries: countries.value }),
+      ...(sharesCountries
+        ? { supported_countries: null }
+        : draft.supportedCountries.trim() ===
+            formatCountries(current.supported_countries)
+          ? {}
+          : { supported_countries: countries.value }),
     }
   }
 
@@ -389,14 +401,33 @@ export function RegionFormDialog({
             onChange={(clientArgs) => setDraft({ ...draft, clientArgs })}
             error={parsedClientArgs.ok ? null : parsedClientArgs.error}
           />
-          <SupportedCountriesField
-            value={draft.supportedCountries}
-            parsed={countries}
-            placeholder="The provider's countries"
-            onChange={(supportedCountries) =>
-              setDraft((current) => ({ ...current, supportedCountries }))
-            }
-          />
+          {admitsNone ? (
+            <RadioGroup
+              label="Countries"
+              orientation="horizontal"
+              value={draft.countryMode}
+              onChange={(value) =>
+                setDraft({
+                  ...draft,
+                  countryMode: value === "own" ? "own" : "provider",
+                  supportedCountries: "",
+                })
+              }
+              options={COUNTRY_OPTIONS}
+            />
+          ) : null}
+          {sharesCountries ? null : (
+            <SupportedCountriesField
+              value={draft.supportedCountries}
+              parsed={countries}
+              placeholder={
+                admitsNone ? "No country" : "The provider's countries"
+              }
+              onChange={(supportedCountries) =>
+                setDraft((current) => ({ ...current, supportedCountries }))
+              }
+            />
+          )}
         </div>
       </Disclosure>
     </FormDialog>

@@ -103,6 +103,7 @@ Exit codes:
 
 import ast
 import functools
+import gc
 import re
 import sys
 from collections.abc import Callable, Container, Iterable, Iterator
@@ -1012,7 +1013,7 @@ def check_domain_names(src_root: Path, domains: set[str]) -> list[str]:
 
 NON_DOMAIN_SERVICE_IMPORT_BASELINE: dict[str, int] = {
     "code_execution": 1,
-    "tenancy": 65,
+    "tenancy": 67,
 }
 
 
@@ -1032,6 +1033,8 @@ def _below_root_imports(src_root: Path, package: str) -> int:
     own module is read here.
     """
     prefix = f"{SERVICE_SCOPE.replace('/', '.')}.{package}."
+    root = prefix[:-1]
+    members = _package_members(src_root / SERVICE_SCOPE / package)
     inside = f"{SERVICE_SCOPE}/{package}/"
     counted = 0
     for relative_path, tree in _parsed_modules(src_root, "gateway"):
@@ -1040,13 +1043,13 @@ def _below_root_imports(src_root: Path, package: str) -> int:
         for node in _walk(tree):
             if isinstance(node, ast.ImportFrom):
                 module = node.module if node.level == 0 else _resolve_relative(node, src_root / relative_path, src_root)
-                reaches = module is not None and module.startswith(prefix)
+                # `from pkg import submodule` reaches below the root too.
+                if module == root:
+                    counted += len({alias.name for alias in node.names} & set(members))
+                elif module is not None and module.startswith(prefix):
+                    counted += 1
             elif isinstance(node, ast.Import):
-                reaches = any(alias.name.startswith(prefix) for alias in node.names)
-            else:
-                continue
-            if reaches:
-                counted += 1
+                counted += sum(alias.name.startswith(prefix) for alias in node.names)
     return counted
 
 
@@ -2347,4 +2350,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # The parsed trees live until the process ends, so a collection frees nothing, and rescanning them can
+    # push the run past the verifier gate's 30 s limit.
+    gc.disable()
     sys.exit(main())

@@ -83,7 +83,9 @@ export function TablePagination({
     total != null
       ? total === 0
         ? "0 of 0"
-        : `${formatNumber(rangeStart)}–${formatNumber(rangeEnd)} of ${formatNumber(total)}`
+        : rowsOnPage > 0
+          ? `${formatNumber(rangeStart)}–${formatNumber(rangeEnd)} of ${formatNumber(total)}`
+          : ""
       : rowsOnPage > 0
         ? `${formatNumber(rangeStart)}–${formatNumber(rangeEnd)}`
         : "0"

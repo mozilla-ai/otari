@@ -35,6 +35,11 @@ export function buildConversationTitle(turns: ChatTurn[]): string {
     : firstQuestion
 }
 
+/** A reply stopped while the model was thinking still has its reasoning. */
+function hasSomethingToKeep(turn: ChatTurn): boolean {
+  return turn.role !== "assistant" || !!turn.content || !!turn.reasoning
+}
+
 /** The request body that stores one panel's transcript. */
 export function buildConversationRequest(params: {
   workspaceId: string
@@ -45,10 +50,7 @@ export function buildConversationRequest(params: {
     workspace_id: params.workspaceId,
     model: params.model,
     title: buildConversationTitle(params.turns),
-    // A turn with no reasoning omits the field rather than sending an explicit
-    // null: the schema defaults it, and this way the request carries only what
-    // the conversation actually had.
-    messages: params.turns.map((turn) => ({
+    messages: params.turns.filter(hasSomethingToKeep).map((turn) => ({
       role: turn.role,
       content: turn.content,
       ...(turn.reasoning === undefined ? {} : { reasoning: turn.reasoning }),
@@ -93,31 +95,33 @@ export interface RatedExchange {
  * The latest question and both answers to it, or undefined when there is
  * nothing rateable yet.
  *
- * Found from panel A's last question rather than from either panel's end,
- * because the two panels can be a turn out of step while one is still
- * streaming: the question is asked once and sent to both, so A's copy of it is
- * the anchor and each panel's first assistant turn after that index is its
- * answer. Undefined when either panel has not answered, which is what keeps the
- * rating bar from recording half a comparison.
+ * Each panel is read from its own last question: changing one panel's model
+ * restarts that panel only, so the two can be a different number of turns deep.
+ * Undefined when either panel has not answered or its answer broke off with an
+ * error, which is what keeps the rating bar from recording half a comparison.
  */
 export function findRatedExchange(
   turnsA: ChatTurn[],
   turnsB: ChatTurn[],
 ): RatedExchange | undefined {
-  const questionIndex = turnsA.map((turn) => turn.role).lastIndexOf("user")
-  if (questionIndex === -1) return undefined
-  const question = turnsA[questionIndex]?.content
-  if (question === undefined) return undefined
+  const questionIndexA = turnsA.map((turn) => turn.role).lastIndexOf("user")
+  const questionIndexB = turnsB.map((turn) => turn.role).lastIndexOf("user")
+  if (questionIndexA === -1 || questionIndexB === -1) return undefined
+  const question = turnsA[questionIndexA]?.content
+  if (question === undefined || turnsB[questionIndexB]?.content !== question) {
+    return undefined
+  }
 
   const answerA = turnsA
-    .slice(questionIndex + 1)
-    .find((turn) => turn.role === "assistant")?.content
+    .slice(questionIndexA + 1)
+    .find((turn) => turn.role === "assistant")
   const answerB = turnsB
-    .slice(questionIndex + 1)
-    .find((turn) => turn.role === "assistant")?.content
-  if (!answerA || !answerB) return undefined
+    .slice(questionIndexB + 1)
+    .find((turn) => turn.role === "assistant")
+  if (!answerA?.content || !answerB?.content) return undefined
+  if (answerA.error || answerB.error) return undefined
 
-  return { question, answerA, answerB }
+  return { question, answerA: answerA.content, answerB: answerB.content }
 }
 
 /** The request body that records one rated exchange. */

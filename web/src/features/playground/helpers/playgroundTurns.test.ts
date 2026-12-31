@@ -315,4 +315,11 @@ describe("wireMessages", () => {
       },
     ])
   })
+
+  it("leaves out a reply that failed before it said anything", () => {
+    // The next request would carry an empty assistant message, which some
+    // providers refuse, and a saved transcript would show a blank answer.
+    const turns = appendErrorTurn([question], { message: "refused", code: "" })
+    expect(wireMessages(turns)).toEqual([question])
+  })
 })

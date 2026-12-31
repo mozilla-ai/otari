@@ -93,6 +93,34 @@ describe("buildConversationRequest", () => {
       model: "openai:gpt-4o",
     })
   })
+
+  it("stores nothing for a reply that failed before it said anything", () => {
+    const failed = buildConversationRequest({
+      workspaceId: "ws-1",
+      model: "openai:gpt-4o",
+      turns: [
+        { role: "user", content: "hi" },
+        {
+          role: "assistant",
+          content: "",
+          error: { message: "refused", code: "" },
+        },
+      ],
+    })
+    expect(failed.messages).toEqual([{ role: "user", content: "hi" }])
+  })
+
+  it("keeps the reasoning of a reply stopped before its answer began", () => {
+    const stopped = buildConversationRequest({
+      workspaceId: "ws-1",
+      model: "openai:gpt-4o",
+      turns: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "", reasoning: "weighing it" },
+      ],
+    })
+    expect(stopped.messages[1]?.reasoning).toBe("weighing it")
+  })
 })
 
 describe("findRatedExchange", () => {
@@ -121,8 +149,39 @@ describe("findRatedExchange", () => {
     expect(findRatedExchange([question, answerA], [question])).toBeUndefined()
   })
 
+  it("is undefined when an answer broke off with an error", () => {
+    const failed: ChatTurn = {
+      ...answerB,
+      error: { message: "stream lost", code: "" },
+    }
+    expect(
+      findRatedExchange([question, answerA], [question, failed]),
+    ).toBeUndefined()
+  })
+
   it("is undefined when nothing was asked", () => {
     expect(findRatedExchange([], [])).toBeUndefined()
+  })
+
+  it("pairs each panel's answer to its own copy of the latest question", () => {
+    const earlier: ChatTurn = { role: "user", content: "earlier" }
+    const earlierAnswer: ChatTurn = { role: "assistant", content: "B before" }
+    expect(
+      findRatedExchange(
+        [question, answerA],
+        [earlier, earlierAnswer, question, answerB],
+      ),
+    ).toEqual({ question: "which?", answerA: "A says", answerB: "B says" })
+  })
+
+  it("is undefined when the panels last asked different questions", () => {
+    const other: ChatTurn = { role: "user", content: "something else" }
+    expect(
+      findRatedExchange([other, answerA], [question, answerB]),
+    ).toBeUndefined()
+    expect(
+      findRatedExchange([question, answerA], [other, answerB]),
+    ).toBeUndefined()
   })
 })
 

@@ -32,7 +32,7 @@ fi
 
 # Resolve compose service -> container id (project-name-agnostic so the demo
 # survives renaming the repo directory). Empty fallback when the service is
-# not running; callers tolerate it via `|| echo 0` / 2>&1.
+# not running, which leaves its log section out.
 OTARI_CONTAINER=$(cd "$OTARI_ROOT" && docker compose ps -q otari 2>/dev/null | head -1 || true)
 SANDBOX_CONTAINER=$(cd "$OTARI_ROOT" && docker compose ps -q sandbox 2>/dev/null | head -1 || true)
 
@@ -51,7 +51,7 @@ while [[ $# -gt 0 ]]; do
     --tool-type)  TOOL_TYPE="$2"; shift 2 ;;
     --no-stream)  stream=0; shift ;;
     -h|--help)
-      grep -E "^# " "$0" | sed 's/^# //'
+      sed -n '2,/^[^#]/p' "$0" | sed '$d;s/^# \{0,1\}//'
       exit 0
       ;;
     --) shift; break ;;
@@ -61,6 +61,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 query="${1:?usage: ./ask.sh [--model MODEL] [--tool-type TYPE] [--no-stream] \"your question\"}"
+
+HEADERS=$(mktemp)
+trap 'rm -f "$HEADERS"' EXIT
 
 # Ensure the demo user exists. The gateway's chat-completions path requires
 # the request's `user` to be a registered user (budget enforcement reads its
@@ -96,21 +99,30 @@ echo "    runs in:   $runs_in"
 echo "──────────────────────────────────────────────────────────"
 echo
 
-_gw_before=$(docker logs $OTARI_CONTAINER 2>&1 | wc -l | tr -d ' ' || echo 0)
-_sbx_before=$(docker logs $SANDBOX_CONTAINER 2>&1 | wc -l | tr -d ' ' || echo 0)
+_log_lines() {
+  if [[ -n "${1:-}" ]]; then
+    local lines
+    lines=$(docker logs "$1" 2>&1 | wc -l | tr -d ' ') || lines=0
+    echo "$lines"
+  else
+    echo 0
+  fi
+}
+_gw_before=$(_log_lines "${OTARI_CONTAINER:-}")
+_sbx_before=$(_log_lines "${SANDBOX_CONTAINER:-}")
 
 if [[ "$stream" == "1" ]]; then
   curl -sN -X POST "$OTARI_URL/api/v1/chat/completions" \
     -H "Authorization: Bearer $OTARI_KEY" \
     -H "Content-Type: application/json" \
-    -d "$body" -D /tmp/.ask-headers | python3 -u -c '
+    -d "$body" -D "$HEADERS" | python3 -u -c '
 import json, os, sys
 
 BOLD="\033[1m"; DIM="\033[2m"; YEL="\033[33m"; CYN="\033[36m"; GRN="\033[32m"; RED="\033[31m"; RST="\033[0m"
 
 def _print_error_if_not_sse() -> bool:
     try:
-        with open("/tmp/.ask-headers") as f:
+        with open(sys.argv[1]) as f:
             status_line = f.readline().strip()
     except FileNotFoundError:
         return False
@@ -118,7 +130,6 @@ def _print_error_if_not_sse() -> bool:
         return True
     return False
 
-is_error = _print_error_if_not_sse()
 raw_payload = []
 slots: dict[int, dict[str, str]] = {}
 
@@ -167,12 +178,12 @@ for line in sys.stdin:
     if choice.get("finish_reason") == "tool_calls":
         emit_complete_tool_calls()
 
-if is_error:
+if _print_error_if_not_sse():
     body = "".join(raw_payload).strip() or "(empty body)"
     print(f"{RED}{BOLD}!! gateway returned an error:{RST}\n{body}")
     sys.exit(2)
 print()
-'
+' "$HEADERS"
 else
   curl -sS -X POST "$OTARI_URL/api/v1/chat/completions" \
     -H "Authorization: Bearer $OTARI_KEY" \
@@ -206,17 +217,16 @@ print(msg.get("content") or "(no content)")
 fi
 
 DIM=$'\e[2m'; BOLD=$'\e[1m'; RST=$'\e[0m'
-echo
-echo "${BOLD}${DIM}── gateway saw ──${RST}"
-docker logs $OTARI_CONTAINER 2>&1 \
-  | tail -n +$((_gw_before + 1)) \
-  | grep -iE "POST .*chat|ERROR" \
-  | sed "s/^/${DIM}  /; s/$/${RST}/" \
-  || true
-echo
-echo "${BOLD}${DIM}── sandbox saw ──${RST}"
-docker logs $SANDBOX_CONTAINER 2>&1 \
-  | tail -n +$((_sbx_before + 1)) \
-  | grep -iE "POST|DELETE" \
-  | sed "s/^/${DIM}  /; s/$/${RST}/" \
-  || true
+_show_since() {
+  local container="$1" since="$2" pattern="$3" title="$4"
+  [[ -n "$container" ]] || return 0
+  echo
+  echo "${BOLD}${DIM}── ${title} saw ──${RST}"
+  docker logs "$container" 2>&1 \
+    | tail -n "+$((since + 1))" \
+    | grep -iE "$pattern" \
+    | sed "s/^/${DIM}  /; s/$/${RST}/" \
+    || true
+}
+_show_since "${OTARI_CONTAINER:-}" "$_gw_before" "POST .*chat|ERROR" "gateway"
+_show_since "${SANDBOX_CONTAINER:-}" "$_sbx_before" "POST|DELETE" "sandbox"

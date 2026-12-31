@@ -69,6 +69,14 @@ export function useOrganizationMcpServer(serverId: string, enabled = true) {
   })
 }
 
+/** Each workspace's catalog leaves out the servers it already reaches. */
+function invalidateEveryCatalog(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({
+    predicate: ({ queryKey }) =>
+      queryKey[0] === MCP_CATALOG && queryKey[1] !== "sync",
+  })
+}
+
 /**
  * What a new organization server moves beyond its own list: every workspace
  * reaches it, the copies it folded are gone from theirs, the gateway approves
@@ -81,10 +89,7 @@ function invalidateAfterOrganizationServer(queryClient: QueryClient) {
     predicate: ({ queryKey }) =>
       queryKey[0] === WORKSPACES && queryKey[2] === MCP_SERVER_REQUESTS,
   })
-  void queryClient.invalidateQueries({
-    predicate: ({ queryKey }) =>
-      queryKey[0] === MCP_CATALOG && queryKey[1] !== "sync",
-  })
+  invalidateEveryCatalog(queryClient)
 }
 
 export function useCreateOrganizationMcpServer() {
@@ -205,6 +210,7 @@ export function useDeleteOrganizationMcpServer() {
         exact: true,
       })
       invalidateEveryWorkspaceMcpView(queryClient)
+      invalidateEveryCatalog(queryClient)
     },
   })
 }

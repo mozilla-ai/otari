@@ -55,13 +55,20 @@ export function useModelCatalog(
       // the catalog folds several of them onto one model. The narrowing is the
       // server's; this only unfolds what it sent, keeping the selectors that
       // answer the term so a matched model does not drag its siblings in.
-      const selectors = (catalog.data?.models ?? []).flatMap((model) =>
-        model.selectors.filter(
-          (selector) =>
-            isPrefixedSelector(selector) &&
-            (!query || selector.toLowerCase().includes(query)),
-        ),
-      )
+      const words = query.split(/[\s:]+/).filter(Boolean)
+      const selectors = (catalog.data?.models ?? []).flatMap((model) => {
+        const prefixed = model.selectors.filter(isPrefixedSelector)
+        const literal = prefixed.filter((selector) =>
+          selector.toLowerCase().includes(query),
+        )
+        if (literal.length > 0) return literal
+        // The server also matches the words against the model's own names.
+        return prefixed.filter((selector) => {
+          const text =
+            `${selector} ${model.id} ${model.name} ${model.vendor ?? ""}`.toLowerCase()
+          return words.every((word) => text.includes(word))
+        })
+      })
       const options: ComboBoxOption[] = [...new Set(selectors)]
         .sort((a, b) => a.localeCompare(b))
         .map((selector) => ({ value: selector, label: selector }))

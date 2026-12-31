@@ -73,7 +73,7 @@ function mockApi(initial: FederationRule[]) {
     })
 }
 
-function renderDialog() {
+function renderDialog(onClose: () => void = () => {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -81,7 +81,7 @@ function renderDialog() {
     <QueryClientProvider client={client}>
       <FederationRulesDialog
         apiKey={apiKey({ id: "key-1", key_name: "hackbot" })}
-        onClose={() => {}}
+        onClose={onClose}
       />
     </QueryClientProvider>,
   )
@@ -150,6 +150,43 @@ describe("FederationRulesDialog", () => {
       email: "bot@example.com",
       subject: null,
     })
+  })
+
+  it("does not claim there are no rules when they cannot be read", async () => {
+    mockApi([])
+    const answer = vi.mocked(fetch).getMockImplementation()
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      String(input).endsWith(RULES_URL)
+        ? jsonResponse({ detail: "Could not read the rules" }, 500)
+        : answer!(input, init),
+    )
+    renderDialog()
+
+    expect(
+      await screen.findByText("Could not read the rules"),
+    ).toBeInTheDocument()
+    expect(screen.queryByText("No rules yet.")).not.toBeInTheDocument()
+  })
+
+  it("closes without asking once the edited audience is saved in a rule", async () => {
+    mockApi([])
+    const onClose = vi.fn()
+    const user = userEvent.setup()
+    renderDialog(onClose)
+
+    await screen.findByText("No rules yet.")
+    const audience = screen.getByRole("textbox", { name: "Audience" })
+    await user.clear(audience)
+    await user.type(audience, "https://elsewhere.example.com")
+    await user.type(
+      screen.getByRole("textbox", { name: "Service account email" }),
+      "bot@example.com",
+    )
+    await user.click(screen.getByRole("button", { name: "Add rule" }))
+    await screen.findByRole("list", { name: "Rules" })
+    await user.click(screen.getByRole("button", { name: "Cancel" }))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
   })
 
   it("deletes a rule after a confirm", async () => {

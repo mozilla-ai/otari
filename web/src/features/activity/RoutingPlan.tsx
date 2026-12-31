@@ -31,6 +31,11 @@ export function RoutingPlan({ entry }: { entry: UsageEntry }) {
   const isComplete = siblings.length > 0
   const served = attempts.find((attempt) => attempt.status === "success")
   const total = entry.attempt_count ?? attempts.length
+  // A stream that ended without its final usage settles as incomplete: the
+  // request did reach that candidate, so it is an outcome rather than none.
+  const interrupted = attempts.find(
+    (attempt) => attempt.status === "incomplete",
+  )
   // Every row of the request carries the same record, so the open row's is the
   // plan's. `declined` is the router's own words for why it did not choose.
   const dropped = entry.routing_plan?.dropped ?? []
@@ -62,7 +67,9 @@ export function RoutingPlan({ entry }: { entry: UsageEntry }) {
       ? `Served by attempt ${served.attempt_position ?? "?"} of ${total}: ${findPricingSelector(served)}`
       : attempts.some((attempt) => attempt.status === "error")
         ? "No candidate served this request."
-        : "This request has no outcome row yet."
+        : interrupted
+          ? `Attempt ${interrupted.attempt_position ?? "?"} of ${total} was interrupted: ${findPricingSelector(interrupted)}`
+          : "This request has no outcome row yet."
 
   return (
     <div className="flex flex-col gap-2">

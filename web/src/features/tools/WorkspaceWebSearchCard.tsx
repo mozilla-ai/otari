@@ -23,6 +23,7 @@ import {
 } from "@/features/tools/WorkspaceWebSearchKeys"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {
+  readWorkspaceWebSearchConfig,
   useClearWorkspaceWebSearchConfig,
   useSetWorkspaceWebSearchConfig,
   useWorkspaceWebSearchConfig,
@@ -120,8 +121,8 @@ export function WorkspaceWebSearchCard({
   // One writer for the card: a PUT replaces the whole row, so two rows saving
   // at once would each carry the other's pre-save value.
   const write = usePolicyWriter({
-    server: query.data,
-    resetKey: selected?.workspace_id ?? "",
+    row: `web-search:${selected?.workspace_id}`,
+    read: () => readWorkspaceWebSearchConfig(selected?.workspace_id as string),
     toBody: (stored) => ({
       enabled: stored.enabled,
       max_results: stored.max_results,
@@ -188,13 +189,19 @@ export function WorkspaceWebSearchCard({
 
   const setAllowed = (allowed: boolean) =>
     save.run(() =>
-      config && allowed === config.default_enabled && !narrowsAnything(config)
-        ? clearConfig.mutateAsync({ workspaceId: selected.workspace_id })
-        : write({ enabled: allowed }),
+      // Decided when its turn comes: a field's save may still be in flight, and
+      // dropping the row would drop what it stores.
+      write({ enabled: allowed }, (body, stored) =>
+        allowed === stored.default_enabled && !narrowsAnything(stored)
+          ? clearConfig.mutateAsync({ workspaceId: selected.workspace_id })
+          : setConfig.mutateAsync({
+              workspaceId: selected.workspace_id,
+              body,
+            }),
+      ),
     )
-  // Reachable only while the switch is on, so the row it writes stays on.
   const commitField = (patch: Partial<UpdateWorkspaceWebSearchConfigRequest>) =>
-    write({ enabled: true, ...patch })
+    write(patch)
 
   return (
     <SettingsGroup isBounded>

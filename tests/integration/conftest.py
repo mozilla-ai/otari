@@ -49,6 +49,7 @@ from gateway.container import build_container
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.db import get_db
 from gateway.main import create_app, install_rate_limits
+from gateway.metrics import REGISTRY
 from gateway.models.tenancy import DashboardSession, OrganizationMemberRole
 from gateway.models.tenancy import User as TenancyUser
 from gateway.rate_limit import RateLimiter
@@ -291,6 +292,32 @@ def clean_database(postgres_url: str) -> None:
     """
     _run_alembic_migrations(postgres_url)
     reset_database(postgres_url)
+
+
+def _trace_span_counts() -> dict[str, float]:
+    return {
+        f"{sample.name}{sample.labels}": sample.value
+        for metric in REGISTRY.collect()
+        if metric.name.startswith("gateway_trace_")
+        for sample in metric.samples
+        if not sample.name.endswith(("_created", "_bucket", "_sum"))
+    }
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call() -> Generator[None]:
+    """Say what became of the spans a test recorded, which pytest shows only where it failed.
+
+    The writer drops a timed-out batch without a log line, so a test that finds no span cannot tell a drop from a
+    late write. Read as the test body ends, before the client's shutdown flushes or drops what is still waiting.
+    """
+    before = _trace_span_counts()
+    try:
+        yield
+    finally:
+        for name, value in _trace_span_counts().items():
+            if value != before.get(name, 0):
+                print(f"{name}: {value - before.get(name, 0):+g}")
 
 
 @pytest.fixture

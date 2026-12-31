@@ -72,7 +72,7 @@ const MODEL_LIST_LIMIT = 1000
 const providerPath = (provider: string) =>
   `/hosted-providers/${encodeURIComponent(provider)}`
 
-function useInvalidateHosted() {
+export function useInvalidateHosted() {
   const queryClient = useQueryClient()
   return () => {
     void queryClient.invalidateQueries({ queryKey: [HOSTED_PROVIDERS] })

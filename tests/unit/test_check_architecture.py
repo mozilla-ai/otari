@@ -2061,6 +2061,34 @@ def test_an_import_of_the_package_root_does_not_count(tmp_path: Path, monkeypatc
     assert check.check_non_domain_service_imports(tmp_path, {"things"}) == []
 
 
+def test_names_imported_from_the_package_root_that_name_a_module_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`from sidecar import _impl` reaches a module below the root, as `from sidecar._impl import X` does."""
+    monkeypatch.setattr(check, "NON_DOMAIN_SERVICE_IMPORT_BASELINE", {"sidecar": 0})
+    _sidecar(tmp_path, outside_imports=0)
+    _write(tmp_path, _NON_DOMAIN_MEMBER, "VALUE = 1\n")
+    _write(tmp_path, _OUTSIDE, "from gateway.services.sidecar import _impl\n")
+    assert check.check_non_domain_service_imports(tmp_path, {"things"}) == [
+        "1 imports reach below services/sidecar/, above its ceiling of 0; import what services.sidecar "
+        "exports, or split the package into the domains DOMAINS.md names"
+    ]
+
+
+def test_each_module_named_in_one_import_of_the_package_root_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(check, "NON_DOMAIN_SERVICE_IMPORT_BASELINE", {"sidecar": 1})
+    _sidecar(tmp_path, outside_imports=0)
+    _write(tmp_path, _NON_DOMAIN_MEMBER, "VALUE = 1\n")
+    _write(tmp_path, "gateway/services/sidecar/_other.py", "VALUE = 1\n")
+    _write(tmp_path, _OUTSIDE, "from gateway.services.sidecar import _impl, _other\n")
+    assert check.check_non_domain_service_imports(tmp_path, {"things"}) == [
+        "2 imports reach below services/sidecar/, above its ceiling of 1; import what services.sidecar "
+        "exports, or split the package into the domains DOMAINS.md names"
+    ]
+
+
 def test_a_plain_import_below_the_root_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(check, "NON_DOMAIN_SERVICE_IMPORT_BASELINE", {"sidecar": 0})
     _sidecar(tmp_path, outside_imports=0)

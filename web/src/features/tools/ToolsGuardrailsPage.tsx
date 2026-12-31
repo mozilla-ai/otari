@@ -28,6 +28,7 @@ import {
   useUpdateToolSettings,
 } from "@/shared/api/tools"
 import { docsSourceHref } from "@/shared/helpers/docs"
+import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 
 /**
  * What each key is called in the dashboard, and the one line under it.
@@ -304,6 +305,7 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
   // The rows say what the selected workspace's requests get, which its own
   // switch and policy narrow.
   const inWorkspace = useWorkspaceToolState()
+  const { selected } = useSelectedWorkspace()
   const update = useUpdateToolSettings()
 
   const data = query.data
@@ -447,9 +449,14 @@ export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
             {/* The tools and the switch most readers came for, as one card
                 above the one-time setup. */}
             {service.key === "sandbox" ? (
-              <WorkspaceCodeExecutionPolicyCard leading={leading} />
+              <WorkspaceCodeExecutionPolicyCard
+                key={selected?.workspace_id}
+                leading={leading}
+              />
             ) : service.key === "web_search" ? (
               <WorkspaceWebSearchCard
+                // A refused save belongs to the workspace it was made in.
+                key={selected?.workspace_id}
                 // Unknown until the tool list answers, and a failed read must
                 // not lock the switch over tools that may well run.
                 isAvailable={

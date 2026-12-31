@@ -90,7 +90,8 @@ jobs:
           # API; without a token that metadata silently drops on large releases.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          uvx git-cliff@2.13.1 --config cliff.toml --tag "v$VERSION" --output CHANGELOG.md 2> cliff-stderr.log
+          uvx git-cliff@2.13.1 --config cliff.toml --tag "v$VERSION" --output CHANGELOG.md 2> cliff-stderr.log \
+            || { cat cliff-stderr.log; exit 1; }
           cat cliff-stderr.log
           # cliff.toml's catch-all parser routes unmatched commits to "Other";
           # if git-cliff still skips any due to parse errors, fail the release.

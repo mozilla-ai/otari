@@ -97,6 +97,34 @@ describe("RoutingPlan", () => {
     expect(cell).toHaveClass("truncate")
   })
 
+  it("says an attempt was interrupted when its stream was cut off", async () => {
+    // A stream that ends without final usage settles as incomplete, which is
+    // an outcome: the request did reach that candidate.
+    const cutOff = entry({
+      ...served,
+      id: "b",
+      status: "incomplete",
+      latency_ms: 900,
+      cost: 0,
+    })
+    mockApi({ groupRows: [cutOff] })
+    renderPage(<RoutingPlan entry={cutOff} />)
+    await flushRouter()
+
+    expect(
+      await screen.findByText(
+        /^Attempt \d+ of \d+ was interrupted: openai:gpt-4o$/,
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText("This request has no outcome row yet."),
+    ).not.toBeInTheDocument()
+    const rows = within(planTable()).getAllByRole("row").slice(1)
+    expect(
+      within(rows[0] as HTMLElement).getByText("interrupted"),
+    ).toBeInTheDocument()
+  })
+
   it("says the request ended in an error when no candidate served", async () => {
     const terminal = entry({
       ...served,

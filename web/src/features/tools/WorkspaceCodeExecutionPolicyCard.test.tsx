@@ -10,6 +10,7 @@ import {
   organizationContext,
   workspaceCodeExecutionPolicy,
 } from "@/tests/fixtures"
+import { pickOption } from "@/tests/select"
 
 const ALPHA = "11111111-1111-1111-1111-111111111111"
 const SWITCH = "Allow code execution"
@@ -238,6 +239,40 @@ describe("WorkspaceCodeExecutionPolicyCard", () => {
     })
     expect(calls.some((call) => call.method === "DELETE")).toBe(false)
   })
+
+  it.each([
+    [
+      "clearing what is no longer offered",
+      async (user: ReturnType<typeof userEvent.setup>) =>
+        user.click(screen.getByRole("button", { name: "Clear it" })),
+      { enabled: false, image: "ghcr.io/acme/offered:2", executor: null },
+    ],
+    [
+      "pinning who runs the tool",
+      async (user: ReturnType<typeof userEvent.setup>) =>
+        pickOption(user, "Who runs provider code tools", "Always Otari"),
+      { enabled: false, image: "ghcr.io/acme/offered:2", executor: "otari" },
+    ],
+  ])(
+    "keeps what a colleague changed since when %s",
+    async (_what, act, sent) => {
+      const read = workspaceCodeExecutionPolicy({
+        workspace_id: ALPHA,
+        configured: true,
+        enabled: true,
+        allowed_images: ["ghcr.io/acme/offered:2"],
+        image: "ghcr.io/acme/withdrawn:1",
+      })
+      const calls = mockApi({ policy: read })
+      const user = userEvent.setup()
+      await renderLoaded()
+
+      Object.assign(read, { enabled: false, image: "ghcr.io/acme/offered:2" })
+      await act(user)
+
+      expect(await putBody(calls)).toMatchObject(sent)
+    },
+  )
 
   it("warns about a pin to an image the operator withdrew", async () => {
     mockApi({

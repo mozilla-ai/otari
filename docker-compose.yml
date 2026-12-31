@@ -72,6 +72,8 @@ services:
       # the provider's `providers:` entry.
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - MISTRAL_API_KEY=${MISTRAL_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       # The same for search providers, read under `search_tools:` as
       # `api_key: ${EXA_API_KEY}`.
       - EXA_API_KEY=${EXA_API_KEY:-}
@@ -124,6 +126,9 @@ services:
       # when it has none of its own.
       - AWS_ACCESS_KEY_ID=${OTARI_S3_ACCESS_KEY:-}
       - AWS_SECRET_ACCESS_KEY=${OTARI_S3_SECRET_KEY:-}
+    # LLAMAFILE_API_BASE points here, and Docker Engine on Linux does not define the name.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - default
       - object-storage

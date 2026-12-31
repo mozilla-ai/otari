@@ -410,6 +410,7 @@ function SearchRow({
             durationMs={observationDurationMs(obs)}
             cost={obs.cost ?? 0}
             tokens={(obs.promptTokens ?? 0) + (obs.completionTokens ?? 0)}
+            estimate={obs.estimate?.total}
             searchCharge={obs.searchCharge?.amount}
             {...routingMetrics(obs)}
           />

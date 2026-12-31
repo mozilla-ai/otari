@@ -28,6 +28,7 @@ import {
 import { GuardrailParameterFields } from "@/features/guardrails/GuardrailParameterFields"
 import { suggestedCreateKwargs } from "@/features/guardrails/guardrailFieldSuggestions"
 import {
+  parameterErrors,
   parameterLabel,
   seedParameters,
 } from "@/features/guardrails/guardrailParameters"
@@ -84,16 +85,13 @@ export function DefinitionDialog({
   const [name, setName] = useState(definition?.name ?? "")
   // A suggestion follows the guardrail until the user types a name of their own.
   const [isNameTouched, setNameTouched] = useState(isEdit)
+  const [isAdvancedOpen, setAdvancedOpen] = useState(false)
 
   const spec = definableGuardrails(catalog).find(
     (candidate) => candidate.guardrail_name === guardrailName,
   )
   const layout = createFieldLayout(spec)
-  // Unreadable secrets are no secrets to keep: the form asks for them again.
-  const held =
-    definition?.secrets_decryptable === false
-      ? new Set<string>()
-      : heldSecrets(definition)
+  const held = heldSecrets(definition)
   const fields = definitionFieldSpecs(layout.fields, held)
   const advanced = definitionFieldSpecs(layout.advanced, held)
   const specs = [...fields, ...advanced]
@@ -116,13 +114,11 @@ export function DefinitionDialog({
   // The arguments go only when they changed. Left out, the gateway neither
   // rewrites nor reads the stored credentials, which is what lets a rename
   // succeed on a deployment whose secret key has moved.
+  const seededValues = seedParameters(specs, seed).values
   const argumentsChanged =
     definition !== undefined &&
-    (definition.secrets_decryptable === false ||
-      JSON.stringify(kwargs) !==
-        JSON.stringify(
-          buildCreateKwargs(specs, seedParameters(specs, seed).values, held),
-        ))
+    JSON.stringify(kwargs) !==
+      JSON.stringify(buildCreateKwargs(specs, seededValues, held))
   const needsSecretsAgain =
     definition !== undefined &&
     argumentsChanged &&
@@ -136,7 +132,16 @@ export function DefinitionDialog({
   }
 
   const submit = () => {
-    if (!parameters.check()) return
+    // Untouched arguments are not checked: a required secret nobody can read
+    // would otherwise hold back a rename. The typed values are compared, since
+    // text that is not valid JSON leaves the arguments as they were.
+    const isTouched =
+      JSON.stringify(parameters.values) !== JSON.stringify(seededValues)
+    if ((!isEdit || isTouched) && !parameters.check()) {
+      const refused = parameterErrors(advanced, parameters.values)
+      if (Object.keys(refused).length > 0) setAdvancedOpen(true)
+      return
+    }
     const trimmed = name.trim()
     const done = {
       onSuccess: (saved: OrganizationGuardrailDefinition) => {
@@ -265,7 +270,11 @@ export function DefinitionDialog({
       {/* Only where it holds a field. An argument the form cannot store is
           named inside it, and alone that is not worth a section to open. */}
       {advanced.length > 0 ? (
-        <Disclosure heading="Advanced">
+        <Disclosure
+          heading="Advanced"
+          isExpanded={isAdvancedOpen}
+          onExpandedChange={setAdvancedOpen}
+        >
           <div className="flex flex-col gap-3">
             <GuardrailParameterFields
               specs={advanced}

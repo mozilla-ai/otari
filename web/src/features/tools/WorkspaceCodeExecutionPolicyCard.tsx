@@ -14,6 +14,7 @@ import { usePolicyWriter } from "@/features/tools/usePolicyWriter"
 import { WorkspaceToolStatus } from "@/features/tools/WorkspaceToolStatus"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {
+  readWorkspaceCodeExecutionPolicy,
   useClearWorkspaceCodeExecutionPolicy,
   useSetWorkspaceCodeExecutionPolicy,
   useWorkspaceCodeExecutionPolicy,
@@ -83,8 +84,9 @@ export function WorkspaceCodeExecutionPolicyCard({
   // A PUT replaces the whole policy, so the switch writes through the same
   // serialized writer the narrowing fields would, carrying them unchanged.
   const write = usePolicyWriter({
-    server: query.data,
-    resetKey: selected?.workspace_id ?? "",
+    row: `code-execution-policy:${selected?.workspace_id}`,
+    read: () =>
+      readWorkspaceCodeExecutionPolicy(selected?.workspace_id as string),
     toBody: (stored) => ({
       enabled: stored.enabled,
       default_purpose_hint: stored.default_purpose_hint,
@@ -143,16 +145,29 @@ export function WorkspaceCodeExecutionPolicyCard({
 
   const setAllowed = (allowed: boolean) =>
     save.run(() =>
-      policy && allowed === policy.default_enabled && !narrowsAnything(policy)
-        ? clearPolicy.mutateAsync({ workspaceId: selected.workspace_id })
-        : write({ enabled: allowed }),
+      // Decided when its turn comes: a field's save may still be in flight, and
+      // dropping the row would drop what it stores.
+      write({ enabled: allowed }, (body, stored) =>
+        allowed === stored.default_enabled && !narrowsAnything(stored)
+          ? clearPolicy.mutateAsync({ workspaceId: selected.workspace_id })
+          : setPolicy.mutateAsync({
+              workspaceId: selected.workspace_id,
+              body,
+            }),
+      ),
     )
   // Drops only what is stale, so a valid limit beside it survives.
   const clearStale = () =>
-    write({
-      enabled: true,
-      ...(stale.image ? { image: null } : {}),
-      ...(stale.tools ? { tools: null } : {}),
+    write({}, (body, stored) => {
+      const now = staleParts(stored)
+      return setPolicy.mutateAsync({
+        workspaceId: selected.workspace_id,
+        body: {
+          ...body,
+          ...(now.image ? { image: null } : {}),
+          ...(now.tools ? { tools: null } : {}),
+        },
+      })
     })
 
   return (
@@ -189,8 +204,6 @@ export function WorkspaceCodeExecutionPolicyCard({
                 isPending={save.isSaving}
                 isDisabled={isUnreadable}
                 onPress={() => {
-                  // Never queued behind the switch's own write, whose
-                  // `enabled` this one would otherwise overwrite.
                   if (save.isSaving || isUnreadable) return
                   void save.run(clearStale)
                 }}
@@ -213,9 +226,7 @@ export function WorkspaceCodeExecutionPolicyCard({
         label="Who runs provider code tools"
         help="For a provider's own code tool (Anthropic code_execution, OpenAI code_interpreter)."
         value={policy?.executor}
-        onChange={(executor) =>
-          void save.run(() => write({ enabled: true, executor }))
-        }
+        onChange={(executor) => void save.run(() => write({ executor }))}
         disabled={isUnreadable || !hasSandbox || !isOn || save.isSaving}
       />
     </SettingsGroup>

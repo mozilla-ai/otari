@@ -138,11 +138,14 @@ export interface PricingOverrideDialogProps {
 export function PricingOverrideDialog({
   isOpen,
   onOpenChange,
-  editing,
+  editing: opened,
   initialModelKey = "",
   existing,
   onSaved,
 }: PricingOverrideDialogProps) {
+  // Held, so a caller that picks another row meanwhile cannot turn this draft
+  // into a save over that one.
+  const [editing] = useState(opened)
   // Below the caller's key with the draft, so a refused save cannot greet the
   // next open (dialogs.md: the component that renders the FormDialog owns the
   // draft *and* its mutation).
@@ -243,9 +246,23 @@ export function PricingOverrideDialog({
     managed,
     isDeploymentOperator: isOperator,
   })
-  const periodReason = periodBlockedReason(from, to)
-  const fromMs = from.trim() === "" ? Date.now() : Date.parse(from)
-  const toMs = to.trim() === "" ? undefined : Date.parse(to)
+  // An untouched end of the period keeps the stored instant: the inputs hold
+  // minutes, and a replacement would otherwise move it.
+  const fromSent =
+    editing && from === seed.from
+      ? editing.effective_from
+      : fromLocalInput(from)
+  const toSent =
+    editing && to === seed.to
+      ? (editing.effective_to ?? null)
+      : fromLocalInput(to)
+  // The typed values, then the instants sent: a clock set back reads one hour
+  // twice, so the first can be in order while the second are not.
+  const periodReason =
+    periodBlockedReason(from, to) ??
+    periodBlockedReason(fromSent ?? "", toSent ?? "")
+  const fromMs = fromSent === null ? Date.now() : Date.parse(fromSent)
+  const toMs = toSent === null ? undefined : Date.parse(toSent)
   const clash =
     keyInvalid || periodReason !== undefined
       ? undefined
@@ -322,8 +339,8 @@ export function PricingOverrideDialog({
           : 0,
         cache_read_price_per_million: null,
         cache_write_price_per_million: null,
-        effective_from: fromLocalInput(from),
-        effective_to: fromLocalInput(to),
+        effective_from: fromSent,
+        effective_to: toSent,
         unit,
         ...tiers,
         ...(block === undefined ? {} : { rates: block }),
@@ -341,8 +358,8 @@ export function PricingOverrideDialog({
       cache_write_price_per_million: Number.isNaN(cacheWriteRate ?? 0)
         ? null
         : (cacheWriteRate ?? null),
-      effective_from: fromLocalInput(from),
-      effective_to: fromLocalInput(to),
+      effective_from: fromSent,
+      effective_to: toSent,
       unit,
       ...tiers,
     })

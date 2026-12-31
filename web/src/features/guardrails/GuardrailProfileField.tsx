@@ -96,7 +96,7 @@ export function GuardrailProfileField({
     <div className="flex flex-col gap-1">
       <Select
         label="Guardrail profile"
-        value={chosen ? value : ""}
+        value={value}
         isDisabled={disabled}
         isRequired
         onChange={onChange}

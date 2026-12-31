@@ -1,5 +1,6 @@
 import { Disclosure as HeroDisclosure } from "@heroui/react"
-import type { ReactNode } from "react"
+import { type ReactNode, useState } from "react"
+import { flushSync } from "react-dom"
 
 /**
  * A heading that opens to reveal what is under it.
@@ -12,12 +13,16 @@ import type { ReactNode } from "react"
  * The chevron travels on the 150ms rung and is guarded, like the rail rows it
  * shares that duration with. HeroUI's own indicator carries the rotation, which
  * is why there is no transform spelled here.
+ *
+ * A field inside that stops a submit opens it.
  */
 export function Disclosure({
   heading,
   children,
   isDefaultExpanded = false,
   isFlush = false,
+  isExpanded: controlled,
+  onExpandedChange,
 }: {
   /** The always-visible label. It is the button, so it says what opening reveals. */
   heading: ReactNode
@@ -29,9 +34,18 @@ export function Disclosure({
    * the edge.
    */
   isFlush?: boolean
+  /** Passed with `onExpandedChange` by a caller that also opens it itself. */
+  isExpanded?: boolean
+  onExpandedChange?: (isExpanded: boolean) => void
 }) {
+  const [own, setOwn] = useState(isDefaultExpanded)
+  const isExpanded = controlled ?? own
+  const setExpanded = (next: boolean) => {
+    setOwn(next)
+    onExpandedChange?.(next)
+  }
   return (
-    <HeroDisclosure.Root defaultExpanded={isDefaultExpanded}>
+    <HeroDisclosure.Root isExpanded={isExpanded} onExpandedChange={setExpanded}>
       <HeroDisclosure.Heading>
         <HeroDisclosure.Trigger className="flex min-h-11 w-full items-center justify-between gap-2 text-body">
           {heading}
@@ -41,7 +55,18 @@ export function Disclosure({
       <HeroDisclosure.Content
         className={isFlush ? "[&>[data-slot=disclosure-body]]:px-0" : undefined}
       >
-        <HeroDisclosure.Body className="pb-3">{children}</HeroDisclosure.Body>
+        <HeroDisclosure.Body className="pb-3">
+          <div
+            className="contents"
+            // The browser reports nothing for a hidden field, and looks for one
+            // it can focus as soon as this event has been handled.
+            onInvalidCapture={() => {
+              if (!isExpanded) flushSync(() => setExpanded(true))
+            }}
+          >
+            {children}
+          </div>
+        </HeroDisclosure.Body>
       </HeroDisclosure.Content>
     </HeroDisclosure.Root>
   )

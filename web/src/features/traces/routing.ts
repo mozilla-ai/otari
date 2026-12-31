@@ -127,7 +127,10 @@ export interface ServedByRow {
   cost: number
   /** Requests with no price on file, left out of `cost`. */
   unpriced: number
-  /** The same tokens at the first choice's rates; null where none could be priced. */
+  /**
+   * The same tokens at the first choice's rates; null on the first choice's
+   * row, or if any request in the row has no figure.
+   */
   atFirstChoice: number | null
 }
 

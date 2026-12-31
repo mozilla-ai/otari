@@ -27,6 +27,7 @@ export function ModelSelect({
   models,
   pinnedKeys,
   onTogglePin,
+  canTogglePin = true,
   unavailableKeys,
   label,
   className = "",
@@ -38,6 +39,8 @@ export function ModelSelect({
   models: readonly PlaygroundModel[]
   pinnedKeys: readonly string[]
   onTogglePin: (key: string) => void
+  /** False until the pins have been read, when a toggle cannot be written. */
+  canTogglePin?: boolean
   /** Keys that cannot be picked here, such as the other panel's model. */
   unavailableKeys?: readonly string[]
   /** The accessible name, which is what tells the two compare pickers apart. */
@@ -136,8 +139,9 @@ export function ModelSelect({
                           isPinned ? `Unpin ${model.key}` : `Pin ${model.key}`
                         }
                         aria-pressed={isPinned}
+                        disabled={!canTogglePin}
                         onClick={() => onTogglePin(model.key)}
-                        className={`flex size-11 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface hover:text-foreground ${
+                        className={`flex size-11 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 ${
                           isPinned ? "text-link" : ""
                         }`}
                       >

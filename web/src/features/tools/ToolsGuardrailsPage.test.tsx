@@ -14,9 +14,16 @@ import type {
 import { CONTROL_LANE } from "@/design-system/layout/SettingRow"
 import { ToolsGuardrailsPage } from "@/features/tools/ToolsGuardrailsPage"
 import { API_ROOT } from "@/shared/api/client"
-import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
+import {
+  SelectedWorkspaceProvider,
+  useSelectedWorkspace,
+} from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
-import { bootstrap, organizationContext } from "@/tests/fixtures"
+import {
+  bootstrap,
+  organizationContext,
+  workspaceWebSearchConfig,
+} from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
 import { pickOption, selectTrigger } from "@/tests/select"
 
@@ -895,6 +902,88 @@ describe("ToolsGuardrailsPage tool status", () => {
     expect(
       screen.getByText("Turned off for this workspace."),
     ).toBeInTheDocument()
+  })
+
+  it("does not call a search unavailable where the workspace's organization key serves it", async () => {
+    // The deployment's own answer is read without a key, so it cannot see a
+    // search key the workspace's organization holds.
+    mockApi({
+      context: organizationContext({
+        workspace_memberships: [
+          {
+            workspace_id: "11111111-1111-1111-1111-111111111111",
+            name: "Alpha",
+            role: "admin",
+          },
+        ],
+      }),
+      tools: {
+        object: "list",
+        data: TOOLS.data.map((tool) =>
+          tool.id === "otari_web_search" ? { ...tool, available: false } : tool,
+        ),
+      },
+      workspaceTools: workspaceTools(),
+    })
+    await renderWithClient(
+      <SelectedWorkspaceProvider>
+        <ToolsGuardrailsPage only="web_search" />
+      </SelectedWorkspaceProvider>,
+    )
+
+    const row = await screen.findByRole("button", {
+      name: /otari_web_search.*Available$/,
+    })
+    await userEvent.setup().click(row)
+    expect(screen.queryByText("Why unavailable")).toBeNull()
+  })
+
+  it("leaves a refused switch's error behind when the workspace changes", async () => {
+    const [ALPHA, BETA] = [
+      "11111111-1111-1111-1111-111111111111",
+      "22222222-2222-2222-2222-222222222222",
+    ]
+    const spy = mockApi({
+      context: organizationContext({
+        workspace_memberships: [
+          { workspace_id: ALPHA, name: "Alpha", role: "admin" },
+          { workspace_id: BETA, name: "Beta", role: "admin" },
+        ],
+      }),
+    })
+    const previous = spy.getMockImplementation()
+    spy.mockImplementation(async (input, init) => {
+      if (!/\/web-search$/.test(String(input))) {
+        return (await previous?.(input, init)) as Response
+      }
+      return init?.method === "PUT"
+        ? jsonResponse({ detail: "Refused in Alpha." }, 409)
+        : jsonResponse(workspaceWebSearchConfig())
+    })
+    function SwitchToBeta() {
+      const { select } = useSelectedWorkspace()
+      return (
+        <button type="button" onClick={() => select(BETA)}>
+          Go to Beta
+        </button>
+      )
+    }
+    const user = userEvent.setup()
+    await renderWithClient(
+      <SelectedWorkspaceProvider>
+        <SwitchToBeta />
+        <ToolsGuardrailsPage only="web_search" />
+      </SelectedWorkspaceProvider>,
+    )
+    expect(await screen.findByText("Allow in Alpha")).toBeInTheDocument()
+    const access = screen.getByRole("switch", { name: "Allow web access" })
+    await waitFor(() => expect(access).toBeEnabled())
+    await user.click(access)
+    expect(await screen.findByText("Refused in Alpha.")).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "Go to Beta" }))
+    expect(await screen.findByText("Allow in Beta")).toBeInTheDocument()
+    expect(screen.queryByText("Refused in Alpha.")).not.toBeInTheDocument()
   })
 
   it("claims nothing for a workspace whose answer could not be read", async () => {

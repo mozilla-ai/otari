@@ -1,5 +1,5 @@
 import { Description, Label, TextArea, TextField } from "@heroui/react"
-import { type ReactNode, useId, useState } from "react"
+import { type ReactNode, useId, useRef, useState } from "react"
 import { FiPlus, FiX } from "react-icons/fi"
 
 import type { GuardrailParameterSpec } from "@/client"
@@ -67,19 +67,163 @@ function asText(value: unknown): string {
   return JSON.stringify(value) ?? ""
 }
 
+// Only what reads back as it was typed: "0." must stay text, or the next digit
+// lands on 0.
 function fromText(text: string): unknown {
-  const trimmed = text.trim()
-  if (trimmed === "true") return true
-  if (trimmed === "false") return false
-  if (trimmed !== "" && Number.isFinite(Number(trimmed))) return Number(trimmed)
-  return text
+  if (text === "true") return true
+  if (text === "false") return false
+  const number = Number(text)
+  return Number.isFinite(number) && String(number) === text ? number : text
 }
 
 function serialize(value: unknown): string {
   return JSON.stringify(value, null, 2)
 }
 
-/** A row of the map editor: a key the operator invents and one plain value. */
+/** One named entry as it is being edited. */
+interface KeyRow {
+  id: number
+  key: string
+  held: unknown
+  /** Another row holds this name, so this one is not in the value. */
+  isTaken: boolean
+}
+
+const rowsOf = (value: Record<string, unknown>): KeyRow[] =>
+  Object.entries(value).map(([key, held], id) => ({
+    id,
+    key,
+    held,
+    isTaken: false,
+  }))
+
+/**
+ * An object's entries as rows. An object cannot hold a name twice and lists
+ * names that look like whole numbers first, so the rows are kept beside it.
+ */
+function useKeyRows(
+  value: Record<string, unknown>,
+  onChange: (next: Record<string, unknown>) => void,
+  reserved?: ReadonlySet<string>,
+) {
+  const text = serialize(value)
+  const [state, setState] = useState(() => ({ text, rows: rowsOf(value) }))
+  // The row whose key is being typed, which may pass another's name on its way.
+  const [typing, setTyping] = useState<number>()
+  if (state.text !== text) setState({ text, rows: rowsOf(value) })
+
+  /** Stores the rows. A name goes to the row that had it, not the one `edited`. */
+  const store = (rows: KeyRow[], edited?: number) => {
+    const turn = (row: KeyRow) => (row.id === edited ? 2 : Number(row.isTaken))
+    const names = new Set(reserved)
+    const taken = new Set<number>()
+    for (const row of rows.toSorted((a, b) => turn(a) - turn(b))) {
+      if (names.has(row.key)) taken.add(row.id)
+      names.add(row.key)
+    }
+    const next = Object.fromEntries(
+      rows
+        .filter((row) => !taken.has(row.id))
+        .map((row) => [row.key, row.held]),
+    )
+    setState({
+      text: serialize(next),
+      rows: rows.map((row) => ({ ...row, isTaken: taken.has(row.id) })),
+    })
+    onChange(next)
+  }
+
+  const { rows } = state
+  const change = (id: number, patch: Partial<KeyRow>, edited?: number) =>
+    store(
+      rows.map((row) => (row.id === id ? { ...row, ...patch } : row)),
+      edited,
+    )
+  return {
+    rows,
+    typing,
+    hasBlank: rows.some((row) => row.key === ""),
+    rename: (id: number, key: string) => {
+      setTyping(id)
+      change(id, { key }, id)
+    },
+    stopTyping: () => setTyping(undefined),
+    setHeld: (id: number, held: unknown) => change(id, { held }),
+    remove: (id: number) => store(rows.filter((row) => row.id !== id)),
+    add: (held: unknown) =>
+      store([
+        ...rows,
+        {
+          id: Math.max(-1, ...rows.map((row) => row.id)) + 1,
+          key: "",
+          held,
+          isTaken: false,
+        },
+      ]),
+  }
+}
+
+/** One row: its key, whatever holds its value, and the way to remove it. */
+function KeyRowFields({
+  row,
+  entries,
+  label,
+  placeholder,
+  removeLabel,
+  taken,
+  disabled,
+  className,
+  children,
+}: {
+  row: KeyRow
+  entries: ReturnType<typeof useKeyRows>
+  label: string
+  placeholder: string
+  removeLabel: string
+  /** What is wrong with a name something else holds. */
+  taken: string
+  disabled: boolean
+  className: string
+  children?: ReactNode
+}) {
+  const messageId = useId()
+  const isRefused = row.isTaken && entries.typing !== row.id
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-2">
+        <input
+          // The form refuses to submit over it, as over any other field.
+          ref={(input) => input?.setCustomValidity(row.isTaken ? taken : "")}
+          required
+          aria-label={label}
+          aria-invalid={isRefused || undefined}
+          aria-describedby={isRefused ? messageId : undefined}
+          value={row.key}
+          disabled={disabled}
+          placeholder={placeholder}
+          onChange={(event) => entries.rename(row.id, event.target.value)}
+          onBlur={entries.stopTyping}
+          className={`${className} font-mono text-xs ${INPUT_CLASS}`}
+        />
+        {children}
+        <IconButton
+          label={removeLabel}
+          isDisabled={disabled}
+          onPress={() => entries.remove(row.id)}
+        >
+          <FiX aria-hidden="true" className="h-4 w-4" />
+        </IconButton>
+      </div>
+      {isRefused ? (
+        <p id={messageId} className="text-caption text-danger">
+          {taken}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+/** The map editor: keys the operator invents, each with one plain value. */
 function MapRows({
   value,
   disabled,
@@ -89,56 +233,42 @@ function MapRows({
   disabled: boolean
   onChange: (next: Record<string, unknown>) => void
 }) {
-  const entries = Object.entries(value)
-  const rename = (from: string, to: string) => {
-    // Rebuilt in order rather than deleted and re-added, so renaming a key does
-    // not move its row to the bottom under the operator's cursor.
-    onChange(
-      Object.fromEntries(
-        entries.map(([key, held]) => (key === from ? [to, held] : [key, held])),
-      ),
-    )
-  }
+  const entries = useKeyRows(value, onChange)
   return (
     <div className="flex flex-col gap-2">
-      {entries.map(([key, held], index) => (
-        // Keyed by position: the key itself is what the operator is editing, so
-        // keying on it remounts the input on every keystroke and loses focus.
-        <div key={index} className="flex items-center gap-2">
+      {entries.rows.map((row, index) => (
+        <KeyRowFields
+          key={row.id}
+          row={row}
+          entries={entries}
+          label={`Key ${index + 1}`}
+          placeholder="name"
+          removeLabel={`Remove ${row.key || `key ${index + 1}`}`}
+          taken={
+            row.key === ""
+              ? "Name this one too."
+              : "Another entry has this name."
+          }
+          disabled={disabled}
+          className="w-1/3"
+        >
           <input
-            aria-label={`Key ${index + 1}`}
-            value={key}
-            disabled={disabled}
-            placeholder="name"
-            onChange={(event) => rename(key, event.target.value)}
-            className={`w-1/3 font-mono text-xs ${INPUT_CLASS}`}
-          />
-          <input
-            aria-label={`Value for ${key || `key ${index + 1}`}`}
-            value={asText(held)}
-            disabled={disabled}
+            aria-label={`Value for ${row.key || `key ${index + 1}`}`}
+            value={asText(row.held)}
+            // Typing in it would store the nested value as text.
+            disabled={disabled || isRecord(row.held) || Array.isArray(row.held)}
             placeholder="value"
             onChange={(event) =>
-              onChange({ ...value, [key]: fromText(event.target.value) })
+              entries.setHeld(row.id, fromText(event.target.value))
             }
             className={`min-w-0 flex-1 font-mono text-xs ${INPUT_CLASS}`}
           />
-          <IconButton
-            label={`Remove ${key || `key ${index + 1}`}`}
-            isDisabled={disabled}
-            onPress={() => {
-              const { [key]: _removed, ...rest } = value
-              onChange(rest)
-            }}
-          >
-            <FiX aria-hidden="true" className="h-4 w-4" />
-          </IconButton>
-        </div>
+        </KeyRowFields>
       ))}
       <Button
         variant="ghost"
-        isDisabled={disabled || Object.hasOwn(value, "")}
-        onPress={() => onChange({ ...value, "": "" })}
+        isDisabled={disabled || entries.hasBlank}
+        onPress={() => entries.add("")}
       >
         <FiPlus aria-hidden="true" className="h-3.5 w-3.5" /> Add entry
       </Button>
@@ -224,15 +354,15 @@ function FlagRows({
   const known = new Set(options.map((option) => option.key))
   // A key this build has never heard of is shown rather than dropped, and shown
   // as its own editable name so a typo is fixable without leaving the view.
-  const extra = Object.entries(value).filter(([key]) => !known.has(key))
-  const rename = (from: string, to: string) =>
-    onChange(
-      Object.fromEntries(
-        Object.entries(value).map(([key, held]) =>
-          key === from ? [to, held] : [key, held],
-        ),
-      ),
+  const pick = (isKnown: boolean) =>
+    Object.fromEntries(
+      Object.entries(value).filter(([key]) => known.has(key) === isKnown),
     )
+  const extra = useKeyRows(
+    pick(false),
+    (next) => onChange({ ...pick(true), ...next }),
+    known,
+  )
   return (
     <div className="flex flex-col gap-2.5">
       <div className="flex flex-col gap-2.5 sm:grid sm:grid-cols-2 sm:items-start">
@@ -260,35 +390,30 @@ function FlagRows({
           </div>
         ))}
       </div>
-      {extra.map(([key], index) => (
-        // Keyed by position: the key is what is being edited, so keying on it
-        // remounts the input on every keystroke and loses focus.
-        <div key={index} className="flex items-center gap-2">
-          <input
-            aria-label={`Other ${noun} ${index + 1}`}
-            value={key}
-            disabled={disabled}
-            placeholder={`${noun} name`}
-            onChange={(event) => rename(key, event.target.value)}
-            className={`min-w-0 flex-1 font-mono text-xs ${INPUT_CLASS}`}
-          />
-          <IconButton
-            label={`Remove ${key || `${noun} ${index + 1}`}`}
-            isDisabled={disabled}
-            onPress={() => {
-              const { [key]: _removed, ...rest } = value
-              onChange(rest)
-            }}
-          >
-            <FiX aria-hidden="true" className="h-4 w-4" />
-          </IconButton>
-        </div>
+      {extra.rows.map((row, index) => (
+        <KeyRowFields
+          key={row.id}
+          row={row}
+          entries={extra}
+          label={`Other ${noun} ${index + 1}`}
+          placeholder={`${noun} name`}
+          removeLabel={`Remove ${row.key || `${noun} ${index + 1}`}`}
+          taken={
+            known.has(row.key)
+              ? "This one is listed above. Tick it there and remove this."
+              : row.key === ""
+                ? "Name this one too."
+                : "Another entry has this name."
+          }
+          disabled={disabled}
+          className="min-w-0 flex-1"
+        />
       ))}
       <div>
         <Button
           variant="ghost"
-          isDisabled={disabled || Object.hasOwn(value, "")}
-          onPress={() => onChange({ ...value, "": true })}
+          isDisabled={disabled || extra.hasBlank}
+          onPress={() => extra.add(true)}
         >
           <FiPlus aria-hidden="true" className="h-3.5 w-3.5" /> Add another{" "}
           {noun}
@@ -375,6 +500,16 @@ export function GuardrailJsonField({
   const suggestion = jsonFieldSpec(guardrailName, spec)
   const [view, setView] = useState<View>(suggestion ? "fields" : "json")
   const jsonId = useId()
+  const fieldsRef = useRef<HTMLDivElement>(null)
+
+  const chooseView = (next: View) => {
+    // An entry whose name is refused is not in the value, so the JSON would lose it.
+    const refused = [
+      ...(fieldsRef.current?.querySelectorAll("input") ?? []),
+    ].find((input) => input.validity.customError)
+    if (refused) refused.reportValidity()
+    else setView(next)
+  }
 
   // Only where the field has a vocabulary to be missing from, and only while
   // nothing is set: once a key is chosen the operator has answered it.
@@ -412,7 +547,7 @@ export function GuardrailJsonField({
           <Segmented
             label={`How to edit ${label}`}
             value={view}
-            onChange={(next) => setView(next as View)}
+            onChange={(next) => chooseView(next as View)}
             options={[
               { value: "fields", label: "Fields" },
               { value: "json", label: "JSON" },
@@ -432,7 +567,7 @@ export function GuardrailJsonField({
         </p>
       ) : null}
       {view === "fields" && editable ? (
-        <div className="flex flex-col gap-2.5">
+        <div ref={fieldsRef} className="flex flex-col gap-2.5">
           {kind === "flags" ? (
             <FlagRows
               options={options}

@@ -193,6 +193,8 @@ export function LogView({ trace, format }: { trace: Trace; format: Format }) {
                   <LevelChip
                     level={obs.level}
                     returnedError={obs.returnedError}
+                    chip={obs.chip}
+                    failure={obs.recoveredLabel}
                   />
                   {childCount > 0 ? (
                     <span className="shrink-0 text-caption text-subtle">

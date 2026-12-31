@@ -226,7 +226,9 @@ export function AgentRecommendersPage() {
       <ConfirmDialog
         isOpen={pendingRemove !== undefined}
         onOpenChange={(open) => {
-          if (!open) setPendingRemoveId("")
+          if (open) return
+          setPendingRemoveId("")
+          remove.reset()
         }}
         heading="Remove this router?"
         body={

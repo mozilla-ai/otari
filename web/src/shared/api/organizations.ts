@@ -53,6 +53,7 @@ import { fetchAllPaged } from "@/shared/api/paging"
 import {
   AUTOMATIC_FALLBACKS,
   CATALOG,
+  KEYS,
   MODELS,
   NO_RETRY,
   ORGANIZATION_CONTEXT,
@@ -447,6 +448,8 @@ export function useUpdateOrganizationMember() {
       ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+      // The server turns off keys a suspended member or a viewer may not use.
+      void queryClient.invalidateQueries({ queryKey: [KEYS] })
       // The caller may have changed their own role, which is what the page
       // gates its controls on.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
@@ -463,6 +466,8 @@ export function useRemoveOrganizationMember() {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+      // The server turns off keys a suspended member or a viewer may not use.
+      void queryClient.invalidateQueries({ queryKey: [KEYS] })
       // A suspended member keeps their workspace rows, so every roster that
       // resolves a name through the organization list is now stale.
       void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })

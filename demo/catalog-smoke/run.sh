@@ -22,7 +22,7 @@ while [ $# -gt 0 ]; do
     --port) PORT="$2"; shift 2 ;;
     --no-build) BUILD=0; shift ;;
     --reset) RESET=1; shift ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -35,7 +35,7 @@ mkdir -p "$STATE"
 [ -f "$STATE/.gitignore" ] || echo '*' > "$STATE/.gitignore"
 if [ "$RESET" = 1 ]; then
   rm -f "$STATE/otari.db" "$STATE/otari.db-wal" "$STATE/otari.db-shm" "$STATE/seeded" "$STATE/config.yml" \
-    "$STATE/password"
+    "$STATE/password" "$STATE/mail.txt"
 fi
 
 # One master key and one credential-encryption key per state directory, so a
@@ -56,12 +56,16 @@ export OTARI_PROVIDER_ACCOUNT_PEPPER="$(cat "$STATE/provider-account-pepper")"
 
 LAN_IP="$( (ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}') || true)"
 PUBLIC_BASE_URL="http://${LAN_IP:-localhost}:$PORT"
+MAIL_PORT=8026
 
 # The config is written once and then left alone, so a provider key you put in
 # it stays put across runs. --reset writes it fresh.
 if [ ! -f "$STATE/config.yml" ]; then
-  sed "s|__MASTER_KEY__|$MASTER_KEY|; s|__DB__|$STATE/otari.db|; s|__PUBLIC_BASE_URL__|$PUBLIC_BASE_URL|" \
+  sed "s|__MASTER_KEY__|$MASTER_KEY|; s|__DB__|$STATE/otari.db|; s|__PUBLIC_BASE_URL__|$PUBLIC_BASE_URL|; s|__MAIL_PORT__|$MAIL_PORT|" \
     "$HERE/config.template.yml" > "$STATE/config.yml"
+elif grep -q 'mail_transport: console' "$STATE/config.yml"; then
+  echo "$STATE/config.yml has no working mail transport; copy your provider keys out of it and run with --reset" >&2
+  exit 1
 fi
 
 if [ "$BUILD" = 1 ]; then
@@ -70,12 +74,23 @@ if [ "$BUILD" = 1 ]; then
 fi
 
 cd "$ROOT"
-# A wide console for the log file: the logger wraps at 80 columns when it is
-# not a terminal, which cuts a verification link in two.
-COLUMNS=400 uv run otari serve --config "$STATE/config.yml" --host 0.0.0.0 --port "$PORT" > "$STATE/gateway.log" 2>&1 &
+touch "$STATE/mail.txt"
+: > "$STATE/mail.log"
+python3 "$HERE/mail_sink.py" "$MAIL_PORT" "$STATE/mail.txt" >> "$STATE/mail.log" 2>&1 &
+MAIL_SINK=$!
+GATEWAY=
+trap 'kill $GATEWAY "$MAIL_SINK" 2>/dev/null; wait $GATEWAY "$MAIL_SINK" 2>/dev/null' EXIT INT TERM
+# Another process may own the port, so the sink itself has to say it is listening.
+until grep -q '^listening' "$STATE/mail.log"; do
+  if ! kill -0 "$MAIL_SINK" 2>/dev/null; then
+    echo "the mail sink did not start; see $STATE/mail.log" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+uv run otari serve --config "$STATE/config.yml" --host 0.0.0.0 --port "$PORT" > "$STATE/gateway.log" 2>&1 &
 GATEWAY=$!
 echo "$GATEWAY" > "$STATE/gateway.pid"
-trap 'kill "$GATEWAY" 2>/dev/null; wait "$GATEWAY" 2>/dev/null' EXIT INT TERM
 
 READY=0
 for _ in $(seq 1 90); do
@@ -107,7 +122,7 @@ else
   PASSWORD="$(cat "$STATE/password")"
 fi
 if [ ! -f "$STATE/seeded" ]; then
-  OTARI_BASE="http://127.0.0.1:$PORT" OTARI_MASTER_KEY="$MASTER_KEY" OTARI_LOG="$STATE/gateway.log" \
+  OTARI_BASE="http://127.0.0.1:$PORT" OTARI_MASTER_KEY="$MASTER_KEY" OTARI_MAIL="$STATE/mail.txt" \
     OTARI_SMOKE_PASSWORD="$PASSWORD" python3 "$HERE/seed.py"
   date -u +%Y-%m-%dT%H:%M:%SZ > "$STATE/seeded"
 fi
@@ -120,7 +135,8 @@ cat <<EOF
   Public      http://localhost:$PORT/#/models    (signed out)
   Master key  $MASTER_KEY                        (the API credential; header Authorization: Bearer)
   Config      $STATE/config.yml                  (put provider keys here and restart, or add them on Providers)
-  Log         $STATE/gateway.log                 (invitation and verification links land here)
+  Log         $STATE/gateway.log
+  Mail        $STATE/mail.txt                    (invitation and verification links land here)
 
   Sign in as                      password: $PASSWORD
   ───────────────────────────────────────────────────────
