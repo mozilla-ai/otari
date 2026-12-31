@@ -637,6 +637,14 @@ def unreachable_error(url: str, detail: str | None = None) -> SetupError:
     )
 
 
+def may_answer_later(status: int) -> bool:
+    return status in (408, 429) or status >= 500  # noqa: PLR2004
+
+
+def lists_limits(budget: Any) -> bool:
+    return isinstance(budget, dict) and isinstance(budget.get("limits"), list)
+
+
 def own_cap(budget: Any) -> dict[str, Any] | None:
     for limit in budget.get("limits", []) if isinstance(budget, dict) else []:
         if isinstance(limit, dict) and limit.get("scope") == "api_token" and limit.get("limit_usd") is not None:

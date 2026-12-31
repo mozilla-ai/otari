@@ -451,6 +451,13 @@ def test_logout_warns_when_no_key_is_saved_for_the_setup_address(home: Path, rev
     assert "https://earlier.otari.example/keys" not in result.output
 
 
+def test_logout_from_a_named_address_with_no_key_says_so(home: Path) -> None:
+    result = CliRunner().invoke(cli, ["logout", "--url", URL])
+
+    assert result.exit_code == 0, result.output
+    assert f"No key was saved for {URL}" in result.output
+
+
 def test_logout_names_a_key_left_for_another_address_by_its_file(home: Path) -> None:
     """The name under keys/ is not an address: ":" became "_" and the scheme is gone."""
     otari_setup._write_manifest(URL, [], "vendor/model")  # noqa: SLF001
@@ -469,11 +476,12 @@ def test_logout_names_a_key_left_for_another_address_by_its_file(home: Path) -> 
 
 
 class _BudgetClient:
-    def __init__(self, remaining: float, limit: float) -> None:
+    def __init__(self, remaining: float, limit: float, *, status: int = 200) -> None:
         self._limits = [{"scope": "api_token", "remaining_usd": remaining, "limit_usd": limit}]
+        self._status = status
 
     def get(self, url: str, headers: dict[str, str]) -> httpx.Response:
-        return httpx.Response(200, json={"limits": self._limits})
+        return httpx.Response(self._status, json={"limits": self._limits})
 
 
 def test_the_amount_left_moves_after_one_small_request() -> None:
@@ -491,6 +499,27 @@ def test_a_stored_key_with_another_limit_is_not_passed_off_as_the_one_asked_for(
     assert otari_setup._asks_for_other_key(client, URL, KEY, "", True) is not None  # type: ignore[arg-type]  # noqa: SLF001
 
 
+@pytest.mark.parametrize("status", [408, 429, 500, 503])
+def test_a_limit_that_could_not_be_read_because_of_the_server_asks_for_no_new_key(status: int) -> None:
+    """Only a key that may not read its own limit needs replacing; a failing server needs a retry."""
+
+    with pytest.raises(otari_setup.SetupError, match=f"answered HTTP {status}"):
+        otari_setup._asks_for_other_key(_BudgetClient(10, 10, status=status), URL, KEY, "10", False)  # type: ignore[arg-type]  # noqa: SLF001
+
+
+def test_a_limit_that_could_not_be_read_because_of_the_connection_asks_for_no_new_key() -> None:
+    class _Dropped:
+        def get(self, url: str, headers: dict[str, str]) -> httpx.Response:
+            raise httpx.ConnectError("connection dropped")
+
+    with pytest.raises(otari_setup.SetupError, match="Nothing was changed"):
+        otari_setup._asks_for_other_key(_Dropped(), URL, KEY, "10", False)  # type: ignore[arg-type]  # noqa: SLF001
+
+
+def test_a_key_that_may_not_read_its_limit_still_asks_for_a_new_one() -> None:
+    assert otari_setup._asks_for_other_key(_BudgetClient(10, 10, status=403), URL, KEY, "10", False)  # type: ignore[arg-type]  # noqa: SLF001
+
+
 class _Gateway:
     """A stand-in for httpx.Client that answers the routes `otari setup` and `otari status` read."""
 
@@ -502,11 +531,13 @@ class _Gateway:
         spent: float = 0.5,
         models: tuple[str, ...] = ("z-ai/glm-5.3",),
         reads_limit: bool = True,
+        budget_status: int = httpx.codes.OK,
         **_: object,
     ) -> None:
         self.key, self.limit, self.spent, self.models = key, limit, spent, models
         # False is a key without the usage:read scope, which the budget route refuses with a 403.
         self.reads_limit = reads_limit
+        self.budget_status = budget_status
         self.calls: list[str] = []
 
     def __enter__(self) -> "_Gateway":
@@ -521,6 +552,8 @@ class _Gateway:
             return httpx.Response(401, json={"detail": "bad key"})
         if path.endswith("/key/budget") and not self.reads_limit:
             return httpx.Response(403, json={"detail": "This key lacks the usage:read scope"})
+        if path.endswith("/key/budget") and self.budget_status != httpx.codes.OK:
+            return httpx.Response(self.budget_status, json={"detail": "try later"})
         if path.endswith("/key/budget"):
             limits = []
             if self.limit is not None:
@@ -827,6 +860,44 @@ def test_status_counts_a_key_that_may_not_read_its_limit_as_connected(
 
 def _fresh_setup_args() -> list[str]:
     return ["setup", "--url", URL, "--tool", "claude-code", "--no-test", "--no-browser", "--wait"]
+
+
+def test_setup_with_a_limit_stops_on_a_budget_answer_that_is_not_a_working_server(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 500 says nothing about the key's scopes, so it must not start a second approval."""
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch, budget_status=httpx.codes.INTERNAL_SERVER_ERROR)
+    minted: list[object] = []
+    monkeypatch.setattr(otari_setup, "_approve", lambda *a, **k: minted.append(1))
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+
+    result = CliRunner().invoke(cli, [*_fresh_setup_args(), "--limit", "10"])
+
+    assert minted == []
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.output
+    assert "answered HTTP 500" in result.output
+    assert KeyStore(URL).load() == KEY
+
+
+def test_setup_with_a_limit_and_a_key_that_cannot_read_it_asks_for_one_that_can(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    KeyStore(URL).save(KEY)
+    _use_gateway(monkeypatch, reads_limit=False)
+    minted: list[object] = []
+    monkeypatch.setattr(otari_setup, "_require_cli_app", lambda *_: None)
+
+    def approve(*_args: object, **_options: object) -> tuple[str, list[str], str]:
+        minted.append(1)
+        return NEW_KEY, ["inference:run"], ""
+
+    monkeypatch.setattr(otari_setup, "_approve", approve)
+
+    result = CliRunner().invoke(cli, [*_fresh_setup_args(), "--limit", "10"])
+
+    assert minted == [1]
+    assert "may not read its own limit" in result.output
 
 
 def test_setup_again_with_a_working_key_mints_nothing(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2854,6 +2925,15 @@ def test_setup_help_describes_what_a_rerun_does() -> None:
     assert "Already connected" not in result.output
 
 
+def test_setup_help_does_not_promise_that_yes_skips_the_questions() -> None:
+    """On a terminal --yes still opens the tool checklist, so --tool is what to name."""
+    result = CliRunner().invoke(cli, ["setup", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert "never asks a question" not in result.output
+    assert "--tool to skip the checklist" in " ".join(result.output.split())
+
+
 BILLING = "http://localhost:8990/organization/billing?organization=abc"
 UNFUNDED = f"Insufficient funds ($0.00) to serve this request. Add funds at {BILLING}."
 
@@ -2882,6 +2962,21 @@ def test_a_402_without_the_headers_is_read_from_the_wording() -> None:
 
     assert result.no_funds is True
     assert result.funding_url == BILLING
+
+
+@pytest.mark.parametrize("payload", [[{"detail": "x"}], "overloaded", 503, None])
+def test_an_error_body_that_is_not_an_object_is_a_plain_http_answer(payload: Any) -> None:
+    """A proxy can answer with any JSON, and setup has already written the key by this point."""
+
+    class _Client:
+        def post(self, *_: object, **__: object) -> httpx.Response:
+            return httpx.Response(502, json=payload)
+
+    result = otari_setup._test_request(_Client(), URL, KEY, "some/model")  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert result.ok is False
+    assert result.no_funds is False
+    assert result.error
 
 
 def test_another_402_is_not_a_funding_refusal() -> None:
@@ -3636,6 +3731,25 @@ def test_the_approve_path_answers_with_a_redirect_to_the_full_link() -> None:
         server.shutdown()
         server.server_close()
     assert redirect.endswith("/callback")
+
+
+def test_an_idle_connection_does_not_hold_up_the_callback() -> None:
+    import http.client  # noqa: PLC0415
+    import socket  # noqa: PLC0415
+
+    approval = otari_setup.Approval()
+    server, redirect = otari_setup._serve_callback(approval, "https://x.example/")  # noqa: SLF001
+    idle = socket.create_connection(("127.0.0.1", server.server_address[1]))
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+        connection.request("GET", "/callback?code=c&state=s")
+        assert connection.getresponse().status == 200
+        connection.close()
+        assert approval.done.wait(timeout=5)
+    finally:
+        idle.close()
+        server.shutdown()
+        server.server_close()
 
 
 def _wait_out(monkeypatch: pytest.MonkeyPatch, said: list[str], **options: Any) -> None:

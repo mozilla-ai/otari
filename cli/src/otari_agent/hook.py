@@ -484,6 +484,16 @@ def _hook_load_one_origin(files: list[GuardrailFile], root: Path) -> tuple[Guard
     return None
 
 
+_GIT_LOCATION_VARS = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"})
+
+
+def _git_env() -> dict[str, str]:
+    """Inside a Git hook, exported `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` override `cwd`,
+    so they are dropped.
+    """
+    return {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
+
+
 def _hook_collect_changed_paths(repo_root: Path) -> list[str] | None:
     """Claude Code's Stop payload names no files, so Git status is the harness-agnostic ground
     truth, including changes a Bash call made.
@@ -492,6 +502,7 @@ def _hook_collect_changed_paths(repo_root: Path) -> list[str] | None:
         result = subprocess.run(  # noqa: S603 - fixed argv, no shell, explicit cwd
             ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
             cwd=repo_root,
+            env=_git_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",  # not the platform locale default, which is not always UTF-8
@@ -515,6 +526,9 @@ def _hook_collect_changed_paths(repo_root: Path) -> list[str] | None:
             continue
         status, path = token[:2], token[3:]
         paths.append(path)
+        if "R" in status:
+            # A copy leaves its source unchanged; a rename does not.
+            paths.append(tokens[index + 1])
         index += 2 if ("R" in status or "C" in status) else 1
     return paths
 
@@ -605,9 +619,14 @@ def _hook_collect_transcript_commands(transcript_path: Path) -> list[str] | None
 _CODEX_COMMAND_TOOL_NAMES = frozenset({"Bash", "shell", "local_shell", "exec_command"})
 
 
+def _applies_a_patch(command: str) -> bool:
+    # Codex takes either spelling from a shell.
+    return (_CODEX_PATCH_TOOL_NAME in command or "applypatch" in command) and "*** Begin Patch" in command
+
+
 def _hook_collect_codex_transcript_commands(transcript_path: Path) -> list[str] | None:
     """Codex's rollout is JSONL `response_item` records; a Code Mode `exec` call's JS input is kept
-    whole as the command.
+    whole as the command. A command before the last patch never validated it, so it is excluded.
     """
     try:
         lines = transcript_path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -615,6 +634,7 @@ def _hook_collect_codex_transcript_commands(transcript_path: Path) -> list[str] 
         return None
 
     commands: list[str] = []
+    after_last_edit = 0
     for line in lines:
         if not line.strip():
             continue
@@ -628,9 +648,13 @@ def _hook_collect_codex_transcript_commands(transcript_path: Path) -> list[str] 
         if not isinstance(item, dict):
             continue
         item_type = item.get("type")
-        if item_type == "custom_tool_call" and item.get("name") == "exec":
+        if item_type in ("custom_tool_call", "function_call") and item.get("name") == _CODEX_PATCH_TOOL_NAME:
+            after_last_edit = len(commands)
+        elif item_type == "custom_tool_call" and item.get("name") == "exec":
             text = item.get("input")
             if isinstance(text, str) and text:
+                if _applies_a_patch(text):
+                    after_last_edit = len(commands)
                 commands.append(text)
         elif item_type == "function_call" and item.get("name") in _CODEX_COMMAND_TOOL_NAMES:
             raw_arguments = item.get("arguments")
@@ -648,8 +672,10 @@ def _hook_collect_codex_transcript_commands(transcript_path: Path) -> list[str] 
             if isinstance(command, list):
                 command = " ".join(str(part) for part in command)
             if isinstance(command, str) and command:
+                if _applies_a_patch(command):
+                    after_last_edit = len(commands)
                 commands.append(command)
-    return commands
+    return commands[after_last_edit:]
 
 
 # JSONL transcripts tokenize densely (~1.7 chars/token), so these bounds keep the worst case under a
@@ -658,6 +684,7 @@ _HOOK_JUDGE_MAX_DIFF_CHARS = 60_000
 _HOOK_JUDGE_MAX_TRANSCRIPT_CHARS = 40_000
 
 _HOOK_JUDGE_MAX_UNTRACKED_FILE_CHARS = 10_000
+_HOOK_JUDGE_MAX_OMITTED_NAMES = 20
 # 120s was too tight: a trivial `claude -p` call measured over 2 minutes of overhead in one real
 # run.
 _HOOK_JUDGE_TIMEOUT_SECONDS = 300
@@ -762,19 +789,12 @@ def _hook_extract_codex_judge_transcript(transcript_path: Path) -> str:
     return "\n".join(texts)
 
 
-_GIT_LOCATION_VARS = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"})
-
-
 def _hook_list_files(repo_root: Path, *flags: str) -> list[str] | None:
-    """Inside a Git hook, exported `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` override `cwd`,
-    so they are dropped.
-    """
-    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
     try:
         result = subprocess.run(  # noqa: S603 - fixed argv, no shell, explicit cwd
             ["git", "ls-files", *flags, "--exclude-standard", "-z"],
             cwd=repo_root,
-            env=env,
+            env=_git_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -834,24 +854,27 @@ def _hook_render_untracked_file(repo_root: Path, path: str) -> str:
     return f"{header}--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n{body}"
 
 
-def _hook_collect_untracked_diff(repo_root: Path, budget: int) -> str | None:
-    """Whole files only: stops once the next does not fit rather than emitting a fragment a judge
-    would read as the end of the change.
+def _hook_collect_untracked_diff(repo_root: Path, budget: int) -> tuple[str, list[str]] | None:
+    """Whole files only: a file that does not fit is left out rather than emitted as a fragment a
+    judge would read as the end of the change, and its path is reported back.
     """
-    if budget <= 0:
-        return ""
     paths = _hook_untracked_paths(repo_root)
     if paths is None:
         return None
     rendered: list[str] = []
+    omitted: list[str] = []
     used = 0
     for path in paths:
+        if used >= budget:
+            omitted.append(path)
+            continue
         hunk = _hook_render_untracked_file(repo_root, path)
         if used + len(hunk) > budget:
-            break
+            omitted.append(path)
+            continue
         rendered.append(hunk)
         used += len(hunk)
-    return "".join(rendered)
+    return "".join(rendered), omitted
 
 
 class _DiffRange(NamedTuple):
@@ -870,6 +893,7 @@ def _hook_collect_diff(repo_root: Path, diff_range: _DiffRange = _DiffRange()) -
         result = subprocess.run(  # noqa: S603 - fixed argv, no shell, explicit cwd
             ["git", "diff", *diff_range.git_diff_args()],
             cwd=repo_root,
+            env=_git_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -882,11 +906,13 @@ def _hook_collect_diff(repo_root: Path, diff_range: _DiffRange = _DiffRange()) -
     if result.returncode != 0:
         return None
     diff = result.stdout
+    omitted: list[str] = []
     if diff_range.head is None:
         untracked = _hook_collect_untracked_diff(repo_root, _HOOK_JUDGE_MAX_DIFF_CHARS - len(diff))
         if untracked is None:
             return None
-        diff += untracked
+        found, omitted = untracked
+        diff += found
     if len(diff) > _HOOK_JUDGE_MAX_DIFF_CHARS:
         click.echo(
             f"otari: diff is {len(diff):,} characters, over the {_HOOK_JUDGE_MAX_DIFF_CHARS:,} limit; "
@@ -894,6 +920,12 @@ def _hook_collect_diff(repo_root: Path, diff_range: _DiffRange = _DiffRange()) -
             err=True,
         )
         diff = diff[:_HOOK_JUDGE_MAX_DIFF_CHARS] + "\n... (diff truncated)"
+    if omitted:
+        names = ", ".join(omitted[:_HOOK_JUDGE_MAX_OMITTED_NAMES])
+        if len(omitted) > _HOOK_JUDGE_MAX_OMITTED_NAMES:
+            names += f" and {len(omitted) - _HOOK_JUDGE_MAX_OMITTED_NAMES} more"
+        click.echo(f"otari: new files left out of the diff judge gates see, over its limit: {names}.", err=True)
+        diff += f"\n... (new files not shown: {names})"
     return diff
 
 
@@ -1077,8 +1109,8 @@ def _hook_call_claude_p(
 
 
 def _hook_call_codex_exec(codex_path: str, model: str | None, prompt: str, *, deadline: float) -> tuple[str, str]:
-    """`--sandbox read-only` and `--ask-for-approval never` bound what an attempted tool call could
-    do, since Codex cannot drop tool definitions.
+    """`--sandbox read-only` bounds what an attempted tool call could do, since Codex cannot drop
+    tool definitions. `codex exec` is already headless and rejects an approval flag.
     """
     argv = [codex_path, "exec", "-"]
     if model is not None:
@@ -1086,8 +1118,6 @@ def _hook_call_codex_exec(codex_path: str, model: str | None, prompt: str, *, de
     argv += [
         "--sandbox",
         "read-only",
-        "--ask-for-approval",
-        "never",
         "--skip-git-repo-check",
         "--ephemeral",
         "--color",
@@ -1176,13 +1206,29 @@ def _parse_judge_cli(ctx: click.Context, param: click.Parameter, value: str | No
     """
     if value is None:
         return None
-    names = tuple(name.strip() for name in value.split(",") if name.strip())
-    unsupported = [name for name in names if name not in _JUDGE_CLI_BINARY_NAMES]
-    if not names or unsupported:
+    names, _ = _read_judge_cli(value)
+    if names is None:
         raise click.BadParameter(
             f"must be a comma-separated list of: {', '.join(sorted(_JUDGE_CLI_BINARY_NAMES))} (got {value!r})."
         )
     return names
+
+
+def _read_judge_cli(value: str | None) -> tuple[tuple[str, ...] | None, str | None]:
+    """A value outside the backend names runs the harness default rather than failing, because both
+    harnesses read the hook's usage error as a block.
+    """
+    if value is None:
+        return None, None
+    names = tuple(name.strip() for name in value.split(",") if name.strip())
+    unsupported = [name for name in names if name not in _JUDGE_CLI_BINARY_NAMES]
+    if not names or unsupported:
+        return (
+            None,
+            f"ignored the judge CLI list {value!r} (not a list of: "
+            f"{', '.join(sorted(_JUDGE_CLI_BINARY_NAMES))}); using the default for this harness.",
+        )
+    return names, None
 
 
 def _hook_run_judge(
@@ -1733,15 +1779,15 @@ class _HookGroup(click.Group):
         "left unset (Codex's own default model applies) unless given explicitly here."
     ),
 )
+# A string, not the strict parser: Click exits 2 on a bad value, which harnesses read as block.
 @click.option(
     "--judge-cli",
     envvar="OTARI_HOOK_JUDGE_CLI",
     default=None,
-    callback=_parse_judge_cli,
     help=(
         "Comma-separated, ordered judge-gate CLI backend(s) to try (claude, codex, pi); the first one "
         "found on PATH is used. A gate's own judge_cli overrides this; with neither set, defaults to "
-        "whichever CLI --harness itself implies."
+        "whichever CLI --harness itself implies. Any other value runs the default, with a notice."
     ),
 )
 @click.option(
@@ -1775,7 +1821,7 @@ def hook(
     repo_only: bool,
     task_only: bool,
     judge_model: str | None,
-    judge_cli: tuple[str, ...] | None,
+    judge_cli: str | None,
     judge_dry_run: bool,
     max_judges: str | None,
 ) -> None:
@@ -1797,8 +1843,8 @@ def hook(
     Exit code is this harness's own protocol, not otari policy check's:
     Claude Code's and Codex's PreToolUse and Stop hooks both take 0 (proceed)
     or 2 (block, stderr shown to the agent). Never blocks on a problem that is
-    not a required gate failing: a missing or malformed guardrail exits 0,
-    and says so where both the person and the agent can see it.
+    not a required gate failing: a missing or malformed guardrail exits 0 and
+    tells you on screen; the agent is not told.
 
     `--harness` picks which payload and transcript shape is expected, and
     which tool names are read as an edit rather than a command. Codex's own
@@ -1981,6 +2027,9 @@ def hook(
         max_gates, cap_notice = _hook_judge_gate_cap(max_judges)
         if cap_notice is not None:
             load_notice = cap_notice if load_notice is None else f"{load_notice}; {cap_notice}"
+        judge_backends, cli_notice = _read_judge_cli(judge_cli)
+        if cli_notice is not None:
+            load_notice = cli_notice if load_notice is None else f"{load_notice}; {cli_notice}"
         evidence_ns = time.time_ns()
         judge_results = _hook_collect_judge_verdicts(
             spec,
@@ -1989,7 +2038,7 @@ def hook(
                 model=judge_model,
                 dry_run=judge_dry_run,
                 harness=harness,
-                cli_override=judge_cli,
+                cli_override=judge_backends,
                 max_gates=max_gates,
             ),
             runs,

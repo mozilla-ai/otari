@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import shutil
 import subprocess
@@ -21,10 +20,10 @@ from otari_agent._pi_tools import (
 from otari_agent.claude_code_paths import claude_user_settings_path
 from otari_agent.domain.types import CommandGate, PathGate, PolicySpec
 from otari_agent.hook import (
-    _GIT_LOCATION_VARS,
     GUARDRAIL_DIR,
     GUARDRAIL_FILE,
     GuardrailOrigin,
+    _git_env,
     _guardrail_moved_notice,
     _hook_discover_guardrail_files,
     _hook_find_repo_root,
@@ -201,12 +200,11 @@ def _hook_git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None
     """Inside a Git hook, exported `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` override `cwd`,
     so they are dropped.
     """
-    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
     try:
         return subprocess.run(  # noqa: S603 - fixed program, no shell, explicit cwd
             ["git", *args],
             cwd=root,
-            env=env,
+            env=_git_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",

@@ -95,6 +95,8 @@ def serve_callback(approval: Approval, onward: str, *, choosing: bool = False) -
     import http.server  # noqa: PLC0415 - only an approval needs a server; every other command skips the import
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        timeout = 10  # A browser preconnect may never send a request.
+
         def do_GET(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path == "/approve" and approval.authorize_url:
@@ -130,7 +132,7 @@ def serve_callback(approval: Approval, onward: str, *, choosing: bool = False) -
         def log_message(self, *_: Any) -> None:
             return
 
-    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}/callback"
 

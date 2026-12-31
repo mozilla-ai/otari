@@ -393,6 +393,78 @@ def test_stop_event_collects_code_mode_exec_snippets_from_the_transcript(
     assert captured["commands"] == [snippet]
 
 
+_PATCH = "*** Begin Patch\n*** Update File: src/app.py\n*** End Patch"
+_PATCH_SNIPPET = f"await tools.apply_patch(`{_PATCH}`)"
+
+
+@pytest.mark.parametrize(
+    ("edit", "kept"),
+    [
+        ({"type": "custom_tool_call", "name": "apply_patch", "input": _PATCH}, ["ls"]),
+        ({"type": "custom_tool_call", "name": "exec", "input": _PATCH_SNIPPET}, [_PATCH_SNIPPET, "ls"]),
+        (
+            {
+                "type": "function_call",
+                "name": "shell",
+                "arguments": json.dumps({"command": ["apply_patch", _PATCH]}),
+            },
+            [f"apply_patch {_PATCH}", "ls"],
+        ),
+        (
+            {
+                "type": "function_call",
+                "name": "shell",
+                "arguments": json.dumps({"command": f"applypatch <<'EOF'\n{_PATCH}\nEOF"}),
+            },
+            ["applypatch <<'EOF'\nEOF\n", "ls"],
+        ),
+        (
+            {
+                "type": "function_call",
+                "name": "shell",
+                "arguments": json.dumps({"command": "rg -F '*** Begin Patch' src"}),
+            },
+            ["make", "rg -F '*** Begin Patch' src", "ls"],
+        ),
+    ],
+    ids=["patch-tool", "code-mode", "shell", "shell-alias", "search-for-the-marker"],
+)
+def test_stop_event_counts_only_codex_commands_after_the_last_edit(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, tmp_path: Path, edit: dict[str, Any], kept: list[str]
+) -> None:
+    """A command run before the final patch never saw the change."""
+
+    def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    transcript = tmp_path / "rollout.jsonl"
+    transcript.write_text(
+        "\n".join(
+            [
+                _response_item(
+                    {"type": "function_call", "name": "shell", "arguments": json.dumps({"command": "make"})}
+                ),
+                _response_item(edit),
+                _response_item({"type": "function_call", "name": "shell", "arguments": json.dumps({"command": "ls"})}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    captured: dict[str, Any] = {}
+
+    def fake_check(spec: PolicySpec, **kwargs: Any) -> PolicyCheckResult:
+        captured.update(kwargs)
+        return _verdict({"blocked": False, "results": []})
+
+    monkeypatch.setattr(hook_cli, "check_policy", fake_check)
+    payload = {"hook_event_name": "Stop", "cwd": str(repo), "transcript_path": str(transcript)}
+    result = _invoke(payload)
+    assert result.exit_code == 0, result.output
+    assert captured["commands"] == kept
+
+
 def test_stop_event_skips_a_malformed_codex_transcript_line(
     monkeypatch: pytest.MonkeyPatch, repo: Path, tmp_path: Path
 ) -> None:

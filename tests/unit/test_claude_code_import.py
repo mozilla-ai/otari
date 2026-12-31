@@ -1059,6 +1059,10 @@ def test_a_path_with_an_underscore_names_the_project_claude_code_names() -> None
     assert project_label("/Users/alice/my_project/app", "box") == scanned == "box:my-project-app"
 
 
+def test_a_home_with_an_at_sign_is_still_left_out_of_the_label() -> None:
+    assert session_label("-home-j-corp-app", "box", home=Path("/home/j@corp")) == "box:app"
+
+
 def test_a_listed_project_name_is_not_stripped_of_the_home_prefix_twice() -> None:
     """A listed name has the prefix gone already, so passing it back must not shorten it again."""
     path = str(_HOME / "Users" / "alice" / "work" / "acme")

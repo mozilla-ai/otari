@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import click
 import httpx
 import pytest
 from click.testing import CliRunner
@@ -316,6 +317,21 @@ def test_a_plugin_that_cannot_take_its_key_is_not_left_installed(
     assert "routing" not in _manifest(home)
 
 
+def test_a_second_on_that_fails_leaves_the_working_plugin_alone(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    """The plugin already worked before this run, and the record still says routing is on."""
+    serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "claude-code"]).exit_code == 0
+    tools.failing.add("claude plugin configure")
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "claude-code"])
+
+    assert result.exit_code != 0
+    assert tools.plugins == {"otari-router@otari"}
+    assert json.loads(CliRunner().invoke(status, ["--json"]).output)["routing"] == ["claude-code"]
+
+
 def test_a_second_on_still_lets_off_remove_what_the_first_added(
     home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
 ) -> None:
@@ -362,6 +378,44 @@ def test_a_key_without_router_access_is_replaced_after_approval(
     assert json.loads(configure[-1] or "")["otari_api_key"] == NEW_KEY
 
 
+def test_a_key_approved_without_router_access_is_revoked_before_the_error(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live key nobody stores is never revoked by logout, so the failed approval takes it back."""
+    gateway = serve(Gateway(scoped=False))
+
+    def approve(*_: Any, **options: Any) -> tuple[str, list[str], str]:
+        return NEW_KEY, ["inference:run"], ""
+
+    monkeypatch.setattr(otari_routing, "approve_key", approve)
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
+
+    assert result.exit_code == 1, result.output
+    assert "no access to the subagent router" in result.output
+    assert gateway.revoked == [NEW_KEY]
+    assert KeyStore(URL).load() == KEY
+
+
+def test_a_key_approved_without_router_access_says_where_to_revoke_it_when_that_fails(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve(Gateway(scoped=False, revokes=False))
+
+    def approve(*_: Any, **options: Any) -> tuple[str, list[str], str]:
+        return NEW_KEY, ["inference:run"], "https://api.otari.example/keys"
+
+    monkeypatch.setattr(otari_routing, "approve_key", approve)
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
+
+    assert result.exit_code == 1, result.output
+    assert NEW_KEY not in result.output
+    assert "https://api.otari.example/keys" in result.output
+
+
 @pytest.mark.parametrize(
     ("limit", "remaining", "asked"),
     [(10, 0.2, "0.20"), (10, 5.001, "5.01"), (10, 10, "10.00"), (10, 0, "0.01"), (10, -0.5, "0.01")],
@@ -390,6 +444,60 @@ def test_the_replacement_key_is_asked_for_what_is_left_not_the_old_limit(
 
     assert result.exit_code == 0, result.output
     assert approved[0]["limit"] == asked
+
+
+@pytest.mark.parametrize("body", ["[]", "{}", '"x"', '{"limits": 5}', "not json"])
+def test_a_limit_in_an_unreadable_answer_is_not_taken_for_no_limit(body: str) -> None:
+    client = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, text=body)))
+
+    with client, pytest.raises(click.ClickException, match="cannot read"):
+        otari_routing._own_limit(client, URL, KEY, lambda *_: None)  # noqa: SLF001
+
+
+def test_a_key_that_cannot_read_its_limit_is_told_to_set_one_on_the_page(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = serve(Gateway(scoped=False))
+    gateway.statuses["/key/budget"] = 403
+    approved: list[dict[str, Any]] = []
+
+    def approve(*_: Any, **options: Any) -> tuple[str, list[str], str]:
+        approved.append(options)
+        return NEW_KEY, ["inference:run", "agents:write"], ""
+
+    monkeypatch.setattr(otari_routing, "approve_key", approve)
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
+
+    assert result.exit_code == 0, result.output
+    assert approved[0]["limit"] is None
+    assert "cannot read its own spending limit" in result.output
+
+
+@pytest.mark.parametrize("status", [408, 429, 500, 503])
+def test_a_limit_that_cannot_be_read_right_now_asks_for_no_new_key(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """Going on would replace a capped key with one that has no limit."""
+    gateway = serve(Gateway(scoped=False))
+    gateway.statuses["/key/budget"] = status
+    approved: list[int] = []
+
+    def approve(*_: Any, **__: Any) -> tuple[str, list[str], str]:
+        approved.append(1)
+        return NEW_KEY, ["inference:run", "agents:write"], ""
+
+    monkeypatch.setattr(otari_routing, "approve_key", approve)
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
+
+    result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
+
+    assert result.exit_code != 0
+    assert approved == []
+    assert f"answered HTTP {status} for this key's spending limit" in result.output
+    assert KeyStore(URL).load() == KEY
+    assert gateway.revoked == []
 
 
 @pytest.mark.parametrize("status", [429, 500, 503])
@@ -462,6 +570,48 @@ def test_a_new_key_is_not_handed_to_a_plugin_that_was_never_installed(home: Path
     assert tools.calls == []
 
 
+def test_a_pi_remove_that_fails_keeps_the_record_and_says_so(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "pi"]).exit_code == 0
+
+    def remove_fails(argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ["pi", "remove"]:
+            return subprocess.CompletedProcess(argv, 1, "", "permission denied")
+        return tools(argv, **options)
+
+    monkeypatch.setattr(otari_routing, "_run", remove_fails)
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert "Could not fully remove routing from pi" in result.output
+    assert "Removing npm:@mozilla-ai/pi-otari from pi failed" in result.output
+    assert "pi" in _manifest(home)["routing"]
+    assert _pi_settings(home).get("packages") == list(otari_routing.PI_EXTENSIONS)
+
+
+def test_a_pi_remove_that_fails_on_a_package_already_gone_does_not_block_off(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A package removed by hand is not worth keeping the record for."""
+    serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "pi"]).exit_code == 0
+    (home / "pi" / "settings.json").write_text(json.dumps({"packages": []}))
+
+    def remove_fails(argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ["pi", "remove"]:
+            return subprocess.CompletedProcess(argv, 1, "", "package not installed")
+        return tools(argv, **options)
+
+    monkeypatch.setattr(otari_routing, "_run", remove_fails)
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert result.exit_code == 0, result.output
+    assert "pi" not in (_manifest(home).get("routing") or {})
+
+
 def test_logout_turns_routing_off(home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]) -> None:
     serve(Gateway())
     CliRunner().invoke(routing, ["on", "--tool", "claude-code"])
@@ -471,6 +621,85 @@ def test_logout_turns_routing_off(home: Path, tools: Tools, serve: Callable[[Gat
     assert result.exit_code == 0, result.output
     assert ["claude", "plugin", "uninstall", "otari-router@otari", "--json"] in tools.argvs()
     assert "Subagent routing is off in Claude Code." in result.output
+
+
+def test_logout_does_not_report_off_for_a_tool_it_could_not_clean(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plugin is still installed, and logout deletes the record that would remove it."""
+    serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "claude-code"]).exit_code == 0
+    installed = set(tools.plugins)
+
+    def uninstall_fails(argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        if argv[:3] == ["claude", "plugin", "uninstall"]:
+            return subprocess.CompletedProcess(argv, 1, "", "still in use")
+        return tools(argv, **options)
+
+    monkeypatch.setattr(otari_routing, "_run", uninstall_fails)
+
+    result = CliRunner().invoke(logout, [], catch_exceptions=False)
+
+    assert "Subagent routing is off in" not in result.output
+    assert "Could not fully remove routing from Claude Code" in result.output
+    assert "Finish it with: claude plugin uninstall otari-router@otari" in result.output
+    assert "Finish it with: claude plugin marketplace remove otari" in result.output
+    assert set(tools.plugins) == installed
+
+
+def test_logout_names_the_pi_command_when_it_could_not_remove_a_package(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "pi"]).exit_code == 0
+
+    def remove_fails(argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ["pi", "remove"]:
+            return subprocess.CompletedProcess(argv, 1, "", "permission denied")
+        return tools(argv, **options)
+
+    monkeypatch.setattr(otari_routing, "_run", remove_fails)
+
+    result = CliRunner().invoke(logout, [], catch_exceptions=False)
+
+    assert "Subagent routing is off in" not in result.output
+    for extension in otari_routing.PI_EXTENSIONS:
+        assert f"Finish it with: pi remove {extension}" in result.output
+
+
+def test_logout_still_revokes_the_key_when_claude_cannot_be_started(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "claude-code"]).exit_code == 0
+
+    def broken(argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        raise OSError("Exec format error")
+
+    monkeypatch.setattr(otari_routing, "_run", broken)
+
+    result = CliRunner().invoke(logout, [])
+
+    assert result.exit_code == 0, result.output
+    assert KeyStore(URL).load() is None
+    assert gateway.revoked == [KEY]
+    assert "Finish it with: claude plugin uninstall otari-router@otari" in result.output
+
+
+def test_logout_still_revokes_the_key_when_pi_settings_cannot_be_read(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
+) -> None:
+    gateway = serve(Gateway())
+    assert CliRunner().invoke(routing, ["on", "--tool", "pi"]).exit_code == 0
+    (home / "pi" / "settings.json").write_text("{not json")
+
+    result = CliRunner().invoke(logout, [])
+
+    assert result.exit_code == 0, result.output
+    assert KeyStore(URL).load() is None
+    assert gateway.revoked == [KEY]
+    for extension in otari_routing.PI_EXTENSIONS:
+        assert f"Finish it with: pi remove {extension}" in result.output
 
 
 def _without(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
@@ -670,6 +899,28 @@ def test_on_counts_a_marketplace_list_it_cannot_read_as_known(
     assert tools.marketplaces == {"otari"}
 
 
+def test_on_counts_a_plugin_list_it_cannot_read_as_preinstalled(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keeping a plugin Otari installed beats removing one the user already had."""
+    serve(Gateway())
+    tools.plugins.add(otari_routing.PLUGIN)
+
+    def list_fails(argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        if argv[:3] == ["claude", "plugin", "list"]:
+            return subprocess.CompletedProcess(argv, 1, "", "unknown option --json")
+        return tools(argv, **options)
+
+    monkeypatch.setattr(otari_routing, "_run", list_fails)
+
+    assert CliRunner().invoke(routing, ["on", "--tool", "claude-code"]).exit_code == 0
+    monkeypatch.setattr(otari_routing, "_run", tools)
+    result = CliRunner().invoke(routing, ["off"], catch_exceptions=False)
+
+    assert result.exit_code == 0, result.output
+    assert otari_routing.PLUGIN in tools.plugins
+
+
 def test_logout_removes_the_marketplace_routing_added(
     home: Path, tools: Tools, serve: Callable[[Gateway], Gateway]
 ) -> None:
@@ -727,6 +978,30 @@ def test_a_pi_otari_the_user_already_had_is_neither_reinstalled_nor_removed(
     assert ["pi", "install", "npm:@mozilla-ai/pi-otari"] not in tools.argvs()
     assert ["pi", "remove", "npm:@mozilla-ai/pi-otari"] not in tools.argvs()
     assert entry in _pi_settings(home)["packages"]
+
+
+def test_a_pi_install_that_half_succeeds_leaves_the_rest_for_off_to_remove(
+    home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next `on` skips the extension already there, so nothing would ever record it."""
+    serve(Gateway())
+
+    def second_install_fails(argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        if argv[:3] == ["pi", "install", otari_routing.PI_EXTENSIONS[1]]:
+            return subprocess.CompletedProcess(argv, 1, "", "no network")
+        return tools(argv, **options)
+
+    monkeypatch.setattr(otari_routing, "_run", second_install_fails)
+
+    failed = CliRunner().invoke(routing, ["on", "--tool", "pi"])
+
+    assert failed.exit_code != 0, failed.output
+    monkeypatch.setattr(otari_routing, "_run", tools)
+
+    result = CliRunner().invoke(routing, ["off"])
+
+    assert result.exit_code == 0, result.output
+    assert _pi_settings(home).get("packages") == []
 
 
 def test_a_pi_otari_routing_installed_stays_once_setup_has_configured_pi(
