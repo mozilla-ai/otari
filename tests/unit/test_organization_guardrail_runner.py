@@ -317,13 +317,25 @@ async def test_work_given_up_before_its_thread_starts_never_runs_and_frees_its_p
 ) -> None:
     _setting(monkeypatch, 2)
     released = threading.Event()
+    started = asyncio.Event()
+    started_count = 0
+    count_lock = threading.Lock()
     ran: list[str] = []
+    loop = asyncio.get_running_loop()
+
+    def _hold() -> None:
+        nonlocal started_count
+        with count_lock:
+            started_count += 1
+            if started_count == 3:
+                loop.call_soon_threadsafe(started.set)
+        released.wait(5.0)
+
     holders = [
-        asyncio.create_task(runner._in_a_thread(lambda: released.wait(5.0), organization_id=uuid.uuid4(), seconds=5.0))
-        for _ in range(3)
+        asyncio.create_task(runner._in_a_thread(_hold, organization_id=uuid.uuid4(), seconds=5.0)) for _ in range(3)
     ]
     try:
-        await asyncio.sleep(0.2)
+        await asyncio.wait_for(started.wait(), 2.0)
         with pytest.raises(TimeoutError):
             await runner._in_a_thread(lambda: ran.append("queued"), organization_id=ORGANIZATION_ID, seconds=0.1)
         places = _places(ORGANIZATION_ID)
