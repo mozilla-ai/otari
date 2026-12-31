@@ -103,6 +103,9 @@ export function McpMemberServers({
     (server) => isPersonal(server) && !connections.has(server.id),
   )
   const isReading = isLoading || (mine.isPending && !mine.data)
+  // The failed read may hide a connection, so "none yet" is not claimed.
+  const isUnknown =
+    mine.data === undefined && used.length === 0 && connectable.length > 0
 
   const connectButton = (
     <Button
@@ -138,7 +141,7 @@ export function McpMemberServers({
 
       {isReading ? (
         <p className="text-caption">Reading your servers…</p>
-      ) : used.length === 0 ? (
+      ) : isUnknown ? null : used.length === 0 ? (
         <div className="flex flex-col items-center gap-4 px-4 py-12 text-center">
           <div className="flex flex-col gap-1">
             <h2 className="text-title">No servers yet</h2>

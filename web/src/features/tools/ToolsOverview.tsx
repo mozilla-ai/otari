@@ -5,7 +5,10 @@ import { Dot } from "@/design-system/indicators/Dot"
 import { Collection } from "@/design-system/layout/Collection"
 import { useIsOrganizationManager } from "@/features/organization/access"
 import type { ToolsView } from "@/features/tools/ToolsFrame"
-import { useWorkspaceToolState } from "@/features/tools/useWorkspaceToolState"
+import {
+  isServedByOrganization,
+  useWorkspaceToolState,
+} from "@/features/tools/useWorkspaceToolState"
 import { useDeploymentOperator } from "@/shared/api/organizations"
 import {
   useTools,
@@ -85,7 +88,10 @@ export function ToolsOverview() {
     })
     const offered = unread(tools, false)
     if (offered) return unknown(offered)
-    if (!tool?.available) {
+    if (
+      !tool?.available &&
+      !isServedByOrganization(toolId, inWorkspace(toolId))
+    ) {
       return {
         id: toolId,
         name,
@@ -114,14 +120,17 @@ export function ToolsOverview() {
     }
     const switched = unread(here, true)
     if (switched) return unknown(switched)
-    return isOnHere
+    // Switched on is not enough: a key nothing can use still keeps it off.
+    const answer = inWorkspace(toolId)
+    const blocked = answer?.enabled === false ? answer.reason : null
+    return isOnHere && !blocked
       ? { id: toolId, name, state: "On", tone: "on", line: does, to }
       : {
           id: toolId,
           name,
           state: "Off",
           tone: "off",
-          line: `No agent in ${workspace} can use it yet. ${does}`,
+          line: `${(isOnHere && blocked) || `No agent in ${workspace} can use it yet.`} ${does}`,
           to,
         }
   }

@@ -9,7 +9,10 @@ import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
 import { DisclosureRow } from "@/design-system/navigation/DisclosureRow"
 import { DocsLink } from "@/design-system/navigation/DocsLink"
 import { settingInputId } from "@/features/tools/ToolSettingRows"
-import type { WorkspaceToolState } from "@/features/tools/useWorkspaceToolState"
+import {
+  isServedByOrganization,
+  type WorkspaceToolState,
+} from "@/features/tools/useWorkspaceToolState"
 
 /**
  * The declaration a client sends, as a value to take.
@@ -75,7 +78,9 @@ function statusOf(
   unavailableSummary: string,
   inWorkspace: WorkspaceToolState | undefined,
 ): { label: string; isOn: boolean } {
-  if (!tool.available) return { label: unavailableSummary, isOn: false }
+  if (!tool.available && !isServedByOrganization(tool.id, inWorkspace)) {
+    return { label: unavailableSummary, isOn: false }
+  }
   if (!inWorkspace) return { label: "Available", isOn: true }
   if (inWorkspace.enabled === null) {
     return {
@@ -140,7 +145,9 @@ export function ToolStatusRow({
   // is the only thing on this page that changes the list.
   const alsoAccepted = tool.accepted_types.filter((type) => type !== tool.id)
   const status = statusOf(tool, unavailableSummary, inWorkspace)
-  const isOffHere = tool.available && inWorkspace?.enabled === false
+  const isAvailable =
+    tool.available || isServedByOrganization(tool.id, inWorkspace)
+  const isOffHere = isAvailable && inWorkspace?.enabled === false
 
   return (
     <div>
@@ -173,7 +180,7 @@ export function ToolStatusRow({
           ) : null}
           {/* Absent rather than empty when the tool is available: there is no
               reason to give. */}
-          {tool.available ? null : (
+          {isAvailable ? null : (
             <SettingRow
               isNested
               label="Why unavailable"

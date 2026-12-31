@@ -89,11 +89,7 @@ export function DefinitionDialog({
     (candidate) => candidate.guardrail_name === guardrailName,
   )
   const layout = createFieldLayout(spec)
-  // Unreadable secrets are no secrets to keep: the form asks for them again.
-  const held =
-    definition?.secrets_decryptable === false
-      ? new Set<string>()
-      : heldSecrets(definition)
+  const held = heldSecrets(definition)
   const fields = definitionFieldSpecs(layout.fields, held)
   const advanced = definitionFieldSpecs(layout.advanced, held)
   const specs = [...fields, ...advanced]
@@ -118,11 +114,10 @@ export function DefinitionDialog({
   // succeed on a deployment whose secret key has moved.
   const argumentsChanged =
     definition !== undefined &&
-    (definition.secrets_decryptable === false ||
-      JSON.stringify(kwargs) !==
-        JSON.stringify(
-          buildCreateKwargs(specs, seedParameters(specs, seed).values, held),
-        ))
+    JSON.stringify(kwargs) !==
+      JSON.stringify(
+        buildCreateKwargs(specs, seedParameters(specs, seed).values, held),
+      )
   const needsSecretsAgain =
     definition !== undefined &&
     argumentsChanged &&

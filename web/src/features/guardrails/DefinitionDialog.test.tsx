@@ -494,6 +494,55 @@ describe("DefinitionDialog, editing one", () => {
     })
   })
 
+  it.each([
+    ["still loading", undefined, true],
+    ["failed to load", {}, false],
+  ])(
+    "renames without touching the stored arguments when the catalog %s",
+    async (_state, catalog, isCatalogPending) => {
+      const calls = mockApi()
+      renderDialog({
+        definition: stored({ create_secrets: {}, secrets_decryptable: false }),
+        catalog,
+        isCatalogPending,
+      })
+      const user = userEvent.setup()
+
+      await user.clear(dialog().getByLabelText("Name"))
+      await user.type(dialog().getByLabelText("Name"), "eu-lakera")
+      await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
+
+      await waitFor(() =>
+        expect(calls.some((call) => call.method === "PATCH")).toBe(true),
+      )
+      expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({
+        name: "eu-lakera",
+      })
+    },
+  )
+
+  it("sends the typed key with a rename", async () => {
+    const calls = mockApi()
+    renderDialog({ definition: stored() })
+    const user = userEvent.setup()
+
+    await user.clear(dialog().getByLabelText("Name"))
+    await user.type(dialog().getByLabelText("Name"), "eu-lakera")
+    await user.type(dialog().getByLabelText("Api key"), "typed-again")
+    await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
+
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "PATCH")).toBe(true),
+    )
+    expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({
+      name: "eu-lakera",
+      create_kwargs: {
+        api_key: "typed-again",
+        endpoint: "https://api.lakera.ai",
+      },
+    })
+  })
+
   it("asks for the key again when the stored one cannot be read", async () => {
     const calls = mockApi()
     renderDialog({

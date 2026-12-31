@@ -90,7 +90,8 @@ export function McpServerLogoDialog({
   const save = useSetWorkspaceMcpServerLogo()
   const remove = useRemoveWorkspaceMcpServerLogo()
   const current: McpLogoTile = logo?.logo_tile ?? "auto"
-  const [tile, setTile] = useState<McpLogoTile>(current)
+  const [picked, setPicked] = useState<McpLogoTile | undefined>(undefined)
+  const tile: McpLogoTile = picked ?? current
   const [upload, setUpload] = useState<PreparedLogo>()
   const [uploadError, setUploadError] = useState("")
   const [isPreparing, setPreparing] = useState(false)
@@ -117,7 +118,7 @@ export function McpServerLogoDialog({
     setPreparing(false)
     setUpload(undefined)
     setUploadError("")
-    setTile(current)
+    setPicked(undefined)
     save.reset()
     remove.reset()
     onOpenChange(false)
@@ -238,7 +239,7 @@ export function McpServerLogoDialog({
             options={TILES}
             isDisabled={isBusy}
             description="Auto adds one only on the theme where the logo would fade out."
-            onChange={(next) => setTile(next as McpLogoTile)}
+            onChange={(next) => setPicked(next as McpLogoTile)}
           />
         </div>
       </DialogSection>

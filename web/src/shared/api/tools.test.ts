@@ -9,6 +9,7 @@ import {
   useMcpCatalogServers,
 } from "@/shared/api/mcpCatalog"
 import { workspaceMcpScope } from "@/shared/api/mcpServerScope"
+import { useDeleteOrganizationMcpServer } from "@/shared/api/organizationMcpServers"
 import { useSwitchOrganization } from "@/shared/api/organizations"
 import { ORGANIZATION_CONTEXT } from "@/shared/api/queryKeys"
 import {
@@ -19,7 +20,11 @@ import {
   useMyMcpConnections,
   useMyMcpServerTools,
   useRemoveMcpServerConnection,
+  useSetSandboxCredential,
+  useSetWorkspaceWebSearchConfig,
+  useTools,
   useWorkspaceMcpServers,
+  useWorkspaceWebSearchConfig,
 } from "@/shared/api/tools"
 import { organizationContext } from "@/tests/fixtures"
 
@@ -251,4 +256,83 @@ describe("the MCP page's workspace reads", () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(reads).toHaveLength(6)
   })
+})
+
+/** Counts the reads of each path, whatever they answer. */
+function countReads() {
+  const { wrapper } = setup()
+  const reads = (path: string) =>
+    vi
+      .mocked(globalThis.fetch)
+      .mock.calls.filter(
+        ([input, init]) =>
+          (init?.method ?? "GET") === "GET" &&
+          new URL(String(input), "http://localhost").pathname.endsWith(path),
+      ).length
+  return { wrapper, reads }
+}
+
+it("reads the tool list again after a sandbox key is saved", async () => {
+  const { wrapper, reads } = countReads()
+  const { result } = renderHook(
+    () => ({ tools: useTools(), save: useSetSandboxCredential() }),
+    { wrapper },
+  )
+  await waitFor(() => expect(result.current.tools.isSuccess).toBe(true))
+  expect(reads("/tools")).toBe(1)
+
+  await act(() => result.current.save.mutateAsync({ api_key: "e2b" }))
+  await waitFor(() => expect(reads("/tools")).toBe(2))
+})
+
+it("reads the catalog again after an organization server is deleted", async () => {
+  const { wrapper, reads } = countReads()
+  const { result } = renderHook(
+    () => ({
+      popular: useMcpCatalogPopular("w-1"),
+      remove: useDeleteOrganizationMcpServer(),
+    }),
+    { wrapper },
+  )
+  await waitFor(() => expect(result.current.popular.isSuccess).toBe(true))
+  const before = reads("/popular")
+  expect(before).toBeGreaterThan(0)
+
+  await act(() => result.current.remove.mutateAsync("s-1"))
+  await waitFor(() => expect(reads("/popular")).toBe(before + 1))
+})
+
+it("keeps a saved web search row over an older read that answers late", async () => {
+  const { wrapper } = setup()
+  let answerRead = () => {}
+  const late = new Promise<void>((resolve) => {
+    answerRead = resolve
+  })
+  let reads = 0
+  vi.mocked(globalThis.fetch).mockImplementation(async (_input, init) => {
+    if (init?.method === "PUT") return Response.json({ max_results: 9 })
+    reads += 1
+    if (reads > 1) await late
+    return Response.json({ max_results: 1 })
+  })
+  const { result } = renderHook(
+    () => ({
+      row: useWorkspaceWebSearchConfig("w-1"),
+      save: useSetWorkspaceWebSearchConfig(),
+    }),
+    { wrapper },
+  )
+  await waitFor(() => expect(result.current.row.isSuccess).toBe(true))
+  act(() => void result.current.row.refetch())
+  await waitFor(() => expect(reads).toBe(2))
+
+  await act(() =>
+    result.current.save.mutateAsync({
+      workspaceId: "w-1",
+      body: { enabled: true, max_results: 9 },
+    }),
+  )
+  await act(async () => answerRead())
+
+  expect(result.current.row.data?.max_results).toBe(9)
 })

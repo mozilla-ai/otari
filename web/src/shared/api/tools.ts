@@ -140,6 +140,9 @@ function useSandboxCredentialWrite<TVariables>(
       queryClient.setQueryData<ToolSettingsResponse>([TOOL_SETTINGS], (old) =>
         old ? { ...old, sandbox_credential: credential } : old,
       )
+      // A hosted sandbox runs only with a key.
+      void queryClient.invalidateQueries({ queryKey: [TOOLS] })
+      invalidateWorkspaceToolAnswers(queryClient)
     },
   })
 }
@@ -450,6 +453,25 @@ export function useDeleteOrganizationGuardrail() {
   })
 }
 
+/**
+ * Seeds a policy row with what a write to it answered. A read sent before the
+ * write could still land after it and put the old row back, so it is dropped.
+ */
+async function storePolicyRow(
+  queryClient: QueryClient,
+  workspaceId: string,
+  row: "code-execution-policy" | "web-search",
+  data: unknown,
+) {
+  const queryKey = [WORKSPACES, workspaceId, row]
+  await queryClient.cancelQueries({ queryKey })
+  queryClient.setQueryData(queryKey, data)
+  // What the workspace's requests may use follows the stored row.
+  void queryClient.invalidateQueries({
+    queryKey: playgroundToolsKey(workspaceId),
+  })
+}
+
 export function useWorkspaceCodeExecutionPolicy(workspaceId: string | null) {
   return useQuery({
     queryKey: [WORKSPACES, workspaceId, "code-execution-policy"],
@@ -462,6 +484,19 @@ export function useWorkspaceCodeExecutionPolicy(workspaceId: string | null) {
     staleTime: 60_000,
   })
 }
+
+/** The stored policy as last read or written, for building a PUT body. */
+export const workspaceCodeExecutionPolicyRow = (
+  queryClient: QueryClient,
+  workspaceId: string | null,
+): WorkspaceCodeExecutionPolicy | undefined =>
+  workspaceId === null
+    ? undefined
+    : queryClient.getQueryData<WorkspaceCodeExecutionPolicy>([
+        WORKSPACES,
+        workspaceId,
+        "code-execution-policy",
+      ])
 
 export function useSetWorkspaceCodeExecutionPolicy() {
   const queryClient = useQueryClient()
@@ -477,17 +512,8 @@ export function useSetWorkspaceCodeExecutionPolicy() {
         `/workspaces/${encodeURIComponent(workspaceId)}/code-execution-policy`,
         { method: "PUT", body: JSON.stringify(body) },
       ),
-    onSuccess: (data, { workspaceId }) => {
-      // Same as the web-search write above: the response is the stored row.
-      queryClient.setQueryData(
-        [WORKSPACES, workspaceId, "code-execution-policy"],
-        data,
-      )
-      // What the workspace's requests may use follows the stored row.
-      void queryClient.invalidateQueries({
-        queryKey: playgroundToolsKey(workspaceId),
-      })
-    },
+    onSuccess: (data, { workspaceId }) =>
+      storePolicyRow(queryClient, workspaceId, "code-execution-policy", data),
   })
 }
 
@@ -502,14 +528,8 @@ export function useClearWorkspaceCodeExecutionPolicy() {
         `/workspaces/${encodeURIComponent(workspaceId)}/code-execution-policy`,
         { method: "DELETE" },
       ),
-    onSuccess: (_data, { workspaceId }) => {
-      void queryClient.invalidateQueries({
-        queryKey: [WORKSPACES, workspaceId, "code-execution-policy"],
-      })
-      void queryClient.invalidateQueries({
-        queryKey: playgroundToolsKey(workspaceId),
-      })
-    },
+    onSuccess: (data, { workspaceId }) =>
+      storePolicyRow(queryClient, workspaceId, "code-execution-policy", data),
   })
 }
 
@@ -530,6 +550,19 @@ export function useWorkspaceWebSearchConfig(workspaceId: string | null) {
   })
 }
 
+/** The stored config as last read or written, for building a PUT body. */
+export const workspaceWebSearchConfigRow = (
+  queryClient: QueryClient,
+  workspaceId: string | null,
+): WorkspaceWebSearchConfig | undefined =>
+  workspaceId === null
+    ? undefined
+    : queryClient.getQueryData<WorkspaceWebSearchConfig>([
+        WORKSPACES,
+        workspaceId,
+        "web-search",
+      ])
+
 export function useSetWorkspaceWebSearchConfig() {
   const queryClient = useQueryClient()
   return useMutation({
@@ -544,17 +577,8 @@ export function useSetWorkspaceWebSearchConfig() {
         `/workspaces/${encodeURIComponent(workspaceId)}/web-search`,
         { method: "PUT", body: JSON.stringify(body) },
       ),
-    onSuccess: (data, { workspaceId }) => {
-      // The PUT answers with the row it just stored, so seeding the cache with
-      // it is both fresher and cheaper than refetching: without this the query
-      // holds the pre-write row until a GET lands, and each save costs two
-      // requests instead of one.
-      queryClient.setQueryData([WORKSPACES, workspaceId, "web-search"], data)
-      // What the workspace's requests may use follows the stored row.
-      void queryClient.invalidateQueries({
-        queryKey: playgroundToolsKey(workspaceId),
-      })
-    },
+    onSuccess: (data, { workspaceId }) =>
+      storePolicyRow(queryClient, workspaceId, "web-search", data),
   })
 }
 
@@ -569,14 +593,8 @@ export function useClearWorkspaceWebSearchConfig() {
         `/workspaces/${encodeURIComponent(workspaceId)}/web-search`,
         { method: "DELETE" },
       ),
-    onSuccess: (_data, { workspaceId }) => {
-      void queryClient.invalidateQueries({
-        queryKey: [WORKSPACES, workspaceId, "web-search"],
-      })
-      void queryClient.invalidateQueries({
-        queryKey: playgroundToolsKey(workspaceId),
-      })
-    },
+    onSuccess: (data, { workspaceId }) =>
+      storePolicyRow(queryClient, workspaceId, "web-search", data),
   })
 }
 

@@ -185,8 +185,11 @@ export function McpCatalogDialog({
   const [addedTo, setAddedTo] = useState("")
 
   const startsOnReview = (initialPicks?.length ?? 0) > 0
-  const draftsFor = (chosen: CatalogPick[]): Draft[] => {
-    const taken = new Set(existing.map((server) => server.name))
+  const draftsFor = (chosen: CatalogPick[], kept: Draft[] = []): Draft[] => {
+    const taken = new Set([
+      ...existing.map((server) => server.name),
+      ...kept.map((draft) => draft.name.trim()),
+    ])
     return chosen.map((pick) => {
       const name = findFreeName(pick.title, taken)
       taken.add(name)
@@ -223,7 +226,16 @@ export function McpCatalogDialog({
     )
 
   const review = () => {
-    setDrafts(draftsFor(picks))
+    const kept = drafts.filter((draft) =>
+      picks.some((pick) => pick.name === draft.pick.name),
+    )
+    const added = draftsFor(
+      picks.filter(
+        (pick) => !kept.some((draft) => draft.pick.name === pick.name),
+      ),
+      kept,
+    )
+    setDrafts([...kept, ...added])
     setReadError(undefined)
     setStep("review")
   }

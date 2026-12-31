@@ -61,6 +61,7 @@ export function GuardrailParametersSection({
   // one more expanded panel; a profile that is described and takes nothing has
   // an empty panel worth collapsing.
   const [open, setOpen] = useState(extraJson !== "" || !isDescribed)
+  const isShown = open || Boolean(extraJsonError)
 
   return (
     <div className="flex flex-col gap-3">
@@ -78,17 +79,17 @@ export function GuardrailParametersSection({
         <Button
           size="sm"
           variant="ghost"
-          aria-expanded={open}
+          aria-expanded={isShown}
           onPress={() => setOpen(!open)}
         >
           {`Other parameters for ${scopeName}`}
           <FiChevronDown
             aria-hidden="true"
-            className={`transition-transform ${open ? "rotate-180" : ""}`}
+            className={`transition-transform ${isShown ? "rotate-180" : ""}`}
           />
         </Button>
       </div>
-      {open ? (
+      {isShown ? (
         <TextField
           value={extraJson}
           onChange={onExtraJsonChange}

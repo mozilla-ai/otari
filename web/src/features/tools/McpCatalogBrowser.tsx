@@ -165,6 +165,17 @@ export function McpCatalogBrowser({
 
   const popularPicks = (popular.data?.data ?? []).map(toCatalogPick)
   const rows = (results.data?.data ?? []).map(toCatalogPick)
+  const total = results.data?.count
+  // The gateway leaves picks out of the rows and the count, so ticking the only
+  // row of the last page empties it.
+  const isPastTheEnd =
+    isSearching &&
+    !results.isPending &&
+    rows.length === 0 &&
+    page > 0 &&
+    total !== undefined &&
+    page * pageSize >= total
+  if (isPastTheEnd) setPage(Math.max(0, Math.ceil(total / pageSize) - 1))
 
   return (
     <div className="flex flex-col gap-4">

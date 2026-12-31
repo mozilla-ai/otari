@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import type {
   UpdateWorkspaceWebSearchConfigRequest,
@@ -26,6 +27,7 @@ import {
   useClearWorkspaceWebSearchConfig,
   useSetWorkspaceWebSearchConfig,
   useWorkspaceWebSearchConfig,
+  workspaceWebSearchConfigRow,
 } from "@/shared/api/tools"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useAutosave } from "@/shared/hooks/useAutosave"
@@ -117,10 +119,11 @@ export function WorkspaceWebSearchCard({
   const setConfig = useSetWorkspaceWebSearchConfig()
   const clearConfig = useClearWorkspaceWebSearchConfig()
   const save = useAutosave()
+  const queryClient = useQueryClient()
   // One writer for the card: a PUT replaces the whole row, so two rows saving
   // at once would each carry the other's pre-save value.
   const write = usePolicyWriter({
-    server: query.data,
+    readRow: () => workspaceWebSearchConfigRow(queryClient, workspaceId),
     resetKey: selected?.workspace_id ?? "",
     toBody: (stored) => ({
       enabled: stored.enabled,
@@ -188,9 +191,16 @@ export function WorkspaceWebSearchCard({
 
   const setAllowed = (allowed: boolean) =>
     save.run(() =>
-      config && allowed === config.default_enabled && !narrowsAnything(config)
-        ? clearConfig.mutateAsync({ workspaceId: selected.workspace_id })
-        : write({ enabled: allowed }),
+      // Decided when its turn comes: a field's save may still be in flight, and
+      // dropping the row would drop what it stores.
+      write({ enabled: allowed }, (body, stored) =>
+        allowed === stored.default_enabled && !narrowsAnything(stored)
+          ? clearConfig.mutateAsync({ workspaceId: selected.workspace_id })
+          : setConfig.mutateAsync({
+              workspaceId: selected.workspace_id,
+              body,
+            }),
+      ),
     )
   // Reachable only while the switch is on, so the row it writes stays on.
   const commitField = (patch: Partial<UpdateWorkspaceWebSearchConfigRequest>) =>

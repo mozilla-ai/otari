@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { useState } from "react"
 import { describe, expect, it } from "vitest"
@@ -21,13 +22,15 @@ type Body = Pick<Stored, "a" | "b">
 function Harness({
   server,
   put,
+  client,
 }: {
   server: Stored
   put: (body: Body) => Promise<Stored>
+  client: QueryClient
 }) {
   const [row, setRow] = useState(server.row)
   const write = usePolicyWriter({
-    server: { ...server, row },
+    readRow: () => client.getQueryData<Stored>([row]),
     resetKey: row,
     toBody: (stored) => ({ a: stored.a, b: stored.b }),
     put,
@@ -47,6 +50,16 @@ function Harness({
   )
 }
 
+/** A cache whose row is what the server has, as the query would hold it. */
+function seed(server: Stored) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  client.setQueryData([server.row], server)
+  client.setQueryData(["second"], { ...server, row: "second" })
+  return client
+}
+
 const noop = () => undefined
 const press = (user: ReturnType<typeof userEvent.setup>, name: string) =>
   user.click(screen.getByRole("button", { name }))
@@ -57,6 +70,8 @@ describe("usePolicyWriter", () => {
     // two fields can be in flight at once over one row.
     const bodies: Body[] = []
     let release: (() => void) | undefined
+    const server = { row: "first", a: "a", b: "b", readOnly: "server" }
+    const client = seed(server)
     const put = async (body: Body) => {
       bodies.push(body)
       if (bodies.length === 1) {
@@ -64,14 +79,19 @@ describe("usePolicyWriter", () => {
           release = resolve
         })
       }
+      // The write's own answer lands in the cache before it resolves.
+      client.setQueryData(["first"], {
+        row: "first",
+        readOnly: "server",
+        ...body,
+      })
       return { row: "first", readOnly: "server", ...body }
     }
     const user = userEvent.setup()
     render(
-      <Harness
-        server={{ row: "first", a: "a", b: "b", readOnly: "server" }}
-        put={put}
-      />,
+      <QueryClientProvider client={client}>
+        <Harness server={server} put={put} client={client} />
+      </QueryClientProvider>,
     )
 
     await press(user, "save a")
@@ -85,14 +105,19 @@ describe("usePolicyWriter", () => {
   it("sends only what `toBody` names", async () => {
     const bodies: Body[] = []
     const user = userEvent.setup()
+    const server = { row: "first", a: "a", b: "b", readOnly: "server" }
+    const client = seed(server)
     render(
-      <Harness
-        server={{ row: "first", a: "a", b: "b", readOnly: "server" }}
-        put={async (body) => {
-          bodies.push(body)
-          return { row: "first", readOnly: "server", ...body }
-        }}
-      />,
+      <QueryClientProvider client={client}>
+        <Harness
+          server={server}
+          client={client}
+          put={async (body) => {
+            bodies.push(body)
+            return { row: "first", readOnly: "server", ...body }
+          }}
+        />
+      </QueryClientProvider>,
     )
 
     await press(user, "save a")
@@ -118,11 +143,12 @@ describe("usePolicyWriter", () => {
       return { row: "second", readOnly: "server", ...body }
     }
     const user = userEvent.setup()
+    const server = { row: "first", a: "a", b: "b", readOnly: "server" }
+    const client = seed(server)
     render(
-      <Harness
-        server={{ row: "first", a: "a", b: "b", readOnly: "server" }}
-        put={put}
-      />,
+      <QueryClientProvider client={client}>
+        <Harness server={server} put={put} client={client} />
+      </QueryClientProvider>,
     )
 
     await press(user, "save a")
@@ -147,15 +173,10 @@ describe("usePolicyWriter", () => {
     let releaseA1: (() => void) | undefined
     let releaseB: (() => void) | undefined
 
-    function TwoRows() {
+    function TwoRows({ client }: { client: QueryClient }) {
       const [row, setRow] = useState("first")
       const write = usePolicyWriter({
-        server: {
-          row,
-          a: row === "first" ? "a" : "B-a",
-          b: "b",
-          readOnly: "s",
-        },
+        readRow: () => client.getQueryData<Stored>([row]),
         resetKey: row,
         toBody: (stored: Stored) => ({ a: stored.a, b: stored.b }),
         put: async (body: Body) => {
@@ -197,7 +218,8 @@ describe("usePolicyWriter", () => {
     }
 
     const user = userEvent.setup()
-    render(<TwoRows />)
+    const client = seed({ row: "first", a: "a", b: "b", readOnly: "s" })
+    render(<TwoRows client={client} />)
 
     await press(user, "a1")
     await press(user, "a2")
@@ -214,6 +236,38 @@ describe("usePolicyWriter", () => {
     ).toHaveLength(0)
   })
 
+  it("builds the next body from a row that was read again", async () => {
+    // Somebody else's change arrives after this writer's own save, and the next
+    // body has to carry it rather than the answer of the earlier save.
+    const bodies: Body[] = []
+    const user = userEvent.setup()
+    const server = { row: "first", a: "a", b: "b", readOnly: "server" }
+    const client = seed(server)
+    render(
+      <QueryClientProvider client={client}>
+        <Harness
+          server={server}
+          client={client}
+          put={async (body) => {
+            bodies.push(body)
+            return { row: "first", readOnly: "server", ...body }
+          }}
+        />
+      </QueryClientProvider>,
+    )
+
+    await press(user, "save a")
+    await waitFor(() => expect(bodies).toHaveLength(1))
+
+    act(() =>
+      client.setQueryData(["first"], { ...server, a: "A!", b: "elsewhere" }),
+    )
+    await press(user, "save b")
+
+    await waitFor(() => expect(bodies).toHaveLength(2))
+    expect(bodies[1]).toEqual({ a: "A!", b: "B!" })
+  })
+
   it("keeps writing after one is refused", async () => {
     const bodies: Body[] = []
     const put = async (body: Body) => {
@@ -222,11 +276,12 @@ describe("usePolicyWriter", () => {
       return { row: "first", readOnly: "server", ...body }
     }
     const user = userEvent.setup()
+    const server = { row: "first", a: "a", b: "b", readOnly: "server" }
+    const client = seed(server)
     render(
-      <Harness
-        server={{ row: "first", a: "a", b: "b", readOnly: "server" }}
-        put={put}
-      />,
+      <QueryClientProvider client={client}>
+        <Harness server={server} put={put} client={client} />
+      </QueryClientProvider>,
     )
 
     await press(user, "save a")

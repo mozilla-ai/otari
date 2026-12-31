@@ -67,12 +67,49 @@ function asText(value: unknown): string {
   return JSON.stringify(value) ?? ""
 }
 
+// Only what reads back as it was typed: "0." must stay text, or the next digit
+// lands on 0.
 function fromText(text: string): unknown {
-  const trimmed = text.trim()
-  if (trimmed === "true") return true
-  if (trimmed === "false") return false
-  if (trimmed !== "" && Number.isFinite(Number(trimmed))) return Number(trimmed)
-  return text
+  if (text === "true") return true
+  if (text === "false") return false
+  const number = Number(text)
+  return Number.isFinite(number) && String(number) === text ? number : text
+}
+
+/** One row's key. A name another entry holds is kept as a draft, not stored. */
+function KeyInput({
+  label,
+  placeholder,
+  name,
+  taken,
+  disabled,
+  onRename,
+  className,
+}: {
+  label: string
+  placeholder: string
+  name: string
+  taken: (next: string) => boolean
+  disabled: boolean
+  onRename: (next: string) => void
+  className: string
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  return (
+    <input
+      aria-label={label}
+      value={draft ?? name}
+      disabled={disabled}
+      placeholder={placeholder}
+      onChange={(event) => {
+        const next = event.target.value
+        setDraft(next)
+        if (!taken(next)) onRename(next)
+      }}
+      onBlur={() => setDraft(null)}
+      className={`${className} font-mono text-xs ${INPUT_CLASS}`}
+    />
+  )
 }
 
 function serialize(value: unknown): string {
@@ -105,18 +142,20 @@ function MapRows({
         // Keyed by position: the key itself is what the operator is editing, so
         // keying on it remounts the input on every keystroke and loses focus.
         <div key={index} className="flex items-center gap-2">
-          <input
-            aria-label={`Key ${index + 1}`}
-            value={key}
-            disabled={disabled}
+          <KeyInput
+            label={`Key ${index + 1}`}
             placeholder="name"
-            onChange={(event) => rename(key, event.target.value)}
-            className={`w-1/3 font-mono text-xs ${INPUT_CLASS}`}
+            name={key}
+            taken={(next) => next !== key && Object.hasOwn(value, next)}
+            disabled={disabled}
+            onRename={(to) => rename(key, to)}
+            className="w-1/3"
           />
           <input
             aria-label={`Value for ${key || `key ${index + 1}`}`}
             value={asText(held)}
-            disabled={disabled}
+            // Typing in it would store the nested value as text.
+            disabled={disabled || isRecord(held) || Array.isArray(held)}
             placeholder="value"
             onChange={(event) =>
               onChange({ ...value, [key]: fromText(event.target.value) })
@@ -264,13 +303,14 @@ function FlagRows({
         // Keyed by position: the key is what is being edited, so keying on it
         // remounts the input on every keystroke and loses focus.
         <div key={index} className="flex items-center gap-2">
-          <input
-            aria-label={`Other ${noun} ${index + 1}`}
-            value={key}
-            disabled={disabled}
+          <KeyInput
+            label={`Other ${noun} ${index + 1}`}
             placeholder={`${noun} name`}
-            onChange={(event) => rename(key, event.target.value)}
-            className={`min-w-0 flex-1 font-mono text-xs ${INPUT_CLASS}`}
+            name={key}
+            taken={(next) => next !== key && known.has(next)}
+            disabled={disabled}
+            onRename={(to) => rename(key, to)}
+            className="min-w-0 flex-1"
           />
           <IconButton
             label={`Remove ${key || `${noun} ${index + 1}`}`}

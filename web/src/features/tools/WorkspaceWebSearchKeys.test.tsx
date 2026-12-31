@@ -290,6 +290,30 @@ describe("WorkspaceWebSearchKeyChoice", () => {
     expect(listings[0].url).toContain("?limit=1000")
   })
 
+  it("drops a refused pin's error once another choice is saved", async () => {
+    const user = userEvent.setup()
+    mockApi(
+      listing([
+        key({ is_default: true, is_effective: true }),
+        key({ org_web_search_key_id: BBB, name: "Second" }),
+        key({ org_web_search_key_id: MOJEEK, name: "M", is_org_default: true }),
+      ]),
+      { failing: "PATCH" },
+    )
+    renderWith(
+      <WorkspaceWebSearchKeyChoice workspaceId={WORKSPACE} canChoose />,
+    )
+    await user.click(await screen.findByRole("radio", { name: /Second/ }))
+    expect(await screen.findByText("Not found.")).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole("button", { name: /Use the organization.s default/ }),
+    )
+    await waitFor(() =>
+      expect(screen.queryByText("Not found.")).not.toBeInTheDocument(),
+    )
+  })
+
   it("says when the lists stop short of every key", async () => {
     mockApi(listing([key({ is_effective: true })], { count: 1500 }))
     renderWith(

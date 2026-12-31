@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -10,6 +10,7 @@ import {
   MAX_RESULTS,
   WorkspaceWebSearchCard,
 } from "@/features/tools/WorkspaceWebSearchCard"
+import { workspaceWebSearchConfigRow } from "@/shared/api/tools"
 import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
 import { organizationContext, workspaceWebSearchConfig } from "@/tests/fixtures"
 
@@ -540,6 +541,117 @@ describe("WorkspaceWebSearchCard", () => {
     expect(bodies[1]).toMatchObject({
       allowed_domains: ["arxiv.org"],
       blocked_domains: ["evil.example"],
+    })
+  })
+
+  it("keeps a change made elsewhere when saving after it", async () => {
+    // The row is read again after this card has saved once, and the new answer
+    // carries a change somebody else made. The next save must not undo it.
+    const bodies: Record<string, unknown>[] = []
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    let row = allowed()
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input)
+      const keys = keysAnswer(url)
+      if (keys) return keys
+      if (!url.includes("/web-search")) {
+        return Response.json(
+          organizationContext({
+            workspace_memberships: [
+              { workspace_id: ALPHA, name: "Alpha", role: "admin" },
+            ],
+          }),
+        )
+      }
+      if ((init?.method ?? "GET") !== "PUT") return Response.json(row)
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      bodies.push(body)
+      row = allowed(body)
+      return Response.json(row)
+    })
+    const view = render(
+      <QueryClientProvider client={client}>
+        <SelectedWorkspaceProvider>
+          <WorkspaceWebSearchCard />
+        </SelectedWorkspaceProvider>
+      </QueryClientProvider>,
+    )
+    const user = userEvent.setup()
+    await waitFor(() =>
+      expect(screen.getByRole("switch", { name: SWITCH })).toBeEnabled(),
+    )
+    await user.click(screen.getByRole("button", { name: "Advanced" }))
+
+    await user.type(screen.getByLabelText("Allowed domains"), "arxiv.org")
+    await user.tab()
+    await waitFor(() => expect(bodies).toHaveLength(1))
+
+    row = allowed({ ...row, blocked_domains: ["someone-else.example"] })
+    expect(
+      workspaceWebSearchConfigRow(client, ALPHA)?.blocked_domains,
+    ).toBeNull()
+    const reread = client
+      .getQueryCache()
+      .find({ queryKey: ["workspaces", ALPHA, "web-search"] })
+    await act(async () => {
+      await reread?.fetch()
+    })
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <SelectedWorkspaceProvider>
+          <WorkspaceWebSearchCard />
+        </SelectedWorkspaceProvider>
+      </QueryClientProvider>,
+    )
+    await user.click(
+      screen.getByRole("button", { name: /Who runs provider web search/ }),
+    )
+    await user.click(
+      await screen.findByRole("option", { name: "Always Otari" }),
+    )
+
+    await waitFor(() => expect(bodies).toHaveLength(2))
+    expect(bodies[1]).toMatchObject({
+      search_executor: "otari",
+      allowed_domains: ["arxiv.org"],
+      blocked_domains: ["someone-else.example"],
+    })
+  })
+
+  it("does not drop the row while a domain list just typed is still being saved", async () => {
+    // Off is the default here, so the row as last read narrows nothing.
+    let row = allowed({ default_enabled: false })
+    let releaseSave = () => {}
+    const saved = new Promise<void>((resolve) => {
+      releaseSave = resolve
+    })
+    const calls = mockApi({ config: row })
+    const spy = vi.mocked(globalThis.fetch)
+    const previous = spy.getMockImplementation()
+    spy.mockImplementation(async (input, init) => {
+      const answer = await previous?.(input, init)
+      if (!/\/web-search$/.test(String(input))) return answer as Response
+      if (init?.method === "PUT") {
+        await saved
+        row = { ...row, ...JSON.parse(String(init.body)) }
+      }
+      return Response.json(row)
+    })
+    const user = userEvent.setup()
+    await renderOpen(user)
+
+    await user.type(screen.getByLabelText("Blocked domains"), "example.invalid")
+    await user.click(screen.getByRole("switch", { name: SWITCH }))
+    releaseSave()
+
+    const writes = () => calls.filter((call) => call.method !== "GET")
+    await waitFor(() => expect(writes()).toHaveLength(2))
+    expect(writes().map((call) => call.method)).toEqual(["PUT", "PUT"])
+    expect(writes()[1].body).toMatchObject({
+      enabled: false,
+      blocked_domains: ["example.invalid"],
     })
   })
 

@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import type {
   UpdateWorkspaceCodeExecutionPolicyRequest,
@@ -17,6 +18,7 @@ import {
   useClearWorkspaceCodeExecutionPolicy,
   useSetWorkspaceCodeExecutionPolicy,
   useWorkspaceCodeExecutionPolicy,
+  workspaceCodeExecutionPolicyRow,
 } from "@/shared/api/tools"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useAutosave } from "@/shared/hooks/useAutosave"
@@ -80,10 +82,11 @@ export function WorkspaceCodeExecutionPolicyCard({
   const setPolicy = useSetWorkspaceCodeExecutionPolicy()
   const clearPolicy = useClearWorkspaceCodeExecutionPolicy()
   const save = useAutosave()
+  const queryClient = useQueryClient()
   // A PUT replaces the whole policy, so the switch writes through the same
   // serialized writer the narrowing fields would, carrying them unchanged.
   const write = usePolicyWriter({
-    server: query.data,
+    readRow: () => workspaceCodeExecutionPolicyRow(queryClient, workspaceId),
     resetKey: selected?.workspace_id ?? "",
     toBody: (stored) => ({
       enabled: stored.enabled,
@@ -143,9 +146,16 @@ export function WorkspaceCodeExecutionPolicyCard({
 
   const setAllowed = (allowed: boolean) =>
     save.run(() =>
-      policy && allowed === policy.default_enabled && !narrowsAnything(policy)
-        ? clearPolicy.mutateAsync({ workspaceId: selected.workspace_id })
-        : write({ enabled: allowed }),
+      // Decided when its turn comes: a field's save may still be in flight, and
+      // dropping the row would drop what it stores.
+      write({ enabled: allowed }, (body, stored) =>
+        allowed === stored.default_enabled && !narrowsAnything(stored)
+          ? clearPolicy.mutateAsync({ workspaceId: selected.workspace_id })
+          : setPolicy.mutateAsync({
+              workspaceId: selected.workspace_id,
+              body,
+            }),
+      ),
     )
   // Drops only what is stale, so a valid limit beside it survives.
   const clearStale = () =>
