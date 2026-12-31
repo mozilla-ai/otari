@@ -6,6 +6,7 @@ import httpx2
 import pytest
 from any_llm import AnyLLM
 from any_llm.exceptions import RateLimitError, UnsupportedParameterError
+from botocore.exceptions import ClientError
 from openai import BadRequestError
 
 from gateway.services.inference._responses_bridge import aresponses_via_chat_completions
@@ -416,3 +417,132 @@ async def test_a_failed_retry_reports_its_own_error(created: Any) -> None:
 
     assert raised.value is limited
     assert raised.value.__context__ is None
+
+
+def _refused_field(field: str, code: str = "ValidationException") -> ClientError:
+    message = f"This model doesn't support the {field} field. Remove {field} and try again."
+    response: Any = {"Error": {"Code": code, "Message": message}, "ResponseMetadata": {"HTTPStatusCode": 400}}
+    return ClientError(response, "Converse")
+
+
+class _BedrockRefusing(_FakeBedrock):
+    """Refuses one unsupported ``inferenceConfig`` field per call, as Converse does."""
+
+    def __init__(self, *fields: str) -> None:
+        super().__init__()
+        self.fields = fields
+        self.refused: list[str] = []
+
+    def _check(self, request: dict[str, Any]) -> None:
+        for field in self.fields:
+            if field in request.get("inferenceConfig", {}):
+                self.refused.append(field)
+                raise _refused_field(field)
+
+    def converse(self, **request: Any) -> dict[str, Any]:
+        self._check(request)
+        return super().converse(**request)
+
+    def converse_stream(self, **request: Any) -> dict[str, Any]:
+        self._check(request)
+        return super().converse_stream(**request)
+
+
+_GROK_ON_BEDROCK = "us.xai.grok-4.7"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("unified", [False, True])
+async def test_a_bedrock_model_without_sampling_settings_is_served_without_them(stream: bool, unified: bool) -> None:
+    fake = _BedrockRefusing("temperature", "topP")
+    target = _bedrock(fake)
+    target["client_args"]["unified_exceptions"] = unified
+
+    result = await acompletion(
+        model=_GROK_ON_BEDROCK,
+        messages=[{"role": "user", "content": "hi"}],
+        max_tokens=64,
+        temperature=0.2,
+        top_p=0.9,
+        stream=stream,
+        **target,
+    )
+
+    assert await _drained(result, stream)
+    assert fake.refused == ["temperature", "topP"]
+    (sent,) = fake.sent
+    assert sent["inferenceConfig"] == {"maxTokens": 64}
+
+
+@pytest.mark.asyncio
+async def test_a_message_on_such_a_model_loses_only_its_temperature() -> None:
+    fake = _BedrockRefusing("temperature")
+
+    await amessages(
+        model=_GROK_ON_BEDROCK,
+        messages=[{"role": "user", "content": "hi"}],
+        max_tokens=64,
+        temperature=0.2,
+        top_p=0.9,
+        **_bedrock(fake),
+    )
+
+    (sent,) = fake.sent
+    assert sent["inferenceConfig"] == {"maxTokens": 64, "topP": 0.9}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_stop_sequence_is_still_refused() -> None:
+    fake = _BedrockRefusing("stopSequences")
+
+    with pytest.raises(ClientError):
+        await acompletion(
+            model=_QWEN_ON_BEDROCK,
+            messages=[{"role": "user", "content": "hi"}],
+            stop=["END"],
+            temperature=0.2,
+            **_bedrock(fake),
+        )
+
+    assert fake.refused == ["stopSequences"]
+    assert fake.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "kwargs"),
+    [
+        (_refused_field("temperature"), {}),
+        (_refused_field("temperature", code="ThrottlingException"), {"temperature": 0.2}),
+    ],
+)
+async def test_other_bedrock_errors_are_not_retried(created: Any, error: ClientError, kwargs: dict[str, Any]) -> None:
+    llm = MagicMock(acompletion=AsyncMock(side_effect=error))
+    created.side_effect = lambda *a, **k: llm
+
+    with pytest.raises(ClientError):
+        await acompletion(model=_GROK_ON_BEDROCK, provider="bedrock", messages=[], **kwargs)
+
+    llm.acompletion.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_native_response_together_refuses_is_served_without_reasoning(created: Any) -> None:
+    response = httpx2.Response(400, request=httpx2.Request("POST", "https://proxy.example"))
+    rejection = BadRequestError(_TOGETHER_REJECTION, response=response, body={"message": _TOGETHER_REJECTION})
+    llm = MagicMock(aresponses=AsyncMock(side_effect=[rejection, _ANSWER]))
+    created.side_effect = lambda *a, **k: llm
+
+    result = await aresponses(
+        model="openai:alias",
+        input_data="hi",
+        temperature=0.2,
+        reasoning={"effort": "low"},
+        include=["reasoning.encrypted_content", "message.output_text.logprobs"],
+    )
+
+    assert result is _ANSWER
+    llm.aresponses.assert_awaited_with(
+        model="alias", input_data="hi", temperature=0.2, include=["message.output_text.logprobs"]
+    )

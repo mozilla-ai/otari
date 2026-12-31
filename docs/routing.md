@@ -519,9 +519,13 @@ failing over, and the model uses its default reasoning behavior. This covers
 Bedrock models outside the few families it maps a level for, such as Claude
 and gpt-oss; Cohere models without reasoning, when the request is not
 streamed; and Together AI behind a LiteLLM proxy that rejects
-`reasoning_effort`. It applies to chat completions, messages, and responses
-Otari serves through chat completions. A level the model lacks while it takes
-others, such as `none` on Gemini 2.5 Pro, is still refused.
+`reasoning_effort`. It applies to chat completions, messages, and responses. A level the model
+lacks while it takes others, such as `none` on Gemini 2.5 Pro, is still refused.
+
+A Bedrock model that takes no `temperature` or `top_p`, such as Grok 4.7, is
+sent the request again without the refused setting in the same way, and uses
+its default sampling. A refused `stop` is never left off, since it decides where
+the answer ends.
 
 ## Failure behavior
 
