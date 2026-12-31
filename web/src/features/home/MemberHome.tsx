@@ -231,8 +231,11 @@ export function MemberHome({
   const hasGraphicRow = spend.series.length > 1 || Boolean(sessionCount)
   const slot = (graphic: ReactNode) =>
     graphic ?? (hasGraphicRow ? <span aria-hidden /> : undefined)
+  const ranNothing = hasSessions
+    ? sessionCount === 0
+    : spend.totals?.request_count === 0
   const isFirstRun =
-    !keys.isLoading && !hasActiveKey(keys.data ?? [], now) && sessionCount === 0
+    keys.data !== undefined && !hasActiveKey(keys.data, now) && ranNothing
   // While the first-request page is offered to this member it is their first
   // run, so the band below stays away: the same reads the page opens on, a
   // model to call, the server's offer and no request in their workspaces.

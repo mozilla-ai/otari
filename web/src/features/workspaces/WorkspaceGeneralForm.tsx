@@ -44,6 +44,8 @@ export function WorkspaceGeneralForm({
   const { isOperator } = useDeploymentOperator()
   const budgets = useBudgets(isOperator)
   const defaults = useWorkspaceBudgetDefaults(isOperator ? workspace.id : null)
+  // An unread list is not an empty one, so nothing below may answer "none".
+  const defaultsUnread = defaults.isError && !defaults.data
   const createDefault = useCreateWorkspaceBudgetDefault()
   const updateDefault = useUpdateWorkspaceBudgetDefault()
   const deleteDefault = useDeleteWorkspaceBudgetDefault()
@@ -142,6 +144,7 @@ export function WorkspaceGeneralForm({
           <ErrorBanner
             error={
               update.error ??
+              defaults.error ??
               createDefault.error ??
               updateDefault.error ??
               deleteDefault.error
@@ -164,7 +167,7 @@ export function WorkspaceGeneralForm({
             picker's options come from the operator-gated `/budgets` read, so
             offering it would be offering a control whose list is empty and whose
             save cannot succeed. */}
-          {isOperator ? (
+          {isOperator && !defaultsUnread ? (
             <>
               <DefaultBudgetPicker
                 budgets={budgets.data ?? []}
@@ -201,7 +204,7 @@ export function WorkspaceGeneralForm({
       </Section>
       {/* Both save as they change, so they sit after the form rather than
           inside what Save commits. */}
-      {isOperator ? (
+      {isOperator && !defaultsUnread ? (
         <Section>
           <div className="flex max-w-md flex-col">
             <NarrowedDefaults
@@ -214,7 +217,7 @@ export function WorkspaceGeneralForm({
           </div>
         </Section>
       ) : null}
-      <WorkspaceTraceContent workspace={workspace} />
+      <WorkspaceTraceContent workspace={workspace} canManage={canManage} />
     </>
   )
 }

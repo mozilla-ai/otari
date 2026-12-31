@@ -227,6 +227,9 @@ function rowLabel(obs: Observation) {
     obs.recoveredLabel,
     obs.fellBack ? "Fallback" : obs.routing?.move,
     obs.noPrice ? "no price" : null,
+    !obs.noPrice && !obs.cost && obs.estimate?.total
+      ? `estimated ${formatMoney(obs.estimate.total)}`
+      : null,
   ]
     .filter(Boolean)
     .join(", ")

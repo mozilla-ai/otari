@@ -100,7 +100,8 @@ function CliSetup({
           onCopied={onCopied}
           footer={
             <p className="border-code-border text-caption text-code-foreground/60 border-t px-5 py-3">
-              The key never appears here: setup keeps it in your Keychain.
+              The key never appears here: setup stores it on this machine (in
+              the Keychain on macOS).
             </p>
           }
         />

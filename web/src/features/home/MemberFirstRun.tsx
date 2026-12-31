@@ -4,8 +4,8 @@ import { Section } from "@/design-system/layout/Section"
 import { useOpenCreateKey } from "@/features/keys/openCreateKey"
 
 /**
- * Shown while the caller has run nothing in the team: the one path to a first session for someone who may start one, and what a
- * viewer may do instead. The figures and the empty table stay under it.
+ * Shown while the caller has no active key and nothing run in the period: the way to a session for someone who may start one, and
+ * what a viewer may do instead. The figures and the empty table stay under it.
  */
 export function MemberFirstRun({
   workspace,
@@ -36,8 +36,7 @@ export function MemberFirstRun({
           <div className="flex flex-col gap-1">
             <h2 className="text-display-sub">Start your first agent</h2>
             <p className="max-w-prose text-sm text-muted">
-              You have not run anything through {workspace} yet. You need one
-              API key.
+              You need an active API key to run an agent through {workspace}.
             </p>
           </div>
         </div>

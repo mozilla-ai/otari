@@ -106,7 +106,9 @@ afterEach(() => {
 describe("WorkspaceTraceContent", () => {
   it("says who can read the content before anyone turns it on", async () => {
     mockApi()
-    await renderToggle(<WorkspaceTraceContent workspace={workspace()} />)
+    await renderToggle(
+      <WorkspaceTraceContent canManage workspace={workspace()} />,
+    )
 
     expect(
       screen.getByText(/Otari shows it only to the person whose session it is/),
@@ -124,7 +126,7 @@ describe("WorkspaceTraceContent", () => {
   it("says tool output is kept only where the deployment keeps it", async () => {
     mockApi()
     const { unmount } = await renderToggle(
-      <WorkspaceTraceContent workspace={workspace()} />,
+      <WorkspaceTraceContent canManage workspace={workspace()} />,
     )
     expect(
       screen.getByText(/It does not keep what tools return/),
@@ -132,7 +134,7 @@ describe("WorkspaceTraceContent", () => {
     unmount()
 
     await renderToggle(
-      <WorkspaceTraceContent workspace={workspace()} />,
+      <WorkspaceTraceContent canManage workspace={workspace()} />,
       true,
       { tool_output: true },
     )
@@ -145,6 +147,7 @@ describe("WorkspaceTraceContent", () => {
     mockApi()
     const { unmount } = await renderToggle(
       <WorkspaceTraceContent
+        canManage
         workspace={workspace({ trace_content_enabled: true })}
       />,
     )
@@ -155,6 +158,7 @@ describe("WorkspaceTraceContent", () => {
 
     await renderToggle(
       <WorkspaceTraceContent
+        canManage
         workspace={workspace({ trace_content_enabled: true })}
       />,
       true,
@@ -169,6 +173,7 @@ describe("WorkspaceTraceContent", () => {
     const sent = mockApi()
     await renderToggle(
       <WorkspaceTraceContent
+        canManage
         workspace={workspace({ trace_content_enabled: true })}
       />,
       true,
@@ -196,6 +201,7 @@ describe("WorkspaceTraceContent", () => {
     mockApi()
     await renderToggle(
       <WorkspaceTraceContent
+        canManage
         workspace={workspace({
           trace_content_enabled: true,
           trace_content_tool_output: false,
@@ -215,7 +221,9 @@ describe("WorkspaceTraceContent", () => {
 
   it("asks before turning it on, then turns it on", async () => {
     const sent = mockApi()
-    await renderToggle(<WorkspaceTraceContent workspace={workspace()} />)
+    await renderToggle(
+      <WorkspaceTraceContent canManage workspace={workspace()} />,
+    )
 
     await userEvent.click(
       screen.getByRole("switch", {
@@ -238,6 +246,7 @@ describe("WorkspaceTraceContent", () => {
     const sent = mockApi()
     await renderToggle(
       <WorkspaceTraceContent
+        canManage
         workspace={workspace({ trace_content_enabled: true })}
       />,
     )
@@ -264,7 +273,10 @@ describe("WorkspaceTraceContent", () => {
 
   it("cannot be turned on where the deployment keeps no content", async () => {
     mockApi()
-    await renderToggle(<WorkspaceTraceContent workspace={workspace()} />, false)
+    await renderToggle(
+      <WorkspaceTraceContent canManage workspace={workspace()} />,
+      false,
+    )
 
     expect(
       screen.getByRole("switch", {
@@ -278,7 +290,9 @@ describe("WorkspaceTraceContent", () => {
 
   it("says when kept content is deleted", async () => {
     mockApi()
-    await renderToggle(<WorkspaceTraceContent workspace={workspace()} />)
+    await renderToggle(
+      <WorkspaceTraceContent canManage workspace={workspace()} />,
+    )
 
     expect(
       screen.getByText(
@@ -289,7 +303,10 @@ describe("WorkspaceTraceContent", () => {
 
   it("deletes what is stored while content is off", async () => {
     const sent = mockApi()
-    await renderToggle(<WorkspaceTraceContent workspace={workspace()} />, false)
+    await renderToggle(
+      <WorkspaceTraceContent canManage workspace={workspace()} />,
+      false,
+    )
 
     await userEvent.click(
       screen.getByRole("button", { name: "Delete stored session content" }),
@@ -305,7 +322,9 @@ describe("WorkspaceTraceContent", () => {
 
   it("keeps a failed delete on the dialog", async () => {
     mockApi("DELETE")
-    await renderToggle(<WorkspaceTraceContent workspace={workspace()} />)
+    await renderToggle(
+      <WorkspaceTraceContent canManage workspace={workspace()} />,
+    )
 
     await userEvent.click(
       screen.getByRole("button", { name: "Delete stored session content" }),
@@ -325,7 +344,7 @@ describe("WorkspaceTraceContent", () => {
   it("says owners can open content by break-glass, and the operator only where it is on", async () => {
     mockApi()
     const { unmount } = await renderToggle(
-      <WorkspaceTraceContent workspace={workspace()} />,
+      <WorkspaceTraceContent canManage workspace={workspace()} />,
     )
     expect(
       screen.getByText(
@@ -336,7 +355,7 @@ describe("WorkspaceTraceContent", () => {
     unmount()
 
     await renderToggle(
-      <WorkspaceTraceContent workspace={workspace()} />,
+      <WorkspaceTraceContent canManage workspace={workspace()} />,
       true,
       {
         platform_break_glass: true,
@@ -361,7 +380,7 @@ describe("WorkspaceTraceContent", () => {
     render(
       <QueryClientProvider client={client}>
         <ToastProvider>
-          <WorkspaceTraceContent workspace={workspace()} />
+          <WorkspaceTraceContent canManage workspace={workspace()} />
         </ToastProvider>
       </QueryClientProvider>,
     )

@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { apiFetch } from "@/shared/api/client"
+import { ApiError, apiFetch } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { ThemeProvider } from "@/shared/hooks/useTheme"
 import { bootstrap } from "@/tests/fixtures"
@@ -39,11 +39,14 @@ function renderPage(
     name: "Thunderbolt",
     verified: true,
   },
+  hasOrganization = true,
 ) {
   vi.mocked(apiFetch).mockImplementation(async (path) => {
     if (appError) throw appError
     if (path.startsWith("/oauth/apps/workspaces"))
       return { data: [...workspaces], count: workspaces.length }
+    if (path === "/organizations/me" && !hasOrganization)
+      throw new ApiError(404, "Organization not found")
     if (path === "/organizations/me")
       return {
         organization: { id: "org-one", name: "Acme" },
@@ -602,4 +605,13 @@ it("ignores an expiry a self-registered client's link suggests", async () => {
     expiration: "30-days",
   })
   expect(JSON.parse(String(call?.[1]?.body))).not.toHaveProperty("workspace_id")
+})
+
+it("says only that there is no organization to connect", async () => {
+  renderPage(undefined, undefined, MCP_CLIENT, false)
+
+  expect(
+    await screen.findByText("You aren’t in an organization to connect."),
+  ).toBeVisible()
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument()
 })

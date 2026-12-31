@@ -11,6 +11,7 @@ import { currentRoute } from "@/shared/helpers/appLocation"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { bootstrap } from "@/tests/fixtures"
+import { pageShow } from "@/tests/pageShow"
 import { AppProviders } from "@/tests/providers"
 import { recordEvent, resetTelemetrySpy } from "@/tests/telemetry"
 
@@ -361,6 +362,45 @@ describe("SsoCallbackPage", () => {
       expect(window.sessionStorage.getItem(RETURN_KEY)).toBe(
         "/organization/billing",
       )
+    })
+
+    it("frees the retry when Back restores the page from the provider", async () => {
+      window.sessionStorage.setItem(STATE_KEY, "the-state")
+      window.sessionStorage.setItem(SLUG_KEY, "acme")
+      const assign = vi.fn()
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { ...realLocation, assign },
+      })
+      vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              detail: "Accept the terms of service to continue",
+              code: "terms_not_accepted",
+            },
+            400,
+          ),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({
+            authorization_url: "https://idp.acme.example/authorize?x=1",
+            state: "the-next-state",
+          }),
+        )
+      const user = userEvent.setup()
+      renderWithTerms("/sign-in/sso/callback?code=the-code&state=the-state")
+      const again = await screen.findByRole("button", {
+        name: "Continue signing in",
+      })
+      await user.click(again)
+      await waitFor(() => expect(assign).toHaveBeenCalled())
+
+      pageShow(false)
+      expect(again).toBeDisabled()
+      pageShow(true)
+      expect(again).toBeEnabled()
+      expect(again).toHaveTextContent("Continue signing in")
     })
 
     it("keeps the company name across the retry, so it is not remembered by its slug", async () => {

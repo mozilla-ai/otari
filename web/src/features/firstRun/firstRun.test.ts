@@ -29,6 +29,7 @@ describe("pickFirstModel", () => {
     expect(
       pickFirstModel([
         model("openai/text-embedding-3", { type: "embedding" }),
+        model("tinfoil/enclave-only", { private_only: true }),
         model("openai/gpt-4o-mini", { name: "GPT-4o mini" }),
         model("openai/gpt-4o"),
       ]),
@@ -40,6 +41,9 @@ describe("pickFirstModel", () => {
       "a/embed",
     )
     expect(pickFirstModel([])).toBeUndefined()
+    expect(
+      pickFirstModel([model("tinfoil/enclave-only", { private_only: true })]),
+    ).toBeUndefined()
   })
 })
 

@@ -56,6 +56,10 @@ function mockApi(
     providerKeys?: Record<string, WorkspaceProviderKeyOverride[]>
     /** A refusal for `POST ${API_ROOT}/workspaces`, for the error paths. */
     createRefusal?: { status: number; detail: string }
+    /** Refuse the first default-budget `POST`, then accept the next. */
+    refuseDefaultOnce?: boolean
+    /** Refuse every workspace `DELETE`. */
+    refuseDelete?: boolean
   } = {},
 ) {
   const context = opts.context ?? organizationContext()
@@ -66,6 +70,7 @@ function mockApi(
   const budgetDefaults = opts.budgetDefaults ?? {}
   const providerKeys = opts.providerKeys ?? {}
   const requests: Request[] = []
+  let defaultRefused = false
 
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input)
@@ -90,6 +95,10 @@ function mockApi(
       return jsonResponse({ data: [], count: 0 })
     }
     if (url.includes("member-budget-policies")) {
+      if (method === "POST" && opts.refuseDefaultOnce && !defaultRefused) {
+        defaultRefused = true
+        return jsonResponse({ detail: "The database is unavailable" }, 503)
+      }
       const id = url.split(`${API_ROOT}/workspaces/`)[1]?.split("/")[0] ?? ""
       const rows = budgetDefaults[id] ?? []
       return jsonResponse({ data: rows, count: rows.length })
@@ -101,7 +110,11 @@ function mockApi(
       if (method === "GET") {
         return jsonResponse({ data: list, count: list.length })
       }
-      if (method === "DELETE") return jsonResponse({ message: "deleted" })
+      if (method === "DELETE") {
+        return opts.refuseDelete
+          ? jsonResponse({ detail: "The database is unavailable" }, 503)
+          : jsonResponse({ message: "deleted" })
+      }
       if (method === "POST" && opts.createRefusal) {
         return jsonResponse(
           { detail: opts.createRefusal.detail },
@@ -434,6 +447,49 @@ describe("WorkspacesPage", () => {
     expect(screen.getByText(/You become its owner/)).toBeInTheDocument()
   })
 
+  it("retries only the default budget once the workspace exists", async () => {
+    const requests = mockApi({
+      budgets: [budget({ budget_id: "bud-team", name: "Team standard" })],
+      refuseDefaultOnce: true,
+    })
+    const user = userEvent.setup()
+    renderPage(<WorkspacesPage />)
+
+    await user.click(
+      await screen.findByRole("button", { name: "Create workspace" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    await user.type(within(dialog).getByLabelText("Name"), "Research")
+    await user.click(
+      within(dialog).getByRole("button", { name: /Default member budget/ }),
+    )
+    await user.click(
+      await screen.findByRole("option", { name: /Team standard/ }),
+    )
+    const submit = within(dialog).getByRole("button", {
+      name: "Create workspace",
+    })
+    await user.click(submit)
+
+    expect(await within(dialog).findByRole("alert")).toBeInTheDocument()
+    expect(within(dialog).getByLabelText("Name")).toBeDisabled()
+    expect(
+      within(dialog).getByLabelText("Description (optional)"),
+    ).toBeDisabled()
+    await user.click(submit)
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    )
+
+    const posts = requests.filter((request) => request.method === "POST")
+    expect(posts.map((request) => request.url)).toEqual([
+      `${API_ROOT}/workspaces`,
+      expect.stringContaining("member-budget-policies"),
+      expect.stringContaining("member-budget-policies"),
+    ])
+    expect(posts[2]).toEqual(posts[1])
+  })
+
   it("confirms before deleting a workspace", async () => {
     // Two, because the last workspace cannot be deleted and its button says so.
     const requests = mockApi({
@@ -450,6 +506,37 @@ describe("WorkspacesPage", () => {
     expect(remove?.url).toContain(
       `${API_ROOT}/workspaces/44444444-4444-4444-4444-444444444444`,
     )
+  })
+
+  it("drops one workspace's delete error before asking about another", async () => {
+    mockApi({
+      workspaces: [workspace(), workspace({ id: SECOND, name: "Bravo" })],
+      refuseDelete: true,
+    })
+    const user = userEvent.setup()
+    renderPage(<WorkspacesPage />)
+
+    await screen.findByText("Bravo")
+    await pressRowAction(user, "Delete…")
+    const first = await screen.findByRole("alertdialog")
+    await user.click(
+      within(first).getByRole("button", { name: "Delete workspace" }),
+    )
+    expect(await within(first).findByRole("alert")).toBeInTheDocument()
+    await user.click(within(first).getByRole("button", { name: "Cancel" }))
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+    )
+
+    await pressRowAction(
+      user,
+      "Delete…",
+      screen.getByRole("row", { name: /Bravo/ }),
+    )
+
+    const second = await screen.findByRole("alertdialog")
+    expect(second).toHaveTextContent("Bravo")
+    expect(within(second).queryByRole("alert")).not.toBeInTheDocument()
   })
 
   it("refuses to offer the last workspace's deletion, and says why", async () => {

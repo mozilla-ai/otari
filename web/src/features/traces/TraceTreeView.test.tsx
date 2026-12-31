@@ -237,8 +237,18 @@ describe("TraceTreeView search results", () => {
     }
     const { rerender } = render(<Tree value={trace([tool])} />)
     expect(rowOf("web_search", "Tool")).toHaveTextContent("≈ $0.0012")
+    expect(
+      screen.getByRole("button", {
+        name: /^Tool, web_search, estimated \$0\.0012,/,
+      }),
+    ).toBeInTheDocument()
 
     rerender(<Tree value={trace([tool])} query="web" />)
     expect(rowOf("web_search", "Tool")).toHaveTextContent("≈ $0.0012")
+    expect(
+      screen.getByRole("button", {
+        name: /^Tool, web_search, estimated \$0\.0012,/,
+      }),
+    ).toBeInTheDocument()
   })
 })

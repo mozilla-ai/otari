@@ -38,7 +38,13 @@ type Pending = "on" | "off" | "delete" | "tool-output-on" | "tool-output-off"
  * Tool output has a switch of its own, offered only where the deployment keeps
  * it: the workspace can stop keeping it, never keep it where the deployment does not.
  */
-export function WorkspaceTraceContent({ workspace }: { workspace: Workspace }) {
+export function WorkspaceTraceContent({
+  workspace,
+  canManage,
+}: {
+  workspace: Workspace
+  canManage: boolean
+}) {
   const { policy, isPending: policyPending } = useTraceContentPolicy()
   const available = policy.content_available
   const setContent = useSetWorkspaceTraceContent()
@@ -105,7 +111,12 @@ export function WorkspaceTraceContent({ workspace }: { workspace: Workspace }) {
               isSelected={available && enabled}
               onChange={(next) => setPending(next ? "on" : "off")}
               label={LABEL}
-              isDisabled={!available || policyPending || setContent.isPending}
+              isDisabled={
+                !canManage ||
+                !available ||
+                policyPending ||
+                setContent.isPending
+              }
             />
           }
         />
@@ -120,7 +131,7 @@ export function WorkspaceTraceContent({ workspace }: { workspace: Workspace }) {
                   setPending(next ? "tool-output-on" : "tool-output-off")
                 }
                 label={TOOL_OUTPUT_LABEL}
-                isDisabled={!enabled || setContent.isPending}
+                isDisabled={!canManage || !enabled || setContent.isPending}
               />
             }
           />
@@ -131,7 +142,7 @@ export function WorkspaceTraceContent({ workspace }: { workspace: Workspace }) {
               variant="ghost"
               className="min-h-11 md:min-h-9"
               onPress={() => setPending("delete")}
-              isDisabled={deleteContent.isPending}
+              isDisabled={!canManage || deleteContent.isPending}
             >
               Delete stored session content
             </Button>

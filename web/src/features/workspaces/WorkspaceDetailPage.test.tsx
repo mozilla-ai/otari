@@ -44,6 +44,7 @@ function mockApi(
     context?: OrganizationContext
     budgets?: Budget[]
     budgetDefaults?: WorkspaceBudgetDefault[]
+    budgetDefaultsStatus?: number
   } = {},
 ) {
   const context = opts.context ?? organizationContext()
@@ -67,6 +68,12 @@ function mockApi(
     }
     if (url.includes("member-budget-policies")) {
       if (method !== "GET") return jsonResponse({ message: "ok" })
+      if (opts.budgetDefaultsStatus) {
+        return jsonResponse(
+          { detail: "The database is unavailable" },
+          opts.budgetDefaultsStatus,
+        )
+      }
       return jsonResponse({
         data: budgetDefaults,
         count: budgetDefaults.length,
@@ -251,6 +258,49 @@ describe("WorkspaceDetailPage", () => {
       await screen.findByRole("button", { name: / Provider$/ }),
     ).toBeDisabled()
     expect(screen.getByRole("button", { name: / Budget$/ })).toBeDisabled()
+  })
+
+  it.each([
+    { role: "member" as const, canManage: false },
+    { role: "owner" as const, canManage: true },
+  ])(
+    "lets the organization's $role delete session content: $canManage",
+    async ({ role, canManage }) => {
+      mockApi({ context: organizationContext({ role }) })
+      renderPage()
+
+      // The per-provider add row answers the same question, so it says the
+      // context has arrived.
+      await screen.findByText("Per-provider defaults")
+      const remove = await screen.findByRole("button", {
+        name: "Delete stored session content",
+      })
+      await waitFor(() =>
+        expect(remove.hasAttribute("disabled")).toBe(!canManage),
+      )
+    },
+  )
+
+  it("reports a failed budget default read instead of showing no default", async () => {
+    const requests = mockApi({ budgetDefaultsStatus: 503 })
+    const user = userEvent.setup()
+    renderPage()
+
+    expect(
+      await screen.findByText("The database is unavailable"),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: /Default member budget/ }),
+    ).toBeNull()
+    expect(screen.queryByText("Per-provider defaults")).toBeNull()
+
+    // A rename is still theirs, and writes no default.
+    await user.type(screen.getByLabelText("Name"), " 2")
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    expect(
+      requests.filter((request) => request.method !== "GET"),
+    ).toMatchObject([{ method: "PATCH" }])
   })
 
   it("withholds the default-budget controls from a non-operator", async () => {

@@ -75,7 +75,11 @@ const WEEKLY = workspaceBudgetDefault({
 function summary(
   start: string,
   cost: number,
-  { hosted = 0, cached = 0 }: { hosted?: number; cached?: number } = {},
+  {
+    hosted = 0,
+    cached = 0,
+    requests = 1,
+  }: { hosted?: number; cached?: number; requests?: number } = {},
 ): UsageSummary {
   return {
     // As the server writes it back, not as it was asked.
@@ -84,7 +88,7 @@ function summary(
     bucket: "day",
     totals: usageTotals({
       cost,
-      request_count: 1,
+      request_count: requests,
       deployment_paid_cost: hosted,
     }),
     series: cached
@@ -132,6 +136,9 @@ async function renderMemberHome({
   member = WEI,
   defaults = [WEEKLY],
   hasTraces = false,
+  recordsNoSessions = false,
+  requests = 1,
+  keysStatus,
   url = "/",
   byModel = [],
   hosted = 0,
@@ -145,6 +152,12 @@ async function renderMemberHome({
   defaults?: WorkspaceBudgetDefault[]
   /** Whether the deployment captures sessions, as its bootstrap says. */
   hasTraces?: boolean
+  /** A first run on a deployment that captures none. */
+  recordsNoSessions?: boolean
+  /** How many requests the window's summary counts. */
+  requests?: number
+  /** Makes reading the caller's keys answer this status. */
+  keysStatus?: number
   /** Where the page opens, query string included. */
   url?: string
   /** The window's spend by model id. */
@@ -218,6 +231,9 @@ async function renderMemberHome({
       case `/workspaces/${PLATFORM}/member-budget-policies`:
         return Response.json({ data: defaults, count: defaults.length })
       case "/organizations/me/keys":
+        if (keysStatus) {
+          return Response.json({ detail: "boom" }, { status: keysStatus })
+        }
         return Response.json(firstRun ? [] : [LAPTOP])
       case "/organizations/me/traces/count":
         return Response.json({ count: firstRun ? 0 : 3 })
@@ -232,7 +248,7 @@ async function renderMemberHome({
           ...summary(
             start,
             isWindow ? windowCost : periodCost,
-            isWindow ? { hosted, cached } : {},
+            isWindow ? { hosted, cached, requests } : { requests },
           ),
           by_api_key: [
             {
@@ -293,7 +309,7 @@ async function renderMemberHome({
         <Provider>
           <DeploymentProvider
             value={bootstrap(
-              hasTraces || firstRun
+              hasTraces || (firstRun && !recordsNoSessions)
                 ? { surfaces: [...SURFACES, "traces"] }
                 : {},
             )}
@@ -381,6 +397,62 @@ describe("MemberHome, on a first run", () => {
     expect(
       await screen.findByRole("heading", { name: FIRST_RUN }),
     ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        "You need an active API key to run an agent through Platform.",
+      ),
+    ).toBeInTheDocument()
+  })
+
+  const SKIPPED = {
+    activation: workspaceActivation({
+      experience_eligible: false,
+      dismissed: true,
+    }),
+    models: ["openai:gpt-4o-mini"],
+  }
+
+  it("shows the band where no sessions are recorded and nothing has been requested", async () => {
+    await renderMemberHome({
+      windowCost: 0,
+      periodCost: 0,
+      recordsNoSessions: true,
+      requests: 0,
+      firstRun: SKIPPED,
+    })
+
+    expect(
+      await screen.findByRole("heading", { name: FIRST_RUN }),
+    ).toBeInTheDocument()
+  })
+
+  it("keeps the band away where no sessions are recorded but requests are", async () => {
+    await renderMemberHome({
+      windowCost: 2,
+      periodCost: 2,
+      recordsNoSessions: true,
+      firstRun: SKIPPED,
+    })
+
+    expect(await screen.findAllByText("1 requests")).not.toHaveLength(0)
+    expect(screen.queryByRole("heading", { name: FIRST_RUN })).toBeNull()
+  })
+
+  it("claims no first run when the keys could not be read", async () => {
+    await renderMemberHome({
+      windowCost: 0,
+      periodCost: 0,
+      keysStatus: 403,
+      firstRun: SKIPPED,
+    })
+
+    // The session count answers after the keys, which the band also waits on.
+    const sessions = (await screen.findByText("Your sessions")).parentElement
+    expect(
+      await within(sessions as HTMLElement).findByText("0"),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/active API key to run an agent/)).toBeNull()
+    expect(screen.queryByText(/You can see what runs through/)).toBeNull()
   })
 })
 

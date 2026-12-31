@@ -12,6 +12,7 @@ import {
   newPasswordProblem,
 } from "@/shared/helpers/password"
 import { emailFromRoute, inviteFromRoute } from "@/shared/helpers/routeParams"
+import { useBackForwardCacheRestore } from "@/shared/hooks/useBackForwardCacheRestore"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { useTelemetry } from "@/shared/telemetry/overlayTelemetry"
@@ -83,6 +84,7 @@ export function SignupPage({ route }: { route: string }) {
   const [password, setPassword] = useState("")
   const [ipConsent, setIpConsent] = useState(false)
   const [pendingProvider, setPendingProvider] = useState<string>()
+  useBackForwardCacheRestore(() => setPendingProvider(undefined))
   const [providerError, setProviderError] = useState<unknown>(null)
 
   const problem = newPasswordProblem(password, "")

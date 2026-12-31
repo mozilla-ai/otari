@@ -178,6 +178,8 @@ export function CreateWorkspaceForm({
   // a create that failed for another reason, and the default-budget call, which
   // fails after the workspace already exists.
   const bannerError = createDefault.error ?? (nameRefusal ? null : create.error)
+  // Set once the workspace exists, which leaves only its default to retry.
+  const created = create.data
   const submit = () => {
     // Started before the request, not after it answers, so the two run
     // together: the operator waits a beat, not a beat plus a round
@@ -185,46 +187,49 @@ export function CreateWorkspaceForm({
     // answers, which is the honest reading of the same indicator.
     const held = entersWorkspace ? hold() : Promise.resolve()
     setHolding(entersWorkspace)
+    createDefault.reset()
+    // The default is a second call: the workspace has to exist
+    // before anything can be defaulted onto its members. A failure
+    // here leaves the workspace created and undefaulted, which the
+    // banner reports and a second submit retries.
+    const applyDefault = (workspace: Workspace) => {
+      const finish = async () => {
+        await held
+        // Dismissed while it was held: the workspace exists, and
+        // the list and the switcher will both show it, but the
+        // operator said not to go there.
+        if (!active.current) return
+        // No setHolding here: nothing unmounts this form, so what
+        // releases the button is the remount on the next open, which both
+        // callers get by keying it on an open counter. The failure paths
+        // below release it in place.
+        onClose()
+        onCreated?.(workspace)
+      }
+      if (budgetId === NO_DEFAULT) {
+        void finish()
+        return
+      }
+      createDefault.mutate(
+        {
+          workspaceId: workspace.id,
+          body: { budget_id: budgetId },
+        },
+        {
+          onSuccess: () => {
+            void finish()
+          },
+          onError: () => setHolding(false),
+        },
+      )
+    }
+    if (created) {
+      applyDefault(created)
+      return
+    }
     create.mutate(
       { name: trimmed, description: description.trim() || null },
-      {
-        // The default is a second call: the workspace has to exist
-        // before anything can be defaulted onto its members. A failure
-        // here leaves the workspace created and undefaulted, which the
-        // banner reports and the edit form can finish.
-        onSuccess: (workspace) => {
-          const finish = async () => {
-            await held
-            // Dismissed while it was held: the workspace exists, and
-            // the list and the switcher will both show it, but the
-            // operator said not to go there.
-            if (!active.current) return
-            // No setHolding here: nothing unmounts this form, so what
-            // releases the button is the remount on the next open, which both
-            // callers get by keying it on an open counter. The failure paths
-            // below release it in place.
-            onClose()
-            onCreated?.(workspace)
-          }
-          if (budgetId === NO_DEFAULT) {
-            void finish()
-            return
-          }
-          createDefault.mutate(
-            {
-              workspaceId: workspace.id,
-              body: { budget_id: budgetId },
-            },
-            {
-              onSuccess: () => {
-                void finish()
-              },
-              onError: () => setHolding(false),
-            },
-          )
-        },
-        onError: () => setHolding(false),
-      },
+      { onSuccess: applyDefault, onError: () => setHolding(false) },
     )
   }
 
@@ -262,6 +267,7 @@ export function CreateWorkspaceForm({
           if (create.error) create.reset()
         }}
         placeholder="Production"
+        isDisabled={created !== undefined}
         isRequired
         autoFocus
         isInvalid={nameRefusal !== null}
@@ -280,6 +286,7 @@ export function CreateWorkspaceForm({
         label="Description (optional)"
         value={description}
         onChange={setDescription}
+        isDisabled={created !== undefined}
         // No description under it, so no line held open for one. See forms.md:
         // the reserve exists for an error to replace a description in.
         shouldReserveMessage={false}
@@ -561,7 +568,10 @@ export function WorkspacesPage() {
       <ConfirmDialog
         isOpen={deleting !== undefined}
         onOpenChange={(open) => {
-          if (!open) setDeleting(undefined)
+          if (!open) {
+            setDeleting(undefined)
+            remove.reset()
+          }
         }}
         heading="Delete workspace"
         body={

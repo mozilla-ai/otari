@@ -426,6 +426,7 @@ export function useRefusalsSince(
       workspaceId ?? "",
       userId ?? "",
     ],
+    meta: workspaceMeta(workspaceId),
     queryFn: () =>
       apiFetch<UsageSummary>(
         `${scope.base}/summary?${new URLSearchParams({
@@ -467,6 +468,7 @@ export function useWorkspaceSpendSummaries(
         end,
         "model",
       ],
+      meta: workspaceMeta(workspaceId),
       queryFn: () =>
         apiFetch<UsageSummary>(
           `${scope.base}/summary?${new URLSearchParams({
@@ -505,6 +507,7 @@ export function useRefusedUsage(
   const scope = useUsageScope("organization")
   return useQuery({
     queryKey: [USAGE, "refused", scope.base, subject, start, end, limit],
+    meta: workspaceMeta(subject.workspaceId),
     queryFn: () => {
       const params = new URLSearchParams({
         start_date: start,
@@ -552,6 +555,7 @@ export function useModelSummariesBy(
         workspaceId,
         userId ?? null,
       ],
+      meta: workspaceMeta(workspaceId),
       queryFn: () =>
         apiFetch<UsageSummary>(
           `${scope.base}/summary?${new URLSearchParams({

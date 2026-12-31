@@ -317,6 +317,8 @@ export function FirstRunPage({
       <ConnectedStep
         models={connectedModels.data?.data}
         isLoading={connectedModels.isPending}
+        error={connectedModels.error}
+        onRetry={() => void connectedModels.refetch()}
         onContinue={() => setPhase("flow")}
       />
     ) : (

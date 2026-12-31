@@ -5,6 +5,7 @@ import { errorMessage } from "@/design-system/feedback/errorMessage"
 import { useAuth } from "@/features/auth/AuthContext"
 import { ApiError, completeSsoSignIn } from "@/shared/api/client"
 import { routeSearchParams } from "@/shared/helpers/appLocation"
+import { useBackForwardCacheRestore } from "@/shared/hooks/useBackForwardCacheRestore"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import {
   analyticsErrorCode,
@@ -255,6 +256,7 @@ function SsoTermsStep({
   const [isPending, setIsPending] = useState(false)
   const [error, setError] = useState<unknown>()
   const [ipConsent, setIpConsent] = useState(false)
+  useBackForwardCacheRestore(() => setIsPending(false))
 
   const retry = async () => {
     if (isPending) {
