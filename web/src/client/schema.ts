@@ -326,7 +326,7 @@ export interface paths {
          *     Target either an explicit selection (`ids`) or everything matching a filter
          *     (`by_filter: true` plus optional `user_id` / `api_key_id` / `name` / date
          *     range). A selection matching zero rows succeeds with `deleted: 0`.
-         *     Master-key only.
+         *     Deployment operator only: the master key or an operator's dashboard session.
          */
         delete: operations["agent-telemetry-delete_agent_telemetry_rows"];
         options?: never;
@@ -347,7 +347,8 @@ export interface paths {
          *
          *     The filter set mirrors the purge endpoint's, so this sizes exactly what a
          *     "delete all N matching" would remove. Behavioral and metric rows are counted
-         *     together: neither this nor the purge distinguishes them. Master-key only.
+         *     together: neither this nor the purge distinguishes them. Deployment operator only:
+         *     the master key, or an operator's dashboard session or read-only access token.
          */
         get: operations["agent-telemetry-count_agent_telemetry"];
         put?: never;
@@ -372,7 +373,8 @@ export interface paths {
          *     Mirrors `/api/v1/usage/series`: same window bounds and bucket-grid cap, the top
          *     groups as their own series with the remainder folded into a reconciling
          *     ``other``, and sparse points (populated cells only). Counts rows, not spend,
-         *     so it charts telemetry volume rather than cost. Master-key only.
+         *     so it charts telemetry volume rather than cost. Deployment operator only:
+         *     the master key, or an operator's dashboard session or read-only access token.
          */
         get: operations["agent-telemetry-agent_telemetry_series"];
         put?: never;
@@ -414,7 +416,8 @@ export interface paths {
          *     Outcome metrics are stored exactly as the agent reported them, so a
          *     cumulative counter is converted to a window increment here, at read time,
          *     diffed per series generation: a re-exported total adds nothing, and a counter
-         *     reset never reads as negative work. Master-key only.
+         *     reset never reads as negative work. Deployment operator only:
+         *     the master key, or an operator's dashboard session or read-only access token.
          */
         get: operations["agent-telemetry-agent_telemetry_summary"];
         put?: never;
@@ -494,9 +497,10 @@ export interface paths {
          *     its count.
          *
          *     Authentication modes:
-         *     - Master key + user field: Use specified user (must exist)
-         *     - API key + user field: Use specified user (must exist)
-         *     - API key without user field: Use the shared "default" user
+         *     - Master key: the ``user`` field is required and may name any existing user.
+         *     - API key: usage and spend bind to the key's own user; a ``user`` naming a
+         *       different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
+         *     - Service key: a ``user`` other than the key's own names one of its end users.
          */
         post: operations["audio-create_speech"];
         delete?: never;
@@ -519,9 +523,10 @@ export interface paths {
          * @description OpenAI-compatible audio transcription endpoint.
          *
          *     Authentication modes:
-         *     - Master key + user field: Use specified user (must exist)
-         *     - API key + user field: Use specified user (must exist)
-         *     - API key without user field: Use the shared "default" user
+         *     - Master key: the ``user`` field is required and may name any existing user.
+         *     - API key: usage and spend bind to the key's own user; a ``user`` naming a
+         *       different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
+         *     - Service key: a ``user`` other than the key's own names one of its end users.
          */
         post: operations["audio-create_transcription"];
         delete?: never;
@@ -755,8 +760,7 @@ export interface paths {
          * Confirm Reset
          * @description Complete a password reset, or choose a first password. Single-use: the token stops working after this.
          *
-         *     Not throttled with the address-bearing routes, for the reason the
-         *     verification route gives: the token is the proof.
+         *     Not throttled with the address-bearing routes: the token is the proof.
          */
         post: operations["auth-confirm_reset"];
         delete?: never;
@@ -1305,9 +1309,9 @@ export interface paths {
          * @description Create a batch of LLM requests for asynchronous processing.
          *
          *     Authentication modes:
-         *     - Master key + user field: Use specified user (must exist)
-         *     - API key + user field: Use specified user (must exist)
-         *     - API key without user field: Use the shared "default" user
+         *     - Master key: the ``user`` field is required and may name any existing user.
+         *     - API key: usage and spend bind to the key's own user; a ``user`` naming a
+         *       different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
          */
         post: operations["batches-create_batch"];
         delete?: never;
@@ -1391,9 +1395,6 @@ export interface paths {
          *     That is also why ``sign_in_methods`` is answered here rather than behind a
          *     credential, and it publishes nothing an unauthenticated caller could not
          *     already learn by trying both credentials against the sign-in endpoint.
-         *
-         *     The database read is two primary-key lookups: the ``tenancy_bootstrap_user_id``
-         *     marker, and the identity it names, to answer whether it holds a password.
          */
         get: operations["bootstrap-get_bootstrap"];
         put?: never;
@@ -1664,9 +1665,10 @@ export interface paths {
          *     Handles reasoning content from otari providers.
          *
          *     Authentication modes:
-         *     - Master key + user field: Use specified user (must exist)
-         *     - API key + user field: Use specified user (must exist)
-         *     - API key without user field: Use the shared "default" user
+         *     - Master key: the ``user`` field is required and may name any existing user.
+         *     - API key: usage and spend bind to the key's own user; a ``user`` naming a
+         *       different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
+         *     - Service key: a ``user`` other than the key's own names one of its end users.
          */
         post: operations["chat-chat_completions"];
         delete?: never;
@@ -1768,7 +1770,8 @@ export interface paths {
          *     Authentication modes:
          *     - Master key: the ``user`` field is required and may name any existing user.
          *     - API key: usage and spend bind to the key's own user; a ``user`` naming a
-         *       different user is rejected with 403 unless mismatch rejection is off.
+         *       different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
+         *     - Service key: a ``user`` other than the key's own names one of its end users.
          */
         post: operations["decisions-create_decision"];
         delete?: never;
@@ -1791,9 +1794,10 @@ export interface paths {
          * @description OpenAI-compatible embeddings endpoint.
          *
          *     Authentication modes:
-         *     - Master key + user field: Use specified user (must exist)
-         *     - API key + user field: Use specified user (must exist)
-         *     - API key without user field: Use the shared "default" user
+         *     - Master key: the ``user`` field is required and may name any existing user.
+         *     - API key: usage and spend bind to the key's own user; a ``user`` naming a
+         *       different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
+         *     - Service key: a ``user`` other than the key's own names one of its end users.
          *
          *     A priced response carries its cost on `usage` as `cost_usd` (a six-decimal
          *     USD string) and `pricing_source`, as a chat completion does; an unpriced one
@@ -2832,9 +2836,10 @@ export interface paths {
          * @description OpenAI-compatible image edit endpoint, taking ``multipart/form-data``.
          *
          *     Authentication modes:
-         *     - Master key: the ``user`` field is required and names an existing user.
-         *     - API key: usage and spend go to the key's own user. A ``user`` naming a
-         *       different user is refused with 403, or ignored when mismatch rejection is off.
+         *     - Master key: the ``user`` field is required and may name any existing user.
+         *     - API key: usage and spend bind to the key's own user; a ``user`` naming a
+         *       different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
+         *     - Service key: a ``user`` other than the key's own names one of its end users.
          *
          *     A priced response carries its cost on `usage` as `cost_usd` (a six-decimal
          *     USD string) and `pricing_source`, as a chat completion does; a provider that
@@ -2862,9 +2867,10 @@ export interface paths {
          * @description OpenAI-compatible image generation endpoint.
          *
          *     Authentication modes:
-         *     - Master key + user field: Use specified user (must exist)
-         *     - API key + user field: Use specified user (must exist)
-         *     - API key without user field: Use the shared "default" user
+         *     - Master key: the ``user`` field is required and may name any existing user.
+         *     - API key: usage and spend bind to the key's own user; a ``user`` naming a
+         *       different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
+         *     - Service key: a ``user`` other than the key's own names one of its end users.
          *
          *     A priced response carries its cost on `usage` as `cost_usd` (a six-decimal
          *     USD string) and `pricing_source`, as a chat completion does; a provider that
@@ -3072,9 +3078,12 @@ export interface paths {
          * List Keys
          * @description List the API keys in the caller's organization.
          *
-         *     Requires master key authentication. An unset ``workspace_id`` lists every key
-         *     in that organization; naming a workspace in another one lists nothing rather
-         *     than refusing, so the filter reports no more than the unfiltered read does.
+         *     Deployment operator only: the master key, or an operator's dashboard
+         *     session or read-only access token.
+         *
+         *     An unset ``workspace_id`` lists every key in that organization; naming a
+         *     workspace in another one lists nothing rather than refusing, so the filter
+         *     reports no more than the unfiltered read does.
          */
         get: operations["keys-list_keys"];
         put?: never;
@@ -3082,7 +3091,7 @@ export interface paths {
          * Create Key
          * @description Create a new API key in the caller's organization.
          *
-         *     Requires master key authentication.
+         *     Deployment operator only: the master key or an operator's dashboard session.
          *
          *     If user_id is provided, the key will be associated with that user (creates user if it doesn't exist).
          *     If user_id is not provided, the key is associated with the shared "default" user, which is created
@@ -3115,7 +3124,8 @@ export interface paths {
          * Get Key
          * @description Get details of a specific API key in the caller's organization.
          *
-         *     Requires master key authentication.
+         *     Deployment operator only: the master key, or an operator's dashboard
+         *     session or read-only access token.
          */
         get: operations["keys-get_key"];
         put?: never;
@@ -3124,7 +3134,7 @@ export interface paths {
          * Delete Key
          * @description Delete (revoke) an API key in the caller's organization.
          *
-         *     Requires master key authentication.
+         *     Deployment operator only: the master key or an operator's dashboard session.
          */
         delete: operations["keys-delete_key"];
         options?: never;
@@ -3133,7 +3143,9 @@ export interface paths {
          * Update Key
          * @description Update an API key in the caller's organization.
          *
-         *     Requires master key authentication. Where the deployment sets
+         *     Deployment operator only: the master key or an operator's dashboard session.
+         *
+         *     Where the deployment sets
          *     ``max_api_key_lifetime_days``, an ``expires_at`` later than the key's creation plus that
          *     many days, and later than the expiry it holds, is refused with 400, as is clearing an
          *     expiry the key has. A key with no expiry may be given one at most that many days from now.
@@ -3300,7 +3312,7 @@ export interface paths {
          * Rotate Key
          * @description Rotate an API key's secret in place, within the caller's organization.
          *
-         *     Requires master key authentication.
+         *     Deployment operator only: the master key or an operator's dashboard session.
          *
          *     Generates a new secret for the same key row (id, user, name, expiry, and
          *     metadata are preserved) and returns the new raw key once, using the same
@@ -3743,9 +3755,10 @@ export interface paths {
          * @description OpenAI-compatible moderations endpoint.
          *
          *     Authentication modes:
-         *     - Master key + user field: Use specified user (must exist)
-         *     - API key + user field: Use specified user (must exist)
-         *     - API key without user field: Use the shared "default" user
+         *     - Master key: the ``user`` field is required and may name any existing user.
+         *     - API key: usage and spend bind to the key's own user; a ``user`` naming a
+         *       different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
+         *     - Service key: a ``user`` other than the key's own names one of its end users.
          */
         post: operations["moderations-create_moderation"];
         delete?: never;
@@ -7401,9 +7414,10 @@ export interface paths {
          *     usage does. ``meta`` is the provider's own billing report, unchanged.
          *
          *     Authentication modes:
-         *     - Master key + user field: Use specified user (must exist)
-         *     - API key + user field: Use specified user (must exist)
-         *     - API key without user field: Use the shared "default" user
+         *     - Master key: the ``user`` field is required and may name any existing user.
+         *     - API key: usage and spend bind to the key's own user; a ``user`` naming a
+         *       different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
+         *     - Service key: a ``user`` other than the key's own names one of its end users.
          */
         post: operations["rerank-create_rerank"];
         delete?: never;
@@ -8745,7 +8759,8 @@ export interface paths {
          *     ``status`` / date range / ``priced``). Only imported rows
          *     (``counts_toward_budget = false``) are ever removed: enforced gateway rows and
          *     the spend ledger (``users.spend``) are untouched, so a delete can never desync a
-         *     budget. Master-key only.
+         *     budget. Deployment operator only: the master key or an operator's dashboard
+         *     session.
          */
         delete: operations["usage-delete_usage_rows"];
         options?: never;
@@ -8931,7 +8946,8 @@ export interface paths {
          *     from each row's own token counts at the supplied ``input`` / ``output`` /
          *     ``cache_read`` / ``cache_write`` per-1M rates (manual rates, not a recompute from
          *     configured pricing). Only imported rows (``counts_toward_budget = false``) are
-         *     touched, so ``users.spend`` is never affected. Master-key only.
+         *     touched, so ``users.spend`` is never affected. Deployment operator only: the
+         *     master key or an operator's dashboard session.
          */
         post: operations["usage-set_usage_price_rows"];
         delete?: never;
@@ -9566,9 +9582,9 @@ export interface paths {
          *     job already completed, billed, and ready for its content.
          *
          *     Authentication modes:
-         *     - Master key + user field: Use specified user (must exist)
-         *     - API key + user field: Use specified user (must exist)
-         *     - API key without user field: Use the shared "default" user
+         *     - Master key: the ``user`` field is required and may name any existing user.
+         *     - API key: usage and spend bind to the key's own user; a ``user`` naming a
+         *       different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
          *     - Service key: a ``user`` field names one of the key owner's end users,
          *       created on first use on the budget ``Otari-End-User-Budget`` names (or
          *       the key's default), and the job is reserved against that end user's budget.
@@ -11435,13 +11451,10 @@ export interface components {
          *
          *     ``attribution_user_id`` is the addition the platform has no counterpart for.
          *     Keys, budgets, and usage attach to the gateway's string-keyed ``users`` row,
-         *     not to this UUID identity, so this carries the ``user_id`` a caller passes to
-         *     when minting a key for this member. It is null when no usable row
-         *     exists (nobody minted one, or it was soft-deleted through
-         *     soft-deleted), which is the signal not to offer this member as a key
-         *     owner: key creation would refuse. How the two ids converge is the open
-         *     question in otari-ai#1727; this field is the join until it is answered, and
-         *     is what lets either answer land without the dashboard changing.
+         *     not to this UUID identity, so this carries the ``user_id`` a caller passes when
+         *     minting a key for this member. It is null when no usable row
+         *     exists (nobody minted one, or it was soft-deleted), which is the signal not to
+         *     offer this member as a key owner: key creation would refuse.
          */
         ActiveOrganizationMemberPublic: {
             attribution?: components["schemas"]["MemberAttributionPublic"] | null;
@@ -19663,7 +19676,7 @@ export interface components {
         McpServersResponse: {
             /**
              * Left Out
-             * @description Servers the key's access list grants that are not in `servers`, each with the reason. Empty for a key that belongs to a user.
+             * @description Granted servers that need each user's own sign-in, which a key with no user cannot give, each with the reason. Empty for a key that belongs to a user. A server with a shared credential that is still awaiting setup is in neither list.
              */
             left_out?: components["schemas"]["McpServerLeftOut"][];
             /** Servers */
@@ -21565,13 +21578,12 @@ export interface components {
          * OrganizationGuardrailPublic
          * @description The API-facing shape. Never carries the credential, nor a credential-shaped parameter.
          *
-         *     ``validate_kwargs`` is the second place a credential lives on this row, and
-         *     the one with no column of its own: a guardrail class can take a vendor key
-         *     as a parameter, so the form offers a box for it and whatever is typed there
-         *     is stored as plain JSON. It is masked the way
-         *     ``org_provider_keys.client_args`` is, by the *name* of the entry rather than
-         *     by what the guardrail catalog says about it, so the mask still applies when
-         *     the guardrails service is down and no catalog can be read.
+         *     ``validate_kwargs`` is the second place a credential lives on this row: a
+         *     guardrail class can take a vendor key as a parameter, so the form offers a
+         *     box for it. Whatever is typed there is encrypted at rest and masked on
+         *     read, by the *name* of the entry rather than by what the guardrail catalog
+         *     says about it, so the mask still applies when the guardrails service is down
+         *     and no catalog can be read.
          */
         OrganizationGuardrailPublic: {
             /** Applies To All Workspaces */

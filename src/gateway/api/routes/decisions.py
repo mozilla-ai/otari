@@ -28,7 +28,8 @@ async def create_decision(
     Authentication modes:
     - Master key: the ``user`` field is required and may name any existing user.
     - API key: usage and spend bind to the key's own user; a ``user`` naming a
-      different user is rejected with 403 unless mismatch rejection is off.
+      different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
+    - Service key: a ``user`` other than the key's own names one of its end users.
     """
     return await scaffold.run(raw_request=raw_request, response=response, request=request, auth_result=auth_result)
 

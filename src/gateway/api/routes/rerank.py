@@ -66,9 +66,10 @@ async def create_rerank(
     usage does. ``meta`` is the provider's own billing report, unchanged.
 
     Authentication modes:
-    - Master key + user field: Use specified user (must exist)
-    - API key + user field: Use specified user (must exist)
-    - API key without user field: Use the shared "default" user
+    - Master key: the ``user`` field is required and may name any existing user.
+    - API key: usage and spend bind to the key's own user; a ``user`` naming a
+      different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
+    - Service key: a ``user`` other than the key's own names one of its end users.
     """
 
     def estimate(pricing: ModelPricing | None) -> Decimal:

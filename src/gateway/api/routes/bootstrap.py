@@ -240,9 +240,6 @@ async def get_bootstrap(
     That is also why ``sign_in_methods`` is answered here rather than behind a
     credential, and it publishes nothing an unauthenticated caller could not
     already learn by trying both credentials against the sign-in endpoint.
-
-    The database read is two primary-key lookups: the ``tenancy_bootstrap_user_id``
-    marker, and the identity it names, to answer whether it holds a password.
     """
     return DeploymentBootstrap(
         surfaces=published_surfaces(enabled_features),

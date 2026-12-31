@@ -531,8 +531,9 @@ class McpServersResponse(BaseModel):
     servers: list[McpServerSummary]
     left_out: list[McpServerLeftOut] = Field(
         default_factory=list,
-        description="Servers the key's access list grants that are not in `servers`, each with the reason. "
-        "Empty for a key that belongs to a user.",
+        description="Granted servers that need each user's own sign-in, which a key with no user cannot give, "
+        "each with the reason. Empty for a key that belongs to a user. A server with a shared credential "
+        "that is still awaiting setup is in neither list.",
     )
 
 

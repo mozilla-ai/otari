@@ -496,9 +496,10 @@ async def chat_completions(
     Handles reasoning content from otari providers.
 
     Authentication modes:
-    - Master key + user field: Use specified user (must exist)
-    - API key + user field: Use specified user (must exist)
-    - API key without user field: Use the shared "default" user
+    - Master key: the ``user`` field is required and may name any existing user.
+    - API key: usage and spend bind to the key's own user; a ``user`` naming a
+      different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
+    - Service key: a ``user`` other than the key's own names one of its end users.
     """
     return await run_chat_completion(
         raw_request=raw_request,

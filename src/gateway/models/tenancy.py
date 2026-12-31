@@ -646,13 +646,10 @@ class ActiveOrganizationMemberPublic(SQLModel):
 
     ``attribution_user_id`` is the addition the platform has no counterpart for.
     Keys, budgets, and usage attach to the gateway's string-keyed ``users`` row,
-    not to this UUID identity, so this carries the ``user_id`` a caller passes to
-    when minting a key for this member. It is null when no usable row
-    exists (nobody minted one, or it was soft-deleted through
-    soft-deleted), which is the signal not to offer this member as a key
-    owner: key creation would refuse. How the two ids converge is the open
-    question in otari-ai#1727; this field is the join until it is answered, and
-    is what lets either answer land without the dashboard changing.
+    not to this UUID identity, so this carries the ``user_id`` a caller passes when
+    minting a key for this member. It is null when no usable row
+    exists (nobody minted one, or it was soft-deleted), which is the signal not to
+    offer this member as a key owner: key creation would refuse.
     """
 
     organization_member_id: uuid.UUID | None = None

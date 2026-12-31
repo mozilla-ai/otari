@@ -123,9 +123,9 @@ async def create_video(
     job already completed, billed, and ready for its content.
 
     Authentication modes:
-    - Master key + user field: Use specified user (must exist)
-    - API key + user field: Use specified user (must exist)
-    - API key without user field: Use the shared "default" user
+    - Master key: the ``user`` field is required and may name any existing user.
+    - API key: usage and spend bind to the key's own user; a ``user`` naming a
+      different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
     - Service key: a ``user`` field names one of the key owner's end users,
       created on first use on the budget ``Otari-End-User-Budget`` names (or
       the key's default), and the job is reserved against that end user's budget.

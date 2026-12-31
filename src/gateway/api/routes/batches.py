@@ -367,9 +367,9 @@ async def create_batch(
     """Create a batch of LLM requests for asynchronous processing.
 
     Authentication modes:
-    - Master key + user field: Use specified user (must exist)
-    - API key + user field: Use specified user (must exist)
-    - API key without user field: Use the shared "default" user
+    - Master key: the ``user`` field is required and may name any existing user.
+    - API key: usage and spend bind to the key's own user; a ``user`` naming a
+      different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
     """
     api_key, is_master_key = auth_result
     api_key_id = api_key.id if api_key else None

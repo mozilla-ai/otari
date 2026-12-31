@@ -732,7 +732,9 @@ class GatewayConfig(
     )
     enable_docs: Annotated[bool, Shown(SettingsGroup.GENERAL)] = Field(
         default=True,
-        description="Enable FastAPI docs endpoints (/docs, /redoc, /openapi.json). Enabled by default.",
+        description=(
+            "Serve the API reference at /api/v1/docs, /api/v1/redoc and /api/v1/openapi.json. Enabled by default."
+        ),
     )
     docs_url: Annotated[str | None, Shown(SettingsGroup.GENERAL)] = Field(
         default=None,

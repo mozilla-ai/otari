@@ -330,7 +330,7 @@ async def create_key(
 ) -> CreateKeyResponse:
     """Create a new API key in the caller's organization.
 
-    Requires master key authentication.
+    Deployment operator only: the master key or an operator's dashboard session.
 
     If user_id is provided, the key will be associated with that user (creates user if it doesn't exist).
     If user_id is not provided, the key is associated with the shared "default" user, which is created
@@ -484,9 +484,12 @@ async def list_keys(
 ) -> list[KeyInfo]:
     """List the API keys in the caller's organization.
 
-    Requires master key authentication. An unset ``workspace_id`` lists every key
-    in that organization; naming a workspace in another one lists nothing rather
-    than refusing, so the filter reports no more than the unfiltered read does.
+    Deployment operator only: the master key, or an operator's dashboard
+    session or read-only access token.
+
+    An unset ``workspace_id`` lists every key in that organization; naming a
+    workspace in another one lists nothing rather than refusing, so the filter
+    reports no more than the unfiltered read does.
     """
     statement = (
         select(APIKey)
@@ -509,7 +512,8 @@ async def get_key(
 ) -> KeyInfo:
     """Get details of a specific API key in the caller's organization.
 
-    Requires master key authentication.
+    Deployment operator only: the master key, or an operator's dashboard
+    session or read-only access token.
     """
     key = await _load_key_in_organization(db, key_id, organization_id)
 
@@ -529,7 +533,9 @@ async def update_key(
 ) -> KeyInfo:
     """Update an API key in the caller's organization.
 
-    Requires master key authentication. Where the deployment sets
+    Deployment operator only: the master key or an operator's dashboard session.
+
+    Where the deployment sets
     ``max_api_key_lifetime_days``, an ``expires_at`` later than the key's creation plus that
     many days, and later than the expiry it holds, is refused with 400, as is clearing an
     expiry the key has. A key with no expiry may be given one at most that many days from now.
@@ -624,7 +630,7 @@ async def rotate_key(
 ) -> CreateKeyResponse:
     """Rotate an API key's secret in place, within the caller's organization.
 
-    Requires master key authentication.
+    Deployment operator only: the master key or an operator's dashboard session.
 
     Generates a new secret for the same key row (id, user, name, expiry, and
     metadata are preserved) and returns the new raw key once, using the same
@@ -661,7 +667,7 @@ async def delete_key(
 ) -> None:
     """Delete (revoke) an API key in the caller's organization.
 
-    Requires master key authentication.
+    Deployment operator only: the master key or an operator's dashboard session.
     """
     key = await _load_key_in_organization(db, key_id, organization_id)
 

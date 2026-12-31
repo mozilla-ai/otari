@@ -34,7 +34,7 @@ import type { WireBootstrap } from "@/shared/helpers/bootstrap"
 /**
  * Per attempt, and shorter than `apiFetch`'s 30s default, because nothing at
  * all is on screen until the first attempt settles. A healthy gateway answers
- * at once, since the route reads configuration plus two primary-key lookups.
+ * at once, since the route reads configuration and a few small queries.
  * A merely slow or pool-starved database can outlast it (`db_pool_timeout`
  * defaults to 30s), which is what the retries are for.
  */
