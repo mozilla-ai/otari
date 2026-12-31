@@ -24,7 +24,7 @@ from gateway.repositories.tenancy import (
     WorkspaceRepository,
 )
 from gateway.services.budgets import BudgetMembershipListener, BudgetService
-from gateway.services.organizations import InvitationMailLimit, MembershipListener
+from gateway.services.organizations import MembershipListener
 from gateway.services.tenancy.authorization import WorkspaceAccess
 from gateway.services.tenancy.organization_service import OrganizationService
 
@@ -49,10 +49,6 @@ def membership_writes(db: AsyncSession) -> MembershipWrites:
     """Build a Unit of Work over ``db`` and the budget listener on it, for a service that writes membership."""
     uow = UnitOfWork(db)
     return {"uow": uow, "membership_listener": membership_listener_on(uow)}
-
-
-# No invitation mail limit, for a test that is not about it.
-NO_MAIL_LIMIT = InvitationMailLimit(None, per_address=None)
 
 
 class _NoBlockedAddresses:

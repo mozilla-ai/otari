@@ -113,7 +113,7 @@ export function useReceiptDetail(task: ReceiptTask, filters: ReceiptFilters) {
   })
 }
 
-export interface TaskBudgetChange extends ReceiptTask {
+interface TaskBudgetChange extends ReceiptTask {
   /** The budget in USD, or null to remove the one set. */
   limit_usd: number | null
 }

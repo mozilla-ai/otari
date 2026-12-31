@@ -4,8 +4,6 @@ from pydantic import BaseModel, Field
 
 from gateway.core.settings_view import SettingsGroup, Shown
 
-INVITATION_MAIL_WINDOW_HOURS = 24
-
 
 class OrganizationSettings(BaseModel):
     invitation_per_address_everywhere_per_day: Annotated[int | None, Shown(SettingsGroup.MAIL)] = Field(

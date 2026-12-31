@@ -36,7 +36,7 @@ const HEIGHT = 88
 /** How near the day pointed at comes to another word before that one makes way. */
 const NEAR = 110
 
-export interface SmallProps {
+interface SmallProps {
   period: Period
   bins: Bin[]
   /** The whole stretch. */

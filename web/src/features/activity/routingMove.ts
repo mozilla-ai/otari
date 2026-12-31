@@ -13,7 +13,7 @@ import {
 // here describes a row worth a second look.
 
 export type RoutingMove = NonNullable<UsageEntry["routing_move"]>
-export type MoveTone = "warning" | "info"
+type MoveTone = "warning" | "info"
 
 // Model ids carry colons of their own (`ft:gpt-4o-mini:org:...`), so only the
 // first one separates the instance.
@@ -61,7 +61,7 @@ export function formatCostOrNoPrice(cost: number | null): string {
 
 // A policy plan always records `same_model: false`, even when its targets serve
 // one model from different providers.
-export function isSameModel(entry: UsageEntry): boolean {
+function isSameModel(entry: UsageEntry): boolean {
   const plan = entry.routing_plan
   if (plan?.same_model) return true
   return (
@@ -71,7 +71,7 @@ export function isSameModel(entry: UsageEntry): boolean {
   )
 }
 
-export function servedLabel(entry: UsageEntry): string {
+function servedLabel(entry: UsageEntry): string {
   return offeringLabel(findPricingSelector(entry), isSameModel(entry))
 }
 
@@ -127,7 +127,7 @@ export function attemptLinkLabel(entry: UsageEntry, failed: UsageEntry) {
   return `See ${attemptName(entry, failed)}'s attempt`
 }
 
-export interface MoveBanner {
+interface MoveBanner {
   tone: MoveTone
   title: string
   body: string
@@ -231,7 +231,7 @@ export function describeMoveBanner(
   }
 }
 
-export interface MoveSentence {
+interface MoveSentence {
   tone: MoveTone
   lead: string
   rest: string

@@ -31,7 +31,7 @@ function StateMark({ state }: { state: OrganizationInvitation["state"] }) {
 }
 
 /** Who last sent the invitation, named as the roster names a member. */
-export function senderLabel(invitation: OrganizationInvitation): string {
+function senderLabel(invitation: OrganizationInvitation): string {
   const sender = invitation.invited_by
   if (sender === null) return "A deleted account"
   return sender.full_name || sender.email || sender.user_id
@@ -42,7 +42,7 @@ export function senderLabel(invitation: OrganizationInvitation): string {
  * organization owner or admin is in every workspace by that role, anyone else
  * by the role the invitation offers there.
  */
-export function roleInWorkspace(
+function roleInWorkspace(
   invitation: OrganizationInvitation,
   workspaceId: string,
 ): string {

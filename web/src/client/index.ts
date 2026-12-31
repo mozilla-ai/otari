@@ -25,7 +25,7 @@ type Schemas = components["schemas"]
  * that a client may omit it. Applied only where the dashboard actually omits
  * one, so it stays a correction rather than a blanket loosening.
  */
-export type Defaulted<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>
+type Defaulted<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>
 
 // ---------------------------------------------------------------------------
 // Deployment bootstrap
@@ -738,7 +738,7 @@ export type ProviderFilterSource = Schemas["ProviderFilterSource"]
 // `src/gateway/services/tenancy/workspace_activation_service.py`); the
 // dashboard calls the thing an operator sees the setup guide.
 export type WorkspaceActivation = Schemas["WorkspaceActivationPublic"]
-export type ActivationAttempt = Schemas["ActivationAttemptPublic"]
+type ActivationAttempt = Schemas["ActivationAttemptPublic"]
 export type ActivationApiKey = Schemas["ActivationApiKeyPublic"]
 /** The failure classes the guide's copy is written for. */
 export type ActivationErrorCategory = NonNullable<

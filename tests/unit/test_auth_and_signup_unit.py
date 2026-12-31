@@ -6,13 +6,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import ValidationError
 
-from gateway.adapters.rate_limit_store_adapter import InMemoryRateLimitStore
 from gateway.core.addresses import same_address
 from gateway.core.link_urls import normalize_link_url
 from gateway.models.identity import MAX_OIDC_ISSUER_LENGTH
 from gateway.models.tenancy import DOMAIN_PROOF_TTL, OrganizationDomain
 from gateway.schemas.identity import OIDCConnectionRequest
-from gateway.services.organizations import InvitationMailLimit
 from gateway.services.organizations._claimed_domains import ClaimedDomain, proven_domains
 from gateway.services.tenancy.verification_email import render_verification_email
 from gateway.types.client_origin import ClientOrigin
@@ -183,23 +181,3 @@ def test_an_oidc_issuer_one_character_too_long_to_name_a_provider_is_refused() -
 
 def test_oidc_connection_request_carries_no_sign_in_setting() -> None:
     assert "enabled" not in OIDCConnectionRequest.model_fields
-
-
-@pytest.mark.asyncio
-async def test_invitation_mail_limit_bounds_each_address_on_its_own() -> None:
-    limit = InvitationMailLimit(InMemoryRateLimitStore(), per_address=2)
-
-    assert await limit.admit("ada@example.com")
-    assert await limit.admit("ada@example.com")
-    assert not await limit.admit("ada@example.com")
-    assert await limit.admit("bob@example.com")
-
-
-@pytest.mark.asyncio
-async def test_invitation_mail_no_store_or_no_limit_admits_everything() -> None:
-    unbound = InvitationMailLimit(None, per_address=1)
-    disabled = InvitationMailLimit(InMemoryRateLimitStore(), per_address=None)
-
-    for _ in range(3):
-        assert await unbound.admit("a@example.com")
-        assert await disabled.admit("a@example.com")

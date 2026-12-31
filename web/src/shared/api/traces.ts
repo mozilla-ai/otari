@@ -110,7 +110,7 @@ function traceParams(filters: TraceFilters): URLSearchParams {
 
 // What the session list is ordered by. The server sorts, so the order holds
 // across pages rather than within the one on screen.
-export interface TraceSort {
+interface TraceSort {
   key: TraceSortKey
   direction: TraceSortOrder
 }
