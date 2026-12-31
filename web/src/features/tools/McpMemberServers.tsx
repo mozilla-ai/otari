@@ -141,18 +141,20 @@ export function McpMemberServers({
 
       {isReading ? (
         <p className="text-caption">Reading your servers…</p>
-      ) : isUnknown ? null : used.length === 0 ? (
+      ) : used.length === 0 ? (
         <div className="flex flex-col items-center gap-4 px-4 py-12 text-center">
-          <div className="flex flex-col gap-1">
-            <h2 className="text-title">No servers yet</h2>
-            <p className="max-w-prose text-sm text-muted">
-              {connectable.length > 0
-                ? "Connect one with your own account to use its tools."
-                : hasCatalog
-                  ? "This workspace has no servers for you yet. Ask an admin to add one from the catalog."
-                  : "This workspace has no servers for you yet."}
-            </p>
-          </div>
+          {isUnknown ? null : (
+            <div className="flex flex-col gap-1">
+              <h2 className="text-title">No servers yet</h2>
+              <p className="max-w-prose text-sm text-muted">
+                {connectable.length > 0
+                  ? "Connect one with your own account to use its tools."
+                  : hasCatalog
+                    ? "This workspace has no servers for you yet. Ask an admin to add one from the catalog."
+                    : "This workspace has no servers for you yet."}
+              </p>
+            </div>
+          )}
           <div className="flex flex-wrap justify-center gap-2">
             {connectable.length > 0 ? connectButton : null}
             {hasCatalog ? (

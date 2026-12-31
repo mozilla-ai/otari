@@ -472,31 +472,21 @@ async function storePolicyRow(
   })
 }
 
+/** The stored policy as the server has it now. */
+export const readWorkspaceCodeExecutionPolicy = (workspaceId: string) =>
+  apiFetch<WorkspaceCodeExecutionPolicy>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/code-execution-policy`,
+  )
+
 export function useWorkspaceCodeExecutionPolicy(workspaceId: string | null) {
   return useQuery({
     queryKey: [WORKSPACES, workspaceId, "code-execution-policy"],
     meta: workspaceMeta(workspaceId),
-    queryFn: () =>
-      apiFetch<WorkspaceCodeExecutionPolicy>(
-        `/workspaces/${encodeURIComponent(workspaceId as string)}/code-execution-policy`,
-      ),
+    queryFn: () => readWorkspaceCodeExecutionPolicy(workspaceId as string),
     enabled: workspaceId !== null,
     staleTime: 60_000,
   })
 }
-
-/** The stored policy as last read or written, for building a PUT body. */
-export const workspaceCodeExecutionPolicyRow = (
-  queryClient: QueryClient,
-  workspaceId: string | null,
-): WorkspaceCodeExecutionPolicy | undefined =>
-  workspaceId === null
-    ? undefined
-    : queryClient.getQueryData<WorkspaceCodeExecutionPolicy>([
-        WORKSPACES,
-        workspaceId,
-        "code-execution-policy",
-      ])
 
 export function useSetWorkspaceCodeExecutionPolicy() {
   const queryClient = useQueryClient()
@@ -537,31 +527,21 @@ export function useClearWorkspaceCodeExecutionPolicy() {
 // object or none, so it is a plain read rather than a paged list, and it is
 // nested under the workspaces key for the same reason the code-execution policy
 // next door is.
+/** The stored config as the server has it now. */
+export const readWorkspaceWebSearchConfig = (workspaceId: string) =>
+  apiFetch<WorkspaceWebSearchConfig>(
+    `/workspaces/${encodeURIComponent(workspaceId)}/web-search`,
+  )
+
 export function useWorkspaceWebSearchConfig(workspaceId: string | null) {
   return useQuery({
     queryKey: [WORKSPACES, workspaceId, "web-search"],
     meta: workspaceMeta(workspaceId),
-    queryFn: () =>
-      apiFetch<WorkspaceWebSearchConfig>(
-        `/workspaces/${encodeURIComponent(workspaceId as string)}/web-search`,
-      ),
+    queryFn: () => readWorkspaceWebSearchConfig(workspaceId as string),
     enabled: workspaceId !== null,
     staleTime: 60_000,
   })
 }
-
-/** The stored config as last read or written, for building a PUT body. */
-export const workspaceWebSearchConfigRow = (
-  queryClient: QueryClient,
-  workspaceId: string | null,
-): WorkspaceWebSearchConfig | undefined =>
-  workspaceId === null
-    ? undefined
-    : queryClient.getQueryData<WorkspaceWebSearchConfig>([
-        WORKSPACES,
-        workspaceId,
-        "web-search",
-      ])
 
 export function useSetWorkspaceWebSearchConfig() {
   const queryClient = useQueryClient()
@@ -1098,9 +1078,9 @@ function mcpConnectionsKey(workspaceId: string) {
 
 /**
  * Every workspace's answer to which tools its requests may declare. A deployment
- * setting or search tool narrows each of them, whatever the workspace.
+ * setting, a search tool or an organization's key changes each of them.
  */
-function invalidateWorkspaceToolAnswers(queryClient: QueryClient) {
+export function invalidateWorkspaceToolAnswers(queryClient: QueryClient) {
   void queryClient.invalidateQueries({
     predicate: ({ queryKey }) =>
       queryKey[0] === PLAYGROUND && queryKey[2] === "tools",

@@ -7,6 +7,7 @@ import { useIsOrganizationManager } from "@/features/organization/access"
 import type { ToolsView } from "@/features/tools/ToolsFrame"
 import {
   isServedByOrganization,
+  isUnansweredHere,
   useWorkspaceToolState,
 } from "@/features/tools/useWorkspaceToolState"
 import { useDeploymentOperator } from "@/shared/api/organizations"
@@ -88,10 +89,11 @@ export function ToolsOverview() {
     })
     const offered = unread(tools, false)
     if (offered) return unknown(offered)
-    if (
-      !tool?.available &&
-      !isServedByOrganization(toolId, inWorkspace(toolId))
-    ) {
+    const answer = inWorkspace(toolId)
+    if (!tool?.available && isUnansweredHere(toolId, answer)) {
+      return unknown(answer?.isError ? "Could not read" : "…")
+    }
+    if (!tool?.available && !isServedByOrganization(toolId, answer)) {
       return {
         id: toolId,
         name,
@@ -103,17 +105,16 @@ export function ToolsOverview() {
     }
     if (!isManager) {
       // The workspace's own answer, which any member may read.
-      const here = inWorkspace(toolId)
-      if (here?.enabled === null) {
-        return unknown(here.isError ? "Could not read" : "…")
+      if (answer?.enabled === null) {
+        return unknown(answer.isError ? "Could not read" : "…")
       }
-      return here?.enabled === false
+      return answer?.enabled === false
         ? {
             id: toolId,
             name,
             state: "Off",
             tone: "off",
-            line: `${here.reason ?? `Off in ${workspace}.`} ${does}`,
+            line: `${answer.reason ?? `Off in ${workspace}.`} ${does}`,
             to,
           }
         : { id: toolId, name, state: "Available", tone: "on", line: does, to }
@@ -121,7 +122,6 @@ export function ToolsOverview() {
     const switched = unread(here, true)
     if (switched) return unknown(switched)
     // Switched on is not enough: a key nothing can use still keeps it off.
-    const answer = inWorkspace(toolId)
     const blocked = answer?.enabled === false ? answer.reason : null
     return isOnHere && !blocked
       ? { id: toolId, name, state: "On", tone: "on", line: does, to }

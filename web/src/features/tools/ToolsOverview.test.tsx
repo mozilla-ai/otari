@@ -8,7 +8,7 @@ import { AppProviders as Provider } from "@/tests/providers"
 import { renderWithRouter } from "@/tests/router"
 import { ToolsOverview } from "./ToolsOverview"
 
-type Read = "tools" | "web"
+type Read = "tools" | "web" | "workspace"
 
 const TOOLS = ["otari_web_search", "otari_web_fetch", "otari_code_execution"]
 
@@ -54,6 +54,7 @@ async function renderOverview(
     }
     // What Platform's requests may declare, which any member may read.
     if (url.includes("/playground/tools")) {
+      if (refused.includes("workspace")) return refuse()
       const on = { configured: true, enabled: true, reason: null }
       return Response.json({
         web_search: {
@@ -162,6 +163,15 @@ describe("the Tools overview", () => {
     expect(await within(web).findByText("Could not read")).toBeVisible()
     expect(within(web).queryByText("Off")).toBeNull()
     expect(screen.getByRole("alert")).toBeVisible()
+  })
+
+  it("does not call web search unavailable when the workspace's own answer could not be read", async () => {
+    // An organization's key may serve it, which only that answer says.
+    await renderOverview(["workspace"], "owner", false)
+    const web = await row("Web search")
+    expect(await within(web).findByText("Could not read")).toBeVisible()
+    const code = await row("Code execution")
+    expect(within(code).getByText("Unavailable")).toBeVisible()
   })
 
   it("does not call a tool unavailable when the deployment's tools could not be read", async () => {

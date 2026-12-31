@@ -11,6 +11,7 @@ import { DocsLink } from "@/design-system/navigation/DocsLink"
 import { settingInputId } from "@/features/tools/ToolSettingRows"
 import {
   isServedByOrganization,
+  isUnansweredHere,
   type WorkspaceToolState,
 } from "@/features/tools/useWorkspaceToolState"
 
@@ -78,7 +79,11 @@ function statusOf(
   unavailableSummary: string,
   inWorkspace: WorkspaceToolState | undefined,
 ): { label: string; isOn: boolean } {
-  if (!tool.available && !isServedByOrganization(tool.id, inWorkspace)) {
+  if (
+    !tool.available &&
+    !isServedByOrganization(tool.id, inWorkspace) &&
+    !isUnansweredHere(tool.id, inWorkspace)
+  ) {
     return { label: unavailableSummary, isOn: false }
   }
   if (!inWorkspace) return { label: "Available", isOn: true }
@@ -146,7 +151,9 @@ export function ToolStatusRow({
   const alsoAccepted = tool.accepted_types.filter((type) => type !== tool.id)
   const status = statusOf(tool, unavailableSummary, inWorkspace)
   const isAvailable =
-    tool.available || isServedByOrganization(tool.id, inWorkspace)
+    tool.available ||
+    isServedByOrganization(tool.id, inWorkspace) ||
+    isUnansweredHere(tool.id, inWorkspace)
   const isOffHere = isAvailable && inWorkspace?.enabled === false
 
   return (

@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import type {
   UpdateWorkspaceWebSearchConfigRequest,
@@ -24,10 +23,10 @@ import {
 } from "@/features/tools/WorkspaceWebSearchKeys"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {
+  readWorkspaceWebSearchConfig,
   useClearWorkspaceWebSearchConfig,
   useSetWorkspaceWebSearchConfig,
   useWorkspaceWebSearchConfig,
-  workspaceWebSearchConfigRow,
 } from "@/shared/api/tools"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useAutosave } from "@/shared/hooks/useAutosave"
@@ -119,14 +118,13 @@ export function WorkspaceWebSearchCard({
   const setConfig = useSetWorkspaceWebSearchConfig()
   const clearConfig = useClearWorkspaceWebSearchConfig()
   const save = useAutosave()
-  const queryClient = useQueryClient()
   // One writer for the card: a PUT replaces the whole row, so two rows saving
   // at once would each carry the other's pre-save value.
   const write = usePolicyWriter({
-    readRow: () => workspaceWebSearchConfigRow(queryClient, workspaceId),
-    resetKey: selected?.workspace_id ?? "",
+    row: `web-search:${selected?.workspace_id}`,
+    read: () => readWorkspaceWebSearchConfig(selected?.workspace_id as string),
     toBody: (stored) => ({
-      enabled: stored.enabled,
+      enabled: stored.configured ? stored.enabled : stored.default_enabled,
       max_results: stored.max_results,
       purpose_hint: stored.purpose_hint,
       allowed_domains: stored.allowed_domains,
@@ -202,9 +200,8 @@ export function WorkspaceWebSearchCard({
             }),
       ),
     )
-  // Reachable only while the switch is on, so the row it writes stays on.
   const commitField = (patch: Partial<UpdateWorkspaceWebSearchConfigRequest>) =>
-    write({ enabled: true, ...patch })
+    write(patch)
 
   return (
     <SettingsGroup isBounded>

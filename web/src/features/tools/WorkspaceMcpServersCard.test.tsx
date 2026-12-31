@@ -1452,6 +1452,10 @@ describe("WorkspaceMcpServersCard", () => {
     expect(
       screen.queryByRole("heading", { name: "No servers yet" }),
     ).not.toBeInTheDocument()
+    // Asking for a server needs no connections.
+    expect(
+      screen.getByRole("button", { name: "Request a server" }),
+    ).toBeEnabled()
   })
 
   it("leads a member from Connect a server to the catalog", async () => {

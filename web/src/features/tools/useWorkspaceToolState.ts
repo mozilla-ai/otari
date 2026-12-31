@@ -32,6 +32,14 @@ export function isServedByOrganization(
   return toolId !== "otari_code_execution" && state?.configured === true
 }
 
+/** Whether an organization's key may serve the tool, but nothing says so yet. */
+export function isUnansweredHere(
+  toolId: string,
+  state: WorkspaceToolState | undefined,
+): boolean {
+  return toolId !== "otari_code_execution" && state?.configured === null
+}
+
 /**
  * The selected workspace's answer for each gateway-run tool, read the way the
  * request path reads it: its switch, and for the web tools its domain rules and

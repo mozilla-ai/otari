@@ -76,7 +76,10 @@ function fromText(text: string): unknown {
   return Number.isFinite(number) && String(number) === text ? number : text
 }
 
-/** One row's key. A name another entry holds is kept as a draft, not stored. */
+/**
+ * One row's key, stored once it is typed out: half of it may be another entry's
+ * name. A name another entry holds is dropped.
+ */
 function KeyInput({
   label,
   placeholder,
@@ -95,21 +98,47 @@ function KeyInput({
   className: string
 }) {
   const [draft, setDraft] = useState<string | null>(null)
+  const store = () => {
+    if (draft !== null && draft !== name && !taken(draft)) onRename(draft)
+    setDraft(null)
+  }
   return (
     <input
       aria-label={label}
       value={draft ?? name}
       disabled={disabled}
       placeholder={placeholder}
-      onChange={(event) => {
-        const next = event.target.value
-        setDraft(next)
-        if (!taken(next)) onRename(next)
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={store}
+      // Enter submits the form without leaving the field.
+      onKeyDown={(event) => {
+        if (event.key === "Enter") store()
       }}
-      onBlur={() => setDraft(null)}
       className={`${className} font-mono text-xs ${INPUT_CLASS}`}
     />
   )
+}
+
+/**
+ * An object's keys in the order their rows were made, with the way to rename
+ * one. An object lists keys that look like whole numbers first, so without this
+ * a row would jump as its key is stored, and the next field would be another's.
+ */
+function useKeyRows(
+  value: Record<string, unknown>,
+  onChange: (next: Record<string, unknown>) => void,
+) {
+  const [order, setOrder] = useState(() => Object.keys(value))
+  const keys = [
+    ...order.filter((key) => Object.hasOwn(value, key)),
+    ...Object.keys(value).filter((key) => !order.includes(key)),
+  ]
+  const rename = (from: string, to: string) => {
+    const renamed = (key: string) => (key === from ? to : key)
+    setOrder(keys.map(renamed))
+    onChange(Object.fromEntries(keys.map((key) => [renamed(key), value[key]])))
+  }
+  return { keys, rename }
 }
 
 function serialize(value: unknown): string {
@@ -126,16 +155,8 @@ function MapRows({
   disabled: boolean
   onChange: (next: Record<string, unknown>) => void
 }) {
-  const entries = Object.entries(value)
-  const rename = (from: string, to: string) => {
-    // Rebuilt in order rather than deleted and re-added, so renaming a key does
-    // not move its row to the bottom under the operator's cursor.
-    onChange(
-      Object.fromEntries(
-        entries.map(([key, held]) => (key === from ? [to, held] : [key, held])),
-      ),
-    )
-  }
+  const { keys, rename } = useKeyRows(value, onChange)
+  const entries = keys.map((key) => [key, value[key]] as const)
   return (
     <div className="flex flex-col gap-2">
       {entries.map(([key, held], index) => (
@@ -263,15 +284,8 @@ function FlagRows({
   const known = new Set(options.map((option) => option.key))
   // A key this build has never heard of is shown rather than dropped, and shown
   // as its own editable name so a typo is fixable without leaving the view.
-  const extra = Object.entries(value).filter(([key]) => !known.has(key))
-  const rename = (from: string, to: string) =>
-    onChange(
-      Object.fromEntries(
-        Object.entries(value).map(([key, held]) =>
-          key === from ? [to, held] : [key, held],
-        ),
-      ),
-    )
+  const { keys, rename } = useKeyRows(value, onChange)
+  const extra = keys.filter((key) => !known.has(key))
   return (
     <div className="flex flex-col gap-2.5">
       <div className="flex flex-col gap-2.5 sm:grid sm:grid-cols-2 sm:items-start">
@@ -299,7 +313,7 @@ function FlagRows({
           </div>
         ))}
       </div>
-      {extra.map(([key], index) => (
+      {extra.map((key, index) => (
         // Keyed by position: the key is what is being edited, so keying on it
         // remounts the input on every keystroke and loses focus.
         <div key={index} className="flex items-center gap-2">
@@ -307,7 +321,9 @@ function FlagRows({
             label={`Other ${noun} ${index + 1}`}
             placeholder={`${noun} name`}
             name={key}
-            taken={(next) => next !== key && known.has(next)}
+            taken={(next) =>
+              next !== key && (known.has(next) || Object.hasOwn(value, next))
+            }
             disabled={disabled}
             onRename={(to) => rename(key, to)}
             className="min-w-0 flex-1"

@@ -11,6 +11,7 @@ import {
 import { workspaceMcpScope } from "@/shared/api/mcpServerScope"
 import { useDeleteOrganizationMcpServer } from "@/shared/api/organizationMcpServers"
 import { useSwitchOrganization } from "@/shared/api/organizations"
+import { usePlaygroundTools } from "@/shared/api/playground"
 import { ORGANIZATION_CONTEXT } from "@/shared/api/queryKeys"
 import {
   useCheckMcpServer,
@@ -26,6 +27,10 @@ import {
   useWorkspaceMcpServers,
   useWorkspaceWebSearchConfig,
 } from "@/shared/api/tools"
+import {
+  usePinWorkspaceWebSearchKey,
+  useSetOrgWebSearchKeyDefault,
+} from "@/shared/api/webSearchKeys"
 import { organizationContext } from "@/tests/fixtures"
 
 afterEach(() => {
@@ -284,6 +289,37 @@ it("reads the tool list again after a sandbox key is saved", async () => {
   await act(() => result.current.save.mutateAsync({ api_key: "e2b" }))
   await waitFor(() => expect(reads("/tools")).toBe(2))
 })
+
+it.each([
+  ["a sandbox key is saved", useSetSandboxCredential, { api_key: "e2b" }],
+  [
+    "an organization key is made the default",
+    useSetOrgWebSearchKeyDefault,
+    "k",
+  ],
+  [
+    "a workspace pins a key",
+    usePinWorkspaceWebSearchKey,
+    { workspaceId: "w-1", keyIds: ["k"] },
+  ],
+])(
+  "reads what a workspace may use again after %s",
+  async (_what, use, body) => {
+    const { wrapper, reads } = countReads()
+    const { result } = renderHook(
+      () => ({ may: usePlaygroundTools("w-1"), write: use() }),
+      { wrapper },
+    )
+    await waitFor(() => expect(result.current.may.isSuccess).toBe(true))
+    const read = () => reads("/playground/tools")
+    expect(read()).toBe(1)
+
+    await act(async () => {
+      await result.current.write.mutateAsync(body as never)
+    })
+    await waitFor(() => expect(read()).toBe(2))
+  },
+)
 
 it("reads the catalog again after an organization server is deleted", async () => {
   const { wrapper, reads } = countReads()

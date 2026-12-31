@@ -18,6 +18,7 @@ import {
   WORKSPACES,
   workspaceMeta,
 } from "@/shared/api/queryKeys"
+import { invalidateWorkspaceToolAnswers } from "@/shared/api/tools"
 
 /**
  * The API's maximum. An organization adds its keys by hand, so one page is the
@@ -53,6 +54,7 @@ function invalidateKeys(queryClient: QueryClient): void {
       queryKey[0] === WORKSPACES &&
       (queryKey[2] === "web-search-keys" || queryKey[2] === "web-search"),
   })
+  invalidateWorkspaceToolAnswers(queryClient)
 }
 
 function keyPath(keyId: string, action = ""): string {
@@ -184,6 +186,7 @@ function useWorkspaceKeysWrite(
       void queryClient.invalidateQueries({
         queryKey: [WORKSPACES, workspaceId, "web-search"],
       })
+      invalidateWorkspaceToolAnswers(queryClient)
     },
   })
 }

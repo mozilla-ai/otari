@@ -497,6 +497,7 @@ describe("DefinitionDialog, editing one", () => {
   it.each([
     ["still loading", undefined, true],
     ["failed to load", {}, false],
+    ["has loaded", CATALOG, false],
   ])(
     "renames without touching the stored arguments when the catalog %s",
     async (_state, catalog, isCatalogPending) => {
@@ -553,6 +554,7 @@ describe("DefinitionDialog, editing one", () => {
     expect(
       dialog().getByText(/cannot read the stored credentials/),
     ).toBeVisible()
+    await user.type(dialog().getByLabelText("Endpoint"), "/v2")
     await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
 
     expect(

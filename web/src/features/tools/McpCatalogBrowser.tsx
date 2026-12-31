@@ -206,7 +206,8 @@ export function McpCatalogBrowser({
         <section className="flex flex-col gap-1">
           <h3 className="text-title">Results</h3>
           <ErrorBanner error={results.error} />
-          {results.isPending && !results.data ? (
+          {(results.isPending && !results.data) ||
+          (results.isPlaceholderData && rows.length === 0) ? (
             <EmptyMessage>Searching the catalog.</EmptyMessage>
           ) : (
             <>

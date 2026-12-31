@@ -167,6 +167,38 @@ describe("MandateDialog, creating one", () => {
   })
 })
 
+describe("MandateDialog, changing where a new one runs", () => {
+  it("does not send a guardrail's name to your own service as its profile", async () => {
+    renderDialog({
+      remoteCatalog: {
+        available: true,
+        reason: null,
+        profiles: [
+          {
+            profile: "house-policy",
+            guardrail: "any_llm",
+            model_id: null,
+            parameters_known: true,
+            parameters: [],
+          },
+        ],
+      },
+    })
+    const user = userEvent.setup()
+    await pickOption(user, "Guardrail", DEFINITION.name)
+    await pickOption(user, "Runs on", "Your own guardrails service")
+
+    expect(selectTrigger("Guardrail profile")).toHaveTextContent(
+      "Choose a profile",
+    )
+
+    await pickOption(user, "Runs on", "A guardrail you set up")
+    expect(dialog().getByLabelText("Profile a caller sends")).toHaveValue(
+      DEFINITION.name,
+    )
+  })
+})
+
 describe("MandateDialog, editing one", () => {
   it("shows the shape as text, since it cannot change", () => {
     renderDialog({

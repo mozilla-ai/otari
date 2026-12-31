@@ -131,7 +131,9 @@ export function DefinitionDialog({
   }
 
   const submit = () => {
-    if (!parameters.check()) return
+    // Arguments that are not sent are not checked: a required secret nobody can
+    // read would otherwise hold back a rename.
+    if ((!isEdit || argumentsChanged) && !parameters.check()) return
     const trimmed = name.trim()
     const done = {
       onSuccess: (saved: OrganizationGuardrailDefinition) => {

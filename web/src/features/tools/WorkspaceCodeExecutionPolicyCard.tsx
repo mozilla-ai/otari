@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 import type {
   UpdateWorkspaceCodeExecutionPolicyRequest,
@@ -15,10 +14,10 @@ import { usePolicyWriter } from "@/features/tools/usePolicyWriter"
 import { WorkspaceToolStatus } from "@/features/tools/WorkspaceToolStatus"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {
+  readWorkspaceCodeExecutionPolicy,
   useClearWorkspaceCodeExecutionPolicy,
   useSetWorkspaceCodeExecutionPolicy,
   useWorkspaceCodeExecutionPolicy,
-  workspaceCodeExecutionPolicyRow,
 } from "@/shared/api/tools"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useAutosave } from "@/shared/hooks/useAutosave"
@@ -82,12 +81,12 @@ export function WorkspaceCodeExecutionPolicyCard({
   const setPolicy = useSetWorkspaceCodeExecutionPolicy()
   const clearPolicy = useClearWorkspaceCodeExecutionPolicy()
   const save = useAutosave()
-  const queryClient = useQueryClient()
   // A PUT replaces the whole policy, so the switch writes through the same
   // serialized writer the narrowing fields would, carrying them unchanged.
   const write = usePolicyWriter({
-    readRow: () => workspaceCodeExecutionPolicyRow(queryClient, workspaceId),
-    resetKey: selected?.workspace_id ?? "",
+    row: `code-execution-policy:${selected?.workspace_id}`,
+    read: () =>
+      readWorkspaceCodeExecutionPolicy(selected?.workspace_id as string),
     toBody: (stored) => ({
       enabled: stored.enabled,
       default_purpose_hint: stored.default_purpose_hint,
