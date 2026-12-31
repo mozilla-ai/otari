@@ -492,12 +492,50 @@ async def test_exhaustion_where_candidates_failed_differently_is_a_generic_502(f
     ids=["billing-402", "credential-401", "unknown-model-404", "too-large-413"],
 )
 async def test_a_refusal_no_other_candidate_can_serve_is_a_400(failures: list[Exception], detail: str) -> None:
-    """A 502 made a coding agent send one refused turn over a hundred times."""
     with pytest.raises(HTTPException) as exc_info:
         await _walk([_attempt(position, "a") for position in range(1, len(failures) + 1)], failures)
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == detail
     assert exc_info.value.headers == {"Otari-Error-Code": "all_candidates_rejected"}
+
+
+class _QuotaSpent(_Rejection):
+    def __init__(self, code: str) -> None:
+        super().__init__(429, "You exceeded your current quota")
+        self.body = {"message": str(self), "code": code}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("code", "status_code"), [("insufficient_quota", 400), ("rate_limit_exceeded", 502)])
+async def test_only_a_429_for_spent_credit_lasts(code: str, status_code: int) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(1, "a"), _attempt(2, "b")], [_Rejection(400, "no such tool"), _QuotaSpent(code)])
+    assert exc_info.value.status_code == status_code
+
+
+@pytest.mark.asyncio
+async def test_a_lasting_refusal_keeps_the_code_every_rejection_shares() -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(1, "a"), _attempt(2, "b")], [_Rejection(413, "too large"), _Rejection(402, "no credit")])
+    assert exc_info.value.status_code == 413
+    assert error_code_of(exc_info.value.headers) == "request_too_large"
+
+
+@pytest.mark.asyncio
+async def test_a_retired_model_is_not_a_rejected_request() -> None:
+    retired = _Rejection(400, "The model `old` has been decommissioned")
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(1, "a"), _attempt(2, "b")], [retired, _Rejection(402, "no credit")])
+    assert exc_info.value.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_beside_a_candidate_skipped_for_now_stays_a_502() -> None:
+    attempts = [_attempt(1, "a"), _attempt(2, "b"), _attempt(3, "c")]
+    behaviors = {"b": _Rejection(400, "no such tool"), "c": _Rejection(402, "no credit")}
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk_admitted(attempts, full={"a"}, behaviors=behaviors)
+    assert exc_info.value.status_code == 502
 
 
 @pytest.mark.asyncio
