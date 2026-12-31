@@ -17,6 +17,7 @@ import {
   useOAuthAppWorkspaces,
 } from "@/shared/api/oauthApps"
 import {
+  isNoOrganizationError,
   useDeploymentOperator,
   useOrganizationContext,
 } from "@/shared/api/organizations"
@@ -115,7 +116,9 @@ export function AppAuthorizationPage() {
   const failure =
     app.error ??
     workspaces.error ??
-    (isAccessToken ? context.error : null) ??
+    (isAccessToken && !isNoOrganizationError(context.error)
+      ? context.error
+      : null) ??
     approval.error
   const loading =
     (app.isPending && !app.data) ||

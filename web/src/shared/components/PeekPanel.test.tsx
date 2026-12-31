@@ -115,6 +115,25 @@ describe("PeekPanel", () => {
     await userEvent.keyboard("kj")
   })
 
+  it.each(["Alt", "Meta", "Control"])(
+    "leaves %s with an arrow to the browser on its resize edge",
+    async (modifier) => {
+      const user = userEvent.setup()
+      renderPanel()
+      const edge = screen.getByRole("separator", {
+        name: "Resize request panel",
+      })
+      const width = edge.getAttribute("aria-valuenow")
+      edge.focus()
+
+      await user.keyboard(`{${modifier}>}{ArrowLeft}{/${modifier}}`)
+      expect(edge).toHaveAttribute("aria-valuenow", width)
+
+      await user.keyboard("{ArrowLeft}")
+      expect(edge).not.toHaveAttribute("aria-valuenow", width)
+    },
+  )
+
   it("toggles between Expand and Collapse", async () => {
     renderPanel()
     await userEvent.click(screen.getByRole("button", { name: "Expand" }))

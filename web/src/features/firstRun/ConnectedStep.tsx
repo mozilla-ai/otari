@@ -1,5 +1,6 @@
 import type { HostedModel } from "@/client"
 import { Button } from "@/design-system/actions/Button"
+import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { StepHead } from "./StepHead"
 
 const MAX_LANES = 7
@@ -41,17 +42,23 @@ export function lanesOf(models: readonly HostedModel[]): Lane[] {
 export function ConnectedStep({
   models,
   isLoading,
+  error,
+  onRetry,
   onContinue,
 }: {
   /** otari.ai's models as the gateway stored them; undefined while they load. */
   models: readonly HostedModel[] | undefined
   isLoading: boolean
+  /** Why there is no list, where reading it failed. */
+  error: unknown
+  onRetry: () => void
   onContinue: () => void
 }) {
   const lanes = models ? lanesOf(models) : []
   const total = lanes.reduce((sum, lane) => sum + lane.count, 0)
   const shown = lanes.slice(0, MAX_LANES)
   const hidden = lanes.length - shown.length
+  const isUnread = !models && Boolean(error)
 
   return (
     <>
@@ -92,20 +99,29 @@ export function ConnectedStep({
                 </li>
               ) : null}
             </ul>
+          ) : isUnread ? (
+            <div className="flex flex-col items-start gap-2 py-2">
+              <ErrorBanner error={error} />
+              <Button variant="ghost" onPress={onRetry}>
+                Try again
+              </Button>
+            </div>
           ) : (
             <p className="text-caption text-subtle py-2" role="status">
               {isLoading ? "Reading the model list…" : "No models yet."}
             </p>
           )}
-          <div className="border-border mt-2 flex items-baseline justify-between border-t pt-4">
-            <span className="text-mono-overline text-subtle">
-              Ready on this gateway
-            </span>
-            <span className="text-mono-caption text-subtle tabular-nums">
-              <span className="text-display text-accent">{total}</span>{" "}
-              {total === 1 ? "model" : "models"}
-            </span>
-          </div>
+          {isUnread ? null : (
+            <div className="border-border mt-2 flex items-baseline justify-between border-t pt-4">
+              <span className="text-mono-overline text-subtle">
+                Ready on this gateway
+              </span>
+              <span className="text-mono-caption text-subtle tabular-nums">
+                <span className="text-display text-accent">{total}</span>{" "}
+                {total === 1 ? "model" : "models"}
+              </span>
+            </div>
+          )}
         </section>
         <Button
           variant="primary"

@@ -89,6 +89,7 @@ export function ResizeHandle({
       onPointerUp={() => setDragging(false)}
       onPointerCancel={() => setDragging(false)}
       onKeyDown={(event) => {
+        if (event.metaKey || event.ctrlKey || event.altKey) return
         if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
           event.preventDefault()
           onStep(event.key === "ArrowLeft" ? -1 : 1)

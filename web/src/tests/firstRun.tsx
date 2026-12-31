@@ -67,6 +67,10 @@ export interface GatewayOptions {
   keyLifetimeDays?: number
   /** The expiry the guide's key comes back with, as a rotated key keeps its own; by default the limit from now. */
   keyExpiresAt?: string
+  /** Each read of the connected model list takes the next, the last one repeating. */
+  connectedModelsStatuses?: number[]
+  /** The caller's own API keys, as a later visit finds them. */
+  ownKeys?: object[]
 }
 
 /**
@@ -186,6 +190,12 @@ export function mockGateway(options: GatewayOptions = {}) {
         return Response.json({ data: hosted.map((name) => ({ name })) })
       }
       if (route === "/hosted-providers/otari-ai/models") {
+        const statuses = options.connectedModelsStatuses
+        const answer =
+          statuses && statuses.length > 1 ? statuses.shift() : statuses?.[0]
+        if (answer !== undefined && answer !== 200) {
+          return Response.json({ detail: "Down" }, { status: answer })
+        }
         return Response.json({
           count: connectedModels.length,
           data: connectedModels.map((model) => ({
@@ -278,7 +288,9 @@ export function mockGateway(options: GatewayOptions = {}) {
           { status: keySwitchStatus },
         )
       }
-      if (route === "/organizations/me/keys") return Response.json([])
+      if (route === "/organizations/me/keys") {
+        return Response.json(options.ownKeys ?? [])
+      }
       if (route === "/organizations/me/usage/count") {
         // The Playground's count is asked beside the total, and is none here.
         if (usageCountStatus !== 200) {

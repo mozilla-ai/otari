@@ -10,6 +10,7 @@ import { currentRoute } from "@/shared/helpers/appLocation"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { bootstrap } from "@/tests/fixtures"
+import { pageShow } from "@/tests/pageShow"
 import { AppProviders } from "@/tests/providers"
 import { recordEvent, resetTelemetrySpy } from "@/tests/telemetry"
 
@@ -458,6 +459,41 @@ describe("OAuthCallbackPage", () => {
 
       answer(jsonResponse({ detail: "Unavailable" }, 503))
       await waitFor(() => expect(box).toBeEnabled())
+    })
+
+    it("frees the provider button and the consent box when Back restores the page", async () => {
+      window.sessionStorage.setItem(STATE_KEY, "the-state")
+      const assign = vi.fn()
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { ...realLocation, assign },
+      })
+      vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(termsRefusal())
+        .mockResolvedValueOnce(
+          jsonResponse({
+            authorization_url: "https://accounts.google.com/o/oauth2/auth?x=1",
+            state: "the-next-state",
+          }),
+        )
+      const user = userEvent.setup()
+      renderWithTerms(
+        "/sign-in/google/callback?code=the-code&state=the-state",
+        ["openai"],
+      )
+      const box = await screen.findByRole("checkbox", { name: /OpenAI models/ })
+      const provider = screen.getByRole("button", {
+        name: "Sign in with Google",
+      })
+      await user.click(provider)
+      await waitFor(() => expect(assign).toHaveBeenCalled())
+
+      pageShow(false)
+      expect(provider).toHaveAccessibleName("Redirecting…")
+      expect(box).toBeDisabled()
+      pageShow(true)
+      expect(provider).toHaveAccessibleName("Sign in with Google")
+      expect(box).toBeEnabled()
     })
 
     it("falls back to the gateway's wording where this tab knows no terms", async () => {

@@ -137,6 +137,13 @@ export function AgentPromptPanel({
   const [isRevealed, setIsRevealed] = useState(false)
   const [isKeyDone, setIsKeyDone] = useState(false)
   const [isKeyOpen, setIsKeyOpen] = useState(true)
+  const mintedKey = commandKey.kind === "minted" ? commandKey.key : undefined
+  const [keyOnPanel, setKeyOnPanel] = useState(mintedKey)
+  if (mintedKey !== keyOnPanel) {
+    setKeyOnPanel(mintedKey)
+    setIsKeyDone(false)
+    setIsKeyOpen(true)
+  }
   const keyCopy = useCopy()
   const promptCopy = useCopy()
   const keyPart = useRef<HTMLDivElement>(null)

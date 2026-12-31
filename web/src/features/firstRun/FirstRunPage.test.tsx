@@ -237,6 +237,33 @@ describe("connecting models", () => {
     }
   })
 
+  it("says the model list could not be read, and reads it again", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null)
+    const user = userEvent.setup()
+    await renderPage({
+      connectStatuses: [{ status: "idle" }, { status: "connected" }],
+      connectedModels: [{ model: "deepseek-v3.1", vendor: "DeepSeek" }],
+      connectedModelsStatuses: [500, 200],
+    })
+    await toModels(user)
+    await user.click(screen.getByRole("button", { name: "Connect otari.ai" }))
+
+    const lanes = await screen.findByRole(
+      "region",
+      { name: "Models on this gateway" },
+      { timeout: 5_000 },
+    )
+    expect(await within(lanes).findByRole("alert")).toHaveTextContent("Down")
+    expect(lanes).not.toHaveTextContent("No models yet.")
+    expect(lanes).not.toHaveTextContent("Ready on this gateway")
+
+    await user.click(within(lanes).getByRole("button", { name: "Try again" }))
+
+    expect(await within(lanes).findByText("DeepSeek")).toBeInTheDocument()
+    expect(lanes).toHaveTextContent("1 model")
+    expect(within(lanes).queryByRole("alert")).toBeNull()
+  })
+
   it("offers only the provider key where the deployment has no otari.ai to connect", async () => {
     const user = userEvent.setup()
     await renderPage({}, { platformConnect: false })
@@ -524,6 +551,10 @@ describe("the fork and the send step", () => {
     ).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "OpenCode" })).toBeNull()
     expect(screen.queryByText("Your API key")).toBeNull()
+    // Only macOS has a Keychain, so the promise is not the Keychain alone.
+    expect(screen.getByText(/The key never appears here/)).toHaveTextContent(
+      "stores it on this machine (in the Keychain on macOS)",
+    )
 
     await user.selectOptions(
       screen.getByRole("combobox", { name: "Version" }),
@@ -741,6 +772,42 @@ describe("the key on the request step", () => {
     expect(gateway.calls).toContain(
       `POST /workspaces/${WORKSPACE}/activation/key`,
     )
+  })
+
+  it("lights the key line again once a new key replaces the one already set", async () => {
+    const user = userEvent.setup()
+    await renderPage(
+      {
+        hosted: ["openai"],
+        ownKeys: [
+          {
+            ...issued,
+            workspace_id: WORKSPACE,
+            is_active: true,
+            expires_at: null,
+            scopes: ["inference:run"],
+            allowed_models: null,
+            reject_user_mismatch: false,
+          },
+        ],
+      },
+      { hasProvider: true },
+    )
+    await user.click(await screen.findByText("Use Otari in my product"))
+    await user.selectOptions(
+      await screen.findByRole("combobox", { name: "Language" }),
+      "agent-prompt",
+    )
+    await user.click(screen.getByRole("button", { name: "It's set" }))
+    await user.click(screen.getByRole("button", { name: "Show it again" }))
+    await user.click(screen.getByRole("button", { name: "Use a new API key" }))
+    await user.click(screen.getByRole("button", { name: /Replace it|Make it/ }))
+
+    expect(
+      await screen.findByRole("button", { name: "Copy key line" }),
+    ).toBeEnabled()
+    expect(screen.queryByRole("button", { name: "Copy prompt" })).toBeNull()
+    expect(screen.getByText("After the key line")).toBeInTheDocument()
   })
 
   it("does not mint a key because a later visit opened on the request step", async () => {

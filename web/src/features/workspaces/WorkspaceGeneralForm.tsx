@@ -44,6 +44,8 @@ export function WorkspaceGeneralForm({
   const { isOperator } = useDeploymentOperator()
   const budgets = useBudgets(isOperator)
   const defaults = useWorkspaceBudgetDefaults(isOperator ? workspace.id : null)
+  // An unread list is not an empty one, so nothing below may answer "none".
+  const defaultsUnread = defaults.isError && !defaults.data
   const createDefault = useCreateWorkspaceBudgetDefault()
   const updateDefault = useUpdateWorkspaceBudgetDefault()
   const deleteDefault = useDeleteWorkspaceBudgetDefault()
@@ -144,7 +146,8 @@ export function WorkspaceGeneralForm({
               update.error ??
               createDefault.error ??
               updateDefault.error ??
-              deleteDefault.error
+              deleteDefault.error ??
+              defaults.error
             }
           />
           <Field
@@ -164,12 +167,13 @@ export function WorkspaceGeneralForm({
             picker's options come from the operator-gated `/budgets` read, so
             offering it would be offering a control whose list is empty and whose
             save cannot succeed. */}
-          {isOperator ? (
+          {isOperator && !defaultsUnread ? (
             <>
               <DefaultBudgetPicker
                 budgets={budgets.data ?? []}
                 value={selectedBudget}
                 onChange={setBudgetId}
+                isDisabled={defaults.isPending}
               />
               <span className="text-caption">
                 Each person added to this workspace gets their own allowance of
@@ -201,7 +205,7 @@ export function WorkspaceGeneralForm({
       </Section>
       {/* Both save as they change, so they sit after the form rather than
           inside what Save commits. */}
-      {isOperator ? (
+      {isOperator && defaults.data ? (
         <Section>
           <div className="flex max-w-md flex-col">
             <NarrowedDefaults
@@ -214,7 +218,7 @@ export function WorkspaceGeneralForm({
           </div>
         </Section>
       ) : null}
-      <WorkspaceTraceContent workspace={workspace} />
+      <WorkspaceTraceContent workspace={workspace} canManage={canManage} />
     </>
   )
 }

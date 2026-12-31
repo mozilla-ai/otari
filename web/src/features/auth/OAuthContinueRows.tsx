@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { ApiError } from "@/shared/api/client"
+import { useBackForwardCacheRestore } from "@/shared/hooks/useBackForwardCacheRestore"
 import {
   analyticsErrorCode,
   analyticsStatusCode,
@@ -45,6 +46,7 @@ export function OAuthContinueRows({
     setPending(provider)
     onPendingChange?.(provider !== undefined)
   }
+  useBackForwardCacheRestore(() => setPendingProvider(undefined))
   // `undefined` while there is none: a failure can be any thrown value.
   const [error, setError] = useState<unknown>()
 

@@ -29,6 +29,7 @@ import {
   PasskeyCancelledError,
   supportsPasskeys,
 } from "@/shared/helpers/webauthn"
+import { useBackForwardCacheRestore } from "@/shared/hooks/useBackForwardCacheRestore"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import {
   analyticsErrorCode,
@@ -321,9 +322,10 @@ export function Login() {
   // has to act on rather than one they watch.
   const [isPasskeyPending, setIsPasskeyPending] = useState(false)
   // Which provider button was pressed, so only that one reads "Redirecting…".
-  // The navigation that follows leaves this page, so this is never cleared on
-  // success; it clears on the refusal path, where the person stays here.
+  // Not cleared on success, since the page is leaving; a refusal or a restore
+  // from the back/forward cache clears it.
   const [pendingProvider, setPendingProvider] = useState<string>()
+  useBackForwardCacheRestore(() => setPendingProvider(undefined))
   // The typed credential is folded behind a row while another way in is offered
   // above it, and open straight away when it is the only one or an address was
   // handed over. Opened by the visitor, it takes focus. Open on arrival, it

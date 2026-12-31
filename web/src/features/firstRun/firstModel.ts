@@ -7,15 +7,15 @@ export interface FirstModel {
 
 /**
  * The model the first request names: the first chat model the gateway lists.
- * A gateway lists only what the caller may call, so any model it returns can
- * answer.
+ * A plain request cannot reach a `private_only` one, though it is listed.
  */
 export function pickFirstModel(
   models: readonly ModelObject[],
 ): FirstModel | undefined {
+  const reachable = models.filter((candidate) => !candidate.private_only)
   const model =
-    models.find((candidate) => (candidate.type ?? "chat") === "chat") ??
-    models[0]
+    reachable.find((candidate) => (candidate.type ?? "chat") === "chat") ??
+    reachable[0]
   return model
     ? {
         id: model.id,

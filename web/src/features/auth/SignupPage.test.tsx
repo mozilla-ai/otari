@@ -12,6 +12,7 @@ import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { ThemeProvider } from "@/shared/hooks/useTheme"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { bootstrap } from "@/tests/fixtures"
+import { pageShow } from "@/tests/pageShow"
 import { recordEvent, resetTelemetrySpy } from "@/tests/telemetry"
 
 // The network boundary, not the hooks: the real hooks, their query keys, and
@@ -577,6 +578,52 @@ describe("OAuth first", () => {
       TELEMETRY_EVENTS.SIGNUP_SUCCESS,
       expect.anything(),
     )
+  })
+
+  it("frees the page when Back restores it from the provider", async () => {
+    const assign = stubNavigation()
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        authorization_url: "https://github.com/login/oauth/authorize?x=1",
+        state: "the-state",
+      }),
+    )
+    const user = userEvent.setup()
+    renderPage("/signup", open)
+    const provider = screen.getByRole("button", { name: "Sign up with GitHub" })
+    await user.click(provider)
+    await vi.waitFor(() => expect(assign).toHaveBeenCalled())
+
+    const email = screen.getByRole("button", { name: "Sign up with email" })
+
+    pageShow(false)
+    expect(provider).toHaveAccessibleName("Redirecting…")
+    expect(email).toBeDisabled()
+    pageShow(true)
+    expect(provider).toHaveAccessibleName("Sign up with GitHub")
+    expect(email).toBeEnabled()
+  })
+
+  it("keeps the approval when Back restores the page from a provider", async () => {
+    const assign = stubNavigation()
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        authorization_url: "https://github.com/login/oauth/authorize?x=1",
+        state: "the-state",
+      }),
+    )
+    const user = userEvent.setup()
+    const approval = "/oauth/authorize?client_id=otari-cli"
+    renderPage(`/signup?returnTo=${encodeURIComponent(approval)}`, open)
+
+    await user.click(
+      screen.getByRole("button", { name: "Sign up with GitHub" }),
+    )
+    await vi.waitFor(() => expect(assign).toHaveBeenCalled())
+    expect(readReturnTo()).toBe("")
+    pageShow(true)
+
+    expect(readReturnTo()).toBe(approval)
   })
 
   it("puts the notice under the last way in, providers enabled", async () => {

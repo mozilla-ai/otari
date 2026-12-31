@@ -17,6 +17,7 @@ import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { bootstrap } from "@/tests/fixtures"
 import { routeLocation } from "@/tests/location"
+import { pageShow } from "@/tests/pageShow"
 import { AppProviders } from "@/tests/providers"
 import { recordEvent, resetTelemetrySpy } from "@/tests/telemetry"
 
@@ -1647,6 +1648,34 @@ describe("Login with a passkey", () => {
       expect(
         window.sessionStorage.getItem("otari.oauth.terms-accepted"),
       ).toBeNull()
+    })
+
+    it("frees the sign-in screen when Back restores it from the provider", async () => {
+      const assign = stubNavigation()
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+        jsonResponse({
+          authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?x=1",
+          state: "the-state",
+        }),
+      )
+      const user = userEvent.setup()
+      render(
+        <Mounted signInMethods={["password"]} oauthProviders={["google"]}>
+          <Harness />
+        </Mounted>,
+      )
+      const provider = screen.getByRole("button", {
+        name: "Sign in with Google",
+      })
+      await user.click(provider)
+      await waitFor(() => expect(assign).toHaveBeenCalled())
+
+      pageShow(false)
+      expect(provider).toHaveAccessibleName("Redirecting…")
+      pageShow(true)
+      expect(provider).toHaveAccessibleName("Sign in with Google")
+      await user.click(provider)
+      await waitFor(() => expect(assign).toHaveBeenCalledTimes(2))
     })
 
     it("stores the state the gateway minted, then leaves for the provider", async () => {
