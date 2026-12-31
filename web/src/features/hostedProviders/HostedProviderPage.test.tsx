@@ -838,10 +838,39 @@ describe("HostedProviderPage", () => {
     await within(dialog).findByText(/Connected\./)
     const [test] = hostedRequests(requests, "POST")
     expect(test.url).toContain("/hosted-providers/test")
-    expect(test.body).toEqual({
+    expect(test.body).toEqual({ provider: "openai", name: "openai-eu" })
+  })
+
+  it("tests a new address with the options a save would check against it", async () => {
+    const requests = mockApi({
+      providers: [
+        hostedProvider({
+          name: "openai-eu",
+          api_base: "https://eu.example.com/v1",
+          client_args: { timeout: 10 },
+        }),
+      ],
+    })
+    const user = userEvent.setup()
+    await renderProviderPage("openai-eu")
+
+    await user.click(
+      await screen.findByRole("button", { name: "Edit openai-eu" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    const address = within(dialog).getByLabelText("API base URL")
+    await user.clear(address)
+    await user.type(address, "https://eu.example.com/v2")
+    await user.click(
+      within(dialog).getByRole("button", { name: "Test connection" }),
+    )
+
+    await within(dialog).findByText(/Connected\./)
+    expect(hostedRequests(requests, "POST")[0].body).toEqual({
       provider: "openai",
       name: "openai-eu",
-      api_base: "https://eu.example.com/v1",
+      api_base: "https://eu.example.com/v2",
+      client_args: { timeout: 10 },
     })
   })
 

@@ -347,6 +347,37 @@ describe("OrganizationMcpServerDetailPage", () => {
     },
   )
 
+  it("offers no Undo for a lift that lands after another limit was saved", async () => {
+    let land = () => {}
+    const landing = new Promise<void>((resolve) => {
+      land = resolve
+    })
+    const calls = mockApi({ lift: () => landing })
+    const user = userEvent.setup()
+    renderPage()
+    let table = await workspacesTable()
+
+    await pressRowAction(user, "Lift the limit for Beta", table)
+    act(() => reopen())
+    table = await workspacesTable()
+    await pressRowAction(user, "Set the limit for Beta", table)
+    const dialog = await screen.findByRole("dialog", { name: "Limit for Beta" })
+    await user.click(
+      within(dialog).getByRole("radio", { name: /Read tools only/ }),
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Save limit" }))
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "PUT")).toHaveLength(1),
+    )
+    await act(async () => {
+      land()
+      await landing
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+
+    expect(screen.queryByText("Limit lifted")).not.toBeInTheDocument()
+  })
+
   it("holds a row's Set limit while its lift is in flight, until the table is read again", async () => {
     let settleReread = () => {}
     const reread = new Promise<void>((resolve) => {

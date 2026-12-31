@@ -151,19 +151,16 @@ export function EditHostedProviderForm({
 
   const buildTest = (): TestHostedProviderRequest | null => {
     if (!canSubmit || !parsedClientArgs.ok) return null
-    const clientArgs = mergeCredentialFields(
-      draft.credentials,
-      parsedClientArgs.value,
-      draft.redacted,
-    )
+    // A field left out falls back to what is stored. For a new address that
+    // drops the secret options without a word, where a save refuses them.
+    const sendsClientArgs =
+      clientArgsChanged || (apiBaseChanged && provider.client_args !== null)
     return {
       provider: provider.provider,
       name: provider.name,
       ...(draft.apiKey === "" ? {} : { api_key: draft.apiKey }),
-      api_base: draft.apiBase.trim() || null,
-      ...(provider.client_args === null && clientArgs === null
-        ? {}
-        : { client_args: clientArgs }),
+      ...(apiBaseChanged ? { api_base: draft.apiBase.trim() || null } : {}),
+      ...(sendsClientArgs ? { client_args: clientArgsOf(draft) } : {}),
     }
   }
 

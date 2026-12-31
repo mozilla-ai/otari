@@ -147,8 +147,9 @@ export function ProviderModelsPanel({
       ? refreshOutcome(refreshPricing.data, "pricing")
       : undefined
   const clearOutcome = () => {
-    refreshModels.reset()
-    refreshPricing.reset()
+    // Resetting one in flight would drop its spinner and its answer.
+    if (!refreshModels.isPending) refreshModels.reset()
+    if (!refreshPricing.isPending) refreshPricing.reset()
   }
 
   const columns: DataTableColumn<OrgProviderModel>[] = [

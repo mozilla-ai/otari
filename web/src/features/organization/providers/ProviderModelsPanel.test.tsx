@@ -26,6 +26,8 @@ interface MockOpts {
   models?: OrgProviderModel[]
   /** What a refresh answers, which is where a provider's own refusal arrives. */
   refresh?: Record<string, unknown>
+  /** Holds a refresh's answer until it settles. */
+  refreshing?: Promise<void>
   listFails?: boolean
 }
 
@@ -50,6 +52,7 @@ function mockApi(opts: MockOpts = {}) {
       return new Response(null, { status: 204 })
     }
     if (url.includes("/models/refresh") || url.includes("/pricing/refresh")) {
+      await opts.refreshing
       return jsonResponse(
         opts.refresh ?? { added: [], repriced: [], count: models.length },
       )
@@ -543,6 +546,38 @@ describe("ProviderModelsPanel", () => {
         screen.queryByText("The provider lists nothing new."),
       ).not.toBeInTheDocument(),
     )
+  })
+
+  it("keeps a refresh still running when a model is withdrawn", async () => {
+    let answer = () => {}
+    const refreshing = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const requests = mockApi({
+      refresh: { added: [], repriced: [], count: 1 },
+      refreshing,
+    })
+    const user = userEvent.setup()
+    await renderPanel()
+
+    await user.click(
+      await screen.findByRole("button", { name: /Refresh models/ }),
+    )
+    await pressRowAction(user, "Stop offering gpt-4o")
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Stop offering",
+      }),
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+    )
+    expect(requests.some(({ method }) => method === "DELETE")).toBe(true)
+    answer()
+
+    expect(
+      await screen.findByText("The provider lists nothing new."),
+    ).toBeInTheDocument()
   })
 
   it("steps back from a page its last model left", async () => {
