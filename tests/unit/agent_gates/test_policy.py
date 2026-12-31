@@ -766,6 +766,17 @@ def test_an_unterminated_flow_sequence_is_refused() -> None:
         parse_policy("%YAML 1.3\n---\n" + "[" * 60, source="test.yml")
 
 
+@pytest.mark.usefixtures("_either_loader")
+def test_a_leading_utf8_bom_is_ignored() -> None:
+    spec = parse_policy("\ufeff" + VALID_POLICY, source="test.yml")
+    assert spec.policy_id == "otari/repo-quality"
+
+
+def test_a_document_holding_a_lone_surrogate_is_refused_as_not_utf8() -> None:
+    with pytest.raises(PolicyError, match=r"^test\.yml is not valid UTF-8 text\.$"):
+        parse_policy("a: \ud800", source="test.yml")
+
+
 def _accepting(accept_warnings: str) -> str:
     return (
         'schema_version: "1.0"\npolicy:\n  id: x\ngates:\n'
