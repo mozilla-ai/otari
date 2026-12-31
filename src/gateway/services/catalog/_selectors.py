@@ -9,9 +9,13 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
+from any_llm import LLMProvider
+
 from gateway.core.private_inference import is_private_provider
 from gateway.services.catalog._dated import undated_spellings
 from gateway.services.model_identity import own_providers_for_vendor_slug
+
+_PROVIDER_NAMES = frozenset(provider.value for provider in LLMProvider)
 
 
 @dataclass(frozen=True)
@@ -213,8 +217,10 @@ def _pinned_plus_spelling(index: SelectorIndex, view: OrganizationSelectors | No
 
 
 def _catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str:
-    if "/" in spelling or ":" in spelling or spelling in index.models or (view is not None and spelling in view.models):
+    if ":" in spelling or spelling in index.models or (view is not None and spelling in view.models):
         return spelling
+    if "/" in spelling:
+        return _dashed_catalog_id(index, view, spelling) or spelling
     return _bare_catalog_id(index, view, spelling) or _bare_plus_catalog_id(index, view, spelling) or spelling
 
 
@@ -225,6 +231,23 @@ def _bare_catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, s
         dashed = spelling.replace(".", "-")
         organization = view.dashed if view is not None else None
         candidates = _bare_candidates(index.dashed, organization, dashed)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _dashed_catalog_id(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> str | None:
+    """The one ID of the vendor named that reads as ``spelling`` with its dots written as dashes. A
+    vendor that is also a provider is left alone: ``anthropic/claude-opus-5-5`` is that provider's own
+    id, and another provider's offering may cost the caller more.
+    """
+    vendor, _slash, name = spelling.partition("/")
+    if vendor in _PROVIDER_NAMES:
+        return None
+    organization = view.dashed if view is not None else None
+    candidates = [
+        catalog_id
+        for catalog_id in _bare_candidates(index.dashed, organization, name.replace(".", "-"))
+        if catalog_id.partition("/")[0] == vendor
+    ]
     return candidates[0] if len(candidates) == 1 else None
 
 

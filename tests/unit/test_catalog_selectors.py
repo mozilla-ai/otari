@@ -602,6 +602,53 @@ def test_a_bare_name_the_catalog_spells_exactly_wins_over_its_dashed_reading(
     assert selectors.resolve_catalog_selector("gpt-4.1") == "openai:gpt-4.1"
 
 
+@pytest.fixture
+def dashed_vendor_index() -> Iterator[selectors.SelectorIndex]:
+    rows = [
+        selectors.OfferingRow("nebius:zai-org/GLM-5.4", "nebius", "nebius", 1.0),
+        selectors.OfferingRow("mistral:zai-glm-5-4", "mistral", "mistral", 2.0),
+        selectors.OfferingRow("nebius:other/glm-5.4", "nebius", "nebius", 0.5),
+        selectors.OfferingRow("nebius:twin-1.5-0", "nebius", "nebius", 1.0),
+        selectors.OfferingRow("nebius:twin-1-5.0", "nebius", "nebius", 1.0),
+        selectors.OfferingRow("openrouter:anthropic/claude-opus-5.5", "openrouter", "openrouter", 5.0),
+    ]
+    identities: dict[str, tuple[str, tuple[str, ...]]] = {
+        "z-ai/glm-5.4": ("glm-5.4", ("nebius:zai-org/GLM-5.4", "mistral:zai-glm-5-4")),
+        "other/glm-5.4": ("other-glm-5.4", ("nebius:other/glm-5.4",)),
+        "acme/twin-1.5-0": ("twin-a", ("nebius:twin-1.5-0",)),
+        "acme/twin-1-5.0": ("twin-b", ("nebius:twin-1-5.0",)),
+        "anthropic/claude-opus-5.5": ("claude-opus-5.5", ("openrouter:anthropic/claude-opus-5.5",)),
+    }
+    built = selectors.build_selector_index(rows, identities)
+    selectors.set_selector_index(built)
+    yield built
+    selectors.reset_selector_index()
+
+
+@pytest.mark.parametrize("spelling", ["z-ai/glm-5-4", "Z-AI/GLM-5-4", "z-ai/glm-5.4"])
+def test_a_catalog_id_with_a_dashed_version_resolves_as_the_dotted_one(
+    dashed_vendor_index: selectors.SelectorIndex, spelling: str
+) -> None:
+    assert selectors.resolve_catalog_selector(spelling) == "nebius:zai-org/GLM-5.4"
+    assert selectors.resolve_catalog_offerings(spelling) == dashed_vendor_index.offerings["z-ai/glm-5.4"]
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "unknown/glm-5-4",
+        "z-ai/glm-5-5",
+        "acme/twin-1-5-0",
+        "anthropic/claude-opus-5-5",
+    ],
+)
+def test_a_dashed_catalog_id_that_names_no_one_model_of_its_vendor_stays_unresolved(
+    dashed_vendor_index: selectors.SelectorIndex, spelling: str
+) -> None:
+    assert selectors.resolve_catalog_selector(spelling) is None
+    assert selectors.resolve_catalog_offerings(spelling) == ()
+
+
 def test_a_bare_name_reaches_an_organizations_own_key_first() -> None:
     deployment = [selectors.OfferingRow("bedrock:anthropic.claude-opus-5-5", "bedrock", "bedrock", 4.0)]
     own = [selectors.OfferingRow("anthropic:claude-opus-5-5", "anthropic", "anthropic", 5.0)]
