@@ -34,6 +34,7 @@ from gateway.log_config import logger
 from gateway.services.inference import (
     UpstreamFailure,
     is_empty_completion,
+    is_model_unavailable_error,
     is_provider_billing_error,
     is_provider_credential_rejection,
     is_provider_reported_error,
@@ -157,6 +158,12 @@ def request_too_large_for_every_attempt_detail(tried: int) -> str:
     return f"The request is too large for every model tried ({tried} attempts)."
 
 
+def refused_or_unavailable_detail(refused: int, tried: int, reason: str | None) -> str:
+    counted = f"{refused} rejected it, {tried - refused} had no working account or did not know the model"
+    ending = "Check the request parameters." if reason is None else f"The rejection: {reason}"
+    return f"No model accepted the request ({tried} attempts: {counted}). {ending}"
+
+
 def no_attempt_accepts_images_detail(tried: int) -> str:
     return f"None of the models tried accepts image content ({tried} attempts)."
 
@@ -245,6 +252,57 @@ def get_shared_rejection(errors: Sequence[BaseException]) -> HTTPException | Non
         detail=all_attempts_rejected_detail(len(errors), None if shared == ProviderDetail.BAD_REQUEST else shared),
         headers=error_headers(ALL_CANDIDATES_REJECTED),
     )
+
+
+def get_lasting_refusal(errors: Sequence[BaseException]) -> HTTPException | None:
+    """Clients send a 502 again, so it is kept for a plan where some candidate may serve the next try."""
+    refusals = [error for error in errors if _refused_the_request(error) and not is_model_unavailable_error(error)]
+    others = [error for error in errors if error not in refusals]
+    if not refusals or not all(_fails_until_the_operator_acts(error) for error in others):
+        return None
+    answers = [provider_failure_http_exc(error, fallback_detail="") for error in refusals]
+    codes = {error_code_of(answer.headers) for answer in answers}
+    code = codes.pop() if len(codes) == 1 else None
+    reasons = {answer.detail for answer in answers}
+    shared = reasons.pop() if len(reasons) == 1 else _reason_for_code(code, refusals)
+    reason = None if shared == ProviderDetail.BAD_REQUEST else shared
+    return HTTPException(
+        status_code=answers[0].status_code if code is not None else status.HTTP_400_BAD_REQUEST,
+        detail=refused_or_unavailable_detail(len(refusals), len(errors), reason)
+        if others
+        else all_attempts_rejected_detail(len(errors), reason),
+        headers=error_headers(code or ALL_CANDIDATES_REJECTED),
+    )
+
+
+def _reason_for_code(code: str | None, refusals: Sequence[BaseException]) -> str | None:
+    if code == CONTEXT_LENGTH_EXCEEDED:
+        return "The prompt is too long."
+    if code == REQUEST_TOO_LARGE:
+        return "The request is too large."
+    if code == UNSUPPORTED_CONTENT:
+        return "Image content is not accepted."
+    if code == UNSUPPORTED_PARAMETER:
+        named = {UpstreamFailure(error).unsupported_parameter_name for error in refusals} - {None}
+        return f"Not accepted: {', '.join(sorted(name for name in named if name))}."
+    return None
+
+
+def _fails_until_the_operator_acts(exc: BaseException) -> bool:
+    return (
+        missing_credential(exc) is not None
+        or is_provider_credential_rejection(exc)
+        or is_provider_billing_error(exc)
+        or is_model_unavailable_error(exc)
+        or upstream_exception_shape(exc)[1] == status.HTTP_404_NOT_FOUND
+    )
+
+
+def _may_pass(refusal: HTTPException) -> bool:
+    if refusal.status_code == status.HTTP_429_TOO_MANY_REQUESTS or refusal.status_code >= 500:
+        return True
+    # A spend ceiling that resets is a 403 saying when.
+    return any(name.lower() == "retry-after" for name in refusal.headers or {})
 
 
 PrepareKwargs = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -487,6 +545,9 @@ async def walk_attempts(
         raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=detail) from last_exc
     if single and last_exc is not None:
         raise provider_failure_http_exc(last_exc, fallback_detail="LLM provider error") from last_exc
-    if (rejection := get_shared_rejection([failure.error for failure in failures])) is not None:
+    errors = [failure.error for failure in failures]
+    if (rejection := get_shared_rejection(errors)) is not None:
         raise rejection from last_exc
+    if not any(_may_pass(refusal) for _, refusal in refusals) and (lasting := get_lasting_refusal(errors)) is not None:
+        raise lasting from last_exc
     raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=ALL_ATTEMPTS_FAILED_DETAIL) from last_exc

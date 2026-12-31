@@ -451,10 +451,11 @@ async def test_exhaustion_where_no_candidate_knew_the_model_is_a_502() -> None:
 @pytest.mark.parametrize(
     "failures",
     [
-        [_Rejection(400, "bad request"), _Rejection(404, "no such model")],
         [_Rejection(400, "bad request"), _http_error(503)],
-        [_Rejection(413, "request too large"), _Rejection(400, "bad request")],
+        [_Rejection(400, "bad request"), _Rejection(429, "slow down")],
         [_Rejection(429, "slow down"), _Rejection(429, "slow down")],
+        [_Rejection(402, "no credit"), _Rejection(404, "no such model")],
+        [_StructuredOutputFailure(), _Rejection(402, "no credit")],
     ],
 )
 async def test_exhaustion_where_candidates_failed_differently_is_a_generic_502(failures: list[Exception]) -> None:
@@ -462,6 +463,110 @@ async def test_exhaustion_where_candidates_failed_differently_is_a_generic_502(f
         await _walk([_attempt(1, "a"), _attempt(2, "b")], failures)
     assert exc_info.value.status_code == 502
     assert exc_info.value.detail == ALL_ATTEMPTS_FAILED_DETAIL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failures", "detail"),
+    [
+        (
+            [_Rejection(400, "no such tool"), _Rejection(400, "no such tool"), _Rejection(402, "no credit")],
+            "No model accepted the request (3 attempts: 2 rejected it, 1 had no working account or did not know "
+            "the model). The rejection: no such tool",
+        ),
+        (
+            [_Rejection(400, "no such tool"), _Rejection(400, "no such field"), _http_error(401)],
+            "No model accepted the request (3 attempts: 2 rejected it, 1 had no working account or did not know "
+            "the model). Check the request parameters.",
+        ),
+        (
+            [_Rejection(404, "no such model"), _Rejection(400, "no such tool")],
+            "No model accepted the request (2 attempts: 1 rejected it, 1 had no working account or did not know "
+            "the model). The rejection: no such tool",
+        ),
+        (
+            [_Rejection(413, "request too large"), _Rejection(400, "no such tool")],
+            "No model accepted the request (2 attempts). Check the request parameters.",
+        ),
+    ],
+    ids=["billing-402", "credential-401", "unknown-model-404", "too-large-413"],
+)
+async def test_a_refusal_no_other_candidate_can_serve_is_a_400(failures: list[Exception], detail: str) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(position, "a") for position in range(1, len(failures) + 1)], failures)
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == detail
+    assert exc_info.value.headers == {"Otari-Error-Code": "all_candidates_rejected"}
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_beside_a_429_for_quota_stays_a_502() -> None:
+    quota = _Rejection(429, "You exceeded your current quota")
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(1, "a"), _attempt(2, "b")], [_Rejection(400, "no such tool"), quota])
+    assert exc_info.value.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_a_lasting_refusal_says_why_when_the_rejections_differ_only_in_wording() -> None:
+    failures = [_Rejection(413, "too large for a"), _Rejection(413, "too large for b"), _Rejection(402, "no credit")]
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(1, "a"), _attempt(2, "b"), _attempt(3, "c")], failures)
+    assert exc_info.value.status_code == 413
+    assert exc_info.value.detail == (
+        "No model accepted the request (3 attempts: 2 rejected it, 1 had no working account or did not know "
+        "the model). The rejection: The request is too large."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_lasting_refusal_keeps_the_code_every_rejection_shares() -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(1, "a"), _attempt(2, "b")], [_Rejection(413, "too large"), _Rejection(402, "no credit")])
+    assert exc_info.value.status_code == 413
+    assert error_code_of(exc_info.value.headers) == "request_too_large"
+
+
+@pytest.mark.asyncio
+async def test_a_lasting_refusal_names_every_parameter_the_candidates_refused() -> None:
+    failures = [
+        UnsupportedParameterError("response_format", "bedrock"),
+        UnsupportedParameterError("logprobs", "bedrock"),
+        _Rejection(402, "no credit"),
+    ]
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(1, "a"), _attempt(2, "b"), _attempt(3, "c")], failures)
+    assert exc_info.value.status_code == 400
+    assert error_code_of(exc_info.value.headers) == "unsupported_parameter"
+    assert "logprobs, response_format" in exc_info.value.detail
+
+
+@pytest.mark.asyncio
+async def test_a_retired_model_is_not_a_rejected_request() -> None:
+    retired = _Rejection(400, "The model `old` has been decommissioned")
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk([_attempt(1, "a"), _attempt(2, "b")], [retired, _Rejection(402, "no credit")])
+    assert exc_info.value.status_code == 502
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refused_with", "wait", "status_code"), [(429, None, 502), (503, None, 502), (403, "3600", 502), (403, None, 400)]
+)
+async def test_a_refusal_stays_a_502_only_beside_a_candidate_skipped_for_now(
+    refused_with: int, wait: str | None, status_code: int
+) -> None:
+    attempts = [_attempt(1, "a"), _attempt(2, "b"), _attempt(3, "c")]
+    behaviors = {"b": _Rejection(400, "no such tool"), "c": _Rejection(402, "no credit")}
+    with pytest.raises(HTTPException) as exc_info:
+        await _walk_admitted(
+            attempts,
+            full={"a"},
+            behaviors=behaviors,
+            retry_after={"a": wait} if wait is not None else None,
+            refused_with=refused_with,
+        )
+    assert exc_info.value.status_code == status_code
 
 
 @pytest.mark.asyncio
@@ -908,6 +1013,7 @@ async def _walk_admitted(
     retry_after: dict[str, str] | None = None,
     terminal: list[str] | None = None,
     dropped: list[tuple[str, bool]] | None = None,
+    refused_with: int = 429,
 ) -> tuple[tuple[Attempt, Any], list[str], list[tuple[str, bool]]]:
     """Walk with every model in ``full`` refused admission.
 
@@ -925,7 +1031,7 @@ async def _walk_admitted(
             wait = (retry_after or {}).get(attempt.model)
             headers = {"Retry-After": wait} if wait is not None else None
             raise CandidateCannotServe(
-                HTTPException(status_code=429, detail=f"{attempt.model} is full", headers=headers)
+                HTTPException(status_code=refused_with, detail=f"{attempt.model} is full", headers=headers)
             )
 
         async def drop(was_sent: bool) -> None:
