@@ -299,7 +299,10 @@ def _fails_until_the_operator_acts(exc: BaseException) -> bool:
 
 
 def _may_pass(refusal: HTTPException) -> bool:
-    return refusal.status_code == status.HTTP_429_TOO_MANY_REQUESTS or refusal.status_code >= 500
+    if refusal.status_code == status.HTTP_429_TOO_MANY_REQUESTS or refusal.status_code >= 500:
+        return True
+    # A spend ceiling that resets is a 403 saying when.
+    return any(name.lower() == "retry-after" for name in refusal.headers or {})
 
 
 PrepareKwargs = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]

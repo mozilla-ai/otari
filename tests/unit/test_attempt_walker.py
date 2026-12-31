@@ -550,12 +550,23 @@ async def test_a_retired_model_is_not_a_rejected_request() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_refusal_beside_a_candidate_skipped_for_now_stays_a_502() -> None:
+@pytest.mark.parametrize(
+    ("refused_with", "wait", "status_code"), [(429, None, 502), (503, None, 502), (403, "3600", 502), (403, None, 400)]
+)
+async def test_a_refusal_stays_a_502_only_beside_a_candidate_skipped_for_now(
+    refused_with: int, wait: str | None, status_code: int
+) -> None:
     attempts = [_attempt(1, "a"), _attempt(2, "b"), _attempt(3, "c")]
     behaviors = {"b": _Rejection(400, "no such tool"), "c": _Rejection(402, "no credit")}
     with pytest.raises(HTTPException) as exc_info:
-        await _walk_admitted(attempts, full={"a"}, behaviors=behaviors)
-    assert exc_info.value.status_code == 502
+        await _walk_admitted(
+            attempts,
+            full={"a"},
+            behaviors=behaviors,
+            retry_after={"a": wait} if wait is not None else None,
+            refused_with=refused_with,
+        )
+    assert exc_info.value.status_code == status_code
 
 
 @pytest.mark.asyncio
@@ -1002,6 +1013,7 @@ async def _walk_admitted(
     retry_after: dict[str, str] | None = None,
     terminal: list[str] | None = None,
     dropped: list[tuple[str, bool]] | None = None,
+    refused_with: int = 429,
 ) -> tuple[tuple[Attempt, Any], list[str], list[tuple[str, bool]]]:
     """Walk with every model in ``full`` refused admission.
 
@@ -1019,7 +1031,7 @@ async def _walk_admitted(
             wait = (retry_after or {}).get(attempt.model)
             headers = {"Retry-After": wait} if wait is not None else None
             raise CandidateCannotServe(
-                HTTPException(status_code=429, detail=f"{attempt.model} is full", headers=headers)
+                HTTPException(status_code=refused_with, detail=f"{attempt.model} is full", headers=headers)
             )
 
         async def drop(was_sent: bool) -> None:
