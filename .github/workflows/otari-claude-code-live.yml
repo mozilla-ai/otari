@@ -1,0 +1,90 @@
+name: Otari Claude Code Live
+
+# Real Claude Code sessions through the checkout's gateway on models other than
+# Claude (scripts/claude_code_live.py). Claude Code sends request shapes no
+# hand-written test does, and a provider that refuses one fails a user's
+# session: cache marks on tool results, an auto-mode classifier call with stop
+# sequences, effort settings. A session fails when any of its requests was
+# refused.
+#
+# Two Claude Code versions run: 2.1.292, the last that runs its auto-mode
+# classifier itself and so sends stop sequences through the gateway, and a
+# current one. Bump the current pin when Claude Code changes what it sends.
+#
+# It runs after a change lands and once a day, since a provider can start
+# refusing a request with no change here. A provider runs when its key is set;
+# the script names the ones it skipped. Adding a provider is a MODELS entry in
+# the script, a secret, and a line below.
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'src/gateway/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'scripts/claude_code_live.py'
+      - 'scripts/oss_edition_smoke.py'
+      - '.github/workflows/otari-claude-code-live.yml'
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: otari-claude-code-live-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  claude-code-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # `secrets` cannot be read in a job-level `if`, so the presence check is a step.
+      HAS_KEY: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK != '' || secrets.DEEPINFRA_API_KEY != '' || secrets.DEEPSEEK_API_KEY != '' || secrets.MISTRAL_API_KEY != '' || secrets.TOGETHER_API_KEY != '' }}
+
+    steps:
+    - name: Check for a provider key
+      id: keys
+      run: |
+        echo "any=$HAS_KEY" >> "$GITHUB_OUTPUT"
+        if [ "$HAS_KEY" != "true" ]; then echo "::notice::No provider key is set, so no Claude Code session runs."; fi
+
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      if: steps.keys.outputs.any == 'true'
+      with:
+        persist-credentials: false
+
+    - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      if: steps.keys.outputs.any == 'true'
+      with:
+        python-version: 3.14
+        activate-environment: true
+
+    - name: Install dependencies
+      if: steps.keys.outputs.any == 'true'
+      run: uv sync --frozen --no-dev
+
+    # NOTE: The versions are pinned, but npm does not check the download against
+    # an integrity hash, because no lockfile covers it.
+    - name: Install Claude Code
+      if: steps.keys.outputs.any == 'true'
+      run: |
+        npm install --prefix "$RUNNER_TEMP/claude-classifier" --no-fund --no-audit @anthropic-ai/claude-code@2.1.292
+        npm install --prefix "$RUNNER_TEMP/claude-current" --no-fund --no-audit @anthropic-ai/claude-code@2.1.335
+
+    - name: Run Claude Code through the gateway
+      if: steps.keys.outputs.any == 'true'
+      env:
+        AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+        AWS_REGION: us-east-1
+        DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
+        DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+        TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
+      run: |
+        uv run --frozen --no-dev python scripts/claude_code_live.py \
+          --claude "$RUNNER_TEMP/claude-classifier/node_modules/.bin/claude" \
+          --claude "$RUNNER_TEMP/claude-current/node_modules/.bin/claude"
