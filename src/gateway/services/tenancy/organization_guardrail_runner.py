@@ -338,6 +338,7 @@ def _apply(key: tuple[uuid.UUID, uuid.UUID], version: datetime, built: _Held | N
         # stored before this read began is older than what it saw.
         if held.stored_at > read_at and (held.fingerprint > version or (held.fingerprint == version and built is None)):
             return
+        read_at = max(read_at, held.read_at)
     if built is None:
         _held.pop(key, None)
     else:

@@ -599,7 +599,11 @@ class _ResponsesToolLoopStrategy:
             if item is not None and isinstance(output_index, int) and getattr(item, "type", None) == "reasoning":
                 state.reasoning_items[output_index] = item
             # A shell's ``environment`` can be null until the item is done.
-            undecided = etype == "response.output_item.added" and getattr(item, "type", None) == "shell_call"
+            undecided = (
+                etype == "response.output_item.added"
+                and getattr(item, "type", None) == "shell_call"
+                and getattr(item, "environment", None) is None
+            )
             if item is not None and not undecided and _awaits_caller(item):
                 state.has_caller_call = True
             if (

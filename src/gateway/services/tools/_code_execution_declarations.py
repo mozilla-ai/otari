@@ -181,7 +181,7 @@ def resolve_request_code_executor(
 ) -> tuple[CodeExecutor, bool]:
     """:func:`resolve_code_executor_preference`, with a sandbox ID this gateway minted pinning the code here.
 
-    ``containers`` are the request's container values. An explicit header or a pin other than ``auto`` wins over them.
+    ``containers`` are the request's container values. A header or a pin other than ``auto`` wins over them.
     """
     names_held_sandbox = any((gateway_container_value(raw) or "").startswith(CONTAINER_ID_PREFIX) for raw in containers)
     # Only with a sandbox, so a stale ID gets the container refusal rather than the executor one.

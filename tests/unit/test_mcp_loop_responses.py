@@ -2850,9 +2850,17 @@ async def test_an_input_in_extra_body_grows_with_the_transcript(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("environment", "expected_rounds"), [("container_reference", 2), (None, 1)])
-async def test_a_streamed_shell_call_is_read_from_its_done_item(
-    monkeypatch: pytest.MonkeyPatch, environment: str | None, expected_rounds: int
+@pytest.mark.parametrize(
+    ("added", "done", "expected_rounds"),
+    [
+        (None, ["container_reference"], 2),
+        (None, [None], 1),
+        ("local", [], 1),
+    ],
+    ids=["provider_named_when_done", "caller_when_done", "caller_never_done"],
+)
+async def test_a_streamed_shell_call_is_read_once_its_environment_is_known(
+    monkeypatch: pytest.MonkeyPatch, added: str | None, done: list[str | None], expected_rounds: int
 ) -> None:
     def shell(env: str | None) -> ResponseFunctionShellToolCall:
         return ResponseFunctionShellToolCall.model_validate(
@@ -2874,11 +2882,11 @@ async def test_a_streamed_shell_call_is_read_from_its_done_item(
         if len(rounds) > 1:
             return _async_iter(_response_completed(output=[]))
         return _async_iter(
-            _output_item_added(0, shell(None)),
-            _output_item_done(0, shell(environment)),
+            _output_item_added(0, shell(added)),
+            *(_output_item_done(0, shell(environment)) for environment in done),
             _output_item_added(1, call),
             _output_item_done(1, call),
-            _response_completed(output=[shell(environment), call]),
+            _response_completed(output=[shell(next(iter(done), added)), call]),
         )
 
     monkeypatch.setattr(responses_loop_module, "aresponses", fake_aresponses)
