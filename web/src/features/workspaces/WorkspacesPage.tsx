@@ -139,6 +139,7 @@ export function CreateWorkspaceForm({
   // Cancel is not enough on its own, because Escape and a click outside dismiss
   // the modal too, and neither goes through a button.
   const active = useRef(true)
+  const budgetRef = useRef<HTMLDivElement>(null)
   // Set on the way in as well as cleared on the way out. StrictMode remounts
   // every component once in development (`main.tsx` wraps the app in it), which
   // runs mount, cleanup, mount: a cleanup-only effect would leave this `false`
@@ -151,6 +152,16 @@ export function CreateWorkspaceForm({
       active.current = false
     }
   }, [])
+  // The browser drops focus from a field that is disabled under it, which
+  // leaves the dialog deaf to Escape.
+  const defaultFailed = createDefault.isError
+  useEffect(() => {
+    if (!defaultFailed) return
+    const focused = document.activeElement
+    if (focused === document.body || focused?.matches(":disabled")) {
+      budgetRef.current?.querySelector("button")?.focus()
+    }
+  }, [defaultFailed])
   const trimmed = name.trim()
   // One snapshot of everything the form owns, seeded on mount: dirty means
   // "differs from what was seeded", and a field added to the form is added here
@@ -296,11 +307,13 @@ export function CreateWorkspaceForm({
           offering it would be offering a control whose list is empty and whose
           save cannot succeed. */}
       {isOperator ? (
-        <DefaultBudgetPicker
-          budgets={budgets.data ?? []}
-          value={budgetId}
-          onChange={setBudgetId}
-        />
+        <div ref={budgetRef}>
+          <DefaultBudgetPicker
+            budgets={budgets.data ?? []}
+            value={budgetId}
+            onChange={setBudgetId}
+          />
+        </div>
       ) : null}
     </FormDialog>
   )

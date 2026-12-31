@@ -144,10 +144,10 @@ export function WorkspaceGeneralForm({
           <ErrorBanner
             error={
               update.error ??
-              defaults.error ??
               createDefault.error ??
               updateDefault.error ??
-              deleteDefault.error
+              deleteDefault.error ??
+              defaults.error
             }
           />
           <Field
@@ -173,6 +173,7 @@ export function WorkspaceGeneralForm({
                 budgets={budgets.data ?? []}
                 value={selectedBudget}
                 onChange={setBudgetId}
+                isDisabled={defaults.isPending}
               />
               <span className="text-caption">
                 Each person added to this workspace gets their own allowance of

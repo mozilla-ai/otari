@@ -104,6 +104,26 @@ afterEach(() => {
 })
 
 describe("WorkspaceTraceContent", () => {
+  it("holds every control for a caller who cannot manage the workspace", async () => {
+    mockApi()
+    await renderToggle(
+      <WorkspaceTraceContent
+        canManage={false}
+        workspace={workspace({ trace_content_enabled: true })}
+      />,
+      false,
+      { content_available: true, tool_output: true },
+    )
+
+    await waitFor(() => expect(screen.getAllByRole("switch")).toHaveLength(2))
+    for (const control of [
+      ...screen.getAllByRole("switch"),
+      screen.getByRole("button", { name: "Delete stored session content" }),
+    ]) {
+      expect(control).toBeDisabled()
+    }
+  })
+
   it("says who can read the content before anyone turns it on", async () => {
     mockApi()
     await renderToggle(

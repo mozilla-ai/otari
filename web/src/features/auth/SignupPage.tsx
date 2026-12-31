@@ -84,7 +84,11 @@ export function SignupPage({ route }: { route: string }) {
   const [password, setPassword] = useState("")
   const [ipConsent, setIpConsent] = useState(false)
   const [pendingProvider, setPendingProvider] = useState<string>()
-  useBackForwardCacheRestore(() => setPendingProvider(undefined))
+  useBackForwardCacheRestore(() => {
+    // Starting with the provider forgot it.
+    rememberReturnTo(route)
+    setPendingProvider(undefined)
+  })
   const [providerError, setProviderError] = useState<unknown>(null)
 
   const problem = newPasswordProblem(password, "")

@@ -37,7 +37,6 @@ from gateway.exceptions.providers_exceptions import (
     OrgProviderKeyDisabledForWorkspaceError,
     OrgProviderKeyEndpointAuthRefusedError,
     OrgProviderKeyInvalidSlugError,
-    OrgProviderKeyModelPrefixedError,
     OrgProviderKeyNameRequiredError,
     OrgProviderKeyNotArchivedError,
     OrgProviderKeyNotFoundError,
@@ -1020,14 +1019,6 @@ class OrgProviderKeyService:
         override = await self.overrides.get(workspace_id=workspace.id, org_provider_key_id=key.id)
         if override is not None and override.disabled:
             raise OrgProviderKeyDisabledForWorkspaceError
-
-        prefix = key.selector_prefix
-        # A model's own name may start the same way, which the key's model list settles.
-        if (
-            model.startswith(f"{prefix}:")
-            and await OrgProviderKeyModelRepository(self.db).get_by_model(key.id, model) is None
-        ):
-            raise OrgProviderKeyModelPrefixedError(model, prefix)
 
         if await self.restrictions.get(workspace_id=workspace.id, org_provider_key_id=key.id, model=model) is None:
             await self.restrictions.add(

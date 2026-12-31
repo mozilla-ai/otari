@@ -490,6 +490,31 @@ describe("WorkspacesPage", () => {
     expect(posts[2]).toEqual(posts[1])
   })
 
+  it("moves focus to the budget when it fails after Enter", async () => {
+    mockApi({
+      budgets: [budget({ budget_id: "bud-team", name: "Team standard" })],
+      refuseDefaultOnce: true,
+    })
+    const user = userEvent.setup()
+    renderPage(<WorkspacesPage />)
+
+    await user.click(
+      await screen.findByRole("button", { name: "Create workspace" }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    const picker = within(dialog).getByRole("button", {
+      name: /Default member budget/,
+    })
+    await user.click(picker)
+    await user.click(
+      await screen.findByRole("option", { name: /Team standard/ }),
+    )
+    await user.type(within(dialog).getByLabelText("Name"), "Research{Enter}")
+
+    expect(await within(dialog).findByRole("alert")).toBeInTheDocument()
+    await waitFor(() => expect(picker).toHaveFocus())
+  })
+
   it("confirms before deleting a workspace", async () => {
     // Two, because the last workspace cannot be deleted and its button says so.
     const requests = mockApi({

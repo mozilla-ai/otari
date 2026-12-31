@@ -98,11 +98,6 @@ class OrgProviderKeyInvalidSlugError(TenancyValidationError):
         super().__init__(message)
 
 
-class OrgProviderKeyModelPrefixedError(TenancyValidationError):
-    def __init__(self, model: str, prefix: str) -> None:
-        super().__init__(f"Name the model without the key's prefix: '{model.removeprefix(f'{prefix}:')}'")
-
-
 class OrgProviderKeySlugTakenError(TenancyConflictError):
     def __init__(self, slug: str):
         super().__init__(f"Another key in this organization is already named '{slug}' in selectors")

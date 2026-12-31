@@ -303,6 +303,27 @@ describe("WorkspaceDetailPage", () => {
     ).toMatchObject([{ method: "PATCH" }])
   })
 
+  it("takes no default budget until the stored one has been read", async () => {
+    mockApi({ budgetDefaults: [workspaceBudgetDefault()] })
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()
+    let read = () => {}
+    const reading = new Promise<void>((resolve) => {
+      read = resolve
+    })
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes("member-budget-policies")) await reading
+      return (answer as typeof fetch)(input, init)
+    })
+    renderPage()
+
+    const picker = await screen.findByRole("button", {
+      name: /Default member budget/,
+    })
+    expect(picker).toBeDisabled()
+    read()
+    await waitFor(() => expect(picker).toBeEnabled())
+  })
+
   it("withholds the default-budget controls from a non-operator", async () => {
     const requests = mockApi({
       context: organizationContext({ deployment_operator: false }),

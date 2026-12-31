@@ -159,32 +159,3 @@ def test_a_key_the_workspace_turned_off_is_not_a_target(client: TestClient, keys
     refused = client.post(f"{API_ROOT}/aliases", json={"name": "glm-off", "target": _PRIMARY}, headers=_MASTER)
 
     assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.text
-
-
-@pytest.mark.usefixtures("public_dns")
-@pytest.mark.parametrize(
-    ("offered", "model", "refused"),
-    [
-        (None, "synth-a:hf:zai-org/GLM-4.7", True),
-        (None, _MODEL, False),
-        (None, "openai:gpt-4o", False),
-        ("synth-a:8b", "synth-a:8b", False),
-    ],
-    ids=["own-prefix", "colon-in-name", "provider-is-not-the-prefix", "a-listed-model-of-that-name"],
-)
-def test_a_workspace_model_list_refuses_a_name_carrying_the_keys_prefix(
-    client: TestClient, offered: str | None, model: str, refused: bool
-) -> None:
-    key_id = _add_key(client, "synth-a", "sk-synth-a")
-    if offered is not None:
-        added = client.post(f"{_KEYS}/{key_id}/models", json={"model": offered}, headers=_MASTER)
-        assert added.status_code == status.HTTP_201_CREATED, added.text
-    [workspace] = client.get(f"{API_ROOT}/workspaces", headers=_MASTER).json()["data"]
-    url = f"{API_ROOT}/workspaces/{workspace['id']}/provider-keys/{key_id}/models"
-
-    response = client.post(url, json={"model": model}, headers=_MASTER)
-
-    assert response.status_code == (status.HTTP_400_BAD_REQUEST if refused else status.HTTP_201_CREATED), response.text
-    assert client.get(url, headers=_MASTER).json()["models"] == ([] if refused else [model])
-    if refused:
-        assert response.json()["detail"] == f"Name the model without the key's prefix: '{_MODEL}'"

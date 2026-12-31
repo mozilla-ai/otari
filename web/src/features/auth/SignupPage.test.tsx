@@ -604,6 +604,28 @@ describe("OAuth first", () => {
     expect(email).toBeEnabled()
   })
 
+  it("keeps the approval when Back restores the page from a provider", async () => {
+    const assign = stubNavigation()
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        authorization_url: "https://github.com/login/oauth/authorize?x=1",
+        state: "the-state",
+      }),
+    )
+    const user = userEvent.setup()
+    const approval = "/oauth/authorize?client_id=otari-cli"
+    renderPage(`/signup?returnTo=${encodeURIComponent(approval)}`, open)
+
+    await user.click(
+      screen.getByRole("button", { name: "Sign up with GitHub" }),
+    )
+    await vi.waitFor(() => expect(assign).toHaveBeenCalled())
+    expect(readReturnTo()).toBe("")
+    pageShow(true)
+
+    expect(readReturnTo()).toBe(approval)
+  })
+
   it("puts the notice under the last way in, providers enabled", async () => {
     // A provider sign-up creates the account just as the form does, so the
     // notice covers the providers too.

@@ -37,16 +37,19 @@ export function DefaultBudgetPicker({
   budgets,
   value,
   onChange,
+  isDisabled,
 }: {
   budgets: Budget[]
   value: string
   onChange: (budgetId: string) => void
+  isDisabled?: boolean
 }) {
   return (
     <Select
       label="Default member budget"
       value={value}
       onChange={onChange}
+      isDisabled={isDisabled}
       // `Select` shows "" as nothing chosen, so the placeholder names it.
       placeholder="No default"
       // No description and nothing that can be invalid, so there is no message
