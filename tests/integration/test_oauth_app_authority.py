@@ -33,6 +33,8 @@ from .test_organization_member_keys import world as world
 
 # Only ends a wait that would otherwise hang: a loaded runner takes several seconds to answer one request.
 _PATIENCE_SECONDS = 60
+# A held request outlasts every wait made while it is held, so the test reports the step that stalled.
+_HOLD_SECONDS = 90
 
 
 def _session(world: _World, who: str) -> dict[str, str]:
@@ -140,7 +142,7 @@ def test_exchange_serializes_with_authority_changes(
         result = await original_get_locked(self, user_id)
         if user_id == world.users["alpha_member"]:
             held.set()
-            assert await asyncio.to_thread(release.wait, _PATIENCE_SECONDS), "test did not release identity lock"
+            assert await asyncio.to_thread(release.wait, _HOLD_SECONDS), "test did not release identity lock"
         return result
 
     async def pointed(self: UserRepository, organization_id: uuid.UUID) -> list[uuid.UUID]:
@@ -194,7 +196,7 @@ def test_exchange_identity_lock_allows_workspace_membership_foreign_keys(
         identity = await original(self, user_id)
         if user_id == world.users["alpha_member"]:
             held.set()
-            assert await asyncio.to_thread(release.wait, _PATIENCE_SECONDS), "test did not release identity lock"
+            assert await asyncio.to_thread(release.wait, _HOLD_SECONDS), "test did not release identity lock"
         return identity
 
     monkeypatch.setattr(UserRepository, "get_locked", get_locked)
@@ -232,7 +234,7 @@ def test_owner_created_and_revoked_between_lookups_is_not_revived(
         descriptions = getattr(statement, "column_descriptions", ())
         if not read.is_set() and descriptions and descriptions[0].get("expr") is BillingUser:
             read.set()
-            assert await asyncio.to_thread(release.wait, _PATIENCE_SECONDS), "test did not release owner lookup"
+            assert await asyncio.to_thread(release.wait, _HOLD_SECONDS), "test did not release owner lookup"
         return result
 
     monkeypatch.setattr(AsyncSession, "execute", execute)
@@ -276,7 +278,7 @@ def test_owner_deletion_waits_for_issuance_then_revokes_the_new_key(
 
     async def issue(self: ApiKeyRepository, **kwargs: Any) -> None:
         held.set()
-        assert await asyncio.to_thread(release.wait, _PATIENCE_SECONDS), "test did not release issuance"
+        assert await asyncio.to_thread(release.wait, _HOLD_SECONDS), "test did not release issuance"
         await original_issue(self, **kwargs)
 
     async def load(*args: Any, **kwargs: Any) -> BillingUser:
