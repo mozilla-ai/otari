@@ -555,13 +555,7 @@ async def run_passthrough(
         nonlocal refunded
         if refunded:
             return
-        try:
-            await _finish_or_cancel(refund_reservation(db, reservation))
-        except BaseException:
-            # Only its ledger row stops a hold from being released twice, so one without a row is not released
-            # again once a commit may have landed it.
-            refunded = reservation.reservation_id is None and reservation.release_sent
-            raise
+        await _finish_or_cancel(refund_reservation(db, reservation))
         refunded = True
 
     async def _end_hold() -> bool:

@@ -418,8 +418,8 @@ class ReservationHandle:
     reservation_id: str | None = None
     # The row's commit reported failure and the fence that would tell whether it landed failed too.
     row_unconfirmed: bool = False
-    # A refund's commit was sent, and one that reports failure may still have landed.
-    release_sent: bool = field(default=False, repr=False, compare=False)
+    # Staged for a commit that may land and still report failure. Read only when no claim can tell.
+    end_sent: bool = field(default=False, repr=False, compare=False)
     _claim_id: str | None = field(default=None, repr=False, compare=False)
     reservation_ttl_sec: int = DEFAULT_RESERVATION_TTL_SEC
     key_refusal_hint: KeyRefusalHint | None = None
@@ -863,15 +863,20 @@ async def _confirm_row(db: AsyncSession, handle: ReservationHandle) -> None:
     handle.row_unconfirmed = False
 
 
-async def _claim(db: AsyncSession, handle: ReservationHandle) -> bool:
-    """False when a handle with no ledger row has already settled. Never commits."""
-    return await ledger.claim_request(
+async def _claim(db: AsyncSession, handle: ReservationHandle) -> tuple[bool, str | None]:
+    """Whether a handle with no ledger row is still to be ended, and the row that ends it, which is
+    None once its user is deleted. Never commits.
+    """
+    claim = await ledger.claim_request(
         db,
         handle.claim_id,
         user_id=handle.user_id,
         ttl_seconds=handle.reservation_ttl_sec,
         counts_toward_budget=handle.counts_toward_budget,
     )
+    if claim is ledger.RequestClaim.UNWRITABLE:
+        return not handle.end_sent, None
+    return claim is ledger.RequestClaim.HELD, handle.claim_id
 
 
 async def reserve_budget(
@@ -1173,8 +1178,8 @@ async def _stage_settlement(
     await _confirm_row(db, handle)
     row = handle.reservation_id
     if row is None:
-        row = handle.claim_id
-        if not await _claim(db, handle):
+        open_, row = await _claim(db, handle)
+        if not open_:
             return
     reclaimed_early = False
     if not await ledger.try_terminate(db, row, RESERVATION_SETTLED):
@@ -1241,6 +1246,7 @@ async def _stage_settlement(
         counts_toward_budget=handle.counts_toward_budget,
         commit=False,
     )
+    handle.end_sent = True
 
 
 async def record_external_spend(db: AsyncSession, user_id: str, cost: Decimal | float) -> None:
@@ -1258,8 +1264,8 @@ async def refund_reservation(db: AsyncSession, handle: ReservationHandle) -> Non
     await _confirm_row(db, handle)
     row = handle.reservation_id
     if row is None and not handle.holds_nothing:
-        row = handle.claim_id
-        if not await _claim(db, handle):
+        open_, row = await _claim(db, handle)
+        if not open_:
             await db.commit()
             return
     if not await ledger.try_terminate(db, row, RESERVATION_RELEASED):
@@ -1291,7 +1297,7 @@ async def refund_reservation(db: AsyncSession, handle: ReservationHandle) -> Non
         requests=handle.scoped_request_estimate,
         commit=False,
     )
-    handle.release_sent = True
+    handle.end_sent = True
     await db.commit()
 
 

@@ -23,13 +23,14 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException
-from sqlalchemy import event, select
+from sqlalchemy import delete, event, select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from gateway.api.routes import _pipeline as pipeline
 from gateway.core import database
 from gateway.core.config import GatewayConfig
+from gateway.models.api_keys import APIKey
 from gateway.models.budgets import (
     RESERVATION_ACTIVE,
     RESERVATION_EXPIRED,
@@ -1154,6 +1155,11 @@ async def either_db(either_url: str) -> AsyncIterator[AsyncSession]:
     engine = create_async_engine(_to_async_url(either_url))
     if either_url.startswith("sqlite"):
         database._begin_sqlite_transactions(engine)
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _enforce_foreign_keys(connection: Any, _record: Any) -> None:
+            connection.execute("PRAGMA foreign_keys=ON")
+
     try:
         async with async_sessionmaker(engine, expire_on_commit=False)() as session:
             yield session
@@ -1232,3 +1238,78 @@ async def test_a_move_that_finds_the_database_refusing_connections_is_not_blamed
         await pipeline.move_reservation_for_attempt(ctx, attempt)
 
     assert refused.value.status_code == 503
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("landed", [False, True], ids=["lost", "landed"])
+@pytest.mark.parametrize("how", ["settle", "refund"])
+async def test_a_hold_with_no_row_is_ended_after_its_user_is_deleted(
+    either_db: AsyncSession, how: str, landed: bool
+) -> None:
+    """No claim can be written without the user, and the ceiling outlives them."""
+    db = either_db
+    tenancy = await _build_tenancy(db, "gone")
+    cap = await _scoped(db, scope_type="organization", scope_id=str(tenancy.organization_id), max_budget=100.0)
+    db.add(cap)
+    await db.commit()
+    cap_id = cap.id
+    with patch.object(ledger, "record", side_effect=ConnectionResetError("reset")):
+        await reserve_budget(db, tenancy.user_id, 5.0, scope=tenancy.scope())
+        handle = await reserve_budget(db, tenancy.user_id, 2.0, scope=tenancy.scope())
+    await db.execute(delete(APIKey).where(APIKey.user_id == tenancy.user_id))
+    await db.execute(delete(User).where(User.user_id == tenancy.user_id))
+    await db.commit()
+
+    async def end() -> None:
+        if how == "settle":
+            await reconcile_reservation(db, handle, 1.0)
+        else:
+            await refund_reservation(db, handle)
+
+    if landed:
+        real_commit = db.commit
+
+        async def failing() -> None:
+            await real_commit()
+            raise ConnectionResetError("reset")
+
+        with patch.object(db, "commit", failing), pytest.raises(ConnectionResetError):
+            await end()
+        await db.rollback()
+    await end()
+    await end()
+
+    assert await _counters(db, cap_id) == (1.0 if how == "settle" else 0.0, 5.0)
+
+
+@pytest.mark.asyncio
+async def test_a_lost_release_of_a_hold_with_no_row_is_tried_again(
+    either_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = either_db
+    tenancy = await _build_tenancy(db, "again")
+    cap = await _scoped(db, scope_type="organization", scope_id=str(tenancy.organization_id), max_budget=100.0)
+    db.add(cap)
+    await db.commit()
+    cap_id = cap.id
+    with patch.object(ledger, "record", side_effect=ConnectionResetError("reset")):
+        handle = await reserve_budget(db, tenancy.user_id, 2.0, scope=tenancy.scope())
+    monkeypatch.setattr("gateway.api.routes._pipeline_settlement._hand_back_sponsorship", AsyncMock())
+    ctx: Any = SimpleNamespace(
+        db=db,
+        reservation=handle,
+        reservation_released=False,
+        rate_limit_grant=None,
+        tool_charge=Decimal(0),
+        tool_charge_tokens=0,
+    )
+
+    with (
+        patch.object(db, "commit", side_effect=ConnectionResetError("reset")),
+        pytest.raises(ConnectionResetError),
+    ):
+        await pipeline.release_reservation(ctx)
+    await db.rollback()
+    await pipeline.release_reservation(ctx)
+
+    assert await _counters(db, cap_id) == (0.0, 0.0)

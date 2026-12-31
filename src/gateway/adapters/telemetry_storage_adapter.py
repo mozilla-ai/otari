@@ -144,7 +144,11 @@ async def _insert_same_source_batch(db: AsyncSession, rows: list[AgentTelemetry]
             inserted = await _insert_and_commit(db, [row], admitted)
         except IntegrityError as exc:
             await db.rollback()
-            logger.warning("Telemetry record refused by the database: %s", describe_database_error(exc))
+            if not refused:
+                logger.warning(
+                    "The database refused a telemetry record; more of this batch may follow: %s",
+                    describe_database_error(exc),
+                )
             refused += 1
             continue
         if inserted is None:

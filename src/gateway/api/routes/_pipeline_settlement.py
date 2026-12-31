@@ -713,14 +713,7 @@ async def release_reservation(ctx: RequestContext) -> None:
     else:
         # The refund commits what is written before it, so the claim goes back with the hold.
         await _hand_back_sponsorship(ctx)
-        try:
-            await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(
-                ctx.db, ctx.reservation
-            )
-        except BaseException:
-            # A hold with no ledger row is not released again once a commit may have landed it.
-            ctx.reservation_released = ctx.reservation.reservation_id is None and ctx.reservation.release_sent
-            raise
+        await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(ctx.db, ctx.reservation)
     ctx.reservation_released = True
 
 
