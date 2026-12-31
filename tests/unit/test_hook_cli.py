@@ -1615,8 +1615,21 @@ def test_judge_model_is_overridable_via_flag(monkeypatch: pytest.MonkeyPatch, ju
     assert result.exit_code == 0, result.output
 
 
+def test_an_unreadable_judge_dry_run_setting_does_not_block(monkeypatch: pytest.MonkeyPatch, judge_repo: Path) -> None:
+    monkeypatch.setenv("OTARI_HOOK_JUDGE_DRY_RUN", "yess")
+    monkeypatch.setattr(subprocess, "run", _git_status_and_diff_run(git_diff_stdout="+ changed line\n"))
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(hook_cli, "check_policy", lambda *a, **k: _verdict({"blocked": False, "results": []}))
+
+    result = _invoke({"hook_event_name": "Stop", "cwd": str(judge_repo)})
+
+    assert result.exit_code == 0, result.output
+    assert "OTARI_HOOK_JUDGE_DRY_RUN" in json.loads(result.stdout)["systemMessage"]
+
+
+@pytest.mark.parametrize("asked_by", ["flag", "environment"])
 def test_judge_dry_run_never_calls_claude_but_still_counts_and_logs(
-    monkeypatch: pytest.MonkeyPatch, judge_repo: Path
+    monkeypatch: pytest.MonkeyPatch, judge_repo: Path, asked_by: str
 ) -> None:
     """--judge-dry-run runs the whole applicability/diff/transcript pipeline for real,
 
@@ -1650,7 +1663,9 @@ def test_judge_dry_run_never_calls_claude_but_still_counts_and_logs(
         return _verdict({"blocked": False, "results": []})
 
     monkeypatch.setattr(hook_cli, "check_policy", fake_check)
-    args = ["--judge-dry-run"]
+    args = ["--judge-dry-run"] if asked_by == "flag" else []
+    if asked_by == "environment":
+        monkeypatch.setenv("OTARI_HOOK_JUDGE_DRY_RUN", "yes")
     result = CliRunner().invoke(
         hook_cli.hook, args, input=json.dumps({"hook_event_name": "Stop", "cwd": str(judge_repo)})
     )

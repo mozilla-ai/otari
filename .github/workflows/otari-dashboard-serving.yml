@@ -21,6 +21,8 @@ on:
     branches: [ main, develop ]
     paths:
       - 'src/gateway/**'
+      - 'alembic/**'
+      - 'alembic.ini'
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
@@ -35,6 +37,8 @@ on:
     branches: [ main ]
     paths:
       - 'src/gateway/**'
+      - 'alembic/**'
+      - 'alembic.ini'
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'

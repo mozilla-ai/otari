@@ -12,12 +12,12 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from gateway.api.routes import tool_settings
-from gateway.core.config import API_ROOT, GatewayConfig
+from gateway.core.config import API_ROOT, GatewayConfig, load_config
 from gateway.main import create_app
 from gateway.models.tools import SearchToolCredential
 from gateway.services.guardrail_catalog import clear_guardrail_catalog_cache
 from gateway.services.runtime_settings_service import SettingValue
-from gateway.services.tools import SearchToolService
+from gateway.services.tools import SearchToolService, web_search_intercept_enabled
 from gateway.services.tools._search_tool_overlay import _apply_settings, record_read_settings, reset_search_tool_cache
 
 AUTH = {"Authorization": "Bearer sk-test-master"}
@@ -544,3 +544,24 @@ def test_patch_refuses_a_fetch_default_a_stored_search_tool_has_displaced(tmp_pa
             engine.dispose()
         resp = client.patch(f"{API_ROOT}/tool-settings", headers=AUTH, json={"web_fetch_default_tool": "shared"})
     assert resp.status_code == 422, resp.text
+
+
+def test_clearing_web_search_intercept_keeps_the_config_file_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OTARI_WEB_SEARCH_INTERCEPT", "")
+    monkeypatch.delenv("OTARI_WEB_SEARCH_INTERCEPT")
+    config_file = tmp_path / "config.yml"
+    database_url = f"sqlite:///{tmp_path / 'intercept.db'}"
+    config_file.write_text(
+        f"database_url: {database_url}\nmaster_key: sk-test-master\nweb_search_intercept: true\n", encoding="utf-8"
+    )
+    config = load_config(str(config_file))
+    with TestClient(create_app(config)) as client:
+        response = client.patch(f"{API_ROOT}/tool-settings", headers=AUTH, json={"web_search_intercept": None})
+        assert response.status_code == 200, response.text
+        assert web_search_intercept_enabled(config) is True
+
+    restarted = load_config(str(config_file))
+    with TestClient(create_app(restarted)):
+        assert web_search_intercept_enabled(restarted) is True

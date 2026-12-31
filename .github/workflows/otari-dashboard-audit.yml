@@ -37,9 +37,9 @@ on:
     - cron: '0 7 * * 1'
   workflow_dispatch:
 
-# A new push to a pull request supersedes its older run. Every other run gets a group of its own, so it always finishes.
+# Newest wins per pull request or branch, so two runs cannot each open the tracking issue or leave it stale.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -98,7 +98,7 @@ jobs:
         } >> "$GITHUB_STEP_SUMMARY"
 
     - name: Sync the tracking issue
-      if: github.event_name != 'pull_request'
+      if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         BLOCKING: ${{ steps.audit.outputs.blocking }}
@@ -110,7 +110,7 @@ jobs:
         if [ "$BLOCKING" -gt 0 ]; then
           {
             echo "\`pnpm audit\` found $BLOCKING high or critical advisories in \`web/pnpm-lock.yaml\`."
-            echo 'GitHub raises no alerts for the dashboard, so Dependabot opens no security PR for these; its weekly version updates may, if a patched release is in range.'
+            echo 'GitHub raises no alerts for the dashboard, so Dependabot opens no security PR for these; its monthly version updates may, if a patched release is in range.'
             echo
             echo 'Most are fixed inside the existing ranges: `pnpm --dir web update <package>`, then rerun `pnpm --dir web audit`.'
             echo 'A package still flagged after that is pinned exactly by its parent, so update the parent instead.'

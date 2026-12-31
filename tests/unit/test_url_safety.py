@@ -217,14 +217,15 @@ async def test_every_validator_refuses_a_malformed_authority(monkeypatch: pytest
 
 
 @pytest.mark.asyncio
-async def test_web_search_private_override_reads_otari_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("spelling", ["true", "on"])
+async def test_web_search_private_override_reads_otari_prefix(monkeypatch: pytest.MonkeyPatch, spelling: str) -> None:
     # Same gate, web-search fetch path: rejected by default, allowed by the env
     # override that the promoted web_search_allow_private_hosts field mirrors.
     monkeypatch.delenv("OTARI_WEB_SEARCH_ALLOW_PRIVATE_HOSTS", raising=False)
     with pytest.raises(UnsafeURLError, match="private"):
         await validate_outbound_fetch_url("https://10.0.0.5/page")
 
-    monkeypatch.setenv("OTARI_WEB_SEARCH_ALLOW_PRIVATE_HOSTS", "true")
+    monkeypatch.setenv("OTARI_WEB_SEARCH_ALLOW_PRIVATE_HOSTS", spelling)
     await validate_outbound_fetch_url("https://10.0.0.5/page")
 
 

@@ -119,6 +119,7 @@ ENV_BRIDGED_FIELDS = (
     "web_search_engines",
     "web_search_max_results",
     "web_search_extract",
+    "web_search_intercept",
     "web_search_allow_private_hosts",
     "mcp_private_hosts",
     "web_search_default_tool",

@@ -357,8 +357,8 @@ def _output_price() -> Decimal:
     return Decimal(str(_per_token_pricing().output_price_per_million)) / 1_000_000
 
 
-@pytest.mark.parametrize("choices", [1, 2, 8, 100])
-def test_a_batch_line_holds_the_output_of_every_choice_it_asks_for(choices: int) -> None:
+@pytest.mark.parametrize("choices", [1, 2, 8, 100, 8.0, "8"])
+def test_a_batch_line_holds_the_output_of_every_choice_it_asks_for(choices: int | float | str) -> None:
     """The line's own prompt is held once, so the choices' output is what grows. The prompt it
     writes for ``n`` itself is counted too, at most a few characters.
     """
@@ -370,7 +370,7 @@ def test_a_batch_line_holds_the_output_of_every_choice_it_asks_for(choices: int)
     grew = batch_estimate(pricing, [some], default_output_tokens=0) - batch_estimate(
         pricing, [one], default_output_tokens=0
     )
-    choices_only = (choices - 1) * 4_000 * output_price
+    choices_only = (int(choices) - 1) * 4_000 * output_price
 
     assert choices_only <= grew < choices_only + (len(str(choices)) + 6) * output_price
 
@@ -388,7 +388,7 @@ def test_a_batch_line_holds_every_choice_capped_at_the_models_output_limit() -> 
     assert 8_000 * output_price <= grew < 8_000 * output_price + 8 * output_price
 
 
-@pytest.mark.parametrize("choices", [None, "missing", 0, True, "8", -3])
+@pytest.mark.parametrize("choices", [None, "missing", 0, True, "eight", 8.5, -3])
 def test_a_batch_line_asking_for_no_usable_number_of_choices_holds_one(choices: object) -> None:
     body: dict[str, object] = {"max_tokens": 4_000}
     if choices != "missing":

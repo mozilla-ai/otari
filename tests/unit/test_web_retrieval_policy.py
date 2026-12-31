@@ -107,6 +107,7 @@ def test_relative_redirect_preserves_signed_path_and_query() -> None:
         "/relative",
         "ftp://example.com/file",
         "https:///missing-host",
+        "http://xn--/",
         "https://user@example.com/path",
         "https://user:secret@example.com/path",
         "https://example.com../path",

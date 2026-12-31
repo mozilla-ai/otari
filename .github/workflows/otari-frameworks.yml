@@ -19,6 +19,9 @@ on:
     paths:
       - 'src/gateway/**'
       - 'cli/**'
+      - 'any-search/**'
+      - 'any-fetch/**'
+      - 'any-vector/**'
       - 'alembic/**'
       - 'alembic.ini'
       - 'pyproject.toml'
@@ -33,6 +36,9 @@ on:
     paths:
       - 'src/gateway/**'
       - 'cli/**'
+      - 'any-search/**'
+      - 'any-fetch/**'
+      - 'any-vector/**'
       - 'alembic/**'
       - 'alembic.ini'
       - 'pyproject.toml'

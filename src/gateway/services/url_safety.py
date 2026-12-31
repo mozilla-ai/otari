@@ -208,7 +208,7 @@ def _blocked_reason(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str 
 
 
 def _allow_web_search_private_hosts() -> bool:
-    return otari_env("WEB_SEARCH_ALLOW_PRIVATE_HOSTS", "false").lower() in {"1", "true", "yes"}
+    return parse_bool_env(otari_env("WEB_SEARCH_ALLOW_PRIVATE_HOSTS", "false") or "false")
 
 
 async def _resolve_all_async(host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:

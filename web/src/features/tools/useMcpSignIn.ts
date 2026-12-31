@@ -22,6 +22,7 @@ import {
   useStartMcpConnection,
   useStartMcpSharedSignIn,
 } from "@/shared/api/tools"
+import { useBackForwardCacheRestore } from "@/shared/hooks/useBackForwardCacheRestore"
 
 /** What a person cancelling at the provider is told, back on the page they left. */
 export const CANCELLED_NOTICE = "Sign-in canceled. Nothing was connected."
@@ -110,6 +111,11 @@ export function useMcpSignIn({
     window.addEventListener("focus", onFocus)
     return () => window.removeEventListener("focus", onFocus)
   }, [])
+
+  // A popup that is still open is still signing in.
+  useBackForwardCacheRestore(() => {
+    if (!popup.current || popup.current.closed) setRunning(undefined)
+  })
 
   const start = (serverId: string, purpose: McpSignInPurpose) => {
     // An organization's server is connected from a workspace that reaches it.
