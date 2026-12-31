@@ -125,7 +125,7 @@ async def create_transcription(
     - Master key: the ``user`` field is required and may name any existing user.
     - API key: usage and spend bind to the key's own user; a ``user`` naming a
       different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
-    - Service key: a ``user`` field names one of the key owner's end users.
+    - Service key: a ``user`` other than the key's own names one of its end users.
     """
     async with bounded_body(
         raw_request,
@@ -282,7 +282,7 @@ async def create_speech(
     - Master key: the ``user`` field is required and may name any existing user.
     - API key: usage and spend bind to the key's own user; a ``user`` naming a
       different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.
-    - Service key: a ``user`` field names one of the key owner's end users.
+    - Service key: a ``user`` other than the key's own names one of its end users.
     """
 
     async def call_provider(resolved: ResolvedProvider) -> bytes:

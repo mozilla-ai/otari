@@ -649,10 +649,7 @@ class ActiveOrganizationMemberPublic(SQLModel):
     not to this UUID identity, so this carries the ``user_id`` a caller passes when
     minting a key for this member. It is null when no usable row
     exists (nobody minted one, or it was soft-deleted), which is the signal not to
-    offer this member as a key owner: key creation would refuse. How the two ids
-    converge is the open question in otari-ai#1727; this field is the join until
-    it is answered, and is what lets either answer land without the dashboard
-    changing.
+    offer this member as a key owner: key creation would refuse.
     """
 
     organization_member_id: uuid.UUID | None = None

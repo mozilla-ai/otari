@@ -468,7 +468,7 @@
         "type": "object"
       },
       "ActiveOrganizationMemberPublic": {
-        "description": "A member row joined to the identity behind it, as a member list shows it.\n\nField-for-field the platform's shape, so the ported member page is not\nrewritten around a new contract, except that ``email`` is nullable here (a\nlocal operator identity has no sign-in address).\n\n``is_sso_account`` records how the account came about, not whether the\nconnection still admits it: an organization that repoints or drops its\nconnection leaves the account provisioned by one and unable to sign in.\n\n``ended_reason`` says why a membership ended, and is null where the caller does\nnot manage the organization. Withheld rather than zeroed, because a null would\notherwise read as a membership nobody removed, and because it says that a named\nperson refused an invitation.\n\n``attribution_user_id`` is the addition the platform has no counterpart for.\nKeys, budgets, and usage attach to the gateway's string-keyed ``users`` row,\nnot to this UUID identity, so this carries the ``user_id`` a caller passes when\nminting a key for this member. It is null when no usable row\nexists (nobody minted one, or it was soft-deleted), which is the signal not to\noffer this member as a key owner: key creation would refuse. How the two ids\nconverge is the open question in otari-ai#1727; this field is the join until\nit is answered, and is what lets either answer land without the dashboard\nchanging.",
+        "description": "A member row joined to the identity behind it, as a member list shows it.\n\nField-for-field the platform's shape, so the ported member page is not\nrewritten around a new contract, except that ``email`` is nullable here (a\nlocal operator identity has no sign-in address).\n\n``is_sso_account`` records how the account came about, not whether the\nconnection still admits it: an organization that repoints or drops its\nconnection leaves the account provisioned by one and unable to sign in.\n\n``ended_reason`` says why a membership ended, and is null where the caller does\nnot manage the organization. Withheld rather than zeroed, because a null would\notherwise read as a membership nobody removed, and because it says that a named\nperson refused an invitation.\n\n``attribution_user_id`` is the addition the platform has no counterpart for.\nKeys, budgets, and usage attach to the gateway's string-keyed ``users`` row,\nnot to this UUID identity, so this carries the ``user_id`` a caller passes when\nminting a key for this member. It is null when no usable row\nexists (nobody minted one, or it was soft-deleted), which is the signal not to\noffer this member as a key owner: key creation would refuse.",
         "properties": {
           "attribution": {
             "anyOf": [
@@ -21836,7 +21836,7 @@
         "type": "object"
       },
       "OrganizationGuardrailPublic": {
-        "description": "The API-facing shape. Never carries the credential, nor a credential-shaped parameter.\n\n``validate_kwargs`` is the second place a credential lives on this row, and\nthe one with no column of its own: a guardrail class can take a vendor key\nas a parameter, so the form offers a box for it. Whatever is typed there is\nencrypted at rest and masked on read, by the *name* of the entry rather than\nby what the guardrail catalog says about it, so the mask still applies when\nthe guardrails service is down and no catalog can be read.",
+        "description": "The API-facing shape. Never carries the credential, nor a credential-shaped parameter.\n\n``validate_kwargs`` is the second place a credential lives on this row: a\nguardrail class can take a vendor key as a parameter, so the form offers a\nbox for it. Whatever is typed there is encrypted at rest and masked on\nread, by the *name* of the entry rather than by what the guardrail catalog\nsays about it, so the mask still applies when the guardrails service is down\nand no catalog can be read.",
         "properties": {
           "applies_to_all_workspaces": {
             "title": "Applies To All Workspaces",
@@ -43133,7 +43133,7 @@
     },
     "/api/v1/agent-telemetry/count": {
       "get": {
-        "description": "Total agent_telemetry rows matching the given filters.\n\nThe filter set mirrors the purge endpoint's, so this sizes exactly what a\n\"delete all N matching\" would remove. Behavioral and metric rows are counted\ntogether: neither this nor the purge distinguishes them. Deployment operator\nonly: the master key or an operator's dashboard session.",
+        "description": "Total agent_telemetry rows matching the given filters.\n\nThe filter set mirrors the purge endpoint's, so this sizes exactly what a\n\"delete all N matching\" would remove. Behavioral and metric rows are counted\ntogether: neither this nor the purge distinguishes them. Deployment operator only:\nthe master key, or an operator's dashboard session or read-only access token.",
         "operationId": "agent-telemetry-count_agent_telemetry",
         "parameters": [
           {
@@ -43275,7 +43275,7 @@
     },
     "/api/v1/agent-telemetry/series": {
       "get": {
-        "description": "Row volume over time, split by user or API key.\n\nMirrors `/api/v1/usage/series`: same window bounds and bucket-grid cap, the top\ngroups as their own series with the remainder folded into a reconciling\n``other``, and sparse points (populated cells only). Counts rows, not spend,\nso it charts telemetry volume rather than cost. Deployment operator only:\nthe master key or an operator's dashboard session.",
+        "description": "Row volume over time, split by user or API key.\n\nMirrors `/api/v1/usage/series`: same window bounds and bucket-grid cap, the top\ngroups as their own series with the remainder folded into a reconciling\n``other``, and sparse points (populated cells only). Counts rows, not spend,\nso it charts telemetry volume rather than cost. Deployment operator only:\nthe master key, or an operator's dashboard session or read-only access token.",
         "operationId": "agent-telemetry-agent_telemetry_series",
         "parameters": [
           {
@@ -43448,7 +43448,7 @@
     },
     "/api/v1/agent-telemetry/summary": {
       "get": {
-        "description": "What the coding agent produced in a window, and what it cost.\n\nRange-bounded like `/api/v1/usage/summary` (default last 30 days, hard-capped),\nso the aggregates stay served by the timestamp index. Returns the outcome\ntotals (commits, pull requests, lines changed, active time), the behavioral\ncounts already captured from the logs signal (tool calls and their mix, tool\naccept/reject, turns, API errors), the recorded spend over the same scope,\nand the derived per-unit measures: cost per commit / pull request / line,\nspend per active hour, acceptance rate, turns per session, and error rate.\nEach measure is null rather than an error when its denominator is zero.\nFilterable by user, API key, and `session_label`, so cost per outcome can be\nread for one agent session as well as for a whole window.\n\nThe spend side is every usage row in scope, not only the agent's: unfiltered,\nthat includes traffic from clients that never reported telemetry, so a\nper-outcome measure read over a whole deployment answers \"what did this\ndeployment spend per commit\", not \"what did the agent spend per commit\".\nFilter by user, API key, or session to divide only the matching spend.\n\nOutcome metrics are stored exactly as the agent reported them, so a\ncumulative counter is converted to a window increment here, at read time,\ndiffed per series generation: a re-exported total adds nothing, and a counter\nreset never reads as negative work. Deployment operator only: the master key\nor an operator's dashboard session.",
+        "description": "What the coding agent produced in a window, and what it cost.\n\nRange-bounded like `/api/v1/usage/summary` (default last 30 days, hard-capped),\nso the aggregates stay served by the timestamp index. Returns the outcome\ntotals (commits, pull requests, lines changed, active time), the behavioral\ncounts already captured from the logs signal (tool calls and their mix, tool\naccept/reject, turns, API errors), the recorded spend over the same scope,\nand the derived per-unit measures: cost per commit / pull request / line,\nspend per active hour, acceptance rate, turns per session, and error rate.\nEach measure is null rather than an error when its denominator is zero.\nFilterable by user, API key, and `session_label`, so cost per outcome can be\nread for one agent session as well as for a whole window.\n\nThe spend side is every usage row in scope, not only the agent's: unfiltered,\nthat includes traffic from clients that never reported telemetry, so a\nper-outcome measure read over a whole deployment answers \"what did this\ndeployment spend per commit\", not \"what did the agent spend per commit\".\nFilter by user, API key, or session to divide only the matching spend.\n\nOutcome metrics are stored exactly as the agent reported them, so a\ncumulative counter is converted to a window increment here, at read time,\ndiffed per series generation: a re-exported total adds nothing, and a counter\nreset never reads as negative work. Deployment operator only:\nthe master key, or an operator's dashboard session or read-only access token.",
         "operationId": "agent-telemetry-agent_telemetry_summary",
         "parameters": [
           {
@@ -43800,7 +43800,7 @@
     },
     "/api/v1/audio/speech": {
       "post": {
-        "description": "OpenAI-compatible audio speech (TTS) endpoint.\n\nBilled on the characters of ``input`` at a rate priced per character, or\none request at a rate priced per request. A model with no rate is refused\nunder ``require_pricing``. The body is audio, so the settled cost rides\nthe response headers: ``Otari-Cost-USD`` and ``Otari-Pricing-Source``, the\n``cost_usd`` and ``pricing_source`` other responses carry on ``usage``, and\n``Otari-Usage-Unit`` and ``Otari-Usage-Units`` for the meter billed and\nits count.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` field names one of the key owner's end users.",
+        "description": "OpenAI-compatible audio speech (TTS) endpoint.\n\nBilled on the characters of ``input`` at a rate priced per character, or\none request at a rate priced per request. A model with no rate is refused\nunder ``require_pricing``. The body is audio, so the settled cost rides\nthe response headers: ``Otari-Cost-USD`` and ``Otari-Pricing-Source``, the\n``cost_usd`` and ``pricing_source`` other responses carry on ``usage``, and\n``Otari-Usage-Unit`` and ``Otari-Usage-Units`` for the meter billed and\nits count.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` other than the key's own names one of its end users.",
         "operationId": "audio-create_speech",
         "requestBody": {
           "content": {
@@ -43913,7 +43913,7 @@
     },
     "/api/v1/audio/transcriptions": {
       "post": {
-        "description": "OpenAI-compatible audio transcription endpoint.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` field names one of the key owner's end users.",
+        "description": "OpenAI-compatible audio transcription endpoint.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` other than the key's own names one of its end users.",
         "operationId": "audio-create_transcription",
         "requestBody": {
           "content": {
@@ -46845,7 +46845,7 @@
     },
     "/api/v1/chat/completions": {
       "post": {
-        "description": "OpenAI-compatible chat completions endpoint.\n\nSupports both streaming and non-streaming responses.\nHandles reasoning content from otari providers.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` field names one of the key owner's end users.",
+        "description": "OpenAI-compatible chat completions endpoint.\n\nSupports both streaming and non-streaming responses.\nHandles reasoning content from otari providers.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` other than the key's own names one of its end users.",
         "operationId": "chat-chat_completions",
         "parameters": [
           {
@@ -47071,7 +47071,7 @@
     },
     "/api/v1/decisions": {
       "post": {
-        "description": "Answer typed questions (noul, choice, score) about a state.\n\n``model`` is ``<provider>:<model>``, where the provider is a ``decision_providers``\nentry, for example ``typesafe:jev-latest`` or ``openrouter:typesafe/jev-1.13``.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.",
+        "description": "Answer typed questions (noul, choice, score) about a state.\n\n``model`` is ``<provider>:<model>``, where the provider is a ``decision_providers``\nentry, for example ``typesafe:jev-latest`` or ``openrouter:typesafe/jev-1.13``.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` other than the key's own names one of its end users.",
         "operationId": "decisions-create_decision",
         "requestBody": {
           "content": {
@@ -47124,7 +47124,7 @@
     },
     "/api/v1/embeddings": {
       "post": {
-        "description": "OpenAI-compatible embeddings endpoint.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` field names one of the key owner's end users.\n\nA priced response carries its cost on `usage` as `cost_usd` (a six-decimal\nUSD string) and `pricing_source`, as a chat completion does; an unpriced one\ncarries neither.",
+        "description": "OpenAI-compatible embeddings endpoint.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` other than the key's own names one of its end users.\n\nA priced response carries its cost on `usage` as `cost_usd` (a six-decimal\nUSD string) and `pricing_source`, as a chat completion does; an unpriced one\ncarries neither.",
         "operationId": "embeddings-create_embedding",
         "requestBody": {
           "content": {
@@ -50466,7 +50466,7 @@
     },
     "/api/v1/images/edits": {
       "post": {
-        "description": "OpenAI-compatible image edit endpoint, taking ``multipart/form-data``.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and names an existing user.\n- API key: usage and spend go to the key's own user. A ``user`` naming a\n  different user is refused with 403, or ignored when mismatch rejection is off.\n\nA priced response carries its cost on `usage` as `cost_usd` (a six-decimal\nUSD string) and `pricing_source`, as a chat completion does; a provider that\nsends no `usage` gets one holding just those two fields. An unpriced\nresponse carries neither.",
+        "description": "OpenAI-compatible image edit endpoint, taking ``multipart/form-data``.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` other than the key's own names one of its end users.\n\nA priced response carries its cost on `usage` as `cost_usd` (a six-decimal\nUSD string) and `pricing_source`, as a chat completion does; a provider that\nsends no `usage` gets one holding just those two fields. An unpriced\nresponse carries neither.",
         "operationId": "images-edit_image",
         "requestBody": {
           "content": {
@@ -50604,7 +50604,7 @@
     },
     "/api/v1/images/generations": {
       "post": {
-        "description": "OpenAI-compatible image generation endpoint.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` field names one of the key owner's end users.\n\nA priced response carries its cost on `usage` as `cost_usd` (a six-decimal\nUSD string) and `pricing_source`, as a chat completion does; a provider that\nsends no `usage` gets one holding just those two fields. An unpriced\nresponse carries neither.",
+        "description": "OpenAI-compatible image generation endpoint.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` other than the key's own names one of its end users.\n\nA priced response carries its cost on `usage` as `cost_usd` (a six-decimal\nUSD string) and `pricing_source`, as a chat completion does; a provider that\nsends no `usage` gets one holding just those two fields. An unpriced\nresponse carries neither.",
         "operationId": "images-create_image",
         "requestBody": {
           "content": {
@@ -51608,7 +51608,7 @@
     },
     "/api/v1/keys": {
       "get": {
-        "description": "List the API keys in the caller's organization.\n\nRequires master key authentication. An unset ``workspace_id`` lists every key\nin that organization; naming a workspace in another one lists nothing rather\nthan refusing, so the filter reports no more than the unfiltered read does.",
+        "description": "List the API keys in the caller's organization.\n\nDeployment operator only: the master key, or an operator's dashboard\nsession or read-only access token.\n\nAn unset ``workspace_id`` lists every key in that organization; naming a\nworkspace in another one lists nothing rather than refusing, so the filter\nreports no more than the unfiltered read does.",
         "operationId": "keys-list_keys",
         "parameters": [
           {
@@ -51694,7 +51694,7 @@
         ]
       },
       "post": {
-        "description": "Create a new API key in the caller's organization.\n\nRequires master key authentication.\n\nIf user_id is provided, the key will be associated with that user (creates user if it doesn't exist).\nIf user_id is not provided, the key is associated with the shared \"default\" user, which is created\non first use. Keys without an explicit owner therefore share one identity, and so share budget,\nusage, and files.\n\nWhere the deployment sets ``max_api_key_lifetime_days``, the key needs an expiry no later\nthan its creation plus that many days, and a later one, or none, is refused with 400.\n\n``workspace_id`` names a workspace in the caller's organization, and omitting\nit mints into that organization's default workspace. A key resolves that\norganization's provider credentials and bills there, so minting into another\norganization's workspace would spend its budget on its credentials.",
+        "description": "Create a new API key in the caller's organization.\n\nDeployment operator only: the master key or an operator's dashboard session.\n\nIf user_id is provided, the key will be associated with that user (creates user if it doesn't exist).\nIf user_id is not provided, the key is associated with the shared \"default\" user, which is created\non first use. Keys without an explicit owner therefore share one identity, and so share budget,\nusage, and files.\n\nWhere the deployment sets ``max_api_key_lifetime_days``, the key needs an expiry no later\nthan its creation plus that many days, and a later one, or none, is refused with 400.\n\n``workspace_id`` names a workspace in the caller's organization, and omitting\nit mints into that organization's default workspace. A key resolves that\norganization's provider credentials and bills there, so minting into another\norganization's workspace would spend its budget on its credentials.",
         "operationId": "keys-create_key",
         "requestBody": {
           "content": {
@@ -51744,7 +51744,7 @@
     },
     "/api/v1/keys/{key_id}": {
       "delete": {
-        "description": "Delete (revoke) an API key in the caller's organization.\n\nRequires master key authentication.",
+        "description": "Delete (revoke) an API key in the caller's organization.\n\nDeployment operator only: the master key or an operator's dashboard session.",
         "operationId": "keys-delete_key",
         "parameters": [
           {
@@ -51786,7 +51786,7 @@
         ]
       },
       "get": {
-        "description": "Get details of a specific API key in the caller's organization.\n\nRequires master key authentication.",
+        "description": "Get details of a specific API key in the caller's organization.\n\nDeployment operator only: the master key, or an operator's dashboard\nsession or read-only access token.",
         "operationId": "keys-get_key",
         "parameters": [
           {
@@ -51835,7 +51835,7 @@
         ]
       },
       "patch": {
-        "description": "Update an API key in the caller's organization.\n\nRequires master key authentication. Where the deployment sets\n``max_api_key_lifetime_days``, an ``expires_at`` later than the key's creation plus that\nmany days, and later than the expiry it holds, is refused with 400, as is clearing an\nexpiry the key has. A key with no expiry may be given one at most that many days from now.",
+        "description": "Update an API key in the caller's organization.\n\nDeployment operator only: the master key or an operator's dashboard session.\n\nWhere the deployment sets\n``max_api_key_lifetime_days``, an ``expires_at`` later than the key's creation plus that\nmany days, and later than the expiry it holds, is refused with 400, as is clearing an\nexpiry the key has. A key with no expiry may be given one at most that many days from now.",
         "operationId": "keys-update_key",
         "parameters": [
           {
@@ -52622,7 +52622,7 @@
     },
     "/api/v1/keys/{key_id}/rotate": {
       "post": {
-        "description": "Rotate an API key's secret in place, within the caller's organization.\n\nRequires master key authentication.\n\nGenerates a new secret for the same key row (id, user, name, expiry, and\nmetadata are preserved) and returns the new raw key once, using the same\nresponse shape as key creation. The previous secret stops authenticating\nimmediately; there is no grace window.",
+        "description": "Rotate an API key's secret in place, within the caller's organization.\n\nDeployment operator only: the master key or an operator's dashboard session.\n\nGenerates a new secret for the same key row (id, user, name, expiry, and\nmetadata are preserved) and returns the new raw key once, using the same\nresponse shape as key creation. The previous secret stops authenticating\nimmediately; there is no grace window.",
         "operationId": "keys-rotate_key",
         "parameters": [
           {
@@ -53897,7 +53897,7 @@
     },
     "/api/v1/moderations": {
       "post": {
-        "description": "OpenAI-compatible moderations endpoint.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` field names one of the key owner's end users.",
+        "description": "OpenAI-compatible moderations endpoint.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` other than the key's own names one of its end users.",
         "operationId": "moderations-create_moderation",
         "parameters": [
           {
@@ -68249,7 +68249,7 @@
     },
     "/api/v1/rerank": {
       "post": {
-        "description": "Rerank documents by relevance to a query.\n\nBilling: a model priced per request (``unit: request``) is charged per\nsearch unit the provider reports, or for one unit when it reports none. A\nmodel priced per token is charged on the input tokens the provider reports.\n\n``usage`` carries what the gateway metered: the provider's tokens, the\nsearch units billed when the model is priced per request, and, when the\nrequest was priced, ``cost_usd`` and ``pricing_source`` as a completion's\nusage does. ``meta`` is the provider's own billing report, unchanged.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` field names one of the key owner's end users.",
+        "description": "Rerank documents by relevance to a query.\n\nBilling: a model priced per request (``unit: request``) is charged per\nsearch unit the provider reports, or for one unit when it reports none. A\nmodel priced per token is charged on the input tokens the provider reports.\n\n``usage`` carries what the gateway metered: the provider's tokens, the\nsearch units billed when the model is priced per request, and, when the\nrequest was priced, ``cost_usd`` and ``pricing_source`` as a completion's\nusage does. ``meta`` is the provider's own billing report, unchanged.\n\nAuthentication modes:\n- Master key: the ``user`` field is required and may name any existing user.\n- API key: usage and spend bind to the key's own user; a ``user`` naming a\n  different user is rejected with 403, or ignored when ``reject_user_mismatch`` is off.\n- Service key: a ``user`` other than the key's own names one of its end users.",
         "operationId": "rerank-create_rerank",
         "requestBody": {
           "content": {

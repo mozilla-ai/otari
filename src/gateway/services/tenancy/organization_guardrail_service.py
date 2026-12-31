@@ -278,12 +278,12 @@ class OrganizationGuardrailUpdate(BaseModel):
 class OrganizationGuardrailPublic(BaseModel):
     """The API-facing shape. Never carries the credential, nor a credential-shaped parameter.
 
-    ``validate_kwargs`` is the second place a credential lives on this row, and
-    the one with no column of its own: a guardrail class can take a vendor key
-    as a parameter, so the form offers a box for it. Whatever is typed there is
-    encrypted at rest and masked on read, by the *name* of the entry rather than
-    by what the guardrail catalog says about it, so the mask still applies when
-    the guardrails service is down and no catalog can be read.
+    ``validate_kwargs`` is the second place a credential lives on this row: a
+    guardrail class can take a vendor key as a parameter, so the form offers a
+    box for it. Whatever is typed there is encrypted at rest and masked on
+    read, by the *name* of the entry rather than by what the guardrail catalog
+    says about it, so the mask still applies when the guardrails service is down
+    and no catalog can be read.
     """
 
     id: uuid.UUID

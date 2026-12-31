@@ -349,8 +349,8 @@ async def agent_telemetry_summary(
     Outcome metrics are stored exactly as the agent reported them, so a
     cumulative counter is converted to a window increment here, at read time,
     diffed per series generation: a re-exported total adds nothing, and a counter
-    reset never reads as negative work. Deployment operator only: the master key
-    or an operator's dashboard session.
+    reset never reads as negative work. Deployment operator only:
+    the master key, or an operator's dashboard session or read-only access token.
     """
     start, end = resolve_window(start_date, end_date)
     scope = _scope(start_date=start, end_date=end, user_id=user_id, api_key_id=api_key_id, session_label=session_label)
@@ -469,8 +469,8 @@ async def count_agent_telemetry(
 
     The filter set mirrors the purge endpoint's, so this sizes exactly what a
     "delete all N matching" would remove. Behavioral and metric rows are counted
-    together: neither this nor the purge distinguishes them. Deployment operator
-    only: the master key or an operator's dashboard session.
+    together: neither this nor the purge distinguishes them. Deployment operator only:
+    the master key, or an operator's dashboard session or read-only access token.
     """
     scope = _scope(start_date=start_date, end_date=end_date, user_id=user_id, api_key_id=api_key_id, name=name)
     return AgentTelemetryCount(total=await storage.count(filters=scope))
@@ -493,7 +493,7 @@ async def agent_telemetry_series(
     groups as their own series with the remainder folded into a reconciling
     ``other``, and sparse points (populated cells only). Counts rows, not spend,
     so it charts telemetry volume rather than cost. Deployment operator only:
-    the master key or an operator's dashboard session.
+    the master key, or an operator's dashboard session or read-only access token.
     """
     start, end = resolve_window(start_date, end_date)
     step = timedelta(hours=1) if bucket == "hour" else timedelta(days=1)
