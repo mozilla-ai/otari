@@ -158,7 +158,7 @@ async def test_record_counts_rows_the_database_refuses_instead_of_failing_the_ex
             records=(_record("dedup-0"), _record("dedup-1")),
         )
 
-        assert (result.accepted, result.duplicate) == (0, 2)
+        assert (result.accepted, result.duplicate, result.rejected) == (0, 0, 2)
         assert await _stored(db) == []
 
 

@@ -33,6 +33,7 @@ from gateway.api.routes._pipeline import (
     SANDBOX_UNREACHABLE_DETAIL,
     _elapsed_ms,
     log_gateway_rejection,
+    throttle_early_rejection,
 )
 from gateway.core.config import COST_USD_HEADER, END_USER_BUDGET_HEADER, PRICING_SOURCE_HEADER, GatewayConfig
 from gateway.core.database import release_session
@@ -174,7 +175,31 @@ async def execute_code(
     elif raw_request.headers.get(END_USER_BUDGET_HEADER):
         raise EndUserBudgetWithoutEndUserError()
     else:
-        user_id = resolve_passthrough_user_id(auth_result, request.user, reject_mismatch=config.reject_user_mismatch)
+        try:
+            user_id = resolve_passthrough_user_id(
+                auth_result, request.user, reject_mismatch=config.reject_user_mismatch
+            )
+        except HTTPException as exc:
+            if (
+                exc.status_code == status.HTTP_403_FORBIDDEN
+                and api_key is not None
+                and not await throttle_early_rejection(raw_request, str(api_key.user_id))
+            ):
+                await log_gateway_rejection(
+                    db=db,
+                    log_writer=log_writer,
+                    api_key_id=api_key_id,
+                    user_id=api_key.user_id,
+                    model=CODE_EXECUTION_TOOL_NAME,
+                    provider=GATEWAY_TOOL_PRICING_PROVIDER,
+                    endpoint=CODE_EXECUTE_ENDPOINT,
+                    detail=str(exc.detail),
+                    status_code=exc.status_code,
+                    started_at=started_at,
+                    request_id=request_id,
+                    error_code=error_code_of(exc.headers),
+                )
+            raise
         rate_limit_info = await check_rate_limit(raw_request, user_id)
 
     async def refuse(detail: str, status_code: int, headers: dict[str, str] | None = None) -> HTTPException:
@@ -266,8 +291,21 @@ async def execute_code(
         except Exception:  # noqa: BLE001 - the claim expires on its own either way
             logger.warning("could not release container claim %s", claimed.container_id, exc_info=True)
 
-    async def charge_run() -> None:
+    async def settle_charge(cost: Decimal) -> None:
         assert reservation is not None
+        if funding is not None:
+            await funding.settle(
+                cost,
+                tools={_PRICING_KEY: ToolUse(calls=1, amount=cost)},
+                model=CODE_EXECUTION_TOOL_NAME,
+                description=_PRICING_KEY,
+                expects_cost=False,
+                savepoint=db.begin_nested,
+                key=request_id,
+            )
+        await reconcile_reservation(db, reservation, cost)
+
+    async def write_and_settle() -> None:
         cost = quantize_cost(unit_rate)
         await log_writer.put(
             usage_row(
@@ -279,16 +317,28 @@ async def execute_code(
                 billing_meters=_tool_meters(billed=1, errors=0, unit_rate=unit_rate if rate is not None else None),
             )
         )
-        if funding is not None:
-            await funding.settle(
-                cost,
-                tools={_PRICING_KEY: ToolUse(calls=1, amount=cost)},
-                model=CODE_EXECUTION_TOOL_NAME,
-                description=_PRICING_KEY,
-                expects_cost=False,
-                savepoint=db.begin_nested,
+        try:
+            await settle_charge(cost)
+        except Exception as exc:
+            # The command ran, so it is settled again rather than given back; a commit that landed
+            # before raising makes the second land nothing.
+            logger.error(
+                "Settling a direct code execution failed (%s); settling it again: request_id=%s",
+                describe_port_error(exc),
+                request_id,
             )
-        await reconcile_reservation(db, reservation, cost)
+            await uow.abandon()
+            await settle_charge(cost)
+
+    async def charge_run() -> None:
+        """A run whose charge cannot be saved gives its hold back."""
+        try:
+            await write_and_settle()
+        except BaseException:
+            await uow.abandon()
+            assert reservation is not None
+            await refund_reservation(db, reservation)
+            raise
 
     async def close_out(failure: BaseException | None) -> None:
         """Charges a cancelled run whose command finished and gives back the hold of any other, once."""
@@ -301,13 +351,7 @@ async def execute_code(
         try:
             # A caller answered with an error gets no result, so only a cancelled run is charged.
             if backend is not None and backend.ran and isinstance(failure, asyncio.CancelledError):
-                try:
-                    await charge_run()
-                except BaseException:
-                    await uow.abandon()
-                    assert reservation is not None
-                    await refund_reservation(db, reservation)
-                    raise
+                await charge_run()
             elif reservation is not None:
                 try:
                     if isinstance(failure, SandboxNotReachableError):
@@ -401,7 +445,13 @@ async def execute_code(
                 scope=BudgetScopeRequest(api_key=api_key),
             )
 
-        await run_to_completion(reserve())
+        try:
+            await run_to_completion(reserve())
+        except HTTPException as exc:
+            # An unknown user's 404 cannot satisfy usage_logs.user_id's foreign key.
+            if exc.status_code != status.HTTP_404_NOT_FOUND:
+                await refuse(str(exc.detail), exc.status_code, dict(exc.headers) if exc.headers else None)
+            raise
 
         if rate is None and config.require_pricing and not budget_exempt:
             raise await refused_after_reservation(

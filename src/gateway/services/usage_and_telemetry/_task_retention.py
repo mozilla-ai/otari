@@ -32,5 +32,9 @@ class TaskContextRetention:
                 "Task context retention failed (%s); retrying in %ss", describe_database_error(exc), self._interval
             )
             return
+        except Exception as exc:  # noqa: BLE001 - the loop must outlive any one sweep
+            # The type alone: the text can carry bound parameters.
+            logger.warning("Task context retention failed (%s); retrying in %ss", type(exc).__name__, self._interval)
+            return
         if removed:
             logger.info("Task context retention removed %d contexts", removed)

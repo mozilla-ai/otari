@@ -130,7 +130,8 @@ class OrgProviderKeyRepository(
                 await self.db.execute(
                     update(OrgProviderKey)
                     .where(col(OrgProviderKey.id) == key_id)
-                    .values(id=col(OrgProviderKey.id))
+                    # ``updated_at`` is named so its ``onupdate`` does not move it.
+                    .values(id=col(OrgProviderKey.id), updated_at=col(OrgProviderKey.updated_at))
                     .execution_options(synchronize_session=False)
                 ),
             )

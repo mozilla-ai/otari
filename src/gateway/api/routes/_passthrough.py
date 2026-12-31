@@ -2196,9 +2196,7 @@ async def run_decision(
     published = False
 
     async def settle(row: UsageLog, cost: Decimal | None) -> None:
-        """The release and charge land once however often it runs, keyed by ``call_key``; a request
-        with no reservation row has its spend counted again.
-        """
+        """The release and charge land once however often it runs, keyed by ``call_key``."""
         nonlocal published
         assert reservation is not None
         if funding is not None:
@@ -2266,7 +2264,8 @@ async def run_decision(
         await _finish_or_cancel(undo())
         raise
 
-    async def settle_served() -> None:
+    # Returned and raised outside, so that a cancellation is raised ahead of it.
+    async def settle_served() -> BaseException | None:
         try:
             await settle(row, cost)
         except Exception as exc:
@@ -2291,13 +2290,16 @@ async def run_decision(
                     else type(retry_error).__name__,
                 )
                 await undo()
-                raise
-        except BaseException:
+                return retry_error
+        except BaseException as exc:
             await undo()
-            raise
+            return exc
+        return None
 
     # A cancellation waits for the charge, since undoing it here would refund a call the provider billed.
-    await run_to_completion(settle_served())
+    unsettled = await run_to_completion(settle_served())
+    if unsettled is not None:
+        raise unsettled
 
     if rate_limit_info:
         for header, value in rate_limit_headers(rate_limit_info).items():

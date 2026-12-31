@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import func, select
@@ -50,7 +51,7 @@ class _FlakySession:
             self._store.hold_first_commit = False
             self._store.entered.set()
             await self._store.release.wait()
-        if self._store.failures > 0:
+        if self._store.failures > 0 and self._store.commits > self._store.after:
             self._store.failures -= 1
             raise self._store.error
         if any(row in self._store.poison for row in self._pending):
@@ -59,8 +60,12 @@ class _FlakySession:
 
 
 class _Store:
-    def __init__(self, failures: int = 0, poison: tuple[Any, ...] = (), error: Exception = _RESET) -> None:
+    def __init__(
+        self, failures: int = 0, poison: tuple[Any, ...] = (), error: Exception = _RESET, after: int = 0
+    ) -> None:
         self.failures = failures
+        # Commits that go through before the failures start.
+        self.after = after
         self.error = error
         self.poison = poison
         self.commits = 0
@@ -286,11 +291,12 @@ async def test_a_deadline_that_lands_mid_flush_also_ends_the_drain(monkeypatch: 
 @pytest.mark.asyncio
 async def test_a_connection_lost_while_salvaging_drops_that_row_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = _rows(3)
-    store = _Store(failures=1, error=_REFUSED)
+    # The first row's write and each retry of it.
+    store = _Store(failures=4, error=_REFUSED)
     _install(monkeypatch, store)
     before = _dropped()
 
-    await BatchLogWriter()._salvage(rows)
+    await BatchLogWriter(retries=3, retry_backoff=0)._salvage(rows)
 
     assert store.written == rows[1:]
     assert _dropped() - before == 1
@@ -357,3 +363,42 @@ async def test_rows_of_a_failed_commit_are_stored_once(
         stored = await db.scalar(select(func.count()).select_from(UsageLog))
     await engine.dispose()
     assert (stored, _written() - written) == (3, 3)
+
+
+@pytest.mark.asyncio
+@_UNREACHABLE
+async def test_rows_written_one_at_a_time_are_retried_through_a_short_outage(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    refused, first, second = _rows(3)
+    # The batch is refused and so is the first row; the outage starts on the next one.
+    store = _Store(poison=(refused,), failures=2, after=2, error=error)
+    _install(monkeypatch, store)
+
+    await BatchLogWriter(retry_backoff=0)._flush([refused, first, second])
+
+    assert store.written == [first, second]
+
+
+@pytest.mark.asyncio
+async def test_a_lasting_outage_is_waited_out_once_and_not_once_per_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = _rows(5)
+    store = _Store(poison=(rows[0],), failures=100, after=2)
+    _install(monkeypatch, store)
+
+    await BatchLogWriter(retries=3, retry_backoff=0)._flush(rows)
+
+    assert store.written == []
+    # The batch, the refused row, four tries of the next one and one of each after it.
+    assert store.commits == 2 + 4 + 3
+
+
+@pytest.mark.asyncio
+@_UNREACHABLE
+async def test_the_single_writer_drops_a_row_when_its_rollback_fails_too(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    _install(monkeypatch, _Store(failures=1, error=error))
+    monkeypatch.setattr(_FlakySession, "rollback", AsyncMock(side_effect=error))
+
+    assert await SingleLogWriter().put(_rows(1)[0]) is False

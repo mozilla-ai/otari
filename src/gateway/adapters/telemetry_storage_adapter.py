@@ -126,7 +126,7 @@ async def _insert_same_source_batch(db: AsyncSession, rows: list[AgentTelemetry]
     One ``ON CONFLICT DO NOTHING`` insert, as ``external_usage_service`` does, so a
     replayed export needs no rollback and retry. Any other refusal fails the whole
     statement, and the batch falls back to row-at-a-time so only the refused rows
-    are lost, counted as duplicates. Once the user's erasure refuses the export,
+    are lost, counted as rejected. Once the user's erasure refuses the export,
     every row not stored yet is rejected.
     """
     try:
@@ -138,18 +138,20 @@ async def _insert_same_source_batch(db: AsyncSession, rows: list[AgentTelemetry]
             return IngestResult(rejected=len(rows))
         return IngestResult(accepted=inserted, duplicate=len(rows) - inserted)
 
-    accepted = 0
+    accepted = refused = 0
     for position, row in enumerate(rows):
         try:
             inserted = await _insert_and_commit(db, [row], admitted)
-        except IntegrityError:
+        except IntegrityError as exc:
             await db.rollback()
+            logger.warning("Telemetry record refused by the database: %s", describe_database_error(exc))
+            refused += 1
             continue
         if inserted is None:
-            rejected = len(rows) - position
+            rejected = len(rows) - position + refused
             return IngestResult(accepted=accepted, duplicate=len(rows) - accepted - rejected, rejected=rejected)
         accepted += inserted
-    return IngestResult(accepted=accepted, duplicate=len(rows) - accepted)
+    return IngestResult(accepted=accepted, duplicate=len(rows) - accepted - refused, rejected=refused)
 
 
 async def _insert_and_commit(db: AsyncSession, rows: list[AgentTelemetry], admitted: _Admitted) -> int | None:

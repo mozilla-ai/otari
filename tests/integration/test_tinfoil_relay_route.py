@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from gateway.api.routes import tinfoil
 from gateway.core.config import API_ROOT, GatewayConfig
+from gateway.core.error_codes import BUDGET_EXCEEDED
 from gateway.models.usage import UsageLog
 from gateway.services import budgets
 from gateway.services.providers import (
@@ -1170,3 +1171,23 @@ def test_a_refused_request_keeps_its_session(
     assert {row.status for row in rows} == {"success", "error"}
     [label] = {row.source_label for row in rows}
     assert label is not None
+
+
+def test_a_request_refused_over_budget_records_why(
+    client: TestClient, relay: FakeRelay, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 0.000001}, headers=master_key_header).json()
+    user = {"user_id": "broke", "budget_id": budget["budget_id"]}
+    assert client.post(f"{API_ROOT}/users", json=user, headers=master_key_header).status_code == 200
+    key = client.post(f"{API_ROOT}/keys", json={"key_name": "broke", "user_id": "broke"}, headers=master_key_header)
+
+    response = client.post(
+        f"{API_ROOT}/tinfoil/chat/completions",
+        content=CIPHERTEXT,
+        headers=_headers({"Authorization": f"Bearer {key.json()['key']}"}),
+    )
+
+    assert response.status_code == 403, response.text
+    [row] = _rows(db_session_factory)
+    assert (row.status, row.error_code) == ("error", BUDGET_EXCEEDED)
+    assert relay.sent == []

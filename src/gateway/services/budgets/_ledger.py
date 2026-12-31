@@ -152,9 +152,9 @@ async def grow(
 async def claim_request(
     db: AsyncSession, reservation_id: str, *, user_id: str, ttl_seconds: int, counts_toward_budget: bool
 ) -> bool:
-    """Claims a holdless request so a retry after a commit that landed but reported failure does not
-    record spend twice. Never commits, so claim and spend land together; no claim when spend does
-    not count toward a budget.
+    """Claims a request with no ledger row, so a retry after a commit that landed but reported failure
+    neither records spend nor releases a hold twice. Never commits, so claim and spend land together;
+    no claim when spend does not count toward a budget.
     """
     if not counts_toward_budget:
         # An exempt key moves no counter, so there is no spend for a claim to make land once and the

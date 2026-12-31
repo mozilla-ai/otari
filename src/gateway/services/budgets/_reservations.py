@@ -863,6 +863,17 @@ async def _confirm_row(db: AsyncSession, handle: ReservationHandle) -> None:
     handle.row_unconfirmed = False
 
 
+async def _claim(db: AsyncSession, handle: ReservationHandle) -> bool:
+    """False when a handle with no ledger row has already settled. Never commits."""
+    return await ledger.claim_request(
+        db,
+        handle.claim_id,
+        user_id=handle.user_id,
+        ttl_seconds=handle.reservation_ttl_sec,
+        counts_toward_budget=handle.counts_toward_budget,
+    )
+
+
 async def reserve_budget(
     db: AsyncSession,
     user_id: str,
@@ -1157,19 +1168,13 @@ async def _stage_settlement(
     db: AsyncSession, handle: ReservationHandle, actual_cost: Decimal | float, *, actual_tokens: int
 ) -> None:
     # Claim the terminal transition first: only the winner releases the hold and records spend. A
-    # request holding nothing writes the claim itself, and an already-terminated claim makes this a
-    # retry.
+    # request with no ledger row writes the claim itself, and an already-terminated claim makes this
+    # a retry.
     await _confirm_row(db, handle)
     row = handle.reservation_id
-    if row is None and handle.holds_nothing:
+    if row is None:
         row = handle.claim_id
-        if not await ledger.claim_request(
-            db,
-            row,
-            user_id=handle.user_id,
-            ttl_seconds=handle.reservation_ttl_sec,
-            counts_toward_budget=handle.counts_toward_budget,
-        ):
+        if not await _claim(db, handle):
             return
     reclaimed_early = False
     if not await ledger.try_terminate(db, row, RESERVATION_SETTLED):
@@ -1251,7 +1256,13 @@ async def refund_reservation(db: AsyncSession, handle: ReservationHandle) -> Non
     reachable from many sites and only control flow keeps two from firing for one request.
     """
     await _confirm_row(db, handle)
-    if not await ledger.try_terminate(db, handle.reservation_id, RESERVATION_RELEASED):
+    row = handle.reservation_id
+    if row is None and not handle.holds_nothing:
+        row = handle.claim_id
+        if not await _claim(db, handle):
+            await db.commit()
+            return
+    if not await ledger.try_terminate(db, row, RESERVATION_RELEASED):
         # Commit the empty transaction: nothing matched, and rollback() expires every ORM instance,
         # making the caller's next attribute read sync IO on an async session.
         await db.commit()
