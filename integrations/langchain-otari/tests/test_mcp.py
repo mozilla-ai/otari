@@ -286,6 +286,20 @@ def test_schema_pointer_preserves_literals_and_argument_names(monkeypatch, reque
     assert bound.kwargs["tools"][0]["function"]["parameters"]["properties"] == expected
 
 
+def test_a_reference_keeps_the_description_beside_it(monkeypatch, requests):
+    address = {"title": "Address", "description": "Any address.", "type": "object", "properties": {}}
+    beside = {"title": "Home", "description": "Home address", "default": {}}
+    schema = {
+        "type": "object",
+        "properties": {"home": {"$ref": "#/$defs/Address"} | beside},
+        "$defs": {"Address": address},
+    }
+    catalog = CATALOG | {"tools": [{"name": "good", "input_schema": schema}]}
+    monkeypatch.setattr(httpx.Client, "send", lambda *_: httpx.Response(200, json=catalog))
+    (tool,) = OtariMCPToolkit(server_id=SERVER, authorize=lambda *_: True).get_tools()
+    assert tool.args == {"home": address | beside}
+
+
 @pytest.mark.parametrize("strict", [True, False])
 def test_strict_binding_preserves_original_schema(requests, strict):
     tool = OtariMCPToolkit(server_id=SERVER, authorize=lambda *_: True).get_tools()[0]

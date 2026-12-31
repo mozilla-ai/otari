@@ -3,6 +3,7 @@
 import json
 import logging
 
+import httpx
 import pytest
 
 from any_fetch import AnyFetch
@@ -36,6 +37,34 @@ def test_json_prints_the_page_without_raw(capsys: pytest.CaptureFixture[str]) ->
 def test_raw_prints_the_provider_response(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["fake", "https://example.com/", "--raw", "-o", "account=acme"]) == 0
     assert json.loads(capsys.readouterr().out)["request"]["options"] == {"account": "acme"}
+
+
+@pytest.mark.parametrize("name", ["api_key", "api_base", "timeout", "client"])
+def test_an_option_named_like_an_argument_of_afetch_is_still_a_native_option(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["fake", "https://example.com/", "-o", f"{name}=nope"]) == 1
+    assert capsys.readouterr().err.strip() == f"error: fake does not take the option '{name}'"
+
+
+def test_the_command_and_the_provider_each_get_their_own_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[httpx.Request] = []
+
+    async def send(_client: httpx.AsyncClient, request: httpx.Request, **_kwargs: object) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(500, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "key")
+    assert main(["firecrawl", "https://example.com/", "--timeout", "70", "-o", "timeout=60000"]) == 1
+    assert json.loads(sent[0].content)["timeout"] == 60000
+    assert sent[0].extensions["timeout"]["read"] == 70
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "soon"])
+def test_a_timeout_that_is_no_length_of_time_is_refused(value: str) -> None:
+    with pytest.raises(SystemExit):
+        main(["fake", "https://example.com/", "--timeout", value])
 
 
 def test_json_and_raw_keep_raw(capsys: pytest.CaptureFixture[str]) -> None:

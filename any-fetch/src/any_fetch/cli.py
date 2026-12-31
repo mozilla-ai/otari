@@ -1,15 +1,23 @@
 import argparse
 import asyncio
 import json
+import math
 import sys
 import textwrap
 from collections.abc import Sequence
 from typing import Any
 
-from any_fetch._api import AnyFetch, afetch
+from any_fetch._api import DEFAULT_TIMEOUT, AnyFetch
 from any_fetch._errors import AnyFetchError
 from any_fetch._logging import install as install_log_filter
 from any_fetch._types import FetchedPage, OptionSpec, ProviderMetadata
+
+
+def _seconds(value: str) -> float:
+    seconds = float(value)
+    if not 0 < seconds < math.inf:
+        raise argparse.ArgumentTypeError("must be above 0")
+    return seconds
 
 
 def _option(text: str) -> tuple[str, Any]:
@@ -109,6 +117,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("url")
     parser.add_argument("--max-chars", type=_positive, metavar="N")
     parser.add_argument(
+        "--timeout",
+        type=_seconds,
+        default=DEFAULT_TIMEOUT,
+        metavar="SECONDS",
+        help="how long to wait for each answer of the provider (default: %(default)s)",
+    )
+    parser.add_argument(
         "-o",
         "--option",
         type=_option,
@@ -142,8 +157,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     options = dict(args.option)
     if "max_chars" in options:
         parser.error("use --max-chars for a shared parameter")
+
+    async def fetch() -> FetchedPage:
+        # Every -o value is a native option of the provider, even one named like an argument of afetch.
+        async with AnyFetch.create(args.provider, timeout=args.timeout) as fetcher:
+            return await fetcher.fetch(args.url, max_chars=args.max_chars, **options)
+
     try:
-        page = asyncio.run(afetch(args.provider, args.url, max_chars=args.max_chars, **options))
+        page = asyncio.run(fetch())
     except AnyFetchError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

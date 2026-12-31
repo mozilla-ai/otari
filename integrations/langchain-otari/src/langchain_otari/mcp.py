@@ -63,6 +63,8 @@ class _Catalog(BaseModel):
 
 
 _SCHEMA_MAPS = {"properties", "patternProperties", "dependentSchemas", "dependencies"}
+# They describe a value without constraining it, so the one beside a "$ref" wins.
+_ANNOTATIONS = {"title", "description", "default", "examples"}
 _SCHEMA_KEYS = {
     "additionalProperties",
     "unevaluatedProperties",
@@ -136,7 +138,7 @@ def _expand_schema(root: dict[str, Any]) -> dict[str, Any]:
             charge(len(ref))
             result = expand(_pointer(root, ref), depth + 1)
             # A sibling constraint and its referenced counterpart must both hold.
-            if any(key in result and result[key] != value for key, value in node.items()):
+            if any(key in result and result[key] != value for key, value in node.items() if key not in _ANNOTATIONS):
                 raise ValueError
         for key, value in node.items():
             if not literal and not schema_map and key in ("$ref", "$defs", "definitions"):
