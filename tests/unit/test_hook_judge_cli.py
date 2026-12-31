@@ -169,7 +169,7 @@ def test_codex_exec_is_invoked_read_only_and_non_interactive(monkeypatch: pytest
             "_HOOK_JUDGE_DEFAULT_MODEL's own comment): --model is left off, not guessed"
         )
         assert cmd[cmd.index("--sandbox") + 1] == "read-only"
-        assert cmd[cmd.index("--ask-for-approval") + 1] == "never"
+        assert "--ask-for-approval" not in cmd, "codex exec is headless and rejects the flag"
         assert "--skip-git-repo-check" in cmd, "the judge workdir is a plain directory, not a Git repo"
         assert "--ephemeral" in cmd, "a one-shot judge call must not leave a rollout file behind"
         assert "input" in kwargs, "the prompt is piped over stdin, matching claude -p's own choice"
@@ -530,10 +530,30 @@ def test_dry_run_message_names_the_resolved_harness_default(monkeypatch: pytest.
     assert "real codex call skipped" in captured["judge_results"][0].reasoning
 
 
-def test_judge_cli_flag_rejects_an_unsupported_backend(repo: Path) -> None:
+def test_judge_cli_flag_ignores_an_unsupported_backend_without_blocking(
+    monkeypatch: pytest.MonkeyPatch, repo: Path
+) -> None:
+    """Exit 2 reads as a block, so a mistyped flag runs the harness default and names the choices."""
     _guardrail_path(repo).write_text(_gates_yaml(), encoding="utf-8")
+    backends: list[str] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[0] == "git":
+            return _git_status_and_diff_run()(cmd, **kwargs)
+        backends.append(cmd[0])
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout=json.dumps({"outcome": "pass", "reasoning": "ok"}), stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}" if name == "claude" else None)
+    captured = _capture_evidence(monkeypatch)
+
     result = _invoke({"hook_event_name": "Stop", "cwd": str(repo)}, extra=["--judge-cli", "gemini"])
-    assert result.exit_code != 0
+
+    assert result.exit_code == 0, result.output
+    assert backends == ["/usr/bin/claude"], "the mistyped list falls back to the harness default"
+    assert captured["judge_results"] == [JudgeVerdict(gate_id="g", outcome="pass", reasoning="ok")]
     assert "claude" in result.output and "codex" in result.output
 
 

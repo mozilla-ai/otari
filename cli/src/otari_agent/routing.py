@@ -179,6 +179,31 @@ def _remaining_ask(cap: dict[str, Any]) -> str:
     return f"{cents / 100:.2f}"
 
 
+def _own_limit(client: httpx.Client, base: str, key: str, say: Any) -> dict[str, Any] | None:
+    """Raises on a read that failed for now: asking without the limit would replace a capped key
+    with one that has none.
+    """
+    try:
+        response = client.get(f"{base}{API_ROOT}/key/budget", headers=auth_headers(key))
+    except httpx.HTTPError:
+        raise unreachable_error(base) from None
+    if response.status_code == httpx.codes.OK:
+        try:
+            return own_cap(response.json())
+        except ValueError:
+            raise unreachable_error(
+                base, f"Otari at {base} gave an answer this cannot read for this key's spending limit. Nothing changed."
+            ) from None
+    if response.status_code == httpx.codes.TOO_MANY_REQUESTS or response.status_code >= 500:  # noqa: PLR2004
+        raise unreachable_error(
+            base,
+            f"Otari at {base} answered HTTP {response.status_code} for this key's spending limit. "
+            "Nothing changed. Try again in a moment.",
+        )
+    say("This key cannot read its own spending limit, so the new one starts without one. Set it on the approval page.")
+    return None
+
+
 def _key_that_may_ask(
     client: httpx.Client, base: str, store: KeyStore, key: str, *, open_browser: bool, say: Any
 ) -> str:
@@ -188,17 +213,10 @@ def _key_that_may_ask(
         raise unreachable_error(base) from None
     if response.status_code != httpx.codes.FORBIDDEN:
         return key
-    say("This key was approved without access to the subagent router, so this asks for one that has it.")
-    say()
     issuer = require_cli_app(client, base)
-    try:
-        budget = client.get(f"{base}{API_ROOT}/key/budget", headers=auth_headers(key))
-        body: Any = budget.json() if budget.status_code == httpx.codes.OK else {}
-    except httpx.HTTPError:
-        raise unreachable_error(base) from None
-    except (ValueError, AttributeError):
-        body = {}
-    cap = own_cap(body)
+    say("This key was approved without access to the subagent router, so this asks for one that has it.")
+    cap = _own_limit(client, base, key, say)
+    say()
     # What is left, not the old limit: spend so far does not come back with the new key.
     asked = None if cap is None else _remaining_ask(cap)
     issued: dict[str, Any] = {}
@@ -213,8 +231,11 @@ def _key_that_may_ask(
         issued=issued,
     )
     if "agents:write" not in scopes:
+        # This key is stored nowhere, so logout could not revoke it later.
+        left = "" if revoke_key(client, base, new_key) else f" Revoke the unused key at {manage_url or f'{base}/keys'}."
         raise SetupError(
             "The approved key still has no access to the subagent router. This Otari does not offer it to the CLI."
+            + left
         )
     with state_lock():
         rotate_key(store, key, new_key, expires_at=expiry_for(_ROUTING_KEY_LIFETIME, issued), manage_url=manage_url)
@@ -228,10 +249,13 @@ def _key_that_may_ask(
 
 def _claude_plugin_installed() -> bool:
     done = _tool(["claude", "plugin", "list", "--json"])
+    # An answer this cannot read counts as installed: keeping a plugin beats removing the user's own.
+    if done.returncode != 0:
+        return True
     try:
         listed = json.loads(done.stdout or "[]")
     except ValueError:
-        return False
+        return True
     return any(isinstance(entry, dict) and entry.get("id") == PLUGIN for entry in listed)
 
 
@@ -284,9 +308,10 @@ def _claude_on(base: str, key: str, previous: dict[str, Any] | None) -> dict[str
         stdin=json.dumps({"otari_url": base, "otari_api_key": key}),
     )
     if done.returncode != 0:
-        if not preinstalled:
+        # On a second `on` the plugin was already working, so it stays.
+        if previous is None and not preinstalled:
             _tool(["claude", "plugin", "uninstall", PLUGIN, "--json"])
-        if not known:
+        if previous is None and not known:
             removed = _tool(["claude", "plugin", "marketplace", "remove", MARKETPLACE_NAME, "--json"])
             if removed.returncode == 0:
                 _drop_empty_marketplace_list()
@@ -315,19 +340,27 @@ def _pi_on(candidates: dict[str, str], previous: dict[str, Any] | None) -> dict[
         raise SetupError(f"Subagent routing needs pi 0.99.0 or newer; this is {'.'.join(map(str, version))}.")
     read_json_dict(pi_settings_path())
     installed = list((previous or {}).get("installed", []))
-    for extension in PI_EXTENSIONS:
-        if pi_package_listed(extension):
-            continue
-        done = _tool(["pi", "install", extension])
-        if done.returncode != 0:
-            raise tool_error(f"Installing {extension} in pi", done)
-        installed.append(extension)
-    updated = False
-    if (found := pi_otari_version()) is not None and found < PI_OTARI_MIN_VERSION:
-        done = _tool(["pi", "update", PI_EXTENSIONS[0]])
-        if done.returncode != 0:
-            raise tool_error("Updating pi-otari", done)
-        updated = True
+    added: list[str] = []
+    try:
+        for extension in PI_EXTENSIONS:
+            if pi_package_listed(extension):
+                continue
+            done = _tool(["pi", "install", extension])
+            if done.returncode != 0:
+                raise tool_error(f"Installing {extension} in pi", done)
+            installed.append(extension)
+            added.append(extension)
+        updated = False
+        if (found := pi_otari_version()) is not None and found < PI_OTARI_MIN_VERSION:
+            done = _tool(["pi", "update", PI_EXTENSIONS[0]])
+            if done.returncode != 0:
+                raise tool_error("Updating pi-otari", done)
+            updated = True
+    except SetupError:
+        # Nothing is recorded until this returns, and a later `on` skips what is already listed.
+        for extension in added:
+            _tool(["pi", "remove", extension])
+        raise
     # pi rewrote its settings for the installs; merge into what is there now.
     settings = read_json_dict(pi_settings_path())
     otari = settings.setdefault("otari", {})
@@ -347,10 +380,16 @@ def _pi_off(recorded: dict[str, Any]) -> None:
         write_json_dict(path, settings)
     # Once `otari setup` has configured pi, `otari pi` needs pi-otari, so setup's logout removes it instead.
     setup_owns_pi_otari = isinstance(read_manifest().get("pi"), dict)
+    failed: SetupError | None = None
     for extension in recorded.get("installed", []):
         if extension == PI_EXTENSIONS[0] and setup_owns_pi_otari:
             continue
-        _tool(["pi", "remove", extension])
+        done = _tool(["pi", "remove", extension])
+        # pi also refuses to remove a package that is already gone.
+        if done.returncode != 0 and pi_package_listed(extension):
+            failed = failed or tool_error(f"Removing {extension} from pi", done)
+    if failed is not None:
+        raise failed
 
 
 def _teardown(tool: str, entry: dict[str, Any], say: Any) -> bool:
@@ -371,14 +410,29 @@ def _teardown(tool: str, entry: dict[str, Any], say: Any) -> bool:
     return True
 
 
+def _removal_commands(tool: str, entry: dict[str, Any]) -> list[str]:
+    if tool == "pi":
+        return [f"pi remove {extension}" for extension in entry.get("installed", []) if pi_package_listed(extension)]
+    if not entry.get("preinstalled") and _claude_plugin_installed():
+        return [f"claude plugin uninstall {PLUGIN}"]
+    return [f"claude plugin marketplace remove {MARKETPLACE_NAME}"]
+
+
 def routing_off_all(say: Any) -> list[str]:
     recorded = read_manifest().get("routing") or {}
+    off: list[str] = []
     for tool, entry in recorded.items():
-        _teardown(tool, entry, say)
+        if not _teardown(tool, entry, say):
+            # Logout deletes the record, so `otari routing off` could not retry this later.
+            for command in _removal_commands(tool, entry):
+                say(f"  Finish it with: {command}")
+            continue
+        off.append(_LABELS.get(tool, tool))
     if recorded:
         with state_lock():
             update_manifest(routing=None)
-        say(f"Subagent routing is off in {', '.join(_LABELS.get(tool, tool) for tool in recorded)}.")
+        if off:
+            say(f"Subagent routing is off in {', '.join(off)}.")
     return list(recorded)
 
 

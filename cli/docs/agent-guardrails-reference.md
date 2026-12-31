@@ -351,10 +351,10 @@ The resulting list is tried in order, and the first entry found on `PATH` is use
 | CLI | Invocation | Default model |
 | --- | --- | --- |
 | `claude` | `claude -p --model <model> --tools "" --strict-mcp-config` | `claude-haiku-4-5-20251001` |
-| `codex` | `codex exec - [--model <model>] --sandbox read-only --ask-for-approval never --skip-git-repo-check --ephemeral --color never` | none: `--model` is passed only when given, so the account's own default applies |
+| `codex` | `codex exec - [--model <model>] --sandbox read-only --skip-git-repo-check --ephemeral --color never` | none: `--model` is passed only when given, so the account's own default applies |
 | `pi` | `pi -p --mode json --no-tools --no-session --no-skills --no-prompt-templates --no-context-files --offline --provider otari --model <model>` | `nebius:openai/gpt-oss-120b` through Otari, which needs the pi-otari extension; `--judge-model` replaces `--provider otari --model ...` with `--model <model>`, any pi model pattern |
 
-`--judge-model` or `OTARI_HOOK_JUDGE_MODEL` overrides the model for any of them. With `claude`, every built-in tool and MCP server is disabled for the call, and their definitions are left out of the prompt. Codex has no equivalent flag, so `--sandbox read-only` and `--ask-for-approval never` bound what an attempted tool call can do, not whether the model attempts one. `--ephemeral` keeps the call from leaving a rollout file that a later `Stop` event could mistake for session evidence. With `pi`, `--no-tools` leaves the model nothing to call, JSON mode keeps a reasoning model's thinking out of the verdict, and extensions stay on so the pi-otari extension loads and an Otari-routed model resolves.
+`--judge-model` or `OTARI_HOOK_JUDGE_MODEL` overrides the model for any of them. With `claude`, every built-in tool and MCP server is disabled for the call, and their definitions are left out of the prompt. Codex has no equivalent flag, so `--sandbox read-only` bounds what an attempted tool call can do, not whether the model attempts one. `--ephemeral` keeps the call from leaving a rollout file that a later `Stop` event could mistake for session evidence. With `pi`, `--no-tools` leaves the model nothing to call, JSON mode keeps a reasoning model's thinking out of the verdict, and extensions stay on so the pi-otari extension loads and an Otari-routed model resolves.
 
 ### `verifier`
 
@@ -570,7 +570,7 @@ The callback a harness invokes, with its hook payload on stdin. Run at a termina
 | `--harness` | | `claude-code` | `claude-code`, `codex` or `pi`: the integration sending the callback. |
 | `--repo-only` | | off | Enforce this repository's guardrail alone, leaving out your own in `~/.otari/`. |
 | `--judge-model` | `OTARI_HOOK_JUDGE_MODEL` | see [Choosing a judge CLI](#choosing-a-judge-cli) | Model for judge gate calls. |
-| `--judge-cli` | `OTARI_HOOK_JUDGE_CLI` | the harness's own CLI | Comma-separated, ordered judge CLIs to try (`claude`, `codex`, `pi`). A gate's `judge_cli` overrides it. |
+| `--judge-cli` | `OTARI_HOOK_JUDGE_CLI` | the harness's own CLI | Comma-separated, ordered judge CLIs to try (`claude`, `codex`, `pi`). A gate's `judge_cli` overrides it. Any other value runs the default, with a notice. |
 | `--judge-dry-run` | `OTARI_HOOK_JUDGE_DRY_RUN` | off | Skip the judge model calls and report what would have run. |
 | `--max-judges` | `OTARI_HOOK_MAX_JUDGES` | `5` | Judge gates evaluated per event, from 1 to 20. Any other value runs the default, with a notice. |
 | | `OTARI_URL`, `OTARI_API_KEY` | unset | The Otari server to report checks to, and the API key to send them with, which needs the `telemetry:write` and `agents` scopes. See [What `otari hook` reports](#what-otari-hook-reports). |

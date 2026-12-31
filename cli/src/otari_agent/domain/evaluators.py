@@ -309,6 +309,9 @@ def _strip_comments_and_heredoc_bodies(command: str, *, keep_heredoc_terminators
     terminators: _HeredocTerminators | None = None
     pairs = _NoRedirectionPairs()
     substitutions = _Substitutions()
+    # Parentheses still open in a `$( )` inside the open double quotes, where a `"` opens or closes
+    # the substitution's own string instead.
+    quoted_substitution_depth = 0
     result: list[str] = []
     index = 0
     length = len(command)
@@ -351,9 +354,13 @@ def _strip_comments_and_heredoc_bodies(command: str, *, keep_heredoc_terminators
             index += 1
             continue
         if quote == '"':
-            result.append(char)
-            if char == '"':
+            if char == "(" and (quoted_substitution_depth or command[index - 1] == "$"):
+                quoted_substitution_depth += 1
+            elif char == ")" and quoted_substitution_depth:
+                quoted_substitution_depth -= 1
+            elif char == '"' and not quoted_substitution_depth:
                 quote = None
+            result.append(char)
             index += 1
             continue
         if char in "'\"":

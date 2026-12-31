@@ -19,6 +19,7 @@ _IDENT_ALLOWED = re.compile(r"[^A-Za-z0-9._:/\-]")
 _CONTEXT_TAG = re.compile(r"\[[^\]]*\]")
 # A project directory is the working directory with separators, dots and underscores turned into
 # dashes, so the path cannot be rebuilt.
+_NOT_ALPHANUMERIC = re.compile(r"[^A-Za-z0-9]")
 _LEADING_DASH = re.compile(r"^-+")
 # Claude Code writes `<synthetic>` lines for text it produced locally, such as API error notices; no
 # request was made, so they are not imported.
@@ -140,10 +141,10 @@ def provider_for_model(model: str) -> str:
 
 
 def mangle_path(path: Path) -> str:
-    """The encoding flattens a path into one directory name, replacing dots and underscores too:
-    `~/my_project` becomes `-Users-alice-my-project`.
+    """Claude Code flattens a path into one directory name by turning everything but ASCII letters
+    and digits into a dash: `~/my_project` becomes `-Users-alice-my-project`.
     """
-    return path.as_posix().replace("/", "-").replace(".", "-").replace("_", "-")
+    return _NOT_ALPHANUMERIC.sub("-", path.as_posix())
 
 
 def label_host(prefix: str) -> str:

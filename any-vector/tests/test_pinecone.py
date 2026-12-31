@@ -703,7 +703,9 @@ async def test_a_full_plan_is_not_reported_as_a_refused_key() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("match", [3, {"_score": 1.0}, {"_id": 4}])
+@pytest.mark.parametrize(
+    "match", [3, {"_score": 1.0}, {"_id": 4}, {"_id": "a", "id-": "a", "record-": "{}", "_score": 10**400}]
+)
 async def test_a_match_that_cannot_be_read_is_an_error_of_the_library(match: Any) -> None:
     service = FakePinecone()
 

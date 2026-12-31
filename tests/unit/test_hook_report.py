@@ -234,6 +234,16 @@ def test_sending_removes_what_was_taken_and_keeps_what_was_not(tmp_path: Path) -
     assert seen[0]["Authorization"] == "Bearer tk-secret"
 
 
+@pytest.mark.parametrize("status", [301, 308])
+def test_a_redirect_keeps_the_report(tmp_path: Path, status: int) -> None:
+    report.enqueue(_CHECK, _EXPORTING, outbox=tmp_path, spawn=False)
+    _, post = _answering(status)
+
+    queue = _queue(_EXPORTING, tmp_path)
+    assert not report.send_pending(queue, _EXPORTING, post)
+    assert len(list(queue.glob("*.json"))) == 1
+
+
 def test_a_server_that_cannot_be_reached_keeps_every_report(tmp_path: Path) -> None:
     report.enqueue(_CHECK, _EXPORTING, outbox=tmp_path, spawn=False)
 

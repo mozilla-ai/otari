@@ -46,6 +46,7 @@ from otari_agent.hook import (
     GuardrailOrigin,
     GuardrailReadError,
     _DiffRange,
+    _git_env,
     _guardrail_file_name,
     _guardrail_file_origin,
     _guardrail_moved_notice,
@@ -213,8 +214,6 @@ def _gates_generate_call_codex_exec(codex_path: str, model: str | None, prompt: 
     argv += [
         "--sandbox",
         "read-only",
-        "--ask-for-approval",
-        "never",
         "--skip-git-repo-check",
         "--ephemeral",
         "--color",
@@ -576,23 +575,28 @@ def guardrails_generate(
 
     total = len(proposals)
     accepted = 0
+    # Shown after the next clear, which would wipe it otherwise.
+    notice: str | None = None
     for index, raw_gate in enumerate(proposals, start=1):
         current: Any = raw_gate
         while True:
             click.clear()
+            if notice is not None:
+                click.echo(f"{notice}\n")
+                notice = None
             click.secho(f"Gate proposal {index} of {total}", fg="cyan", bold=True)
             click.echo()
 
             if not isinstance(current, dict):
-                click.secho("Skipping a proposal that is not a mapping.", fg="yellow")
+                notice = click.style("Skipping a proposal that is not a mapping.", fg="yellow")
                 break
             gate_id = current.get("id")
             if not isinstance(gate_id, str) or not gate_id:
-                click.secho("Skipping a proposal with no valid 'id'.", fg="yellow")
+                notice = click.style("Skipping a proposal with no valid 'id'.", fg="yellow")
                 break
             composed_id = f"{target_file.origin.gate_id_prefix}{gate_id}"
             if composed_id in existing_ids:
-                click.secho(f"Skipping {gate_id!r}: already in {existing_ids[composed_id]}.", fg="yellow")
+                notice = click.style(f"Skipping {gate_id!r}: already in {existing_ids[composed_id]}.", fg="yellow")
                 break
 
             try:
@@ -613,7 +617,7 @@ def guardrails_generate(
                 _gates_generate_append(target, root.name, current)
                 existing_ids[composed_id] = _guardrail_file_name(target_file, root)
                 accepted += 1
-                click.secho(f"Added {gate_id!r} to {target}.", fg="green")
+                notice = click.style(f"Added {gate_id!r} to {target}.", fg="green")
                 break
             if choice == "e":
                 current = _gates_generate_parse_edit(click.edit(_gates_generate_dump(current)), fallback=current)
@@ -623,6 +627,8 @@ def guardrails_generate(
                 return
             break
 
+    if notice is not None:
+        click.echo(notice)
     click.secho(f"Added {accepted} gate(s) to {target}.", fg="green" if accepted else None)
 
 
@@ -980,6 +986,7 @@ def _guardrails_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[
         return subprocess.run(  # noqa: S603 - fixed program, no shell, explicit cwd
             ["git", *args],
             cwd=repo_root,
+            env=_git_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",

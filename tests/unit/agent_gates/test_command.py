@@ -301,9 +301,24 @@ def test_strip_comments_and_heredoc_bodies_cases() -> None:
         ("cat <<'EOF' > f\nnpm install\nEOF\nls", "cat <<'EOF' > f\nls"),
         ("cat <<EOF # note\nnpm install\nEOF", "cat <<EOF \n"),
         ("cat <<EOF\nnpm install", "cat <<EOF\nnpm install"),
+        # A substitution inside double quotes has its own quotes, so the inner one closes nothing.
+        ('echo "$(echo "a # b")"; npm install', 'echo "$(echo "a # b")"; npm install'),
+        ('echo "$( (echo a) ; echo "b # c")"; npm install', 'echo "$( (echo a) ; echo "b # c")"; npm install'),
+        ('echo "$(date)" # note', 'echo "$(date)" '),
     ]
     for command, expected in cases:
         assert _strip_comments_and_heredoc_bodies(command) == expected, command
+
+
+def test_a_nested_quote_inside_a_substitution_does_not_swallow_later_commands() -> None:
+    """`$( )` inside double quotes is its own quoting context, so the inner quote closes nothing."""
+    gate = _gate(id="use-pnpm", forbidden=("npm publish",), message="Use pnpm, not npm.")
+    for command in [
+        'echo "$(echo "a # b")"; npm publish',
+        'git commit -m "$(printf "%s" "issue #12")" && npm publish',
+    ]:
+        result = evaluate_command(gate, CommandEvidence(commands=(command,)))
+        assert result.outcome is Outcome.FAIL, command
 
 
 def test_a_comment_on_an_earlier_line_does_not_swallow_a_later_real_command() -> None:

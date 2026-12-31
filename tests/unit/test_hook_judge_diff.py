@@ -107,8 +107,55 @@ def test_the_diff_budget_stops_at_a_whole_file(tmp_path: Path, monkeypatch: pyte
     diff = hook_cli._hook_collect_diff(repo)
 
     assert diff is not None
-    assert len(diff) <= hook_cli._HOOK_JUDGE_MAX_DIFF_CHARS
+    shown, _, note = diff.partition("\n... (new files not shown: ")
+    assert len(shown) <= hook_cli._HOOK_JUDGE_MAX_DIFF_CHARS
     assert "... (diff truncated)" not in diff
+    assert "+++ b/file_00.py" in shown
+    assert "file_19.py" in note
+
+
+def test_a_large_file_that_does_not_fit_does_not_hide_a_small_one_after_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Stopping at the first file over budget dropped every later file, small ones included."""
+    monkeypatch.setattr(hook_cli, "_HOOK_JUDGE_MAX_DIFF_CHARS", 400)
+    repo = _repo(tmp_path)
+    (repo / "a_generated.py").write_text("x = 1\n" * 200, encoding="utf-8")
+    (repo / "z_last.py").write_text("real_change = True\n", encoding="utf-8")
+
+    diff = hook_cli._hook_collect_diff(repo)
+
+    assert diff is not None
+    assert "+real_change = True" in diff
+    assert "... (new files not shown: a_generated.py)" in diff
+    assert "a_generated.py" in capsys.readouterr().err
+
+
+def test_a_long_list_of_files_left_out_is_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hook_cli, "_HOOK_JUDGE_MAX_DIFF_CHARS", 10)
+    repo = _repo(tmp_path)
+    for index in range(25):
+        (repo / f"file_{index:02d}.py").write_text("value = 1\n", encoding="utf-8")
+
+    diff = hook_cli._hook_collect_diff(repo)
+
+    assert diff is not None
+    assert "file_19.py and 5 more)" in diff
+    assert "file_20.py" not in diff
+
+
+def test_a_surrounding_git_hook_does_not_change_which_repository_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("mine", "other"):
+        (tmp_path / name).mkdir()
+        _repo(tmp_path / name)
+    (tmp_path / "mine" / "kept.py").write_text("value = 2\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "other" / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "other"))
+
+    assert hook_cli._hook_collect_changed_paths(tmp_path / "mine") == ["kept.py"]
+    assert "+value = 2" in (hook_cli._hook_collect_diff(tmp_path / "mine") or "")
 
 
 def test_a_collection_failure_is_still_none(tmp_path: Path) -> None:

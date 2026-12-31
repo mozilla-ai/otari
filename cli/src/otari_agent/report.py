@@ -328,7 +328,7 @@ def _spawn_sender(queue: Path, *, module: str = "otari_agent.report") -> None:
 
 
 def send_pending(queue: Path, env: Mapping[str, str], post: Any = None) -> bool:
-    """A network failure, 408, 429, 5xx or 401/403 leaves the export queued and stops; other
+    """A network failure, redirect, 408, 429, 5xx or 401/403 leaves the export queued and stops; other
     refusals drop that export, as does a 403 on a guardrail version.
     """
     if post is None:
@@ -349,7 +349,8 @@ def send_pending(queue: Path, env: Mapping[str, str], post: Any = None) -> bool:
             return False
         status = response.status_code
         definition = entry.get("kind") == "definition"
-        if status in (401, 408, 429) or status >= 500 or (status == 403 and not definition):
+        # httpx does not follow a redirect, so one means the export was not taken.
+        if status in (401, 408, 429) or 300 <= status < 400 or status >= 500 or (status == 403 and not definition):
             return False
         if 200 <= status < 300 and definition:
             marker = _settled_marker(queue, str(body.get("digest", "")))

@@ -335,7 +335,13 @@ def _asks_for_other_key(client: httpx.Client, url: str, key: str, limit: str, ex
         wanted = float(limit)
     except ValueError:
         return None
-    status, body = _budget(client, url, key)
+    status, body, cause = _budget_result(client, url, key)
+    if status == 0:
+        raise _unreachable(url, f"Could not read the stored key's limit ({cause}). Nothing was changed.")
+    if status == httpx.codes.TOO_MANY_REQUESTS or status >= 500:  # noqa: PLR2004
+        raise _unreachable(
+            url, f"Otari at {url} answered HTTP {status} for the stored key's limit. Try again in a moment."
+        )
     if status != httpx.codes.OK:
         return f"The stored key may not read its own limit and you asked for {_usd(wanted)}"
     cap = _own_cap(body)
@@ -381,7 +387,7 @@ def _funding_refusal(response: httpx.Response) -> tuple[bool, str | None]:
     leaves the wording.
     """
     detail = ""
-    with contextlib.suppress(ValueError):
+    with contextlib.suppress(ValueError, AttributeError):
         detail = str(response.json().get("detail", ""))
     code = response.headers.get("Otari-Error-Code", "")
     if code != "insufficient_funds" and "insufficient funds" not in detail.lower():
@@ -415,7 +421,7 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
     request_id = response.headers.get("otari-request-id")
     if response.status_code != httpx.codes.OK:
         detail = ""
-        with contextlib.suppress(ValueError):
+        with contextlib.suppress(ValueError, AttributeError):
             detail = str(response.json().get("detail", ""))
         no_funds, funding_url = _funding_refusal(response)
         unavailable = _nothing_answered(response.status_code, response.text if not detail else detail)
@@ -914,7 +920,11 @@ def _read_adopted_key() -> str:
 )
 @click.option("--no-browser", is_flag=True, help="Print the approval link without opening it.")
 @click.option("--no-test", is_flag=True, help="Skip the test request.")
-@click.option("--yes", is_flag=True, help="Accepted for scripts and agents. The command never asks a question.")
+@click.option(
+    "--yes",
+    is_flag=True,
+    help="Accepted for scripts and agents. Has no effect; name tools with --tool to skip the checklist.",
+)
 @click.option(
     "--wait",
     "wait",
@@ -2287,7 +2297,7 @@ def logout(url: str | None) -> None:
             click.echo(ui.dim("  It may still work. Revoke it at ") + ui.link(manage_url))
         if store.uses_keychain:
             click.echo(ui.dim(f"  Removed from {store.where}"))
-    elif saved:
+    elif saved or url:
         keys_dir = _state_dir() / "keys"
         earlier = sorted(keys_dir.glob("*.key")) if keys_dir.is_dir() else []
         click.echo(ui.warn(f"No key was saved for {base}, so none was revoked."))

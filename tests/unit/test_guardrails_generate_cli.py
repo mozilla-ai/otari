@@ -429,6 +429,22 @@ def test_each_proposal_is_shown_with_its_own_progress_header(repo: Path, monkeyp
     assert "Added 2 gate(s)" in result.output
 
 
+def test_what_happened_to_a_proposal_is_still_on_screen_with_the_next_one(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    second = {**_VALID_PROPOSAL, "id": "second-gate"}
+    _stub_claude_only(monkeypatch)
+    _stub_cli_output(monkeypatch, json.dumps([_VALID_PROPOSAL, second]))
+    monkeypatch.setattr(click, "clear", lambda: click.echo("<clear>"))
+
+    result = _invoke(monkeypatch, keys="yyy")
+
+    assert result.exit_code == 0, result.output
+    after_last_clear = result.output.rpartition("<clear>")[2]
+    assert f"Added {_VALID_PROPOSAL['id']!r} to" in after_last_clear
+    assert "Added 'second-gate' to" in after_last_clear
+
+
 def test_model_output_wrapped_in_a_markdown_fence_still_parses(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _stub_claude_only(monkeypatch)
     fenced = f"```json\n{json.dumps([_VALID_PROPOSAL])}\n```"
@@ -506,8 +522,6 @@ def test_codex_exec_call_shape(repo: Path, monkeypatch: pytest.MonkeyPatch) -> N
             "-",
             "--sandbox",
             "read-only",
-            "--ask-for-approval",
-            "never",
             "--skip-git-repo-check",
             "--ephemeral",
             "--color",
