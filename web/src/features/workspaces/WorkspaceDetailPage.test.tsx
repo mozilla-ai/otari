@@ -320,8 +320,10 @@ describe("WorkspaceDetailPage", () => {
       name: /Default member budget/,
     })
     expect(picker).toBeDisabled()
+    expect(screen.queryByText("Per-provider defaults")).toBeNull()
     read()
     await waitFor(() => expect(picker).toBeEnabled())
+    expect(screen.getByText("Per-provider defaults")).toBeInTheDocument()
   })
 
   it("withholds the default-budget controls from a non-operator", async () => {

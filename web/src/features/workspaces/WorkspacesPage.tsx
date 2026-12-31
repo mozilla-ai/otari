@@ -159,7 +159,8 @@ export function CreateWorkspaceForm({
     if (!defaultFailed) return
     const focused = document.activeElement
     if (focused === document.body || focused?.matches(":disabled")) {
-      budgetRef.current?.querySelector("button")?.focus()
+      // Scrolling to it would take the error out of view on a short screen.
+      budgetRef.current?.querySelector("button")?.focus({ preventScroll: true })
     }
   }, [defaultFailed])
   const trimmed = name.trim()

@@ -205,7 +205,7 @@ export function WorkspaceGeneralForm({
       </Section>
       {/* Both save as they change, so they sit after the form rather than
           inside what Save commits. */}
-      {isOperator && !defaultsUnread ? (
+      {isOperator && defaults.data ? (
         <Section>
           <div className="flex max-w-md flex-col">
             <NarrowedDefaults
