@@ -112,12 +112,11 @@ export function DefinitionDialog({
   // The arguments go only when they changed. Left out, the gateway neither
   // rewrites nor reads the stored credentials, which is what lets a rename
   // succeed on a deployment whose secret key has moved.
+  const seededValues = seedParameters(specs, seed).values
   const argumentsChanged =
     definition !== undefined &&
     JSON.stringify(kwargs) !==
-      JSON.stringify(
-        buildCreateKwargs(specs, seedParameters(specs, seed).values, held),
-      )
+      JSON.stringify(buildCreateKwargs(specs, seededValues, held))
   const needsSecretsAgain =
     definition !== undefined &&
     argumentsChanged &&
@@ -131,9 +130,12 @@ export function DefinitionDialog({
   }
 
   const submit = () => {
-    // Arguments that are not sent are not checked: a required secret nobody can
-    // read would otherwise hold back a rename.
-    if ((!isEdit || argumentsChanged) && !parameters.check()) return
+    // Untouched arguments are not checked: a required secret nobody can read
+    // would otherwise hold back a rename. The typed values are compared, since
+    // text that is not valid JSON leaves the arguments as they were.
+    const isTouched =
+      JSON.stringify(parameters.values) !== JSON.stringify(seededValues)
+    if ((!isEdit || isTouched) && !parameters.check()) return
     const trimmed = name.trim()
     const done = {
       onSuccess: (saved: OrganizationGuardrailDefinition) => {

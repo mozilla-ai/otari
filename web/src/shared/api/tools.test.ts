@@ -368,7 +368,11 @@ it("keeps a saved web search row over an older read that answers late", async ()
       body: { enabled: true, max_results: 9 },
     }),
   )
-  await act(async () => answerRead())
+  await act(async () => {
+    answerRead()
+    // Long enough for the late answer to be stored, were it still wanted.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
 
-  expect(result.current.row.data?.max_results).toBe(9)
+  await waitFor(() => expect(result.current.row.data?.max_results).toBe(9))
 })

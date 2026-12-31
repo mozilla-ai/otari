@@ -3,11 +3,9 @@ import { useQueryClient } from "@tanstack/react-query"
 /**
  * Serialized writes for a policy that is stored as one row.
  *
- * Both workspace groups PUT the whole policy, so one field's save carries every
- * other field with it. Two saves can be in flight at once, and somebody else can
- * have saved since the page was opened. So saves to one row take turns, and each
- * reads the row again before it builds its body. The turns are kept by the query
- * client, not the card, so they hold when the card is left and opened again.
+ * The PUT replaces the whole row, so a body built from an old read undoes what
+ * another save stored since. The query client keeps the turns, so they outlive
+ * the card.
  */
 export function usePolicyWriter<Body, Stored>({
   row,

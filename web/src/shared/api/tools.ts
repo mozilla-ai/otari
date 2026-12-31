@@ -523,16 +523,16 @@ export function useClearWorkspaceCodeExecutionPolicy() {
   })
 }
 
-// A workspace's web-search configuration over the deployment-wide backend. One
-// object or none, so it is a plain read rather than a paged list, and it is
-// nested under the workspaces key for the same reason the code-execution policy
-// next door is.
 /** The stored config as the server has it now. */
 export const readWorkspaceWebSearchConfig = (workspaceId: string) =>
   apiFetch<WorkspaceWebSearchConfig>(
     `/workspaces/${encodeURIComponent(workspaceId)}/web-search`,
   )
 
+// A workspace's web-search configuration over the deployment-wide backend. One
+// object or none, so it is a plain read rather than a paged list, and it is
+// nested under the workspaces key for the same reason the code-execution policy
+// next door is.
 export function useWorkspaceWebSearchConfig(workspaceId: string | null) {
   return useQuery({
     queryKey: [WORKSPACES, workspaceId, "web-search"],

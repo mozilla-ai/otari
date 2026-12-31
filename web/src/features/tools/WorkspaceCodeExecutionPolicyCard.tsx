@@ -158,10 +158,16 @@ export function WorkspaceCodeExecutionPolicyCard({
     )
   // Drops only what is stale, so a valid limit beside it survives.
   const clearStale = () =>
-    write({
-      enabled: true,
-      ...(stale.image ? { image: null } : {}),
-      ...(stale.tools ? { tools: null } : {}),
+    write({}, (body, stored) => {
+      const now = staleParts(stored)
+      return setPolicy.mutateAsync({
+        workspaceId: selected.workspace_id,
+        body: {
+          ...body,
+          ...(now.image ? { image: null } : {}),
+          ...(now.tools ? { tools: null } : {}),
+        },
+      })
     })
 
   return (
@@ -198,8 +204,6 @@ export function WorkspaceCodeExecutionPolicyCard({
                 isPending={save.isSaving}
                 isDisabled={isUnreadable}
                 onPress={() => {
-                  // Never queued behind the switch's own write, whose
-                  // `enabled` this one would otherwise overwrite.
                   if (save.isSaving || isUnreadable) return
                   void save.run(clearStale)
                 }}
@@ -222,9 +226,7 @@ export function WorkspaceCodeExecutionPolicyCard({
         label="Who runs provider code tools"
         help="For a provider's own code tool (Anthropic code_execution, OpenAI code_interpreter)."
         value={policy?.executor}
-        onChange={(executor) =>
-          void save.run(() => write({ enabled: true, executor }))
-        }
+        onChange={(executor) => void save.run(() => write({ executor }))}
         disabled={isUnreadable || !hasSandbox || !isOn || save.isSaving}
       />
     </SettingsGroup>

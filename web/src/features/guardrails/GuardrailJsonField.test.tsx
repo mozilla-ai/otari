@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { useState } from "react"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import type { GuardrailParameterSpec } from "@/client"
 import { GuardrailJsonField } from "@/features/guardrails/GuardrailJsonField"
@@ -191,6 +191,23 @@ describe("a field of named switches", () => {
   })
 })
 
+describe("a switch named by hand that the list already offers", () => {
+  it("points at the list rather than storing a blank name", async () => {
+    const user = userEvent.setup()
+    render(<Harness parameter="detection_config" guardrailName="alinia" />)
+
+    await user.click(screen.getByRole("button", { name: /^Add another/ }))
+    await user.type(screen.getByLabelText("Other detection 1"), "safety")
+    await user.tab()
+
+    expect(
+      screen.getByText("This one is listed above. Tick it there."),
+    ).toBeVisible()
+    expect(screen.getByLabelText("Other detection 1")).toBeInvalid()
+    expect(JSON.parse(held())).toEqual({})
+  })
+})
+
 describe("a field of free key-value pairs", () => {
   it("adds and fills a row without anyone typing a brace", async () => {
     const user = userEvent.setup()
@@ -316,22 +333,50 @@ describe("a field of free key-value pairs", () => {
     expect(screen.getByLabelText("Key 1")).toHaveValue("severity")
   })
 
-  it("stores a key typed out when Enter submits, and never half of a taken one", async () => {
+  it("refuses a name another entry has, without touching that entry", async () => {
+    const user = userEvent.setup()
+    const submitted = vi.fn()
+    render(
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          submitted(held())
+        }}
+      >
+        <Harness
+          parameter="metadata"
+          guardrailName="lakera_guard"
+          initial='{"severity": "high"}'
+        />
+        <button type="submit">Save</button>
+      </form>,
+    )
+
+    await user.click(screen.getByRole("button", { name: "Add entry" }))
+    await user.type(screen.getByLabelText("Key 2"), "severity{Enter}")
+    expect(submitted).not.toHaveBeenCalled()
+    await user.tab()
+    expect(screen.getByText("Another entry has this name.")).toBeVisible()
+    expect(JSON.parse(held())).toEqual({ severity: "high" })
+
+    await user.type(screen.getByLabelText("Key 2"), "_label{Enter}")
+    expect(submitted).toHaveBeenCalledOnce()
+    expect(JSON.parse(held())).toEqual({ severity: "high", severity_label: "" })
+  })
+
+  it("holds every keystroke of a key, so a submit or an Escape finds it", async () => {
     const user = userEvent.setup()
     render(
       <Harness
         parameter="metadata"
         guardrailName="lakera_guard"
-        initial='{"severity": "high"}'
+        initial='{"region": "eu"}'
       />,
     )
 
-    await user.click(screen.getByRole("button", { name: "Add entry" }))
-    await user.type(screen.getByLabelText("Key 2"), "severity{Enter}")
-    expect(JSON.parse(held())).toEqual({ severity: "high", "": "" })
+    await user.type(screen.getByLabelText("Key 1"), "s")
 
-    await user.type(screen.getByLabelText("Key 2"), "region{Enter}")
-    expect(JSON.parse(held())).toEqual({ severity: "high", region: "" })
+    expect(JSON.parse(held())).toEqual({ regions: "eu" })
   })
 
   it("lets a stored entry be renamed to a free name", async () => {

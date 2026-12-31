@@ -76,76 +76,154 @@ function fromText(text: string): unknown {
   return Number.isFinite(number) && String(number) === text ? number : text
 }
 
-/**
- * One row's key, stored once it is typed out: half of it may be another entry's
- * name. A name another entry holds is dropped.
- */
-function KeyInput({
-  label,
-  placeholder,
-  name,
-  taken,
-  disabled,
-  onRename,
-  className,
-}: {
-  label: string
-  placeholder: string
-  name: string
-  taken: (next: string) => boolean
-  disabled: boolean
-  onRename: (next: string) => void
-  className: string
-}) {
-  const [draft, setDraft] = useState<string | null>(null)
-  const store = () => {
-    if (draft !== null && draft !== name && !taken(draft)) onRename(draft)
-    setDraft(null)
-  }
-  return (
-    <input
-      aria-label={label}
-      value={draft ?? name}
-      disabled={disabled}
-      placeholder={placeholder}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={store}
-      // Enter submits the form without leaving the field.
-      onKeyDown={(event) => {
-        if (event.key === "Enter") store()
-      }}
-      className={`${className} font-mono text-xs ${INPUT_CLASS}`}
-    />
-  )
-}
-
-/**
- * An object's keys in the order their rows were made, with the way to rename
- * one. An object lists keys that look like whole numbers first, so without this
- * a row would jump as its key is stored, and the next field would be another's.
- */
-function useKeyRows(
-  value: Record<string, unknown>,
-  onChange: (next: Record<string, unknown>) => void,
-) {
-  const [order, setOrder] = useState(() => Object.keys(value))
-  const keys = [
-    ...order.filter((key) => Object.hasOwn(value, key)),
-    ...Object.keys(value).filter((key) => !order.includes(key)),
-  ]
-  const rename = (from: string, to: string) => {
-    const renamed = (key: string) => (key === from ? to : key)
-    setOrder(keys.map(renamed))
-    onChange(Object.fromEntries(keys.map((key) => [renamed(key), value[key]])))
-  }
-  return { keys, rename }
-}
-
 function serialize(value: unknown): string {
   return JSON.stringify(value, null, 2)
 }
 
-/** A row of the map editor: a key the operator invents and one plain value. */
+/** One named entry as it is being edited. */
+interface KeyRow {
+  id: number
+  key: string
+  held: unknown
+  /** Another row holds this name, so this one is not in the value. */
+  isTaken: boolean
+}
+
+const rowsOf = (value: Record<string, unknown>): KeyRow[] =>
+  Object.entries(value).map(([key, held], id) => ({
+    id,
+    key,
+    held,
+    isTaken: false,
+  }))
+
+/**
+ * An object's entries as rows. An object cannot hold a name twice and lists
+ * names that look like whole numbers first, so the rows are kept beside it.
+ */
+function useKeyRows(
+  value: Record<string, unknown>,
+  onChange: (next: Record<string, unknown>) => void,
+  reserved?: ReadonlySet<string>,
+) {
+  const text = serialize(value)
+  const [state, setState] = useState(() => ({ text, rows: rowsOf(value) }))
+  // The row whose key is being typed, which may pass another's name on its way.
+  const [typing, setTyping] = useState<number>()
+  if (state.text !== text) setState({ text, rows: rowsOf(value) })
+
+  /** Stores the rows. A name goes to the row that had it, not the one `edited`. */
+  const store = (rows: KeyRow[], edited?: number) => {
+    const turn = (row: KeyRow) => (row.id === edited ? 2 : Number(row.isTaken))
+    const names = new Set(reserved)
+    const taken = new Set<number>()
+    for (const row of rows.toSorted((a, b) => turn(a) - turn(b))) {
+      if (names.has(row.key)) taken.add(row.id)
+      names.add(row.key)
+    }
+    const next = Object.fromEntries(
+      rows
+        .filter((row) => !taken.has(row.id))
+        .map((row) => [row.key, row.held]),
+    )
+    setState({
+      text: serialize(next),
+      rows: rows.map((row) => ({ ...row, isTaken: taken.has(row.id) })),
+    })
+    onChange(next)
+  }
+
+  const { rows } = state
+  const change = (id: number, patch: Partial<KeyRow>, edited?: number) =>
+    store(
+      rows.map((row) => (row.id === id ? { ...row, ...patch } : row)),
+      edited,
+    )
+  return {
+    rows,
+    typing,
+    hasBlank: rows.some((row) => row.key === ""),
+    rename: (id: number, key: string) => {
+      setTyping(id)
+      change(id, { key }, id)
+    },
+    stopTyping: () => setTyping(undefined),
+    setHeld: (id: number, held: unknown) => change(id, { held }),
+    remove: (id: number) => store(rows.filter((row) => row.id !== id)),
+    add: (held: unknown) =>
+      store([
+        ...rows,
+        {
+          id: Math.max(-1, ...rows.map((row) => row.id)) + 1,
+          key: "",
+          held,
+          isTaken: false,
+        },
+      ]),
+  }
+}
+
+/** One row: its key, whatever holds its value, and the way to remove it. */
+function KeyRowFields({
+  row,
+  entries,
+  label,
+  placeholder,
+  removeLabel,
+  taken,
+  disabled,
+  className,
+  children,
+}: {
+  row: KeyRow
+  entries: ReturnType<typeof useKeyRows>
+  label: string
+  placeholder: string
+  removeLabel: string
+  /** What is wrong with a name something else holds. */
+  taken: string
+  disabled: boolean
+  className: string
+  children?: ReactNode
+}) {
+  const messageId = useId()
+  const isRefused = row.isTaken && entries.typing !== row.id
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-2">
+        <input
+          // The form refuses to submit over it, as over any other field.
+          ref={(input) => input?.setCustomValidity(row.isTaken ? taken : "")}
+          required
+          aria-label={label}
+          aria-invalid={isRefused || undefined}
+          aria-describedby={isRefused ? messageId : undefined}
+          value={row.key}
+          disabled={disabled}
+          placeholder={placeholder}
+          onChange={(event) => entries.rename(row.id, event.target.value)}
+          onBlur={entries.stopTyping}
+          className={`${className} font-mono text-xs ${INPUT_CLASS}`}
+        />
+        {children}
+        <IconButton
+          label={removeLabel}
+          isDisabled={disabled}
+          onPress={() => entries.remove(row.id)}
+        >
+          <FiX aria-hidden="true" className="h-4 w-4" />
+        </IconButton>
+      </div>
+      {isRefused ? (
+        <p id={messageId} className="text-caption text-danger">
+          {taken}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+/** The map editor: keys the operator invents, each with one plain value. */
 function MapRows({
   value,
   disabled,
@@ -155,50 +233,38 @@ function MapRows({
   disabled: boolean
   onChange: (next: Record<string, unknown>) => void
 }) {
-  const { keys, rename } = useKeyRows(value, onChange)
-  const entries = keys.map((key) => [key, value[key]] as const)
+  const entries = useKeyRows(value, onChange)
   return (
     <div className="flex flex-col gap-2">
-      {entries.map(([key, held], index) => (
-        // Keyed by position: the key itself is what the operator is editing, so
-        // keying on it remounts the input on every keystroke and loses focus.
-        <div key={index} className="flex items-center gap-2">
-          <KeyInput
-            label={`Key ${index + 1}`}
-            placeholder="name"
-            name={key}
-            taken={(next) => next !== key && Object.hasOwn(value, next)}
-            disabled={disabled}
-            onRename={(to) => rename(key, to)}
-            className="w-1/3"
-          />
+      {entries.rows.map((row, index) => (
+        <KeyRowFields
+          key={row.id}
+          row={row}
+          entries={entries}
+          label={`Key ${index + 1}`}
+          placeholder="name"
+          removeLabel={`Remove ${row.key || `key ${index + 1}`}`}
+          taken="Another entry has this name."
+          disabled={disabled}
+          className="w-1/3"
+        >
           <input
-            aria-label={`Value for ${key || `key ${index + 1}`}`}
-            value={asText(held)}
+            aria-label={`Value for ${row.key || `key ${index + 1}`}`}
+            value={asText(row.held)}
             // Typing in it would store the nested value as text.
-            disabled={disabled || isRecord(held) || Array.isArray(held)}
+            disabled={disabled || isRecord(row.held) || Array.isArray(row.held)}
             placeholder="value"
             onChange={(event) =>
-              onChange({ ...value, [key]: fromText(event.target.value) })
+              entries.setHeld(row.id, fromText(event.target.value))
             }
             className={`min-w-0 flex-1 font-mono text-xs ${INPUT_CLASS}`}
           />
-          <IconButton
-            label={`Remove ${key || `key ${index + 1}`}`}
-            isDisabled={disabled}
-            onPress={() => {
-              const { [key]: _removed, ...rest } = value
-              onChange(rest)
-            }}
-          >
-            <FiX aria-hidden="true" className="h-4 w-4" />
-          </IconButton>
-        </div>
+        </KeyRowFields>
       ))}
       <Button
         variant="ghost"
-        isDisabled={disabled || Object.hasOwn(value, "")}
-        onPress={() => onChange({ ...value, "": "" })}
+        isDisabled={disabled || entries.hasBlank}
+        onPress={() => entries.add("")}
       >
         <FiPlus aria-hidden="true" className="h-3.5 w-3.5" /> Add entry
       </Button>
@@ -284,8 +350,15 @@ function FlagRows({
   const known = new Set(options.map((option) => option.key))
   // A key this build has never heard of is shown rather than dropped, and shown
   // as its own editable name so a typo is fixable without leaving the view.
-  const { keys, rename } = useKeyRows(value, onChange)
-  const extra = keys.filter((key) => !known.has(key))
+  const pick = (isKnown: boolean) =>
+    Object.fromEntries(
+      Object.entries(value).filter(([key]) => known.has(key) === isKnown),
+    )
+  const extra = useKeyRows(
+    pick(false),
+    (next) => onChange({ ...pick(true), ...next }),
+    known,
+  )
   return (
     <div className="flex flex-col gap-2.5">
       <div className="flex flex-col gap-2.5 sm:grid sm:grid-cols-2 sm:items-start">
@@ -313,38 +386,28 @@ function FlagRows({
           </div>
         ))}
       </div>
-      {extra.map((key, index) => (
-        // Keyed by position: the key is what is being edited, so keying on it
-        // remounts the input on every keystroke and loses focus.
-        <div key={index} className="flex items-center gap-2">
-          <KeyInput
-            label={`Other ${noun} ${index + 1}`}
-            placeholder={`${noun} name`}
-            name={key}
-            taken={(next) =>
-              next !== key && (known.has(next) || Object.hasOwn(value, next))
-            }
-            disabled={disabled}
-            onRename={(to) => rename(key, to)}
-            className="min-w-0 flex-1"
-          />
-          <IconButton
-            label={`Remove ${key || `${noun} ${index + 1}`}`}
-            isDisabled={disabled}
-            onPress={() => {
-              const { [key]: _removed, ...rest } = value
-              onChange(rest)
-            }}
-          >
-            <FiX aria-hidden="true" className="h-4 w-4" />
-          </IconButton>
-        </div>
+      {extra.rows.map((row, index) => (
+        <KeyRowFields
+          key={row.id}
+          row={row}
+          entries={extra}
+          label={`Other ${noun} ${index + 1}`}
+          placeholder={`${noun} name`}
+          removeLabel={`Remove ${row.key || `${noun} ${index + 1}`}`}
+          taken={
+            known.has(row.key)
+              ? "This one is listed above. Tick it there."
+              : "Another entry has this name."
+          }
+          disabled={disabled}
+          className="min-w-0 flex-1"
+        />
       ))}
       <div>
         <Button
           variant="ghost"
-          isDisabled={disabled || Object.hasOwn(value, "")}
-          onPress={() => onChange({ ...value, "": true })}
+          isDisabled={disabled || extra.hasBlank}
+          onPress={() => extra.add(true)}
         >
           <FiPlus aria-hidden="true" className="h-3.5 w-3.5" /> Add another{" "}
           {noun}

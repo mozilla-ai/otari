@@ -544,6 +544,41 @@ describe("DefinitionDialog, editing one", () => {
     })
   })
 
+  it("refuses an argument that is not valid JSON rather than dropping it", async () => {
+    const calls = mockApi()
+    renderDialog({
+      definition: stored({ create_kwargs: {}, create_secrets: {} }),
+      catalog: {
+        guardrails: [
+          guardrail({
+            guardrail_name: "lakera_guard",
+            display_name: "Lakera Guard",
+            vendor: "Lakera",
+            create_parameters: [
+              {
+                name: "metadata",
+                type: "json",
+                required: false,
+                secret: false,
+                storable: true,
+              },
+            ],
+          }),
+        ],
+      },
+    })
+    const user = userEvent.setup()
+    const advanced = dialog().queryByRole("button", { expanded: false })
+    if (advanced) await user.click(advanced)
+
+    await user.click(dialog().getByRole("radio", { name: "JSON" }))
+    await user.type(dialog().getByLabelText("Metadata"), "{{")
+    await user.click(dialog().getByRole("button", { name: "Save guardrail" }))
+
+    expect(await screen.findByText("Not valid JSON.")).toBeVisible()
+    expect(calls).toEqual([])
+  })
+
   it("asks for the key again when the stored one cannot be read", async () => {
     const calls = mockApi()
     renderDialog({

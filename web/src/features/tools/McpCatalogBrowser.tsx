@@ -206,18 +206,19 @@ export function McpCatalogBrowser({
         <section className="flex flex-col gap-1">
           <h3 className="text-title">Results</h3>
           <ErrorBanner error={results.error} />
-          {(results.isPending && !results.data) ||
-          (results.isPlaceholderData && rows.length === 0) ? (
+          {results.isPending && !results.data ? (
             <EmptyMessage>Searching the catalog.</EmptyMessage>
           ) : (
             <>
               {rows.length === 0 ? (
                 <EmptyMessage>
-                  {page > 0
-                    ? "Nothing on this page. The catalog changed since it was opened."
-                    : selected.length > 0
-                      ? `No other server matches "${query}".`
-                      : `No server matches "${query}".`}
+                  {results.isPlaceholderData
+                    ? "Searching the catalog."
+                    : page > 0
+                      ? "Nothing on this page. The catalog changed since it was opened."
+                      : selected.length > 0
+                        ? `No other server matches "${query}".`
+                        : `No server matches "${query}".`}
                 </EmptyMessage>
               ) : (
                 <CatalogList

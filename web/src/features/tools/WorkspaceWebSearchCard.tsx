@@ -124,7 +124,7 @@ export function WorkspaceWebSearchCard({
     row: `web-search:${selected?.workspace_id}`,
     read: () => readWorkspaceWebSearchConfig(selected?.workspace_id as string),
     toBody: (stored) => ({
-      enabled: stored.configured ? stored.enabled : stored.default_enabled,
+      enabled: stored.enabled,
       max_results: stored.max_results,
       purpose_hint: stored.purpose_hint,
       allowed_domains: stored.allowed_domains,
