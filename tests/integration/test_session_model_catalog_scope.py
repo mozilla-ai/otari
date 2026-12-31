@@ -1004,6 +1004,47 @@ def test_the_deployment_managed_flag_is_decided_per_model_not_per_provider(
         client.cookies.clear()
 
 
+def test_a_hosted_provider_that_serves_unlisted_models_flags_them_deployment_managed(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
+    """An unlisted model the deployment serves is the deployment's to price.
+
+    The deployment advertises only gpt-4o-mini of openai but serves unlisted
+    models, and Alpha's key is disabled in its second workspace, so the
+    deployment pays for gpt-4o there even though its roster does not name it.
+    The flag, the session listing, the single-model read, and the
+    rate-override gate all say so.
+    """
+    bind_model_provider(
+        client,
+        HostedModelProvider("openai", models={"openai": {"gpt-4o-mini"}}, serves_unlisted={"openai"}),
+    )
+    _disable_alpha_openai_in_alpha_two(world, db_session_factory)
+
+    headers = _api_key_header(client, world)
+    listed = _listing_with_key(client, headers)
+    assert listed[_LISTED_AS[_OPENAI_MODEL]]["deployment_managed"] is True
+    assert listed[_LISTED_AS[_OPENAI_OTHER]]["deployment_managed"] is True
+    session_listed = _listing_as(client, world, "alpha_owner")
+    assert session_listed[_LISTED_AS[_OPENAI_MODEL]]["deployment_managed"] is True
+    assert session_listed[_LISTED_AS[_OPENAI_OTHER]]["deployment_managed"] is True
+
+    single = client.get(f"{API_ROOT}/models/{_LISTED_AS[_OPENAI_OTHER]}", headers=headers)
+    assert single.status_code == status.HTTP_200_OK, single.text
+    assert single.json()["deployment_managed"] is True
+
+    client.cookies.set(SESSION_COOKIE_NAME, world.sessions["alpha_owner"])
+    try:
+        for model in (_OPENAI_MODEL, _OPENAI_OTHER):
+            written = client.post(
+                f"{API_ROOT}/organizations/me/pricing",
+                json={"model_key": model, "input_price_per_million": 2.5, "output_price_per_million": 5.0},
+            )
+            assert written.status_code == status.HTTP_403_FORBIDDEN, written.text
+    finally:
+        client.cookies.clear()
+
+
 @pytest.mark.parametrize(
     ("who", "restricted_in_alpha_one", "disabled_in_alpha_one", "hosted", "expected"),
     [

@@ -14,14 +14,20 @@ class HostedModelProvider:
 
     ``models`` names the roster a provider advertises; a provider left out of it
     advertises every priced model, which is what a build with no per-model
-    roster answers.
+    roster answers. A provider in ``serves_unlisted`` also serves a model its
+    roster does not name, as a hosted provider with that switch on does.
     """
 
     def __init__(
-        self, *providers: str, models: Mapping[str, Iterable[str]] | None = None, error: Exception | None = None
+        self,
+        *providers: str,
+        models: Mapping[str, Iterable[str]] | None = None,
+        serves_unlisted: Iterable[str] = (),
+        error: Exception | None = None,
     ) -> None:
         self.providers = frozenset(providers)
         self.models = {provider: frozenset(roster) for provider, roster in (models or {}).items()}
+        self.serves_unlisted = frozenset(serves_unlisted)
         self.error = error
         self.asked_for: list[uuid.UUID | None] = []
 
@@ -32,7 +38,7 @@ class HostedModelProvider:
         if provider not in self.providers:
             return None
         roster = self.models.get(provider)
-        if model is not None and roster is not None and model not in roster:
+        if model is not None and roster is not None and model not in roster and provider not in self.serves_unlisted:
             return None
         return HostedCredential(api_key="fleet", api_base=None, response_provider=provider)
 
