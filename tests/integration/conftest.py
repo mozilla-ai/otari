@@ -304,17 +304,20 @@ def _trace_span_counts() -> dict[str, float]:
     }
 
 
-@pytest.fixture(autouse=True)
-def report_trace_spans() -> Generator[None]:
-    """Say what became of the spans this test recorded, which pytest shows only where it failed.
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call() -> Generator[None]:
+    """Say what became of the spans a test recorded, which pytest shows only where it failed.
 
-    The writer drops a batch without a log line, so a test that finds no span cannot tell a drop from a late write.
+    The writer drops a timed-out batch without a log line, so a test that finds no span cannot tell a drop from a
+    late write. Read as the test body ends, before the client's shutdown flushes or drops what is still waiting.
     """
     before = _trace_span_counts()
-    yield
-    for name, value in _trace_span_counts().items():
-        if value != before.get(name, 0):
-            print(f"{name}: {value - before.get(name, 0):+g}")
+    try:
+        yield
+    finally:
+        for name, value in _trace_span_counts().items():
+            if value != before.get(name, 0):
+                print(f"{name}: {value - before.get(name, 0):+g}")
 
 
 @pytest.fixture
