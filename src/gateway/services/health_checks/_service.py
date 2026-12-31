@@ -3,7 +3,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from typing import Protocol
 
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
@@ -227,11 +227,17 @@ class HealthCheckService:
             )
         except BaseException as exc:
             # A shutdown cancels the run mid-probe too, so the delete is shielded; left in place the
-            # run would hold the next one back for ``ABANDONED_AFTER``.
-            await asyncio.shield(self._forget_run(run_id))
-            # A fault while probing would repeat, and every repeat pays for its probes again.
-            if not probing or isinstance(exc, asyncio.CancelledError):
-                await asyncio.shield(self._give_back_claim(claimed=claimed, due=due, requested=requested))
+            # run would hold the next one back for ``ABANDONED_AFTER``. A run whose probes faulted
+            # keeps its claim, since the fault would repeat and every probe is paid for.
+            give_back = not probing or isinstance(exc, asyncio.CancelledError)
+
+            async def undo() -> None:
+                async with self._uow:
+                    await self._runs.delete_ids([run_id])
+                    if give_back:
+                        await self._settings.give_back_run(number, claimed=claimed, due=due, requested=requested)
+
+            await asyncio.shield(undo())
             raise
 
         finished = self._clock()
@@ -330,20 +336,6 @@ class HealthCheckService:
             if not delivery.delivered:
                 # codeql[py/clear-text-logging-sensitive-data]
                 logger.warning("Unavailable model alert for %s not delivered via %s", selector, delivery.transport)
-
-    async def _forget_run(self, run_id: uuid.UUID) -> None:
-        async with self._uow:
-            await self._runs.delete_ids([run_id])
-
-    async def _give_back_claim(self, *, claimed: datetime, due: datetime | None, requested: bool) -> None:
-        """A schedule changed or a run asked for since the claim is kept."""
-        async with self._uow:
-            row = await self._settings.get_or_create()
-            changes: dict[str, Any] = {"run_requested": True} if requested else {}
-            if row.next_run_at == claimed:
-                changes["next_run_at"] = due
-            if changes:
-                await self._settings.update(row, changes)
 
     async def _streaks(
         self, selectors: set[str], now: datetime, *, before: uuid.UUID | None = None

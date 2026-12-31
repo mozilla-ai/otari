@@ -149,6 +149,8 @@ def test_a_server_reached_by_address_asks_only_that_address_for_an_icon(host: st
         ("mcp.acme.com.cn", "acme.com.cn"),
         ("mcp.acme.co.il", "acme.co.il"),
         ("mcp.acme.com.sg", "acme.com.sg"),
+        ("mcp.acme.or.jp", "acme.or.jp"),
+        ("mcp.acme.gob.mx", "acme.gob.mx"),
     ],
 )
 def test_the_owner_of_a_name_under_a_country_suffix_is_the_label_above_it(host: str, owner: str) -> None:

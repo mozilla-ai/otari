@@ -135,11 +135,9 @@ async def test_a_page_is_read_in_the_charset_it_names(charset: str) -> None:
     assert result.text == text
 
 
-@pytest.mark.parametrize("charset", ["base64", "hex", "rot13", "undefined"])
+@pytest.mark.parametrize("charset", ["base64", "hex", "rot13", "undefined", "idna", "punycode"])
 @pytest.mark.asyncio
 async def test_a_charset_that_is_no_text_encoding_is_read_as_utf8(charset: str) -> None:
-    """codecs.lookup knows base64 and rot13, and decoding text with them raised out of the fetch."""
-
     def handler(_request: httpx.Request) -> httpx.Response:
         return _stream_response(200, "café".encode(), content_type=f"text/plain; charset={charset}")
 

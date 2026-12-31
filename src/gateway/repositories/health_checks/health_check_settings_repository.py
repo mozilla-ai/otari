@@ -51,3 +51,17 @@ class HealthCheckSettingsRepository(
             .execution_options(synchronize_session=False)
         )
         return result.scalar_one_or_none()
+
+    async def give_back_run(self, number: int, *, claimed: datetime, due: datetime | None, requested: bool) -> None:
+        """Undoes ``claim_due_run``. Each part is conditional, so a schedule changed, a run asked for
+        or a run claimed since is kept.
+        """
+        settings = update(HealthCheckSettings).where(HealthCheckSettings.id == SETTINGS_ROW_ID)
+        changes = [
+            settings.where(HealthCheckSettings.runs_started == number).values(runs_started=number - 1),
+            settings.where(HealthCheckSettings.next_run_at == claimed).values(next_run_at=due),
+        ]
+        if requested:
+            changes.append(settings.values(run_requested=True))
+        for change in changes:
+            await self.db.execute(change.execution_options(synchronize_session=False))

@@ -130,6 +130,7 @@ from gateway.services.dashboard_session_service import revoke_sessions_on_master
 from gateway.services.feedback import new_feedback_rate_limiter
 from gateway.services.files import FileBackends, run_file_sweeper
 from gateway.services.inference import (
+    OMIT_REASONING_EFFORT_HEADER,
     close_decision_client,
     configure_closed_models,
     load_stored_country_database_at_startup,
@@ -235,7 +236,10 @@ from gateway.services.tenancy.organization_guardrail_runner import (
 )
 from gateway.services.tool_settings_service import apply_overrides_from_db as apply_tool_overrides_from_db
 from gateway.services.tools import (
+    CODE_EXECUTION_HEADER,
     SANDBOX_KEY_ENV,
+    WEB_FETCH_HEADER,
+    WEB_SEARCH_HEADER,
     AttachedMcpServerIndex,
     LegacySearchValues,
     McpToolListings,
@@ -760,6 +764,10 @@ _CORS_ALLOW_HEADERS = (
     "Idempotency-Key",
     ROUTER_HEADER,
     END_USER_BUDGET_HEADER,
+    CODE_EXECUTION_HEADER,
+    WEB_FETCH_HEADER,
+    WEB_SEARCH_HEADER,
+    OMIT_REASONING_EFFORT_HEADER,
     *_SDK_CORS_HEADERS,
 )
 # A speech response carries its cost on headers, and a completion says who paid

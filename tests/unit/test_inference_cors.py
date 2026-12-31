@@ -23,6 +23,8 @@ from gateway.core.config import (
     GatewayConfig,
 )
 from gateway.main import _INFERENCE_CORS_PATHS, create_app
+from gateway.services.inference import OMIT_REASONING_EFFORT_HEADER
+from gateway.services.tools import CODE_EXECUTION_HEADER, WEB_FETCH_HEADER, WEB_SEARCH_HEADER
 
 MASTER_KEY = "sk-test-master"
 DASHBOARD = "https://dashboard.example.com"
@@ -195,7 +197,18 @@ def test_the_dashboard_policy_keeps_its_own_header_list(tmp_path: Path) -> None:
     assert response.status_code == 400
 
 
-@pytest.mark.parametrize("header", ["idempotency-key", ROUTER_HEADER, END_USER_BUDGET_HEADER])
+@pytest.mark.parametrize(
+    "header",
+    [
+        "idempotency-key",
+        ROUTER_HEADER,
+        END_USER_BUDGET_HEADER,
+        CODE_EXECUTION_HEADER,
+        WEB_FETCH_HEADER,
+        WEB_SEARCH_HEADER,
+        OMIT_REASONING_EFFORT_HEADER,
+    ],
+)
 def test_a_listed_origin_may_send_the_headers_the_model_routes_read(tmp_path: Path, header: str) -> None:
     """A listed dashboard origin stays on the deployment policy even on the model routes."""
     config = _config(tmp_path, cors_allow_origins=[DASHBOARD], cors_inference_origins=["*"])

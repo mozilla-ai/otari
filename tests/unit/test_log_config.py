@@ -338,9 +338,6 @@ def test_a_record_that_is_not_an_access_line_is_left_alone() -> None:
 
 @pytest.mark.parametrize("text", ["p:m[/x]", "[type=missing]", "[redacted]"])
 def test_text_that_reads_as_markup_is_logged_as_it_is(configured_logger: io.StringIO, text: str) -> None:
-    """Rich parses a message's markup outside its handleError guard, so a model named like a tag
-    either raised into the caller or vanished from the line.
-    """
     log_config.logger.warning("Batch for %s was rejected", text)
 
     assert f"Batch for {text} was rejected" in configured_logger.getvalue()

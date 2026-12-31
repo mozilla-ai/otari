@@ -63,7 +63,7 @@ async def test_a_keyless_roster_member_is_scoped_to_their_own_organization(sessi
 
 @pytest.mark.parametrize("term", ["Élodie", "élodie"], ids=["as written", "lowered"])
 async def test_a_search_finds_a_capital_letter_that_is_not_ascii(tmp_path: Path, term: str) -> None:
-    """SQLite's own lower() would leave "É" as it is, so a member named Élodie was never found."""
+    """SQLite's own lower() leaves "É" as it is."""
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'roster.db'}")
     _configure_sqlite_pragmas(engine)
     try:

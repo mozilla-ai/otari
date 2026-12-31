@@ -223,18 +223,21 @@ def test_list_api_keys_pagination(client: TestClient, master_key_header: dict[st
     assert len(data) <= 3
 
 
-def test_a_page_is_ordered_so_a_copied_key_never_shows_twice(
-    client: TestClient, master_key_header: dict[str, str], api_key_obj: dict[str, Any]
-) -> None:
-    """Read after the order, not through paging: a page boundary needs an order to be stable."""
-    names = [key["key_name"] for key in client.get(f"{API_ROOT}/keys", headers=master_key_header).json()]
+def test_pages_of_keys_follow_one_order(client: TestClient, master_key_header: dict[str, str]) -> None:
+    """Newest first; the first key is updated last, which moves its row in an unordered read."""
+    created = [
+        client.post(f"{API_ROOT}/keys", json={"key_name": name}, headers=master_key_header).json()["id"]
+        for name in ("b", "d", "a", "c")
+    ]
+    client.patch(f"{API_ROOT}/keys/{created[0]}", json={"key_name": "renamed"}, headers=master_key_header)
 
-    listed = [
-        key["key_name"] for key in client.get(f"{API_ROOT}/keys?skip=1&limit=2", headers=master_key_header).json()
+    pages = [
+        [key["id"] for key in client.get(f"{API_ROOT}/keys?skip={skip}&limit=2", headers=master_key_header).json()]
+        for skip in (0, 2)
     ]
 
-    assert names == sorted(names, reverse=True)
-    assert listed == names[1:3]
+    newest_first = created[::-1]
+    assert pages == [newest_first[:2], newest_first[2:]]
 
 
 def test_get_api_key(client: TestClient, master_key_header: dict[str, str], api_key_obj: dict[str, Any]) -> None:

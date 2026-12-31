@@ -226,7 +226,7 @@ def logo_tone(luminance: float | None, tile: str = "auto") -> LogoTone | None:
 
 
 # Under a two-letter country suffix these are the registry's (co.uk, com.au): the label left of them is the owner.
-_REGISTRY_LABELS = frozenset({"co", "com", "org", "net", "ac", "gov", "edu"})
+_REGISTRY_LABELS = frozenset({"ac", "co", "com", "edu", "go", "gob", "gov", "gouv", "ne", "net", "or", "org"})
 # Hosting suffixes under which anyone can take a name in minutes, so a name there proves nothing about its owner.
 _HOSTING_SUFFIXES = frozenset(
     {

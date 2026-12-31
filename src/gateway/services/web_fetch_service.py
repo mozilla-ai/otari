@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -111,9 +112,15 @@ def classify_content(response: httpx.Response, content: bytes) -> tuple[ContentK
     raise UnsupportedContentTypeError("response content type is unsupported")
 
 
+# Python's codecs for host names, which are no page charset.
+_HOST_NAME_CODECS = frozenset({"idna", "punycode"})
+
+
 def _response_encoding(response: httpx.Response) -> str:
     encoding = response.encoding or "utf-8"
     try:
+        if codecs.lookup(encoding).name in _HOST_NAME_CODECS:
+            return "utf-8"
         # Python also knows codecs that are no charset (base64, rot13), which only decoding refuses.
         # Four bytes, so no UTF-16 or UTF-32 unit is cut short; empty input would skip the codec.
         bytes(4).decode(encoding)

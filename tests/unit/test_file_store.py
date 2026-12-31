@@ -18,15 +18,19 @@ async def _iter(chunks: list[bytes]) -> AsyncIterator[bytes]:
         yield chunk
 
 
-class _Elsewhere(LocalDirFileStore):
-    """Resolves every ref to one path, so a test can write onto a device that fails."""
+class _FullDisk(LocalDirFileStore):
+    """Resolves every ref to a link to the full device, so the cleanup removes the link alone."""
 
-    def __init__(self, root: str, target: Path) -> None:
-        super().__init__(root)
-        self._target = target
+    def __init__(self, root: Path) -> None:
+        super().__init__(str(root))
+        self._target = root / "full"
+        self._target.symlink_to("/dev/full")
 
     def _resolve(self, storage_ref: str) -> Path:
         return self._target
+
+
+needs_full_device = pytest.mark.skipif(not Path("/dev/full").exists(), reason="no /dev/full on this system")
 
 
 @pytest.mark.asyncio
@@ -107,21 +111,23 @@ async def test_put_stream_cleans_up_partial_file_on_cancellation(tmp_path: Path)
     assert leftover == []
 
 
+@needs_full_device
 @pytest.mark.asyncio
 async def test_put_stream_reports_a_write_that_fails_when_the_file_is_closed(tmp_path: Path) -> None:
     """A write within the buffer succeeds and the error comes from close, which must reach the caller.
 
     Otherwise the row records a size for a file that holds nothing.
     """
-    store = _Elsewhere(str(tmp_path), Path("/dev/full"))
+    store = _FullDisk(tmp_path)
 
     with pytest.raises(OSError, match="No space left on device"):
         await store.put_stream(await store.allocate("file-full1"), _iter([b"x" * 10]))
 
 
+@needs_full_device
 @pytest.mark.asyncio
 async def test_a_failed_close_is_reported_to_a_caller_already_handling_an_error(tmp_path: Path) -> None:
-    store = _Elsewhere(str(tmp_path), Path("/dev/full"))
+    store = _FullDisk(tmp_path)
 
     try:
         raise RuntimeError("the first store refused")

@@ -410,6 +410,11 @@ async def test_a_run_that_breaks_before_probing_keeps_the_run_the_operator_asked
     assert settings.run_requested is True
     assert settings.next_run_at == before.next_run_at
 
+    with patch(f"{_PROBE}.acompletion", new=_completion):
+        await service.run_if_due(_offerings)
+    checked = {result.selector for result in (await service.get_status()).results}
+    assert "mistral:magistral" in checked, "the first run is the one that includes reasoning models"
+
 
 @pytest.mark.asyncio
 async def test_a_run_that_breaks_keeps_a_run_asked_for_and_a_schedule_set_meanwhile(
