@@ -548,9 +548,9 @@ guardrail or sandbox, also do not improve by changing candidates.
 
 If every candidate of a plan with more than one candidate fails, Otari returns a
 gateway error in its own words. A provider's message is part of it in one
-case: when every candidate that rejected the request as invalid did so in the
-same words, `detail` ends with that sentence. A plan with one candidate answers as naming
-that model directly would.
+case: when the answer is a `400` or `413` and every candidate that rejected the
+request did so in the same words, `detail` ends with that sentence. A plan with
+one candidate answers as naming that model directly would.
 
 | Every candidate... | Response |
 | --- | --- |
