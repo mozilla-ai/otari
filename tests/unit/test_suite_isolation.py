@@ -66,7 +66,12 @@ def test_naming_no_env_file_reads_none_of_this_repositorys(tmp_path: Path, monke
     monkeypatch.delenv("OTARI_STAND_IN")
     monkeypatch.chdir(tmp_path)
     read: list[object] = []
-    monkeypatch.setattr(conftest, "read_env_file", lambda path, **_: bool(read.append(path)))
+
+    def read_env_file(path: object, **_: object) -> bool:
+        read.append(path)
+        return True
+
+    monkeypatch.setattr(conftest, "read_env_file", read_env_file)
     before = {name for name in os.environ if is_hidden_env_name(name)}
     # Through the module's own binding, which is the one the suite rebinds.
     guarded_load_dotenv = vars(config_module)["load_dotenv"]
