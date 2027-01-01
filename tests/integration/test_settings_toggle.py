@@ -1,5 +1,6 @@
 """Tests for the writable runtime settings endpoint (PATCH /api/v1/settings)."""
 
+import logging
 from collections.abc import Generator
 from decimal import Decimal
 
@@ -10,7 +11,6 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from gateway.core.config import API_ROOT, GatewayConfig
-from gateway.core.database import get_db
 from gateway.main import create_app
 from gateway.models.pricing import ModelPricing
 from gateway.services.model_discovery_service import ProviderDiscovery
@@ -18,7 +18,7 @@ from gateway.services.pricing_service import configure_default_pricing, default_
 from gateway.services.providers import HostedProviderService
 from gateway.services.secret_box import generate_secret_key
 
-from .conftest import _run_alembic_migrations, build_async_session_override
+from .conftest import _run_alembic_migrations, app_test_client
 
 
 @pytest.fixture(autouse=True)
@@ -45,14 +45,8 @@ def _isolate_runtime_settings(postgres_url: str) -> Generator[None]:
 
 def _make_client(config: GatewayConfig) -> Generator[TestClient]:
     _run_alembic_migrations(config.database_url)
-    app = create_app(config)
-    override_get_db, dispose_override = build_async_session_override(config.database_url)
-    app.dependency_overrides[get_db] = override_get_db
-    try:
-        with TestClient(app) as client:
-            yield client
-    finally:
-        dispose_override()
+    with app_test_client(create_app(config), config.database_url) as client:
+        yield client
 
 
 def _config(postgres_url: str) -> GatewayConfig:
@@ -70,6 +64,21 @@ def _config(postgres_url: str) -> GatewayConfig:
 @pytest.fixture
 def master_header() -> dict[str, str]:
     return {"Authorization": "Bearer test-master-key"}
+
+
+def test_a_client_closes_its_database_connections_before_its_loop_exits(
+    postgres_url: str, master_header: dict[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
+    client_gen = _make_client(_config(postgres_url))
+    client = next(client_gen)
+    try:
+        response = client.patch(f"{API_ROOT}/settings", json={"model_discovery": False}, headers=master_header)
+        assert response.status_code == 200
+    finally:
+        with caplog.at_level(logging.ERROR, logger="sqlalchemy"):
+            client_gen.close()
+
+    assert "Exception closing connection" not in caplog.text
 
 
 def test_get_settings_reports_toggle_flags(postgres_url: str, master_header: dict[str, str]) -> None:

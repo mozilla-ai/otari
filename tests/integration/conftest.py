@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 from unittest.mock import patch
 
 import pytest
@@ -219,22 +219,37 @@ def _to_async_url(database_url: str) -> str:
     return database_url
 
 
+class DisposeOverride(Protocol):
+    def __call__(self, client: TestClient | None = None) -> None: ...
+
+
 def build_async_session_override(
     database_url: str,
-) -> tuple[Callable[[], AsyncGenerator[AsyncSession, None]], Callable[[], None]]:
+) -> tuple[Callable[[], AsyncGenerator[AsyncSession, None]], DisposeOverride]:
     """Return an async get_db override for ad-hoc FastAPI apps."""
 
     async_engine = create_async_engine(_to_async_url(database_url), pool_pre_ping=True)
     # Emptied on dispose: FastAPI caches every override it calls, for good, and with it whatever the override holds.
     session_factory = [async_sessionmaker(async_engine, expire_on_commit=False)]
+    disposed = False
 
     async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
         async with session_factory[0]() as session:
             yield session
 
-    def dispose() -> None:
+    async def close_engine() -> None:
+        await async_engine.dispose()
+
+    def dispose(client: TestClient | None = None) -> None:
+        nonlocal disposed
         session_factory.clear()
-        dispose_async_engine(async_engine)
+        if disposed:
+            return
+        disposed = True
+        if client is not None and client.portal is not None:
+            client.portal.call(close_engine)
+        else:
+            dispose_async_engine(async_engine)
 
     return override_get_db, dispose
 
@@ -563,6 +578,22 @@ def dispose_async_engine(async_engine: AsyncEngine) -> None:
         loop.close()
 
 
+@contextmanager
+def app_test_client(app: FastAPI, database_url: str, *, base_url: str = "http://testserver") -> Iterator[TestClient]:
+    """A client whose database engine is closed on its own event loop before the client exits."""
+    override_get_db, dispose_override = build_async_session_override(database_url)
+    # Assigned rather than updated: a shared app must not keep an earlier boot's override.
+    app.dependency_overrides = {get_db: override_get_db}
+    try:
+        with TestClient(app, base_url=base_url) as client:
+            try:
+                yield client
+            finally:
+                dispose_override(client)
+    finally:
+        dispose_override()
+
+
 def build_test_client(config: GatewayConfig, *, base_url: str = "http://testserver") -> Generator[TestClient]:
     """Boot an app on the worker's database and hand back a client for it.
 
@@ -577,18 +608,9 @@ def build_test_client(config: GatewayConfig, *, base_url: str = "http://testserv
     server sees.
     """
     _run_alembic_migrations(config.database_url)
-    override_get_db, dispose_override = build_async_session_override(config.database_url)
     app = app_for(config)
-
-    # Assigned rather than updated: the app outlives the test, so an override
-    # left by an earlier boot would otherwise stay registered.
-    app.dependency_overrides = {get_db: override_get_db}
-
-    try:
-        with TestClient(app, base_url=base_url) as test_client:
-            yield test_client
-    finally:
-        dispose_override()
+    with app_test_client(app, config.database_url, base_url=base_url) as test_client:
+        yield test_client
 
 
 @pytest.fixture
