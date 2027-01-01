@@ -1,7 +1,6 @@
 import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, Literal
-from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
@@ -15,7 +14,7 @@ from gateway.api.deps import (
     verify_api_key_or_master_key_for_upload,
 )
 from gateway.api.key_scopes import key_scope
-from gateway.api.routes._helpers import USER_MISMATCH_END_USER_DETAIL, bounded_body
+from gateway.api.routes._helpers import USER_MISMATCH_END_USER_DETAIL, attachment_disposition, bounded_body
 from gateway.api.routes._request_body import MULTIPART_OVERHEAD_BYTES, form_field
 from gateway.core.config import END_USER_BUDGET_HEADER, GatewayConfig
 from gateway.core.error_codes import USER_MISMATCH, error_headers
@@ -183,18 +182,6 @@ async def _scope(
 async def _upload_chunks(file: UploadFile) -> AsyncIterator[bytes]:
     while chunk := await file.read(_READ_CHUNK_BYTES):
         yield chunk
-
-
-def _content_disposition(filename: str) -> str:
-    """filename is user-controlled, so it is emitted ASCII-sanitized plus an RFC 5987 filename* to
-    prevent CRLF and quote header injection.
-    """
-    ascii_name = (
-        "".join(c for c in filename if c.isprintable() and c not in '"\\').encode("ascii", "ignore").decode("ascii")
-    )
-    ascii_name = ascii_name.strip() or "download"
-    encoded = quote(filename, safe="")
-    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"
 
 
 @router.post(
@@ -377,7 +364,7 @@ async def get_file_content(
     return StreamingResponse(
         content.chunks,
         media_type=content.mime_type,
-        headers={"Content-Disposition": _content_disposition(content.filename)},
+        headers={"Content-Disposition": attachment_disposition(content.filename)},
     )
 
 

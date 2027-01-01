@@ -71,8 +71,9 @@ def test_switching_sso_off_leaves_every_other_route_alone() -> None:
 
 def test_the_dashboard_surface_follows_the_switch() -> None:
     """The dashboard draws the page and its sidebar row only where the routes behind them answer."""
-    on = published_surfaces(_enabled_features(_config(organization_oidc_enabled=True)))
-    off = published_surfaces(_enabled_features(_config(organization_oidc_enabled=False)))
+    on_config, off_config = _config(organization_oidc_enabled=True), _config(organization_oidc_enabled=False)
+    on = published_surfaces(_enabled_features(on_config), on_config)
+    off = published_surfaces(_enabled_features(off_config), off_config)
 
     assert "organization_sso" in on
     assert "organization_sso" not in off

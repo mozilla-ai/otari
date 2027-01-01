@@ -114,6 +114,19 @@ Owns routing policies, compiled plans, router backends, and subagent model recom
 
 Owns uploaded files (`file_objects`), provider file cache copies (`file_provider_copies`), and file lifecycle/retention via `FileService`, `ports/file_storage_port.py`, and `ports/provider_file_port.py`. Defines `FileRemovalListener`, told inside the caller's Unit of Work of files deleted, expired or released with their owner's account.
 
+A file may also carry a `path`, which makes it addressable by name in its
+owner's tree (Otari Files): one served file per path in a user's workspace,
+a rewrite reserving a new row and retiring the old one in the same commit.
+A retired or deleted version's bytes go once that commit lands, and its row,
+with any bytes that would not go, is the sweep's like any other deleted file. The path rules and
+the skill front matter reading live in `services/files/_paths.py`; the REST,
+MCP and dashboard routes over the tree are in `api/routes/file_tree.py`.
+A workspace also has a shared tree, whose rows have no `user_id`: every member
+and key in the workspace reads it, only a workspace or organization owner or
+admin writes it, and nothing addressed by file ID reaches it. Who may change a
+tree is `FileTreeAccess` (`services/files/_tree_access.py`), over the workspace
+roles the organizations domain answers.
+
 ### tools
 
 Owns gateway-executed tools: the tool loop, MCP server connections and per-user/shared tokens, web search and code execution policies, organization web search keys, and `ports/code_execution_port.py`.

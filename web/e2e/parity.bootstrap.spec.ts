@@ -19,6 +19,7 @@ test("the deployment bootstrap is served unauthenticated", async ({
       "admin",
       "agent_recommenders",
       "budgets",
+      "files",
       "health_checks",
       "hosted_providers",
       "keys",

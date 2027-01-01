@@ -81,6 +81,9 @@ NOT_HEADERS = {
     "x-ai": "The xAI provider id.",
     "x-compress": "A Content-Encoding token.",
     "x-gzip": "A Content-Encoding token.",
+    "x-python": "A media subtype (text/x-python), registered with that prefix.",
+    "x-sh": "A media subtype (application/x-sh), registered with that prefix.",
+    "x-yaml": "A media subtype (application/x-yaml), registered with that prefix.",
     "x-otari-key-scopes": "An OpenAPI specification extension, a prefix the specification requires.",
 }
 

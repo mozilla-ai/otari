@@ -1,5 +1,6 @@
 """The bootstrap payload is unauthenticated, so it must never carry a secret."""
 
+from collections.abc import Callable
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
@@ -11,6 +12,7 @@ from gateway.api.routes import (
     admin,
     agent_recommenders,
     budgets,
+    file_tree,
     hosted_providers,
     keys,
     models,
@@ -69,10 +71,18 @@ _DECLARED_SURFACES: tuple[Surface, ...] = (
 
 SURFACES: tuple[str, ...] = tuple(surface.name for surface in _DECLARED_SURFACES)
 
+# A surface whose routes are always mounted but answer only while a setting is
+# on, which the dashboard may change at runtime, so a registry feature (fixed
+# at startup) cannot carry it. Published while its switch reads true.
+_SWITCHED_SURFACES: tuple[tuple[Surface, Callable[[GatewayConfig], bool]], ...] = (
+    (file_tree.FILES_SURFACE, lambda config: config.files_api_enabled),
+)
 
-def published_surfaces(enabled_features: tuple[CoreFeature, ...]) -> list[str]:
+
+def published_surfaces(enabled_features: tuple[CoreFeature, ...], config: GatewayConfig) -> list[str]:
     featured = [feature.surface for feature in enabled_features if feature.surface is not None]
-    surfaces = (*_DECLARED_SURFACES, *featured)
+    switched = [surface for surface, switch in _SWITCHED_SURFACES if switch(config)]
+    surfaces = (*_DECLARED_SURFACES, *featured, *switched)
     return sorted({surface.name for surface in surfaces})
 
 
@@ -242,7 +252,7 @@ async def get_bootstrap(
     already learn by trying both credentials against the sign-in endpoint.
     """
     return DeploymentBootstrap(
-        surfaces=published_surfaces(enabled_features),
+        surfaces=published_surfaces(enabled_features, config),
         sign_in_methods=await _sign_in_methods(db, config),
         docs_url=config.docs_url,
         terms_url=config.terms_url,

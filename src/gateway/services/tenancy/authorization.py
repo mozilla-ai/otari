@@ -188,6 +188,16 @@ class WorkspaceAccess:
             self._db, user=user, workspace=workspace, organizations=self._organizations
         )
 
+    async def may_contribute(self, *, user: User, workspace: Workspace) -> bool:
+        """Whether the caller may run things in the workspace: a viewer neither of it nor of its organization."""
+        try:
+            await self._organizations.require_workspace_contributor_access(
+                user=user, organization_id=workspace.organization_id, workspace_id=workspace.id
+            )
+        except NotAuthorizedError:
+            return False
+        return True
+
     async def manages_workspace(self, *, user_id: uuid.UUID, workspace_id: uuid.UUID) -> bool:
         """The same rule as ``has_workspace_management_access``, for a caller holding ids only. A
         workspace that does not exist is managed by nobody.
