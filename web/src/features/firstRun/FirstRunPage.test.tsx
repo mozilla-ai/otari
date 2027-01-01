@@ -757,7 +757,7 @@ describe("the key on the request step", () => {
     created_at: "2026-01-01T00:00:00+00:00",
   }
 
-  it("keeps the minted key when switching it to any user fails, and says so", async () => {
+  it("keeps the minted key when switching it to any user fails", async () => {
     const user = userEvent.setup()
     const gateway = await renderPage(
       { hosted: ["openai"], keySwitchStatus: 500 },
@@ -771,6 +771,9 @@ describe("the key on the request step", () => {
     )
     expect(gateway.calls).toContain(
       `POST /workspaces/${WORKSPACE}/activation/key`,
+    )
+    expect(gateway.calls).toContain(
+      "PATCH /organizations/me/keys/88888888-8888-8888-8888-888888888888",
     )
   })
 

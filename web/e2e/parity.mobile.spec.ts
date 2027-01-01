@@ -37,10 +37,17 @@ const PAGES = [
     route: "/",
     heading: "Activity",
     // The figures and the breakdown table are the widest rows on the page.
-    ready: (page: Page) =>
-      expect(
-        page.getByRole("main").getByRole("heading", { name: "Activity" }),
-      ).toBeVisible(),
+    ready: async (page: Page) => {
+      const main = page.getByRole("main")
+      await expect(
+        main
+          .getByText(/^Spent(, \d+ days| this month)$/)
+          .locator("xpath=following-sibling::span[1]"),
+      ).toHaveText(/^\$/)
+      await expect(
+        main.locator('[aria-label^="Spend by "] li[data-key]').first(),
+      ).toBeVisible()
+    },
   },
   {
     route: "/traces",

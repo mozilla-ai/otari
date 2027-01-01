@@ -30,8 +30,7 @@ const DISCOVERABLE = {
 }
 
 // The catalog route's shape: folded by model, each carrying the selectors that
-// serve it. An alias is a display name rather than a selector a provider
-// answers to, so it is not among them.
+// serve it. `fast` is a bare alias, which the picker must not offer.
 const CATALOG = {
   default_pricing: false,
   defaults_as_of: null,
@@ -41,7 +40,7 @@ const CATALOG = {
     {
       id: "openai/gpt-5-mini",
       name: "GPT-5 mini",
-      selectors: ["openai:gpt-5-mini"],
+      selectors: ["openai:gpt-5-mini", "fast"],
     },
   ],
 }

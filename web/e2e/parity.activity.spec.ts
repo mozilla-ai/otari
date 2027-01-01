@@ -111,11 +111,14 @@ test.describe("activity log", () => {
     // The unpriced model carries both the succeeding and the failing rows.
     await expect(rows(page)).toHaveCount(COUNTS.unpriced + COUNTS.errors)
 
-    // Filters intersect rather than replace: this user owns those same rows, so
-    // adding them must not change the count, while a user who owns none empties it.
-    await addFilterValue(page, "User", PARITY.users.light)
-    await expect(rows(page)).toHaveCount(COUNTS.unpriced + COUNTS.errors)
+    // Filters intersect: the heavy user owns none of these rows. A second user
+    // widens the User filter to the light user, who owns all of them.
     await addFilterValue(page, "User", PARITY.users.heavy)
+    await expect(
+      page.getByText("No requests match these filters."),
+    ).toBeVisible()
+    await expect(rows(page)).toHaveCount(0)
+    await addFilterValue(page, "User", PARITY.users.light)
     await expect(rows(page)).toHaveCount(COUNTS.unpriced + COUNTS.errors)
 
     // Clear all drops the shared filters (model, user, key, status) in one press.

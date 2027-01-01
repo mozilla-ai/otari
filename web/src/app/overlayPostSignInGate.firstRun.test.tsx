@@ -414,7 +414,7 @@ describe("PostSignInGate, a narrow window", () => {
     expect(screen.queryByRole("region", { name: "Command" })).toBeNull()
     expect(screen.queryByText(/OTARI_API_KEY/)).toBeNull()
     expect(screen.queryByText(/curl /)).toBeNull()
-    // Two dots, not three: the fork is a computer's.
+    expect(screen.getByRole("img", { name: "Step 3 of 3" })).toBeInTheDocument()
     expect(screen.queryByText("What will you use Otari for?")).toBeNull()
   })
 

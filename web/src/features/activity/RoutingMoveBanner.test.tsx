@@ -1,6 +1,7 @@
 import { screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { useRequestGroups } from "@/shared/api/usage"
 import { entry, listRequested, mockApi, renderPage } from "@/tests/activity"
 import { flushRouter } from "@/tests/router"
 import { ActivityPage } from "./ActivityPage"
@@ -42,6 +43,10 @@ const failed = entry({
   cost: null,
   timestamp: "2026-12-17T13:46:32.000Z",
 })
+
+function LookupStatus() {
+  return <p>lookup: {useRequestGroups(["grp-9"]).status}</p>
+}
 
 describe("RoutingMoveBanner", () => {
   it("keeps the failed attempt open when its time window changes", async () => {
@@ -85,8 +90,14 @@ describe("RoutingMoveBanner", () => {
   it("avoids blaming the first provider and keeps prices, with no link, when the lookup fails", async () => {
     const { mock } = mockApi({ groupRows: [] })
     mock.mockImplementation(async () => new Response("boom", { status: 500 }))
-    renderPage(<RoutingMoveBanner entry={served} />)
+    renderPage(
+      <>
+        <RoutingMoveBanner entry={served} />
+        <LookupStatus />
+      </>,
+    )
     await flushRouter()
+    await screen.findByText("lookup: error")
 
     expect(
       screen.getByText("Fireworks AI answered after routing moved on"),
@@ -102,11 +113,15 @@ describe("RoutingMoveBanner", () => {
   it("offers no link on a pinned request, which failed nowhere", async () => {
     mockApi({ groupRows: [failed, served] })
     renderPage(
-      <RoutingMoveBanner
-        entry={{ ...served, routing_move: "pinned", attempt_position: 1 }}
-      />,
+      <>
+        <RoutingMoveBanner
+          entry={{ ...served, routing_move: "pinned", attempt_position: 1 }}
+        />
+        <LookupStatus />
+      </>,
     )
     await flushRouter()
+    await screen.findByText("lookup: success")
 
     expect(screen.getByText("Stayed on Fireworks AI")).toBeInTheDocument()
     expect(screen.queryByRole("link")).not.toBeInTheDocument()

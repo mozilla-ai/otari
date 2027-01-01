@@ -42,11 +42,13 @@ function typeCounts(models: OrgProviderModel[]): Record<string, number> {
 
 function mockApi(opts: MockOpts = {}) {
   const models = opts.models ?? [orgProviderModel()]
-  const requests: { url: string; method: string }[] = []
+  const requests: { url: string; method: string; body: unknown }[] = []
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input)
     const method = (init?.method ?? "GET").toUpperCase()
-    requests.push({ url, method })
+    const body =
+      typeof init?.body === "string" ? JSON.parse(init.body) : undefined
+    requests.push({ url, method, body })
 
     if (url.includes("/organizations/me/pricing/")) {
       return new Response(null, { status: 204 })
@@ -190,8 +192,9 @@ describe("ProviderModelsPanel", () => {
     const table = await screen.findByRole("grid", {
       name: "Models on Production",
     })
-    expect(within(table).queryByText("$0")).toBeNull()
-    expect(within(table).getAllByText("—").length).toBeGreaterThan(0)
+    expect(within(table).queryByText("$0.00")).toBeNull()
+    // Input, output, cache read and cache write.
+    expect(within(table).getAllByText("—")).toHaveLength(4)
   })
 
   it("names the unit of a rate that is not per token", async () => {
@@ -450,11 +453,11 @@ describe("ProviderModelsPanel", () => {
 
     await waitFor(() => {
       expect(
-        requests.some(
+        requests.find(
           (request) =>
             request.method === "PATCH" && request.url.includes("/models/"),
-        ),
-      ).toBe(true)
+        )?.body,
+      ).toEqual({ enabled: false })
     })
   })
 

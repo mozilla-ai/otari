@@ -428,11 +428,11 @@ describe("ContextMapView in a narrow panel", () => {
   afterEach(() => vi.unstubAllGlobals())
 
   it("writes the shorter category on a block too narrow for its title", () => {
-    measuredAt(280)
+    measuredAt(400)
     render(<ContextMapView map={estimated()} />)
     const map = screen.getByRole("group", { name: "Context window map" })
 
     const tools = within(map).getByRole("button", { name: /^Tool definitions/ })
-    expect(tools.textContent).not.toContain("Tool definitions")
+    expect(tools.textContent).toBe("Tools")
   })
 })

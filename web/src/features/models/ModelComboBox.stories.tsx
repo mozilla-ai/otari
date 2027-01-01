@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite"
 import { useState } from "react"
 import { API_ROOT } from "@/shared/api/client"
+import { catalogModelSummary, catalogResponse } from "@/tests/fixtures"
 import { ModelComboBox } from "./ModelComboBox"
 
 /**
@@ -155,7 +156,7 @@ export const LargeCatalog: Story = {
 }
 
 /**
- * `source="catalog"` reads GET /v1/models instead, for a form a tenant fills in:
+ * `source="catalog"` reads GET /v1/catalog/models instead, for a form a tenant fills in:
  * the discovery endpoint is a deployment-operator read, so an organization admin
  * would be refused it and see an empty list. The catalog also lists aliases and
  * routing policies under a bare display name, and those are left out here: they
@@ -164,21 +165,21 @@ export const LargeCatalog: Story = {
 export const OverTheCatalog: Story = {
   parameters: {
     api: {
-      [`${API_ROOT}/models`]: {
-        object: "list",
-        data: [
-          "openai:gpt-4o",
-          "anthropic:claude-sonnet-4-5",
-          "mistral:mistral-small",
-          "fast",
-        ].map((id) => ({
-          id,
-          object: "model",
-          created: 0,
-          owned_by: id.split(":")[0],
-          pricing_source: "none",
-        })),
-      },
+      [`${API_ROOT}/catalog/models`]: catalogResponse([
+        catalogModelSummary({
+          id: "openai/gpt-4o",
+          selectors: ["openai:gpt-4o"],
+        }),
+        catalogModelSummary({
+          id: "anthropic/claude-sonnet-4-5",
+          selectors: ["anthropic:claude-sonnet-4-5"],
+        }),
+        catalogModelSummary({
+          id: "mistral/mistral-small",
+          selectors: ["mistral:mistral-small"],
+        }),
+        catalogModelSummary({ id: "fast", selectors: ["fast"] }),
+      ]),
     },
   },
   args: { source: "catalog", label: "Model key" },

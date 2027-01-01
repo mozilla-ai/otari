@@ -4,6 +4,7 @@ import { useState } from "react"
 
 import type { OrganizationPricingOverride } from "@/client"
 import { API_ROOT } from "@/shared/api/client"
+import { catalogModelSummary, catalogResponse } from "@/tests/fixtures"
 
 import { PricingOverrideDialog } from "./PricingOverrideDialog"
 
@@ -53,6 +54,16 @@ const EXISTING: OrganizationPricingOverride[] = [
 // What the model-key picker offers. The catalog rather than discovery, because
 // this dialog answers to an organization admin who is refused the
 // deployment-operator read; `fast` is an alias, and is left out of the list.
+const OFFERED = catalogResponse(
+  [
+    "openai:gpt-4o-mini",
+    "anthropic:claude-haiku-4-5",
+    "anthropic:claude-sonnet-5",
+    "fast",
+  ].map((id) => catalogModelSummary({ id, selectors: [id] })),
+)
+
+// The discovery read, which the dialog asks which models the deployment supplies.
 const CATALOG = {
   object: "list",
   data: [
@@ -116,7 +127,12 @@ const meta = {
     existing: EXISTING,
     onSaved: () => {},
   },
-  parameters: { api: { [`${API_ROOT}/models`]: CATALOG } },
+  parameters: {
+    api: {
+      [`${API_ROOT}/models`]: CATALOG,
+      [`${API_ROOT}/catalog/models`]: OFFERED,
+    },
+  },
 } satisfies Meta<typeof PricingOverrideDialog>
 
 export default meta
@@ -178,6 +194,7 @@ export const DeploymentSuppliedModel: Story = {
   parameters: {
     api: {
       [`${API_ROOT}/models`]: CATALOG_WITH_A_MANAGED_MODEL,
+      [`${API_ROOT}/catalog/models`]: OFFERED,
       [`${API_ROOT}/organizations/me`]: TENANT_CONTEXT,
     },
   },

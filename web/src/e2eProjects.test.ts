@@ -42,7 +42,9 @@ describe("the Playwright project list", () => {
       scripts["e2e:lines"],
       scripts["e2e:docs"],
       scripts["e2e:screenshots"],
-    ].join(" ")
+    ]
+      .join(" ")
+      .split(/\s+/)
     expect(runners, `no e2e script runs the "${name}" project`).toContain(
       `--project=${name}`,
     )

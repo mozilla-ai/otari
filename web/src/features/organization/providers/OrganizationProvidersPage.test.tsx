@@ -1180,9 +1180,12 @@ describe("OrganizationProvidersPage", () => {
     await pressRowAction(user, "Make default provider")
 
     await waitFor(() => {
-      expect(requests.some((request) => request.url.endsWith("/default"))).toBe(
-        true,
-      )
+      expect(
+        requests.some(
+          (request) =>
+            request.method === "POST" && request.url.endsWith("/default"),
+        ),
+      ).toBe(true)
     })
   })
 

@@ -14,6 +14,7 @@ import {
 import { UpdateCheckPrompt } from "@/features/updateCheck/UpdateCheckPrompt"
 import { useWorkspaceActivation } from "@/shared/api/activation"
 import { API_ROOT } from "@/shared/api/client"
+import { useDeploymentOperator } from "@/shared/api/organizations"
 import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import {
@@ -102,11 +103,15 @@ function GuidePoll() {
   return null
 }
 
+function OperatorAnswer() {
+  return <p>membership: {useDeploymentOperator().answer}</p>
+}
+
 function renderPrompt(surfaces?: string[], withGuide = false) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <DeploymentProvider
         value={bootstrap(surfaces === undefined ? {} : { surfaces })}
@@ -114,10 +119,12 @@ function renderPrompt(surfaces?: string[], withGuide = false) {
         <SelectedWorkspaceProvider>
           <UpdateCheckPrompt />
           {withGuide ? <GuidePoll /> : null}
+          <OperatorAnswer />
         </SelectedWorkspaceProvider>
       </DeploymentProvider>
     </QueryClientProvider>,
   )
+  return Object.assign(view, { client })
 }
 
 const TITLE = "Get alerts for security fixes and new releases?"
@@ -176,7 +183,7 @@ describe("UpdateCheckPrompt", () => {
   })
 
   it("closing without answering answers nothing, and snoozes the question for a week", async () => {
-    const { answers } = mockApi(updateCheckStatus())
+    const { answers, fetchMock } = mockApi(updateCheckStatus())
     const user = userEvent.setup()
     const first = renderPrompt()
 
@@ -189,12 +196,18 @@ describe("UpdateCheckPrompt", () => {
     expect(answers).toEqual([])
 
     first.unmount()
+    // The last read the question waits on, so its answer is what could open it.
+    const activationReads = () =>
+      fetchMock.mock.calls.filter(([url]) =>
+        String(url).endsWith("/activation"),
+      ).length
+    const readsBefore = activationReads()
     const later = renderPrompt()
-    await waitFor(() =>
-      expect(
-        later.container.ownerDocument.querySelector("[role=dialog]"),
-      ).toBeNull(),
-    )
+    await waitFor(() => {
+      expect(activationReads()).toBeGreaterThan(readsBefore)
+      expect(later.client.isFetching()).toBe(0)
+    })
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
 
     // A week on, the snooze has run out and the question comes back.
     later.unmount()
@@ -412,7 +425,7 @@ describe("UpdateCheckPrompt", () => {
     const { fetchMock } = mockApi(updateCheckStatus())
     renderPrompt(["settings"])
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    await screen.findByText("membership: operator")
     expect(
       fetchMock.mock.calls.some(([url]) =>
         String(url).endsWith(`${API_ROOT}/update-check`),

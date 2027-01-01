@@ -1,6 +1,7 @@
 import { screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import { useRequestGroups } from "@/shared/api/usage"
 import { entry, mockApi, renderPage } from "@/tests/activity"
 import { flushRouter } from "@/tests/router"
 import { RecoveredNote } from "./RecoveredNote"
@@ -30,6 +31,17 @@ const served = entry({
   cost: 0.00043,
 })
 
+function LookupStatus() {
+  return <p>lookup: {useRequestGroups(["grp-1"]).status}</p>
+}
+
+const noteAndLookup = (
+  <>
+    <RecoveredNote entry={limited} />
+    <LookupStatus />
+  </>
+)
+
 describe("RecoveredNote", () => {
   it("says which provider answered without assuming delivery", async () => {
     mockApi({ groupRows: [limited, served] })
@@ -48,8 +60,9 @@ describe("RecoveredNote", () => {
 
   it("says nothing when no attempt of the request was served", async () => {
     mockApi({ groupRows: [limited, { ...served, status: "error" }] })
-    renderPage(<RecoveredNote entry={limited} />)
+    renderPage(noteAndLookup)
     await flushRouter()
+    await screen.findByText("lookup: success")
 
     expect(
       screen.queryByText(/answered the fallback attempt/),
@@ -59,8 +72,9 @@ describe("RecoveredNote", () => {
   it("says nothing when the request's rows cannot be read", async () => {
     const { mock } = mockApi({ groupRows: [] })
     mock.mockImplementation(async () => new Response("boom", { status: 500 }))
-    renderPage(<RecoveredNote entry={limited} />)
+    renderPage(noteAndLookup)
     await flushRouter()
+    await screen.findByText("lookup: error")
 
     expect(
       screen.queryByText(/answered the fallback attempt/),

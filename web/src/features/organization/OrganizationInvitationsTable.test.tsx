@@ -440,7 +440,7 @@ describe("OrganizationInvitationsTable", () => {
     expect(await screen.findByText(/already answered/)).toBeInTheDocument()
 
     await actor.keyboard("{Escape}")
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
 
     await pressRowAction(
       actor,
@@ -480,7 +480,7 @@ describe("OrganizationInvitationsTable", () => {
         ),
       ).toBe(true),
     )
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
   })
 
   it("names who sent the invitation, and says so when that account is gone", async () => {

@@ -114,12 +114,27 @@ describe("MaintenanceModeCard", () => {
     expect(screen.getByText(/does not touch the API/)).toBeInTheDocument()
   })
 
-  it("surfaces a refusal rather than silently leaving the switch where it was", async () => {
+  it("says so when the freeze cannot be read", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       jsonResponse({ detail: "Database error" }, 500),
     )
     renderCard()
 
     expect(await screen.findByText(/Database error/)).toBeInTheDocument()
+  })
+
+  it("surfaces a refused change and leaves the switch where it was", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) =>
+      (init?.method ?? "GET").toUpperCase() === "PATCH"
+        ? jsonResponse({ detail: "Database error" }, 500)
+        : jsonResponse({ enabled: false }),
+    )
+    const user = userEvent.setup()
+    renderCard()
+
+    await user.click(await screen.findByRole("switch", { name: SWITCH }))
+
+    expect(await screen.findByText(/Database error/)).toBeInTheDocument()
+    expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "false")
   })
 })

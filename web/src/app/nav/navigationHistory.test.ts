@@ -90,6 +90,7 @@ describe("rail location memory", () => {
     expect(lastLocation("organization", showsEverything)).toEqual({
       to: "/budgets",
     })
+    expect(lastLocation("deployment", showsEverything)).toBeUndefined()
   })
 
   it("drops a stored value that is no longer a destination", () => {

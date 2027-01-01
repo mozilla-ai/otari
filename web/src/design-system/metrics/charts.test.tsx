@@ -327,7 +327,8 @@ describe("ChartTooltip", () => {
         formatLabel={(iso) => iso.slice(0, 10)}
         payload={[
           { value: 10, name: "Succeeded", color: "#111" },
-          { value: 0, name: "Failed", color: "#222" },
+          { value: 5, name: "Retried", color: "#222" },
+          { value: 0, name: "Failed", color: "#333" },
         ]}
         formatValue={(v) => String(v)}
         showTotal
@@ -335,8 +336,10 @@ describe("ChartTooltip", () => {
     )
     expect(screen.getByText("2025-07-20")).toBeInTheDocument()
     expect(screen.getByText("Succeeded")).toBeInTheDocument()
-    // The zero series row is hidden in a stack; the total still sums all rows.
+    // The zero series row is hidden in a stack.
     expect(screen.queryByText("Failed")).toBeNull()
-    expect(screen.getByText("Total")).toBeInTheDocument()
+    expect(screen.getByText("Total").parentElement).toHaveTextContent(
+      /^Total15$/,
+    )
   })
 })
