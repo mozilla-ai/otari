@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import NamedTuple, Never
 
-from sqlalchemy import String, and_, cast, delete, func, or_, select
+from sqlalchemy import String, and_, cast, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
@@ -148,6 +148,33 @@ async def provision_attribution_users(db: AsyncSession, user_ids: Sequence[str])
         except IntegrityError:
             continue
     return await live_attribution_user_ids(db, user_ids)
+
+
+async def retime_budget_users(
+    db: AsyncSession | UnitOfWork,
+    budget_id: str,
+    *,
+    budget_started_at: datetime | None,
+    next_budget_reset_at: datetime | None,
+) -> None:
+    """Set the reset schedule on the budget's users, leaving counters untouched.
+
+    A user whose period has already ended is skipped: their reset is still due, and the next request
+    applies it and puts them on the new cadence.
+    """
+    values: dict[str, datetime | None] = {"next_budget_reset_at": next_budget_reset_at}
+    if budget_started_at is not None:
+        values["budget_started_at"] = budget_started_at
+    session = session_for(db) if isinstance(db, UnitOfWork) else db
+    await session.execute(
+        update(User)
+        .where(
+            User.budget_id == budget_id,
+            or_(User.next_budget_reset_at.is_(None), User.next_budget_reset_at > datetime.now(UTC)),
+        )
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
 
 
 async def attribution_spend(db: AsyncSession, user_ids: Sequence[str]) -> dict[str, User]:
