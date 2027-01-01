@@ -22,6 +22,7 @@ from gateway.services.providers import owned_endpoint_http_client
 from gateway.services.tools import ResolvedFetch, build_web_provider_client
 from gateway.services.tools._web_fetch import FetchFailure, fetch_page
 from gateway.services.tools._web_provider_client import web_provider_client_for
+from gateway.services.web_retrieval_network import PinnedAsyncHTTPTransport
 from gateway.services.web_retrieval_policy import DomainPolicy
 
 
@@ -131,8 +132,18 @@ async def test_the_owned_endpoint_client_keeps_no_cookie() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("api_base", ["https://10.0.0.7/v1", "https://169.254.169.254/v1"])
-async def test_a_fetch_on_a_tenants_internal_endpoint_is_refused_at_the_call(api_base: str) -> None:
+async def test_a_fetch_on_a_tenants_internal_endpoint_is_refused_at_the_call(
+    api_base: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     sent: list[httpx.Request] = []
+    dialed: list[str] = []
+    dial = PinnedAsyncHTTPTransport.handle_async_request
+
+    async def record_dial(transport: PinnedAsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+        dialed.append(str(request.url))
+        return await dial(transport, request)
+
+    monkeypatch.setattr(PinnedAsyncHTTPTransport, "handle_async_request", record_dial)
 
     def handler(request: httpx.Request) -> httpx.Response:
         sent.append(request)
@@ -163,3 +174,4 @@ async def test_a_fetch_on_a_tenants_internal_endpoint_is_refused_at_the_call(api
 
     assert isinstance(outcome, FetchFailure)
     assert sent == []
+    assert dialed == []

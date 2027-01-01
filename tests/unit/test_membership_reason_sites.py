@@ -131,21 +131,24 @@ def test_every_membership_status_write_is_classified_by_the_status_it_writes() -
 def test_only_the_suspending_helper_writes_a_suspended_status() -> None:
     """A plain update may not write ``suspended``, because it names no reason."""
     offenders = []
-    for site, node in _calls_to("_update_membership"):
-        if site.endswith(":_suspend_membership"):
+    for site in {site for site, _ in _calls_to("_update_membership")}:
+        path, _, function = site.partition(":")
+        if function == "_suspend_membership":
             continue
-        written = {
-            value.value
-            for argument in node.args
-            if isinstance(argument, ast.Dict)
-            for value in argument.values
-            if isinstance(value, ast.Constant)
+        # The whole function, since the status can be built before the call that writes it.
+        mentioned = {
+            value
+            for scope in ast.walk(ast.parse((_GATEWAY / path).read_text()))
+            if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) and scope.name == function
+            for node in ast.walk(scope)
+            for value in (getattr(node, "value", None), getattr(node, "id", None), getattr(node, "attr", None))
+            if isinstance(value, str)
         }
-        if _SUSPENDED in written:
+        if any(value == _SUSPENDED or "SUSPENDED" in value for value in mentioned):
             offenders.append(site)
     assert offenders == [], (
-        f"These sites write a suspended status without naming a reason: {offenders}. "
-        "Call _suspend_membership instead, which requires one."
+        f"These functions update a membership and mention the suspended status: {offenders}. "
+        "To suspend, call _suspend_membership, which requires a reason; to read the status, do it in another function."
     )
 
 

@@ -336,16 +336,23 @@ async def test_too_many_redirects_an_oversized_body_and_an_http_start_are_refuse
         return httpx.Response(302, headers={"location": f"https://example.com/{next(hops)}"})
 
     def huge(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=b"\x89PNG\r\n\x1a\n" + b"\x00" * (300 * 1024))
+        return httpx.Response(200, content=_png((0, 0, 0, 255)) + b"\x00" * logos.MAX_LOGO_BYTES)
 
     answers = {"example.com": "93.184.216.34"}
     for handler in (loop, huge):
         fetcher = _fetcher(httpx.MockTransport(handler), answers)
         assert await fetcher.fetch("https://example.com/favicon.ico") is None
         await fetcher.aclose()
-    fetcher = _fetcher(httpx.MockTransport(huge), answers)
+    dialed: list[str] = []
+
+    def served(request: httpx.Request) -> httpx.Response:
+        dialed.append(request.headers["host"])
+        return httpx.Response(200, content=_png((0, 0, 0, 255)))
+
+    fetcher = _fetcher(httpx.MockTransport(served), answers)
     assert await fetcher.fetch("http://example.com/favicon.ico") is None
     await fetcher.aclose()
+    assert dialed == []
 
 
 def _request(query: str = "", headers: dict[str, str] | None = None) -> Request:

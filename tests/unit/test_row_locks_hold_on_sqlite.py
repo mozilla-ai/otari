@@ -312,8 +312,11 @@ def _reached_on_sqlite(
                 continue
             kind = _reaches_the_database(inner, carriers)
             if kind is None:
-                continue
-            if kind == "write" and id(inner) not in awaited:
+                # An awaited helper may read, and the scan cannot look inside it.
+                if id(inner) not in awaited:
+                    continue
+                kind = "read"
+            elif kind == "write" and id(inner) not in awaited:
                 kind = "read"
             found.append((inner.lineno, inner.col_offset, kind, certain and id(inner) not in chosen))
 
@@ -475,7 +478,7 @@ def _reaches_the_database(node: ast.Call, carriers: set[str]) -> str | None:
 def _arguments_reach_the_database(node: ast.Call, carriers: set[str]) -> bool:
     """Whether this call's own arguments reach the database, which they do before the call does."""
     return any(
-        isinstance(inner, ast.Call) and _reaches_the_database(inner, carriers) is not None
+        isinstance(inner, ast.Await) or (isinstance(inner, ast.Call) and _reaches_the_database(inner, carriers))
         for argument in [*node.args, *(keyword.value for keyword in node.keywords)]
         for inner in ast.walk(argument)
     )
@@ -566,6 +569,18 @@ FOOLS_A_WEAKER_RULE = {
     "an object staged before the read and never flushed": """
         async def lock(self, key):
             self.db.add(Model(id=key))
+            return (await self.db.execute(select(Model).with_for_update())).scalar_one()
+    """,
+    "a read a helper makes before the write": """
+        async def lock(self, key):
+            row = await self._load(key)
+            await self.db.execute(delete(Model).where(false()))
+            await self.db.execute(select(Model).with_for_update())
+            return row
+    """,
+    "a helper read inside the write's own arguments": """
+        async def lock(self, key):
+            await self.db.execute(delete(Model).where(Model.id == await self._load(key)))
             return (await self.db.execute(select(Model).with_for_update())).scalar_one()
     """,
     "a write that only the PostgreSQL branch issues": """

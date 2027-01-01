@@ -291,7 +291,8 @@ def test_config_view_redacts_url_credentials() -> None:
     assert by_key["sandbox_url"] == "https://svc:***@sandbox.internal"
     assert "tok3n" not in str(by_key["sandbox_url"])
     # A credential-free URL (the sqlite default) is left untouched.
-    assert GatewayConfig().database_url.startswith("sqlite:///")
+    plain = _config_fields(GatewayConfig(database_url="sqlite:///./otari.db"))
+    assert {field.key: field.value for field in plain}["database_url"] == "sqlite:///./otari.db"
 
 
 def test_config_view_redacts_the_search_url_credentials() -> None:

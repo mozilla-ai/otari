@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from gateway.core.config import GatewayConfig
-from gateway.core.database import init_db, reset_db
+from gateway.core.database import init_db, reset_db, translate_timeout_error
 from gateway.models.usage import UsageLog
 from gateway.services import log_writer as log_writer_module
 from gateway.services.log_writer import BatchLogWriter, SingleLogWriter
@@ -85,6 +85,8 @@ async def test_metering_pool_is_a_separate_engine_on_postgres() -> None:
         assert database._log_engine is not database._engine
         assert database._log_engine.url == database._engine.url  # type: ignore[union-attr]
         assert database._log_engine.pool._max_overflow == 0  # type: ignore[attr-defined]
+        for engine in (database._engine, database._log_engine):
+            assert event.contains(engine.sync_engine, "handle_error", translate_timeout_error)  # type: ignore[union-attr]
     finally:
         reset_db()
 

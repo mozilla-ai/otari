@@ -58,12 +58,27 @@ def test_naming_no_env_file_reads_none_of_this_repositorys(tmp_path: Path, monke
     # Dotenv resolves a path of its own from the file of whoever called it, so a
     # caller inside this repository finds this repository's env file whatever
     # directory it is working in. The guard resolves the path itself instead.
+    stand_in = tmp_path / ".env"
+    stand_in.write_text("OTARI_STAND_IN=from-the-repositorys-own-file\n", encoding="utf-8")
+    monkeypatch.setattr(conftest, "REPOSITORY_ENV_FILE", stand_in)
+    # Registered with monkeypatch, so a value the load leaks is removed afterwards.
+    monkeypatch.setenv("OTARI_STAND_IN", "")
+    monkeypatch.delenv("OTARI_STAND_IN")
     monkeypatch.chdir(tmp_path)
+    read: list[object] = []
+
+    def read_env_file(path: object, **_: object) -> bool:
+        read.append(path)
+        return True
+
+    monkeypatch.setattr(conftest, "read_env_file", read_env_file)
     before = {name for name in os.environ if is_hidden_env_name(name)}
     # Through the module's own binding, which is the one the suite rebinds.
     guarded_load_dotenv = vars(config_module)["load_dotenv"]
 
     assert guarded_load_dotenv() is False
+    assert guarded_load_dotenv(stand_in) is False
+    assert read == []
     assert {name for name in os.environ if is_hidden_env_name(name)} == before
 
 

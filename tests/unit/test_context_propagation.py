@@ -10,12 +10,14 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
+from opentelemetry import context as otel_context
 from opentelemetry import propagate, trace
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import TracerProvider
 from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
-from gateway.context_propagation import extract_trace_context
+from gateway.context_propagation import TraceContextPropagationMiddleware, extract_trace_context
 from gateway.core.config import GatewayConfig
 from gateway.main import create_app
 
@@ -209,29 +211,23 @@ def test_streaming_response_span_inherits_traceparent(tmp_path: Path) -> None:
     assert response.text == incoming_trace_id
 
 
-def test_context_is_detached_after_request_completes(tmp_path: Path) -> None:
-    app = create_app(_test_config(tmp_path, accept_incoming_trace_context=True))
-    provider = TracerProvider()
-    tracer = provider.get_tracer(__name__)
-
-    @app.get("/test-context-isolation")
-    async def generate_trace_span() -> dict[str, str]:
-        with tracer.start_as_current_span("request_span") as span:
-            return {"trace_id": format(span.get_span_context().trace_id, "032x")}
-
+@pytest.mark.asyncio
+async def test_context_is_detached_after_request_completes() -> None:
     incoming_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
-    with TestClient(app) as client:
-        first_response = client.get(
-            "/test-context-isolation",
-            headers={"traceparent": f"00-{incoming_trace_id}-00f067aa0ba902b7-01"},
-        )
-        second_response = client.get("/test-context-isolation")
+    seen: list[int] = []
 
-    assert first_response.status_code == 200
-    assert first_response.json()["trace_id"] == incoming_trace_id
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        seen.append(trace.get_current_span().get_span_context().trace_id)
 
-    assert second_response.status_code == 200
-    assert second_response.json()["trace_id"] != incoming_trace_id
+    scope = {"type": "http", "headers": [(b"traceparent", f"00-{incoming_trace_id}-00f067aa0ba902b7-01".encode())]}
+    before = otel_context.get_current()
+    middleware = TraceContextPropagationMiddleware(app)
+    # Awaited in this task, since a server gives each request a copy of the context that hides a leak.
+    await middleware(scope, Mock(), Mock())
+    assert otel_context.get_current() == before
+
+    await middleware({"type": "http", "headers": []}, Mock(), Mock())
+    assert seen == [int(incoming_trace_id, 16), 0]
 
 
 def test_trace_context_propagation_disabled_by_default(tmp_path: Path) -> None:

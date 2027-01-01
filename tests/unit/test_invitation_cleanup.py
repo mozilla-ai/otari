@@ -193,5 +193,6 @@ async def test_poll_runs_the_step_again_while_a_batch_fills(
     with pytest.raises(asyncio.CancelledError):
         await _poll(lambda uow: cleanup, interval=1.0)  # type: ignore[arg-type,return-value]
 
-    # Two full batches ran back to back before the step said a short one meant it was done.
     assert cleanup.calls == 4
+    # One wait before the three batches and one after them.
+    assert poll_without_a_database == [1.0, 1.0]

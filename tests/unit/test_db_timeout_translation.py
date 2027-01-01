@@ -54,7 +54,7 @@ def engine(tmp_path: Path) -> Any:
     reset_db()
 
 
-def test_the_listener_is_installed_on_every_engine(engine: Any) -> None:
+def test_the_listener_is_installed_on_the_request_engine(engine: Any) -> None:
     assert event.contains(engine.sync_engine, "handle_error", translate_timeout_error)
 
 

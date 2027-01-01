@@ -111,6 +111,9 @@ def test_the_diff_budget_stops_at_a_whole_file(tmp_path: Path, monkeypatch: pyte
     assert len(shown) <= hook_cli._HOOK_JUDGE_MAX_DIFF_CHARS
     assert "... (diff truncated)" not in diff
     assert "+++ b/file_00.py" in shown
+    count = shown.count("diff --git ")
+    whole = "".join(hook_cli._hook_render_untracked_file(repo, f"file_{i:02d}.py") for i in range(count))
+    assert shown.rstrip("\n") == whole.rstrip("\n")
     assert "file_19.py" in note
 
 

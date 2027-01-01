@@ -8,7 +8,7 @@ from fastapi import Request
 
 from gateway.api.deps import get_config, reset_config, set_config
 from gateway.core.config import GatewayConfig
-from gateway.core.database import reset_db
+from gateway.core.database import init_db, reset_db
 
 
 def _request_without_app_config() -> Request:
@@ -60,6 +60,13 @@ def test_two_apps_hold_independent_configs() -> None:
 def test_reset_db_allows_reinit() -> None:
     from gateway.core import database
 
+    # Only PostgreSQL has a second engine. Nothing connects.
+    config = GatewayConfig(database_url="postgresql+asyncpg://u:p@localhost:5432/db", auto_migrate=False)
+    init_db(config)
+    first = database._engine
+    assert first is not None
+    assert database._log_engine is not None
+
     reset_db()
 
     assert database._engine is None
@@ -68,3 +75,8 @@ def test_reset_db_allows_reinit() -> None:
     # or a re-init leaves the usage-log writer bound to a disposed one.
     assert database._log_engine is None
     assert database._LogSessionLocal is None
+
+    init_db(config)
+    assert database._engine is not None
+    assert database._engine is not first
+    reset_db()

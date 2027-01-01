@@ -383,7 +383,7 @@ def test_the_task_only_hook_reports_and_reads_no_guardrail(tmp_path: Path, isola
 def test_the_hook_reports_nothing_by_default(tmp_path: Path, isolated_home: Path) -> None:
     root = _repo(tmp_path / "work")
 
-    _hook({"hook_event_name": "PreToolUse", "cwd": str(root), "session_id": _SESSION}, "--task-only", env={})
+    _hook({"hook_event_name": "PreToolUse", "cwd": str(root), "session_id": _SESSION}, "--task-only", env=_NAMED)
 
     assert _queued(isolated_home) == []
 

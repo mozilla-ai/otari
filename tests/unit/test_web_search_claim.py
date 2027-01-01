@@ -266,6 +266,7 @@ def _pinned_claims(
     fetch_header: str | None = None,
     intercept: bool = False,
     provider: str = "anthropic",
+    default_search_auto: bool = False,
 ) -> set[str]:
     """What Otari runs on one candidate, with the workspace pins given."""
 
@@ -281,6 +282,7 @@ def _pinned_claims(
             config=config,
             uniform=False,
             resolve_executors=executors,
+            default_search_auto=default_search_auto,
         )
     )
     (decided,) = decide_candidate_tools(declarations, providers=[provider], dialect=Dialect.MESSAGES)
@@ -303,7 +305,10 @@ def test_each_tool_has_its_own_pin() -> None:
 
 
 def test_a_provider_pin_forwards_what_the_header_would_have_claimed() -> None:
-    assert _pinned_claims([ANTHROPIC_DATED], search_pin=CodeExecutor.PROVIDER) == set()
+    claimed = _pinned_claims(
+        [ANTHROPIC_DATED], search_pin=CodeExecutor.PROVIDER, provider="mistral", default_search_auto=True
+    )
+    assert claimed == set()
 
 
 @pytest.mark.parametrize(

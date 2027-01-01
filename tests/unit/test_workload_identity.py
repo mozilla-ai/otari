@@ -398,14 +398,30 @@ async def test_a_private_issuer_may_be_allowed_but_never_over_http() -> None:
         await validate_federation_url("http://10.0.0.1/keys", allow_private_hosts=True)
 
 
+def _record_private_host_settings(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    built: list[bool] = []
+
+    def transport(*, allow_private_hosts: bool) -> CheckedFederationTransport:
+        built.append(allow_private_hosts)
+        return CheckedFederationTransport(allow_private_hosts=False)
+
+    monkeypatch.setattr("gateway.services.api_keys._federation.CheckedFederationTransport", transport)
+    return built
+
+
 @pytest.mark.asyncio
-async def test_the_verifier_fetches_with_the_configured_private_host_setting() -> None:
-    """The default fetcher refuses a private JWKS address unless the verifier was built allowing it."""
+async def test_the_verifier_fetches_with_the_configured_private_host_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default fetcher is built with the verifier's own private host setting."""
     issuer = [FederationIssuer(issuer=ISSUER, jwks_uri="https://10.0.0.1/keys")]
+
+    built = _record_private_host_settings(monkeypatch)
 
     with pytest.raises(FederationUnavailableError):
         await FederatedTokenVerifier(issuer, audiences=[AUDIENCE]).verify(_token())
-    assert FederatedTokenVerifier(issuer, audiences=[AUDIENCE], allow_private_hosts=True).allow_private_hosts is True
+    with pytest.raises(FederationUnavailableError):
+        await FederatedTokenVerifier(issuer, audiences=[AUDIENCE], allow_private_hosts=True).verify(_token())
+
+    assert built == [False, True]
 
 
 @pytest.mark.asyncio
@@ -481,13 +497,16 @@ async def test_a_members_issuer_is_trusted_only_when_admitted_and_named(
 
 
 @pytest.mark.asyncio
-async def test_a_members_issuer_is_never_fetched_from_a_private_host() -> None:
+async def test_a_members_issuer_is_never_fetched_from_a_private_host(monkeypatch: pytest.MonkeyPatch) -> None:
     """Even on a deployment that lets its own issuers sit on a private network."""
     private = "https://10.0.0.1"
+    built = _record_private_host_settings(monkeypatch)
     verifier = FederatedTokenVerifier([], audiences=[AUDIENCE], allow_private_hosts=True, member_issuers=True)
 
     with pytest.raises(FederationUnavailableError):
         await verifier.verify(_token(iss=private), member_issuer=private)
+
+    assert built == [False]
 
 
 @pytest.mark.asyncio
