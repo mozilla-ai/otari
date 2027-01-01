@@ -78,6 +78,9 @@ class ProbeBilling:
     async def concurrency_limit(self, *, organization_id, billed, actor_user_id):
         return None
 
+    async def file_allowance(self, *, organization_id, actor_user_id):
+        return None
+
     async def hold(self, *, organization_id, amount, hold_id):
         HOLDS.append(hold_id)
 

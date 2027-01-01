@@ -18,24 +18,12 @@ from gateway.core.settings.inference import (
     DEFAULT_OPEN_MODEL_FAMILIES,
 )
 from gateway.log_config import logger
-from gateway.ports.billing_port import NO_TOOLS, BilledModel, BillingPort, ToolUse
+from gateway.ports.billing_port import NO_TOOLS, BilledModel, BillingPort, ToolUse, actor_user_id_for
 from gateway.services.provider_kwargs import provider_key
 from gateway.types.closed_models import ClosedModels
 
 if TYPE_CHECKING:
     from any_llm import LLMProvider
-
-
-def actor_user_id_for(user_id: str | None) -> uuid.UUID | None:
-    """A key a member minted for themselves carries their identity's uuid as user id; any other user
-    id is free-form.
-    """
-    if user_id is None:
-        return None
-    try:
-        return uuid.UUID(user_id)
-    except ValueError:
-        return None
 
 
 # Any model not ruled closed is treated as open-weight.

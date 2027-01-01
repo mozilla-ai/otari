@@ -21,6 +21,7 @@ from gateway.exceptions.files_exceptions import (
     FileNotServedError,
     FileOwnerNotFoundError,
     FileStorageError,
+    OwnerStorageFullError,
     ProviderUploadDisabledError,
     ReservedPurposeError,
     UnknownPageCursorError,
@@ -35,6 +36,7 @@ from gateway.repositories.files import FilePageQuery, FileRepositories
 from gateway.services.files._attachment_uploads import upload_attachment, uploads_attachments
 from gateway.services.files._file_ids import file_id_in, page_token
 from gateway.services.files._metadata import expiry_for
+from gateway.services.files._owner_allowance import OwnerAllowances
 from gateway.services.files._provider_uploads import ProviderCopies
 from gateway.services.files._removal_listener import FileRemovalListener
 from gateway.services.files._staging import CODE_EXECUTION_OUTPUT_PURPOSE, StagedFile
@@ -46,6 +48,19 @@ DefaultWorkspace = Callable[[], Awaitable[uuid.UUID]]
 # receiving its bytes.
 _PENDING_GRACE = timedelta(hours=1)
 _OUTPUT_AVAILABILITY_TIMEOUT_SECONDS = 1.0
+
+
+@dataclass(frozen=True)
+class _Room:
+    """How much one upload may take: its own size, what is left of its holder's allowance, and the refusal past it.
+
+    ``on_owner`` says the holder is the upload's owner rather than its workspace.
+    """
+
+    max_file_bytes: int
+    remaining: int | None
+    full: type[WorkspaceStorageFullError]
+    on_owner: bool = False
 
 
 class FileDialect(StrEnum):
@@ -150,6 +165,7 @@ class FileService:
         config: GatewayConfig,
         default_workspace: DefaultWorkspace,
         removal_listener: FileRemovalListener,
+        owner_allowances: OwnerAllowances | None = None,
     ) -> None:
         self._uow = uow
         self._removal_listener = removal_listener
@@ -159,6 +175,7 @@ class FileService:
         self._provider_files = backends.provider_files
         self._config = config
         self._default_workspace = default_workspace
+        self._owner_allowances = owner_allowances
         self._provider_copies = ProviderCopies(uow, repositories.provider_copies, backends, config)
 
     async def lock_owned(self, user_ids: Collection[str]) -> list[str]:
@@ -180,13 +197,13 @@ class FileService:
         # purpose would be stored uncounted.
         if upload.purpose == CODE_EXECUTION_OUTPUT_PURPOSE:
             raise ReservedPurposeError(upload.purpose)
-        upload, allowance = await self._allowance(upload)
-        chunks = _capped(upload.chunks, self._config.files_max_bytes)
-        if allowance is not None:
-            chunks = _within_allowance(chunks, allowance)
+        upload, room = await self._allowance(upload)
+        chunks = _capped(upload.chunks, room.max_file_bytes)
+        if room.remaining is not None:
+            chunks = _within_allowance(chunks, room.remaining, room.full)
         file_id = new_file_id()
         storage_ref = await self._file_store.allocate(file_id)
-        record = await self._reserve(upload, file_id, storage_ref)
+        record = await self._reserve(upload, file_id, storage_ref, on_owner=room.on_owner)
         if await self._write(record, chunks) == 0:
             raise EmptyUploadError
         logger.info(
@@ -451,37 +468,57 @@ class FileService:
             raise FileNotServedError
         return cursor.created_at, cursor.id
 
-    async def _allowance(self, upload: NewFile) -> tuple[NewFile, int | None]:
-        """Usage is read before the bytes flow, so two uploads racing for the last room can both
-        land; the allowance is not an exact quota.
+    async def _allowance(self, upload: NewFile) -> tuple[NewFile, _Room]:
+        """An owner whose plan grants an allowance is held to it across their organization instead of
+        to the workspace's. Usage is read before the bytes flow, so two uploads racing for the last
+        room can both land; the allowance is not an exact quota.
         """
         max_bytes = self._config.files_workspace_max_bytes
         max_files = self._config.files_workspace_max_files
-        if max_bytes is None and max_files is None:
-            return upload, None
+        max_file_bytes = min(
+            self._config.files_max_bytes, self._config.files_workspace_max_file_bytes or self._config.files_max_bytes
+        )
+        full: type[WorkspaceStorageFullError] = WorkspaceStorageFullError
+        owner = upload.user_id
+        if max_bytes is None and max_files is None and self._owner_allowances is None:
+            return upload, _Room(max_file_bytes, None, full)
         try:
             async with self._uow:
                 workspace_id = upload.workspace_id
                 if workspace_id is None:
                     workspace_id = await self._default_workspace()
+                plan = None
+                if self._owner_allowances is not None:
+                    plan = await self._owner_allowances.for_owner(workspace_id, owner)
                 # Code-execution outputs are bounded per call and never refused, so they must not
-                # lock a workspace out of uploading.
-                count, used = await self._files.workspace_usage(
-                    workspace_id, excluding_purpose=CODE_EXECUTION_OUTPUT_PURPOSE
-                )
+                # lock anyone out of uploading.
+                if plan is not None:
+                    max_bytes, max_files, full = plan.max_bytes, plan.max_files, OwnerStorageFullError
+                    # A plan's own per-file limit replaces the workspace's, under the deployment's.
+                    max_file_bytes = min(self._config.files_max_bytes, plan.max_file_bytes)
+                    count, used = await self._files.owner_usage(
+                        owner, plan.workspace_ids, excluding_purpose=CODE_EXECUTION_OUTPUT_PURPOSE
+                    )
+                elif max_bytes is None and max_files is None:
+                    return replace(upload, workspace_id=workspace_id), _Room(max_file_bytes, None, full)
+                else:
+                    count, used = await self._files.workspace_usage(
+                        workspace_id, excluding_purpose=CODE_EXECUTION_OUTPUT_PURPOSE
+                    )
         except DATABASE_ERRORS as exc:
             logger.error(
                 "Failed to read file usage for workspace %s: %s", upload.workspace_id, describe_database_error(exc)
             )
-            raise FileStorageError("Could not read the workspace's file usage") from exc
+            raise FileStorageError("Could not read the file usage") from exc
         if max_files is not None and count >= max_files:
-            raise WorkspaceStorageFullError
+            raise full
         remaining = None if max_bytes is None else max_bytes - used
         if remaining is not None and remaining <= 0:
-            raise WorkspaceStorageFullError
-        return replace(upload, workspace_id=workspace_id), remaining
+            raise full
+        return replace(upload, workspace_id=workspace_id), _Room(max_file_bytes, remaining, full, plan is not None)
 
-    async def _reserve(self, upload: NewFile, file_id: str, storage_ref: str) -> FileObject:
+    async def _reserve(self, upload: NewFile, file_id: str, storage_ref: str, *, on_owner: bool) -> FileObject:
+        """``on_owner`` marks a file admitted on its owner's allowance, which its workspace's usage leaves out."""
         now = datetime.now(UTC)
         try:
             async with self._uow:
@@ -502,6 +539,7 @@ class FileService:
                     created_at=now,
                     pending_since=now,
                     expires_at=expiry_for(self._config, now),
+                    owner_allowance=on_owner,
                 )
                 await self._files.add(record)
         except DATABASE_ERRORS as exc:
@@ -563,12 +601,14 @@ async def _capped(chunks: AsyncIterator[bytes], max_bytes: int) -> AsyncIterator
         yield chunk
 
 
-async def _within_allowance(chunks: AsyncIterator[bytes], allowance: int) -> AsyncIterator[bytes]:
+async def _within_allowance(
+    chunks: AsyncIterator[bytes], allowance: int, full: type[WorkspaceStorageFullError]
+) -> AsyncIterator[bytes]:
     total = 0
     async for chunk in chunks:
         total += len(chunk)
         if total > allowance:
-            raise WorkspaceStorageFullError
+            raise full
         yield chunk
 
 
