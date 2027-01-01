@@ -3297,13 +3297,21 @@ async def test_native_max_uses_leaves_no_state_on_the_shared_strategy(
 
     assert pool.calls == [("web_search", {"query": "first"})]
 
-    responses.append(_message_response(stop_reason="end_turn", content=[_text_block("done")]))
-    await anthropic_tool_loop(
-        completion_kwargs={"model": "fake", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 100},
-        pool=cast(Any, pool),
-        max_iterations=5,
-        use_budget=_use_budget(1),
-    )
+    for query in ("second", "third"):
+        responses.extend(
+            [
+                _message_response(stop_reason="tool_use", content=[_search_use(f"tu_{query}", query)]),
+                _message_response(stop_reason="end_turn", content=[_text_block("done")]),
+            ]
+        )
+        await anthropic_tool_loop(
+            completion_kwargs={"model": "fake", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 100},
+            pool=cast(Any, pool),
+            max_iterations=5,
+            use_budget=_use_budget(1),
+        )
+
+    assert [call[1]["query"] for call in pool.calls] == ["first", "second", "third"]
     assert messages_loop_module._MESSAGES_STRATEGY._budget is None
 
 

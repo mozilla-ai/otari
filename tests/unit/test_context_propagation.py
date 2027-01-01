@@ -221,11 +221,13 @@ async def test_context_is_detached_after_request_completes() -> None:
 
     scope = {"type": "http", "headers": [(b"traceparent", f"00-{incoming_trace_id}-00f067aa0ba902b7-01".encode())]}
     before = otel_context.get_current()
+    middleware = TraceContextPropagationMiddleware(app)
     # Awaited in this task, since a server gives each request a copy of the context that hides a leak.
-    await TraceContextPropagationMiddleware(app)(scope, Mock(), Mock())
-
-    assert seen == [int(incoming_trace_id, 16)]
+    await middleware(scope, Mock(), Mock())
     assert otel_context.get_current() == before
+
+    await middleware({"type": "http", "headers": []}, Mock(), Mock())
+    assert seen == [int(incoming_trace_id, 16), 0]
 
 
 def test_trace_context_propagation_disabled_by_default(tmp_path: Path) -> None:

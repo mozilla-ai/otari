@@ -290,7 +290,8 @@ async def test_every_stream_settlement_branch_binds_the_same_capture(
     monkeypatch.setattr(pipeline, "streaming_generator", generator)
     monkeypatch.setattr(pipeline, "bills_per_request", AsyncMock(return_value=ending == "no_usage_request"))
     monkeypatch.setattr(pipeline, "reconcile_reservation", AsyncMock())
-    monkeypatch.setattr(pipeline, "refund_reservation", AsyncMock())
+    refund = AsyncMock()
+    monkeypatch.setattr(pipeline, "refund_reservation", refund)
     rows = []
 
     async def put(row: Any) -> bool:
@@ -326,6 +327,7 @@ async def test_every_stream_settlement_branch_binds_the_same_capture(
         await callbacks["on_incomplete"]()
     else:
         await callbacks["on_no_usage"]()
+        assert refund.await_count == (1 if ending == "no_usage_free" else 0)
     await _drain(response)
     assert len(rows) == 1
     tools = [span for span in trace.finish(status_code=200, completed=True).spans if span.tool_type == "provider"]

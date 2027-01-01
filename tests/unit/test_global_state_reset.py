@@ -1,6 +1,5 @@
 """Unit tests for module-level state reset helpers."""
 
-from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
@@ -58,13 +57,15 @@ def test_two_apps_hold_independent_configs() -> None:
     reset_config()
 
 
-def test_reset_db_allows_reinit(tmp_path: Path) -> None:
+def test_reset_db_allows_reinit() -> None:
     from gateway.core import database
 
-    config = GatewayConfig(database_url=f"sqlite+aiosqlite:///{tmp_path / 'otari.db'}", auto_migrate=False)
+    # Only PostgreSQL has a second engine. Nothing connects.
+    config = GatewayConfig(database_url="postgresql+asyncpg://u:p@localhost:5432/db", auto_migrate=False)
     init_db(config)
     first = database._engine
     assert first is not None
+    assert database._log_engine is not None
 
     reset_db()
 

@@ -147,8 +147,8 @@ def test_only_the_suspending_helper_writes_a_suspended_status() -> None:
         if any(value == _SUSPENDED or "SUSPENDED" in value for value in mentioned):
             offenders.append(site)
     assert offenders == [], (
-        f"These sites write a suspended status without naming a reason: {offenders}. "
-        "Call _suspend_membership instead, which requires one."
+        f"These functions update a membership and mention the suspended status: {offenders}. "
+        "To suspend, call _suspend_membership, which requires a reason; to read the status, do it in another function."
     )
 
 
