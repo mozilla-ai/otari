@@ -277,6 +277,17 @@ async def test_rejects_path_traversal(tmp_path: Path) -> None:
             await store.delete(ref)
 
 
+@pytest.mark.asyncio
+async def test_closing_a_local_store_keeps_its_files(tmp_path: Path) -> None:
+    store = LocalDirFileStore(str(tmp_path))
+    ref = await store.allocate("file-abcdef0123")
+    await store.put(ref, b"kept")
+
+    await store.aclose()
+
+    assert await LocalDirFileStore(str(tmp_path)).get(ref) == b"kept"
+
+
 def test_build_file_storage_port_local(tmp_path: Path) -> None:
     config = GatewayConfig(files_backend="local", files_local_dir=str(tmp_path))
     assert isinstance(build_file_storage_port(config), LocalDirFileStore)

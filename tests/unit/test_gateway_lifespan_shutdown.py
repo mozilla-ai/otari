@@ -33,6 +33,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from gateway import main as gateway_main
+from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.container import build_container
 from gateway.core.config import GatewayConfig
 from gateway.core.database import dispose_db
@@ -255,6 +256,42 @@ async def test_a_cache_reset_that_raises_does_not_stop_the_rest_of_shutdown(
     failures = [r for r in caplog.records if r.getMessage() == f"{first.name} cache reset failed at shutdown"]
     assert len(failures) == 1
     assert failures[0].exc_info is not None
+
+
+@pytest.mark.asyncio
+async def test_shutdown_closes_the_file_store_after_the_workers_that_use_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+
+    async def worker() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            events.append("worker stopped")
+
+    async def recording_aclose(_self: LocalDirFileStore) -> None:
+        events.append("file store closed")
+
+    monkeypatch.setattr(
+        gateway_main, "_LIFESPAN_WORKERS", (_LifespanWorker("file retention sweep", lambda *_args: worker()),)
+    )
+    monkeypatch.setattr(LocalDirFileStore, "aclose", recording_aclose)
+    config = GatewayConfig(
+        database_url=f"sqlite:///{tmp_path / 'lifespan.db'}",
+        master_key="sk-test-master",
+        files_local_dir=str(tmp_path / "files"),
+    )
+    app = FastAPI()
+    app.state.config = config
+    app.state.enabled_features = ()
+    app.state.container = build_container(config=config)
+
+    async with _create_lifespan()(app):
+        await asyncio.sleep(0)
+        assert events == []
+
+    assert events == ["worker stopped", "file store closed"]
 
 
 def _recording_refresher(name: str, started: list[str]) -> Callable[..., Coroutine[Any, Any, None]]:
