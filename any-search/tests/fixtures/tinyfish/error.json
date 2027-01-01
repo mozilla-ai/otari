@@ -1,0 +1,10 @@
+{
+  "status": 401,
+  "body": {
+    "error": {
+      "code": "INVALID_API_KEY",
+      "message": "Invalid or expired API key"
+    },
+    "request_id": "4455b813-b47c-45a2-9962-37dc0165a6b0"
+  }
+}

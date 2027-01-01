@@ -559,6 +559,7 @@ def test_search_catalog_serves_the_library_metadata(
         "specstream",
         "synthetic",
         "tavily",
+        "tinyfish",
         "youdotcom",
     ]
     exa = catalog["exa"]

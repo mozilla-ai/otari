@@ -1,0 +1,89 @@
+{
+  "status": 200,
+  "body": {
+    "query": "Apple Music individual plan monthly price",
+    "results": [
+      {
+        "date": "2026-07-17T18:22:00Z",
+        "position": 1,
+        "site_name": "appleinsider.com",
+        "snippet": "hitting family subscribers with the largest jump.\nThe Apple Music Individual plan now costs $11.99 per month, up from $10.99. The Family plan rose from $16.99 to $19.99 per month and continues to",
+        "title": "Apple Music US price hike hits families with steepest increase",
+        "url": "https://appleinsider.com/articles/26/07/17/apple-music-gets-first-us-price-hike-in-four-years"
+      },
+      {
+        "position": 2,
+        "site_name": "apple.com",
+        "snippet": "the Apple Music Student Plan at $6.99 per month. (2) An individual monthly subscription is just $11.99 per month after your free trial. (3) The Apple Music Family Plan, which allows you to share",
+        "title": "Apple Music",
+        "url": "https://apple.com/apple-music"
+      },
+      {
+        "date": "2026-07-17T22:52:04Z",
+        "position": 3,
+        "site_name": "deadline.com",
+        "snippet": "The individual plan is unchanged, and subscribers will continue to pay $19.95 a month. The price increase starts with the Family tier, now $27.95 (up from $25.95), and the Premier plan, now $39.95 (up",
+        "title": "Apple Increases Prices For Apple Music & Apple One Over “Rising Licensing Costs”",
+        "url": "https://deadline.com/2026/07/apple-increases-prices-music-one-subscriptions-1236997295"
+      },
+      {
+        "date": "Jul 17, 2026",
+        "position": 4,
+        "site_name": "www.cnet.com",
+        "snippet": "The individual plan is now $20 per month (no change); the family plan is now $28 (a $2 increase); and the premier plan is now $40 per month (a ...",
+        "title": "Apple Is Raising Prices on Music and One Bundle Subscriptions",
+        "url": "https://www.cnet.com/tech/services-and-software/apple-price-increases-music-one-bundle-subscriptions/"
+      },
+      {
+        "date": "Dec 9, 2026",
+        "position": 5,
+        "site_name": "adigitalboom.com",
+        "snippet": "Apple Music costs $11.99 a month, $19.99 for families and $6.99 for students. The three-month free trial, what you get and the student Apple ...",
+        "title": "Apple Music Price: Individual, Family and Student Plans - Digital Boom",
+        "url": "https://adigitalboom.com/guides/apple-music-price/"
+      },
+      {
+        "date": "2026-11-20T00:00:00Z",
+        "position": 6,
+        "site_name": "worthitornot.com",
+        "snippet": "Apple Music costs $11.99 a month in the US on the Individual plan (apple.com, read Dec 10, 2026), $143.88 over 12 months (12 x $11.99, our arithmetic).\n\n| Individual | $11.99 a month | “Individual",
+        "title": "Is Apple Music worth it?",
+        "url": "https://worthitornot.com/p/apple-music"
+      },
+      {
+        "date": "2026-11-14T00:00:00Z",
+        "position": 7,
+        "site_name": "youngerfinance.com",
+        "snippet": "In the US, Apple Music costs $11.99 a month for Individual, $19.99 a month for Family, and $6.99 a month for Student. Prices are before sales tax and were checked against Apple Music’s own pricing",
+        "title": "Apple Music Plans and Prices",
+        "url": "https://youngerfinance.com/subscriptions/apple-music"
+      },
+      {
+        "date": "Apr 26, 2025",
+        "position": 8,
+        "site_name": "www.digitaltrends.com",
+        "snippet": "Apple Music costs $10.99 for an Individual plan, $11 per month for an Individual plan $6 per month. Apple One Individual Bundle $26 per month",
+        "title": "How much is Apple Music, and how can you get it for free?",
+        "url": "https://www.digitaltrends.com/phones/how-much-is-apple-music/"
+      },
+      {
+        "date": "2026-11-09T15:43:00Z",
+        "position": 9,
+        "site_name": "rottenwifi.com",
+        "snippet": "card shows **$11.99 per month**,\n\n| Apple Music Individual | One listener | Full Apple Music catalog and features | $11.99/month on the current plan card; Apple’s FAQ also says $10.99 | Nov 2026 |",
+        "title": "How much does Apple Music cost? Student, Family and Apple One plans (U.S., 2026)",
+        "url": "https://rottenwifi.com/how-much-does-apple-music-cost-student-family-and-apple-one-plans-u-s"
+      },
+      {
+        "date": "2026-12-09T00:00:00Z",
+        "position": 10,
+        "site_name": "pricejumped.com",
+        "snippet": "In the US Apple Music Individual now costs $11.99 a month instead of $10.99 (MacRumors), Family $19.99 instead of $16.99, and Student $6.99. Over a year Individual comes to $143.88 and Family to",
+        "title": "Apple Music price 2026: Individual $11.99, Family $19.99",
+        "url": "https://pricejumped.com/apple-music"
+      }
+    ],
+    "total_results": 10,
+    "page": 0
+  }
+}

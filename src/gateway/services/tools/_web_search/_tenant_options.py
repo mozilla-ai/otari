@@ -127,6 +127,21 @@ _SEARCH_OPTIONS: dict[str, frozenset[str]] = {
             "safe_search",
         }
     ),
+    "tinyfish": frozenset(
+        {
+            "location",
+            "language",
+            "domain_type",
+            "include_domains",
+            "exclude_domains",
+            "recency_minutes",
+            "after_date",
+            "before_date",
+            "pub_year_min",
+            "pub_year_max",
+            "page",
+        }
+    ),
     "youdotcom": frozenset(
         {
             "freshness",
