@@ -433,6 +433,9 @@ def shared_test_config(postgres_url: str, providers: dict[str, dict[str, Any]]) 
         import_configured_providers=False,
         # Tests that attach files drive ingestion themselves, so no background worker races them.
         vector_store_ingestion_enabled=False,
+        # Trace tests poll for background writes; a loaded CI worker can stall one past the
+        # production write timeout, which drops the batch the test is waiting for.
+        trace_write_timeout_s=30.0,
     )
 
 
