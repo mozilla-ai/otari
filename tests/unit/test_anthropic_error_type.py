@@ -14,6 +14,7 @@ import anthropic
 import httpx
 import httpx2
 import pytest
+from any_llm.exceptions import ProviderError
 from botocore.exceptions import ReadTimeoutError as BotocoreReadTimeoutError
 from fastapi import HTTPException, status
 from urllib3.exceptions import ReadTimeoutError as Urllib3ReadTimeoutError
@@ -200,6 +201,18 @@ def test_an_upstream_that_stopped_responding_mid_stream_is_a_timeout(exc: BaseEx
 
 def test_an_upstream_timeout_error_event_keeps_its_type() -> None:
     assert _stream_error(_mid_stream_error("timeout_error"))["error"]["type"] == "timeout_error"
+
+
+def test_a_stream_cut_reported_by_any_llm_is_an_incomplete_message_stream() -> None:
+    """any-llm's own ProviderError for a missing finish_reason gets the Messages cut wording."""
+    exc = ProviderError(
+        "The stream ended before the provider sent a finish_reason for choice(s) [0]; the response is incomplete."
+    )
+
+    rendered = _stream_error(exc)
+
+    assert rendered["error"]["type"] == "api_error"
+    assert rendered["error"]["message"] == "The upstream provider ended the stream before completing the message."
 
 
 @pytest.mark.parametrize(

@@ -9,6 +9,7 @@ from typing import Never
 import anyio
 import anyio.lowlevel
 import pytest
+from any_llm.exceptions import ProviderError
 from any_llm.types.completion import CompletionUsage
 from sqlalchemy.exc import OperationalError
 
@@ -981,6 +982,39 @@ async def _run_with_completion_check(
         )
     ]
     return events, errors, settled
+
+
+@pytest.mark.asyncio
+async def test_an_any_llm_incomplete_stream_error_reaches_the_error_path_as_otaris_own() -> None:
+    """any-llm's ProviderError for a missing finish_reason is the same cut Otari detects itself."""
+    errors: list[BaseException] = []
+
+    async def upstream() -> AsyncIterator[str]:
+        yield "hello"
+        raise ProviderError(
+            "The stream ended before the provider sent a finish_reason for choice(s) [0]; the response is incomplete."
+        )
+
+    async def on_error(exc: BaseException) -> None:
+        errors.append(exc)
+
+    events = [
+        event
+        async for event in streaming_generator(
+            stream=upstream(),
+            format_chunk=_format_chunk,
+            extract_usage=_extract_usage,
+            fmt=OPENAI_STREAM_FORMAT,
+            on_complete=_noop_complete,
+            on_error=on_error,
+            label="test:model",
+        )
+    ]
+
+    assert events == ["data: hello\n\n", OPENAI_STREAM_FORMAT.error_payload, OPENAI_STREAM_FORMAT.done_marker]
+    [error] = errors
+    assert isinstance(error, IncompleteStreamError)
+    assert error.chunks_received == 1
 
 
 @pytest.mark.asyncio

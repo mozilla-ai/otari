@@ -11,7 +11,7 @@ from anthropic import APIConnectionError as AnthropicAPIConnectionError
 from anthropic import APIError as AnthropicAPIError
 from anthropic import APIStatusError as AnthropicAPIStatusError
 from anthropic import APITimeoutError as AnthropicAPITimeoutError
-from any_llm.exceptions import InvalidRequestError, UnsupportedParameterError
+from any_llm.exceptions import InvalidRequestError, ProviderError, UnsupportedParameterError
 from botocore.exceptions import ClientError, EventStreamError
 from openai import APIConnectionError as OpenAIAPIConnectionError
 from openai import APIError as OpenAIAPIError
@@ -316,3 +316,17 @@ def test_a_stream_cut_short_is_an_interruption_whichever_httpx_raised_it(cut: Ex
 def test_a_connection_never_opened_is_no_interruption_whichever_httpx_raised_it(refused: Exception) -> None:
     assert is_upstream_connect_failure(refused) is True
     assert is_upstream_stream_interrupted(refused) is False
+
+
+_ANY_LLM_INCOMPLETE_STREAM = (
+    "The stream ended before the provider sent a finish_reason for choice(s) [0]; the response is incomplete."
+)
+
+
+def test_an_any_llm_reported_cut_stream_is_an_interruption() -> None:
+    """any-llm raises a plain ProviderError when its stream ends before a finish_reason."""
+    assert is_upstream_stream_interrupted(ProviderError(_ANY_LLM_INCOMPLETE_STREAM)) is True
+
+
+def test_an_unrelated_any_llm_provider_error_is_not_an_interruption() -> None:
+    assert is_upstream_stream_interrupted(ProviderError("upstream broke")) is False
