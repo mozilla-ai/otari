@@ -1026,6 +1026,7 @@ export function workspaceMcpServer(
     // Null is how "no allow-list" is stored, which is the neutral state a
     // builder wants. Not interchangeable with `[]`, which admits no tool.
     allowed_tools: null,
+    blocked_tools: null,
     enabled: true,
     // What every key of the workspace may call: everything, as a create
     // defaults to.

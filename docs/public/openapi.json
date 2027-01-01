@@ -39147,7 +39147,7 @@
         "type": "object"
       },
       "WorkspaceMcpServerAccess": {
-        "description": "A stored server's access list: what everyone may call, and the exceptions for keys and users.\n\nA key's own grant decides over its owner's, and either decides over ``everyone_tools``. The\nserver's ``allowed_tools`` is a ceiling over all of them.",
+        "description": "A stored server's access list: what everyone may call, and the exceptions for keys and users.\n\nA key's own grant decides over its owner's, and either decides over ``everyone_tools``. The\nserver's ``allowed_tools`` or ``blocked_tools`` is a ceiling over all of them.",
         "properties": {
           "everyone_tools": {
             "items": {
@@ -39179,7 +39179,7 @@
             "type": "boolean"
           },
           "decided_by": {
-            "description": "The key's own grant, its owner's, the server's everyone_tools, the server itself (disabled, or its allowed_tools leaves the tool out), or on an organization's server the organization's limit for the workspace",
+            "description": "The key's own grant, its owner's, the server's everyone_tools, the server itself (disabled, or its allowed_tools or blocked_tools leaves the tool out), or on an organization's server the organization's limit for the workspace",
             "enum": [
               "key",
               "user",
@@ -39204,7 +39204,7 @@
             "title": "Grant Id"
           },
           "tools": {
-            "description": "The deciding rule's tool patterns; the server's allowed_tools when it decided",
+            "description": "The deciding rule's tool patterns; the server's allowed_tools when it decided, and [] when its blocked_tools did",
             "items": {
               "type": "string"
             },
@@ -39253,6 +39253,23 @@
             ],
             "description": "Bearer token; omit to use the stored server's, if any",
             "title": "Authorization Token"
+          },
+          "blocked_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The block-list to report the catalog against",
+            "title": "Blocked Tools"
           },
           "server_id": {
             "anyOf": [
@@ -39319,6 +39336,23 @@
             ],
             "description": "Bearer token for the server; requires an https URL. Encrypted at rest, never returned",
             "title": "Authorization Token"
+          },
+          "blocked_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tool names to hide while exposing every other tool, including ones the server adds later. Not allowed beside allowed_tools",
+            "title": "Blocked Tools"
           },
           "credential_mode": {
             "$ref": "#/components/schemas/McpCredentialMode",
@@ -39651,7 +39685,7 @@
                 "type": "null"
               }
             ],
-            "description": "Live tools the allow-list admits; null when the check failed, or when the server answered a request that did not list its tools and no listing is on record",
+            "description": "Live tools the server's allowed_tools or blocked_tools leaves exposed; null when the check failed, or when the server answered a request that did not list its tools and no listing is on record",
             "title": "Tool Count"
           },
           "tool_descriptions": {
@@ -39695,6 +39729,21 @@
             ],
             "description": "The server's own ceiling; null exposes every tool",
             "title": "Allowed Tools"
+          },
+          "blocked_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tools the server hides whatever the rule says; null hides none",
+            "title": "Blocked Tools"
           },
           "decided_by": {
             "enum": [
@@ -39971,6 +40020,21 @@
             "title": "Attach By Default",
             "type": "boolean"
           },
+          "blocked_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tool names hidden while every other tool is exposed, including ones the server adds later; null when none are. Never set beside allowed_tools",
+            "title": "Blocked Tools"
+          },
           "caller_access": {
             "anyOf": [
               {
@@ -40152,6 +40216,7 @@
           "url",
           "purpose_hint",
           "allowed_tools",
+          "blocked_tools",
           "enabled",
           "everyone_tools",
           "read_tools",
@@ -40241,6 +40306,23 @@
               }
             ],
             "title": "Authorization Token"
+          },
+          "blocked_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tool names to hide while exposing every other tool; null or [] blocks none. To switch between this and allowed_tools, send the other as null",
+            "title": "Blocked Tools"
           },
           "credential_mode": {
             "$ref": "#/components/schemas/McpCredentialMode",
@@ -79390,7 +79472,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/access": {
       "get": {
-        "description": "A server's access list. Organization owners/admins or this workspace's owners/admins.\n\n`everyone_tools` is what every key of the workspace may call. Each grant overrides it for one\nkey, or for one user and so every key they own; a key's own grant decides over its owner's.\nTool patterns are names, `*`, `prefix*`, or `@read` for the tools the server's `read_tools`\nlabels read, and `[]` denies. The server's `allowed_tools` is a ceiling over all of them. A\nserver holds at most 1000 grants, returned oldest first.",
+        "description": "A server's access list. Organization owners/admins or this workspace's owners/admins.\n\n`everyone_tools` is what every key of the workspace may call. Each grant overrides it for one\nkey, or for one user and so every key they own; a key's own grant decides over its owner's.\nTool patterns are names, `*`, `prefix*`, or `@read` for the tools the server's `read_tools`\nlabels read, and `[]` denies. The server's `allowed_tools` or\n`blocked_tools` is a ceiling over all of them. A\nserver holds at most 1000 grants, returned oldest first.",
         "operationId": "mcp-servers-get_workspace_mcp_server_access",
         "parameters": [
           {
@@ -79452,7 +79534,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/mcp-servers/{server_id}/access/check": {
       "get": {
-        "description": "Whether a key may call a tool on a server, and which rule decides.\n\nOrganization owners/admins or this workspace's owners/admins.\n\nApplies the same order a request does: the server must be enabled and its `allowed_tools`\nmust include the tool, then the key's own grant decides, else its owner's, else the\nserver's `everyone_tools`. A key of another workspace is answered with a 404.",
+        "description": "Whether a key may call a tool on a server, and which rule decides.\n\nOrganization owners/admins or this workspace's owners/admins.\n\nApplies the same order a request does: the server must be enabled and expose the\ntool (`allowed_tools`, `blocked_tools`), then the key's own grant decides, else its owner's, else the\nserver's `everyone_tools`. A key of another workspace is answered with a 404.",
         "operationId": "mcp-servers-check_workspace_mcp_server_access",
         "parameters": [
           {

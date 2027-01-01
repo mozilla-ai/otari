@@ -43,7 +43,13 @@ from gateway.exceptions.tools_exceptions import (
     WorkspaceMcpServerUnsafeUrlError,
 )
 from gateway.log_config import logger
-from gateway.models.mcp import MAX_MCP_SERVER_IDS, AttachedTimeBudget, McpServerConfig, ResolvedMcpServer
+from gateway.models.mcp import (
+    MAX_MCP_SERVER_IDS,
+    AttachedTimeBudget,
+    McpServerConfig,
+    ResolvedMcpServer,
+    is_mcp_tool_exposed,
+)
 from gateway.models.tenancy import MANAGEMENT_ROLES, User
 from gateway.models.tools import (
     McpCredentialMode,
@@ -82,7 +88,7 @@ from gateway.schemas.tools import (
 # stand in for the network.
 from gateway.services import mcp_stateless
 from gateway.services.mcp_client import ATTACHED_CONNECT_BUDGET_S
-from gateway.services.mcp_stateless import CheckFailure, McpCapacityUnavailable, ServerCheck
+from gateway.services.mcp_stateless import CheckFailure, McpCapacityUnavailable, ServerCheck, reads_as_pattern
 from gateway.services.model_access import (
     MCP_READ_PRESET,
     clip_mcp_tool_patterns,
@@ -143,6 +149,17 @@ _PER_USER_TAKES_NO_TOKEN = "a per_user server takes no authorization_token: each
 _UNSET = object()
 
 
+_ONE_TOOL_LIST = "Set allowed_tools or blocked_tools, not both: send the other as null"
+
+
+def _checked_blocked_tools(names: list[str] | None) -> list[str] | None:
+    """A pattern is refused: the list matches whole names, so one would hide nothing."""
+    patterns = [name for name in names or [] if not name.strip() or reads_as_pattern(name)]
+    if patterns:
+        raise ValueError(f"blocked_tools takes whole tool names, not {', '.join(map(repr, patterns))}")
+    return list(dict.fromkeys(names or [])) or None
+
+
 class WorkspaceMcpServerCreate(BaseModel):
     """Request body for registering a server.
 
@@ -173,6 +190,12 @@ class WorkspaceMcpServerCreate(BaseModel):
         default=None,
         max_length=MAX_ALLOWED_TOOLS,
         description="Allow-list of tool names; null exposes every tool the server offers",
+    )
+    blocked_tools: list[Annotated[str, Field(max_length=MAX_TOOL_NAME_LENGTH)]] | None = Field(
+        default=None,
+        max_length=MAX_ALLOWED_TOOLS,
+        description="Tool names to hide while exposing every other tool, including ones the server adds later. "
+        "Not allowed beside allowed_tools",
     )
     enabled: bool = Field(default=True, description="Whether a request naming this server actually reaches it")
     everyone_tools: list[str] = Field(
@@ -213,6 +236,9 @@ class WorkspaceMcpServerCreate(BaseModel):
 
     @model_validator(mode="after")
     def _check_tool_patterns(self) -> WorkspaceMcpServerCreate:
+        self.blocked_tools = _checked_blocked_tools(self.blocked_tools)
+        if self.blocked_tools and self.allowed_tools is not None:
+            raise ValueError(_ONE_TOOL_LIST)
         self.everyone_tools = validate_mcp_tool_patterns(self.everyone_tools)
         if self.read_tools is not None:
             self.read_tools = validate_mcp_read_tools(self.read_tools)
@@ -253,6 +279,12 @@ class WorkspaceMcpServerUpdate(BaseModel):
     allowed_tools: list[Annotated[str, Field(max_length=MAX_TOOL_NAME_LENGTH)]] | None = Field(
         default=None, max_length=MAX_ALLOWED_TOOLS
     )
+    blocked_tools: list[Annotated[str, Field(max_length=MAX_TOOL_NAME_LENGTH)]] | None = Field(
+        default=None,
+        max_length=MAX_ALLOWED_TOOLS,
+        description="Tool names to hide while exposing every other tool; null or [] blocks none. To switch between "
+        "this and allowed_tools, send the other as null",
+    )
     enabled: bool | SkipJsonSchema[None] = None
     everyone_tools: list[str] | SkipJsonSchema[None] = None
     read_tools: list[str] | None = Field(
@@ -284,6 +316,8 @@ class WorkspaceMcpServerUpdate(BaseModel):
         ]
         if nulled:
             raise ValueError(f"{', '.join(nulled)} cannot be null; omit the field to leave it unchanged")
+        if self.blocked_tools is not None:
+            self.blocked_tools = _checked_blocked_tools(self.blocked_tools)
         if self.everyone_tools is not None:
             self.everyone_tools = validate_mcp_tool_patterns(self.everyone_tools)
         if self.read_tools is not None:
@@ -306,6 +340,9 @@ class WorkspaceMcpServerCheckRequest(BaseModel):
     )
     allowed_tools: list[Annotated[str, Field(max_length=MAX_TOOL_NAME_LENGTH)]] | None = Field(
         default=None, max_length=MAX_ALLOWED_TOOLS, description="The allow-list to report the catalog against"
+    )
+    blocked_tools: list[Annotated[str, Field(max_length=MAX_TOOL_NAME_LENGTH)]] | None = Field(
+        default=None, max_length=MAX_ALLOWED_TOOLS, description="The block-list to report the catalog against"
     )
     server_id: uuid.UUID | None = Field(
         default=None, description="A stored server whose credential to use, when `url` is that server's own URL"
@@ -340,7 +377,7 @@ def _caller_access(
     if not enabled or not tools or server.allowed_tools == []:
         return "none"
     limit = None if view is None else view.tool_limit
-    if limit is None and server.allowed_tools is None:
+    if limit is None and server.allowed_tools is None and not server.blocked_tools:
         if "*" in tools:
             return "all"
         return "read" if list(tools) == [MCP_READ_PRESET] else "some"
@@ -349,10 +386,11 @@ def _caller_access(
     for ceiling in (limit, server.allowed_tools):
         if ceiling is not None:
             reached = clip_mcp_tool_patterns(reached, ceiling)
+    reached = [pattern for pattern in reached if pattern not in (server.blocked_tools or ())]
     if not reached:
         return "none"
     if "*" in reached:
-        return "all"
+        return "some" if server.blocked_tools else "all"
     if list(tools) == [MCP_READ_PRESET] or (read_tools and set(reached) == set(read_tools)):
         return "read"
     return "some"
@@ -467,6 +505,10 @@ class WorkspaceMcpServerPublic(BaseModel):
     url: str
     purpose_hint: str | None
     allowed_tools: list[str] | None
+    blocked_tools: list[str] | None = Field(
+        description="Tool names hidden while every other tool is exposed, including ones the server adds later; "
+        "null when none are. Never set beside allowed_tools"
+    )
     enabled: bool
     everyone_tools: list[str] = Field(description="What every key of the workspace may call; [] denies everyone")
     read_tools: list[str] = Field(
@@ -545,6 +587,7 @@ class WorkspaceMcpServerPublic(BaseModel):
             url=redact_url_secrets(server.url) if redact_url else server.url,
             purpose_hint=server.purpose_hint,
             allowed_tools=server.allowed_tools,
+            blocked_tools=server.blocked_tools,
             enabled=server.enabled,
             everyone_tools=server.everyone_tools,
             read_tools=_read_tools(server),
@@ -602,7 +645,7 @@ class WorkspaceMcpServerAccess(BaseModel):
     """A stored server's access list: what everyone may call, and the exceptions for keys and users.
 
     A key's own grant decides over its owner's, and either decides over ``everyone_tools``. The
-    server's ``allowed_tools`` is a ceiling over all of them.
+    server's ``allowed_tools`` or ``blocked_tools`` is a ceiling over all of them.
     """
 
     everyone_tools: list[str]
@@ -647,12 +690,13 @@ class WorkspaceMcpServerAccessCheck(BaseModel):
     allowed: bool
     decided_by: McpAccessDecider = Field(
         description="The key's own grant, its owner's, the server's everyone_tools, the server itself "
-        "(disabled, or its allowed_tools leaves the tool out), or on an organization's server the organization's "
-        "limit for the workspace"
+        "(disabled, or its allowed_tools or blocked_tools leaves the tool out), or on an organization's "
+        "server the organization's limit for the workspace"
     )
     grant_id: uuid.UUID | None = Field(description="The deciding grant, when a grant decided")
     tools: list[str] = Field(
-        description="The deciding rule's tool patterns; the server's allowed_tools when it decided"
+        description="The deciding rule's tool patterns; the server's allowed_tools when it decided, "
+        "and [] when its blocked_tools did"
     )
 
 
@@ -666,6 +710,9 @@ class WorkspaceMcpServerKeyAccess(BaseModel):
     grant_id: uuid.UUID | None
     tools: list[str] = Field(description="The deciding rule's tool patterns; [] means the key cannot reach the server")
     allowed_tools: list[str] | None = Field(description="The server's own ceiling; null exposes every tool")
+    blocked_tools: list[str] | None = Field(
+        default=None, description="Tools the server hides whatever the rule says; null hides none"
+    )
     read_tools: list[str] = Field(
         default_factory=list, description="The server's tools labeled read, which '@read' in tools stands for"
     )
@@ -1000,6 +1047,7 @@ async def _resolve_for_request(
             renew_token=_renewer(row, access, tokens),
             purpose_hint=row.purpose_hint,
             allowed_tools=row.allowed_tools,
+            blocked_tools=row.blocked_tools,
             caller_tool_patterns=None if "*" in granted else granted,
             caller_access_source=f"mcp_{access.decide(row.id, in_workspace[server_id].everyone_tools)[0]}",
             stored_server_id=str(row.id),
@@ -1170,6 +1218,7 @@ async def resolve_workspace_mcp_server(
         tool_limit=view.tool_limit,
         purpose_hint=row.purpose_hint,
         allowed_tools=row.allowed_tools,
+        blocked_tools=row.blocked_tools,
     )
     ref, unset = McpServerRef.of(row), _needs_setup(row, has_account=False)
     if per_user:
@@ -1452,7 +1501,13 @@ class WorkspaceMcpServerService:
         """The transaction ends first so no pooled connection is held while waiting on a remote
         server; a check of state the row no longer holds is dropped.
         """
-        checked = (server.url, server.encrypted_token, server.allowed_tools, server.credential_mode)
+        checked = (
+            server.url,
+            server.encrypted_token,
+            server.allowed_tools,
+            server.blocked_tools,
+            server.credential_mode,
+        )
         per_user = server.credential_mode == McpCredentialMode.PER_USER
         # The shared account the check's token belongs to is read with it, since a sign-in to
         # another account during the check clears health.
@@ -1499,6 +1554,7 @@ class WorkspaceMcpServerService:
             server.url,
             server.encrypted_token,
             server.allowed_tools,
+            server.blocked_tools,
             server.credential_mode,
             account_now,
         ) != checked + (generation,):
@@ -1506,7 +1562,9 @@ class WorkspaceMcpServerService:
             logger.info("MCP server check dropped server_id=%s reason=edited", server.id)
             return True
         previous = WorkspaceMcpServerHealth.model_validate(server.health) if server.health is not None else None
-        health = WorkspaceMcpServerHealth.from_check(server.allowed_tools, check).following(previous)
+        health = WorkspaceMcpServerHealth.from_check(
+            server.allowed_tools, check, blocked_tools=server.blocked_tools
+        ).following(previous)
         if check.failure is not None and previous is not None:
             # What '@read' stands for until a manager labels tools: one failed check, possibly with
             # one user's token, must not empty it for everyone.
@@ -1706,6 +1764,7 @@ class WorkspaceMcpServerService:
             encrypted_token=_encrypted(request.authorization_token) if request.authorization_token else None,
             purpose_hint=request.purpose_hint,
             allowed_tools=request.allowed_tools,
+            blocked_tools=request.blocked_tools,
             enabled=request.enabled,
             everyone_tools=request.everyone_tools,
             read_tools=request.read_tools,
@@ -1805,13 +1864,18 @@ class WorkspaceMcpServerService:
             raise WorkspaceMcpServerTokenRequiredError
         if url_changed or mode_changed or (isinstance(new_token, str) and not per_user):
             await _validate_url(fields.get("url") or server.url, has_token=per_user or effective_has_token)
+        allowed_tools = fields.get("allowed_tools", server.allowed_tools)
+        blocked_tools = fields.get("blocked_tools", server.blocked_tools)
+        if blocked_tools and allowed_tools is not None:
+            raise McpConnectionSetupError(_ONE_TOOL_LIST)
         # Health is cleared here (unless only the allow-list moved) and rechecked after the commit,
         # so a check that cannot run leaves no health rather than a stale one.
         connection_changed = (
             url_changed
             or mode_changed
             or isinstance(new_token, str)
-            or ("allowed_tools" in fields and fields["allowed_tools"] != server.allowed_tools)
+            or allowed_tools != server.allowed_tools
+            or blocked_tools != server.blocked_tools
         )
 
         if new_token == "":
@@ -1855,7 +1919,7 @@ class WorkspaceMcpServerService:
             list_only = not (url_changed or mode_changed or isinstance(new_token, str) or ends_connections)
             server.health = (
                 WorkspaceMcpServerHealth.model_validate(server.health)
-                .for_allow_list(server.allowed_tools)
+                .for_exposure(server.allowed_tools, server.blocked_tools)
                 .model_dump(mode="json")
                 if list_only and server.health is not None
                 else None
@@ -2249,9 +2313,9 @@ class WorkspaceMcpServerService:
             return WorkspaceMcpServerAccessCheck(
                 allowed=False, decided_by="organization" if by_organization else "server", grant_id=None, tools=[]
             )
-        if server.allowed_tools is not None and tool not in server.allowed_tools:
+        if not is_mcp_tool_exposed(tool, allowed_tools=server.allowed_tools, blocked_tools=server.blocked_tools):
             return WorkspaceMcpServerAccessCheck(
-                allowed=False, decided_by="server", grant_id=None, tools=list(server.allowed_tools)
+                allowed=False, decided_by="server", grant_id=None, tools=list(server.allowed_tools or [])
             )
         limit = view.tool_limit
         if limit is not None and not is_mcp_tool_allowed(limit, tool):
@@ -2300,6 +2364,7 @@ class WorkspaceMcpServerService:
                     grant_id=grant_id,
                     tools=patterns,
                     allowed_tools=view.row.allowed_tools,
+                    blocked_tools=view.row.blocked_tools,
                     read_tools=view.read_tools,
                     organization_tools=None
                     if override is None or override.organization_tools is None
@@ -2338,7 +2403,9 @@ class WorkspaceMcpServerService:
                 token = _stored_token(server) or await self._tokens.shared_token_for(server)
             except (SecretDecryptionError, SecretBoxUnavailableError, McpConnectionUnavailableError):
                 check = ServerCheck(tool_names=[], failure=CheckFailure.CREDENTIALS_UNAVAILABLE)
-                return WorkspaceMcpServerHealth.from_check(request.allowed_tools, check)
+                return WorkspaceMcpServerHealth.from_check(
+                    request.allowed_tools, check, blocked_tools=request.blocked_tools
+                )
         await _validate_url(request.url, has_token=token is not None)
         # Ended before waiting on a remote server, as `_record_check` does.
         await self.db.commit()
@@ -2347,7 +2414,7 @@ class WorkspaceMcpServerService:
         except McpCapacityUnavailable:
             raise WorkspaceMcpServerCheckBusyError from None
         logger.info("MCP server connection tested workspace_id=%s outcome=%s", workspace_id, check.failure or "ok")
-        return WorkspaceMcpServerHealth.from_check(request.allowed_tools, check)
+        return WorkspaceMcpServerHealth.from_check(request.allowed_tools, check, blocked_tools=request.blocked_tools)
 
     async def check_server(
         self, *, user: User, workspace_id: uuid.UUID | None, server_id: uuid.UUID
@@ -2460,13 +2527,15 @@ class WorkspaceMcpServerService:
         if limit is not None:
             # The organization's limit caps whatever rule decided.
             patterns = clip_mcp_tool_patterns(patterns, limit)
-        ceiling = server.allowed_tools
+        ceiling, blocked = server.allowed_tools, server.blocked_tools or []
+        # Of a rule that names only blocked tools, nothing is left.
+        patterns = [pattern for pattern in patterns if pattern not in blocked]
         if not view.enabled:
             decided_by, patterns = "server", []
         within_ceiling = ceiling is None or any(is_mcp_tool_allowed(patterns, name) for name in ceiling)
         if not patterns or ceiling == [] or not within_ceiling:
             access: Literal["all", "some", "none"] = "none"
-        elif "*" in patterns and ceiling is None:
+        elif "*" in patterns and ceiling is None and not blocked:
             access = "all"
         else:
             access = "some"
@@ -2485,7 +2554,9 @@ class WorkspaceMcpServerService:
         tools = [
             McpToolSummary(name=name, description=descriptions.get(name), read_only=name in read_tools)
             for name in names
-            if access != "none" and (ceiling is None or name in ceiling) and is_mcp_tool_allowed(patterns, name)
+            if access != "none"
+            and is_mcp_tool_exposed(name, allowed_tools=ceiling, blocked_tools=blocked)
+            and is_mcp_tool_allowed(patterns, name)
         ]
         return WorkspaceMcpServerMyTools(
             server_id=server.id, decided_by=decided_by, access=access, known=True, checked_at=checked_at, tools=tools

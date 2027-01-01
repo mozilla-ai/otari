@@ -216,6 +216,21 @@ async def test_a_callers_patterns_narrow_the_discovered_tools_within_the_servers
 
 
 @pytest.mark.asyncio
+async def test_a_blocked_tool_is_withheld_whatever_the_caller_is_granted(monkeypatch: pytest.MonkeyPatch) -> None:
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(
+        name="tools",
+        url="https://93.184.216.34/mcp",
+        blocked_tools=["delete_issue"],
+        caller_tool_patterns=["delete_issue", "get_repo"],
+    )
+    async with MCPClientPool([config]) as pool:
+        assert [tool["function"]["name"] for tool in pool.openai_tools] == ["get_repo"]
+        assert pool.owns_tool("delete_issue") is True
+        assert (await pool.call_tool_outcome("delete_issue", {})).is_error is True
+
+
+@pytest.mark.asyncio
 async def test_allowed_tools_naming_a_tool_the_server_does_not_offer_refuses_the_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

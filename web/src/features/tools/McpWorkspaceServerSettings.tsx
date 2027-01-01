@@ -74,7 +74,7 @@ export function McpWorkspaceServerSettings({
       isRefreshing={read.isFetching}
     />
   ) : undefined
-  const picker = checkedTools(server, { withinAllowList: true })
+  const picker = checkedTools(server, { exposedOnly: true })
   const tools = picker.isKnown
     ? picker.tools
     : (server.allowed_tools ?? []).filter(isLiteralToolName)

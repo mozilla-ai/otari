@@ -75,13 +75,17 @@ import { useSurfaces } from "@/shared/hooks/useDeployment"
 
 /**
  * How many tools a server exposes, never their names: the allow-list's length
- * where it has one, else what its last tool listing counted, else "All".
+ * where it has one, else what its last tool listing counted, else "All", less
+ * the ones it blocks.
  */
 export function toolsLabel(server: WorkspaceMcpServer): string {
   const count =
     server.allowed_tools?.length ??
     (hasToolListing(server.health) ? server.health.tool_count : null)
-  if (count === null || count === undefined) return "All"
+  if (count === null || count === undefined) {
+    const blocked = server.blocked_tools?.length
+    return blocked ? `All but ${blocked}` : "All"
+  }
   return `${count} ${toolNoun(count)}`
 }
 

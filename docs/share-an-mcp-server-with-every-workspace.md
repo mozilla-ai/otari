@@ -27,7 +27,7 @@ the same reason, a workspace cannot later add a server of its own with that name
 
 What you set here is what every workspace starts from:
 
-- **Allowed tools** is the most any workspace reaches on the server.
+- **Exposed tools** is the most any workspace reaches on the server.
 - **Availability** decides whether each workspace attaches it to every request.
 - **Default policy** is what every key of each workspace may call, until the
   workspace or the organization says otherwise.

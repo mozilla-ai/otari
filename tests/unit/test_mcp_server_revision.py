@@ -52,6 +52,7 @@ def test_repeated_resolution_of_an_unchanged_server_derives_one_revision() -> No
         {"allowed_tools": ["create_issue"]},
         {"allowed_tools": None},
         {"allowed_tools": []},
+        {"blocked_tools": ["create_issue"]},
     ],
 )
 def test_execution_relevant_change_moves_the_revision(change: dict[str, object]) -> None:
@@ -74,3 +75,8 @@ def test_display_only_change_leaves_the_revision_alone(change: dict[str, object]
 
 def test_revision_does_not_disclose_the_credential() -> None:
     assert "server-secret" not in _server().revision
+
+
+def test_a_server_that_blocks_nothing_keeps_the_revision_it_had() -> None:
+    assert _server(blocked_tools=[]).revision == _server().revision
+    assert _server(allowed_tools=None).revision == "f85b2d5e22f941e6dbfec476286107bf"

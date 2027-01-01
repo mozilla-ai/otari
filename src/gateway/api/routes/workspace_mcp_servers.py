@@ -206,7 +206,8 @@ async def get_workspace_mcp_server_access(
     `everyone_tools` is what every key of the workspace may call. Each grant overrides it for one
     key, or for one user and so every key they own; a key's own grant decides over its owner's.
     Tool patterns are names, `*`, `prefix*`, or `@read` for the tools the server's `read_tools`
-    labels read, and `[]` denies. The server's `allowed_tools` is a ceiling over all of them. A
+    labels read, and `[]` denies. The server's `allowed_tools` or
+    `blocked_tools` is a ceiling over all of them. A
     server holds at most 1000 grants, returned oldest first.
     """
     return await service.access(user=current_identity, workspace_id=workspace_id, server_id=server_id)
@@ -278,8 +279,8 @@ async def check_workspace_mcp_server_access(
 
     Organization owners/admins or this workspace's owners/admins.
 
-    Applies the same order a request does: the server must be enabled and its `allowed_tools`
-    must include the tool, then the key's own grant decides, else its owner's, else the
+    Applies the same order a request does: the server must be enabled and expose the
+    tool (`allowed_tools`, `blocked_tools`), then the key's own grant decides, else its owner's, else the
     server's `everyone_tools`. A key of another workspace is answered with a 404.
     """
     return await service.check_access(

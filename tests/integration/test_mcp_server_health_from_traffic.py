@@ -237,3 +237,37 @@ def test_a_wait_for_the_gateway_s_own_capacity_says_nothing_about_the_server(
     assert _discover(client, api_key_header, row.id) == status
 
     assert _health(client, contacts, test_db, row) is None
+
+
+def test_a_blocked_tool_is_neither_listed_nor_called(
+    client: TestClient,
+    test_db: Session,
+    api_key_obj: dict[str, Any],
+    api_key_header: dict[str, str],
+    contacts: McpServerContacts,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = _store_server(test_db, api_key_obj["id"])
+    path = f"{API_ROOT}/mcp/servers/{row.id}/tools"
+    _answers(monkeypatch, ["ok", "ok"])
+    before = client.get(path, headers=api_key_header).json()
+    assert [tool["name"] for tool in before["tools"]] == ["search"]
+
+    row.blocked_tools = ["search"]
+    test_db.commit()
+    after = client.get(path, headers=api_key_header).json()
+    assert after["tools"] == []
+    assert after["server_revision"] != before["server_revision"]
+    called = client.post(
+        f"{API_ROOT}/mcp/execute",
+        headers=api_key_header,
+        json={
+            "mcp_server_id": str(row.id),
+            "client_execution_id": str(uuid.uuid4()),
+            "server_revision": after["server_revision"],
+            "tool_name": "search",
+            "arguments": {},
+        },
+    )
+    assert called.status_code == 403, called.text
+    _health(client, contacts, test_db, row)

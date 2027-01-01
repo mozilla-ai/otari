@@ -15,6 +15,7 @@ from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
 from gateway.exceptions.tools_exceptions import McpConnectionUnavailableError, McpSignInRequiredError
 from gateway.log_config import logger
+from gateway.models.mcp import is_mcp_tool_exposed
 from gateway.models.tools import McpCredentialMode, WorkspaceMcpServer
 from gateway.repositories.tools import WorkspaceMcpServerRepository
 from gateway.services.mcp_stateless import (
@@ -72,8 +73,9 @@ class WorkspaceMcpServerHealth(BaseModel):
     http_status: int | None = Field(default=None, description="The HTTP status the server refused with, if any")
     tool_count: int | None = Field(
         default=None,
-        description="Live tools the allow-list admits; null when the check failed, or when the server "
-        "answered a request that did not list its tools and no listing is on record",
+        description="Live tools the server's allowed_tools or blocked_tools leaves exposed; "
+        "null when the check failed, or when the server answered a request that did not list its tools "
+        "and no listing is on record",
     )
     missing_allowed_tools: list[str] = Field(
         default_factory=list, description="Allow-listed names the server did not offer"
@@ -146,10 +148,14 @@ class WorkspaceMcpServerHealth(BaseModel):
             server.read_tools_hinted = list(health.read_only_hinted_tools)
 
     @staticmethod
-    def from_check(allowed_tools: list[str] | None, check: ServerCheck) -> WorkspaceMcpServerHealth:
-        return server_health(allowed_tools, check)
+    def from_check(
+        allowed_tools: list[str] | None, check: ServerCheck, *, blocked_tools: list[str] | None = None
+    ) -> WorkspaceMcpServerHealth:
+        return server_health(allowed_tools, check, blocked_tools=blocked_tools)
 
-    def for_allow_list(self, allowed_tools: list[str] | None) -> WorkspaceMcpServerHealth:
+    def for_exposure(
+        self, allowed_tools: list[str] | None, blocked_tools: list[str] | None
+    ) -> WorkspaceMcpServerHealth:
         """``tools`` keeps only the first ``MAX_ALLOWED_TOOLS`` names, so counts at that length are
         unknown rather than reporting a tool missing.
         """
@@ -160,23 +166,28 @@ class WorkspaceMcpServerHealth(BaseModel):
             return self.model_copy(
                 update={"tool_count": None, "missing_allowed_tools": [], "tools": [], "tool_descriptions": {}}
             )
-        listed = server_health(allowed_tools, ServerCheck(tool_names=self.tools))
+        listed = server_health(allowed_tools, ServerCheck(tool_names=self.tools), blocked_tools=blocked_tools)
         return self.model_copy(
             update={"tool_count": listed.tool_count, "missing_allowed_tools": listed.missing_allowed_tools}
         )
 
 
-def server_health(allowed_tools: list[str] | None, check: ServerCheck) -> WorkspaceMcpServerHealth:
+def server_health(
+    allowed_tools: list[str] | None, check: ServerCheck, *, blocked_tools: list[str] | None = None
+) -> WorkspaceMcpServerHealth:
     """``None`` admits every tool and ``[]`` none, as the tool loop reads it."""
     offered = list(dict.fromkeys(name for name in check.tool_names if len(name) <= MAX_TOOL_NAME_LENGTH))
     failed = check.failure is not None
     allowed = None if allowed_tools is None else list(dict.fromkeys(allowed_tools))
+    exposed = [
+        name for name in offered if is_mcp_tool_exposed(name, allowed_tools=allowed, blocked_tools=blocked_tools)
+    ]
     return WorkspaceMcpServerHealth(
         status="failing" if failed else "healthy",
         checked_at=datetime.now(UTC).isoformat(),
         error=check.failure,
         http_status=check.http_status,
-        tool_count=None if failed else len(offered) if allowed is None else len(set(allowed) & set(offered)),
+        tool_count=None if failed else len(exposed),
         missing_allowed_tools=[] if failed or allowed is None else [name for name in allowed if name not in offered],
         tools=offered[:MAX_ALLOWED_TOOLS],
         read_only_hinted_tools=[name for name in dict.fromkeys(check.read_only_hinted) if name in offered][
@@ -214,6 +225,7 @@ def health_after_contact(
     allowed_tools: list[str] | None,
     per_user: bool,
     contact: McpServerContact,
+    blocked_tools: list[str] | None = None,
     interval_s: float = CONTACT_WRITE_INTERVAL_S,
 ) -> dict[str, Any] | None:
     previous = WorkspaceMcpServerHealth.model_validate(stored) if stored is not None else None
@@ -232,7 +244,7 @@ def health_after_contact(
         return health.model_dump(mode="json")
     answered_before = previous is not None and previous.answered
     if contact.listing is not None:
-        listed = server_health(allowed_tools, contact.listing).following(previous)
+        listed = server_health(allowed_tools, contact.listing, blocked_tools=blocked_tools).following(previous)
         if (
             recent
             and previous is not None
@@ -414,6 +426,7 @@ class McpServerContacts:
             health = health_after_contact(
                 server.health,
                 allowed_tools=server.allowed_tools,
+                blocked_tools=server.blocked_tools,
                 per_user=per_user,
                 contact=contact,
                 interval_s=self._interval_s,

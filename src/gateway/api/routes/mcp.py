@@ -40,6 +40,7 @@ from gateway.exceptions.tools_exceptions import (
 from gateway.inflight import track_request
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
+from gateway.models.mcp import is_mcp_tool_exposed
 from gateway.rate_limit import check_rate_limit
 from gateway.repositories.users_repository import get_active_user
 from gateway.schemas.tools import McpServerLeftOut
@@ -416,10 +417,8 @@ def _caller_patterns(principal: _Principal, server: ResolvedMcpServer) -> list[s
 
 
 def _decide_tool(principal: _Principal, server: ResolvedMcpServer, tool_name: str) -> tuple[bool, str]:
-    """The stored allowlist caps every rule: None admits every live tool, and an explicit empty list
-    denies all.
-    """
-    if server.allowed_tools is not None and tool_name not in server.allowed_tools:
+    """What the stored server exposes caps every rule."""
+    if not is_mcp_tool_exposed(tool_name, allowed_tools=server.allowed_tools, blocked_tools=server.blocked_tools):
         return False, "mcp_server"
     if server.tool_limit is not None and not is_mcp_tool_allowed(server.tool_limit, tool_name):
         return False, "mcp_organization"

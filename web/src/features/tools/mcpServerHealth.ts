@@ -1,5 +1,6 @@
 import type { McpServerCheckFailure, WorkspaceMcpServerHealth } from "@/client"
 import { isLiteralToolName, toolNoun } from "@/features/tools/mcpAccess"
+import { isToolExposed, type McpToolLists } from "@/features/tools/mcpExposure"
 import { formatDateTime } from "@/shared/helpers/format"
 
 // What the gateway last learned by talking to a server, in words: from a
@@ -74,7 +75,7 @@ const FAILURES: Record<
 }
 
 /**
- * How many tools the allow-list admits, and how many the server offers,
+ * How many tools the server exposes, and how many the server offers,
  * read as the admitted count where the check recorded no names.
  */
 function toolCounts(health: WorkspaceMcpServerHealth) {
@@ -112,7 +113,7 @@ export function healthDetail(health: WorkspaceMcpServerHealth): string {
   const { admitted, offered } = toolCounts(health)
   return admitted === offered
     ? `Connected. The server offers ${offered} ${toolNoun(offered)}.`
-    : `Connected. The allow-list admits ${admitted} of the ${offered} tools the server offers.`
+    : `Connected. ${admitted} of the ${offered} tools the server offers ${admitted === 1 ? "is" : "are"} exposed.`
 }
 
 /** Whether a check found something the operator should look at. */
@@ -179,14 +180,13 @@ export function healthStateDetail(
  * The tools a server last listed, for an editor to pick from: literal names
  * only, with their descriptions. `isKnown` is false until a check or a request
  * has listed them, when an editor falls back to typed names. With
- * `withinAllowList`, only the tools the server's allow-list exposes.
+ * `exposedOnly`, only the tools the server exposes.
  */
 export function checkedTools(
   server: {
     health: WorkspaceMcpServerHealth | null
-    allowed_tools: readonly string[] | null
-  },
-  { withinAllowList = false }: { withinAllowList?: boolean } = {},
+  } & McpToolLists,
+  { exposedOnly = false }: { exposedOnly?: boolean } = {},
 ): {
   isKnown: boolean
   tools: string[]
@@ -195,13 +195,10 @@ export function checkedTools(
   const health = server.health
   const isKnown = hasToolListing(health)
   const offered = (health?.tools ?? []).filter(isLiteralToolName)
-  const ceiling = withinAllowList ? server.allowed_tools : null
   return {
     isKnown,
     tools: isKnown
-      ? ceiling === null
-        ? offered
-        : offered.filter((name) => ceiling.includes(name))
+      ? offered.filter((name) => !exposedOnly || isToolExposed(server, name))
       : [],
     descriptions: health?.tool_descriptions ?? {},
   }

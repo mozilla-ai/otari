@@ -217,11 +217,17 @@ class McpServerFold:
 
 def _limit(copy: WorkspaceMcpServer, target: WorkspaceMcpServer, held: list[str] | None) -> list[str] | None:
     """An allowed tool is an exact name and a limit holds patterns, so a name that reads as a
-    pattern (``list*``, ``@read``) is left out.
+    pattern (``list*``, ``@read``) is left out. A limit cannot say "all but these", so a block-list
+    becomes the tools last listed without the blocked ones, and nothing where none are on record.
     """
-    if copy.allowed_tools is None:
+    if copy.blocked_tools:
+        listed = (copy.health or {}).get("tools", [])
+        exposed = [name for name in listed if name not in copy.blocked_tools]
+    elif copy.allowed_tools is not None:
+        exposed = copy.allowed_tools
+    else:
         return held
-    allowed = [name for name in copy.allowed_tools if not reads_as_pattern(name)]
+    allowed = [name for name in exposed if not reads_as_pattern(name)]
     if held is None:
         return allowed
     return clip_mcp_tool_patterns(

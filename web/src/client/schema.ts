@@ -10265,7 +10265,8 @@ export interface paths {
          *     `everyone_tools` is what every key of the workspace may call. Each grant overrides it for one
          *     key, or for one user and so every key they own; a key's own grant decides over its owner's.
          *     Tool patterns are names, `*`, `prefix*`, or `@read` for the tools the server's `read_tools`
-         *     labels read, and `[]` denies. The server's `allowed_tools` is a ceiling over all of them. A
+         *     labels read, and `[]` denies. The server's `allowed_tools` or
+         *     `blocked_tools` is a ceiling over all of them. A
          *     server holds at most 1000 grants, returned oldest first.
          */
         get: operations["mcp-servers-get_workspace_mcp_server_access"];
@@ -10290,8 +10291,8 @@ export interface paths {
          *
          *     Organization owners/admins or this workspace's owners/admins.
          *
-         *     Applies the same order a request does: the server must be enabled and its `allowed_tools`
-         *     must include the tool, then the key's own grant decides, else its owner's, else the
+         *     Applies the same order a request does: the server must be enabled and expose the
+         *     tool (`allowed_tools`, `blocked_tools`), then the key's own grant decides, else its owner's, else the
          *     server's `everyone_tools`. A key of another workspace is answered with a 404.
          */
         get: operations["mcp-servers-check_workspace_mcp_server_access"];
@@ -29293,7 +29294,7 @@ export interface components {
          * @description A stored server's access list: what everyone may call, and the exceptions for keys and users.
          *
          *     A key's own grant decides over its owner's, and either decides over ``everyone_tools``. The
-         *     server's ``allowed_tools`` is a ceiling over all of them.
+         *     server's ``allowed_tools`` or ``blocked_tools`` is a ceiling over all of them.
          */
         WorkspaceMcpServerAccess: {
             /** Everyone Tools */
@@ -29310,7 +29311,7 @@ export interface components {
             allowed: boolean;
             /**
              * Decided By
-             * @description The key's own grant, its owner's, the server's everyone_tools, the server itself (disabled, or its allowed_tools leaves the tool out), or on an organization's server the organization's limit for the workspace
+             * @description The key's own grant, its owner's, the server's everyone_tools, the server itself (disabled, or its allowed_tools or blocked_tools leaves the tool out), or on an organization's server the organization's limit for the workspace
              * @enum {string}
              */
             decided_by: "key" | "user" | "everyone" | "server" | "organization";
@@ -29321,7 +29322,7 @@ export interface components {
             grant_id: string | null;
             /**
              * Tools
-             * @description The deciding rule's tool patterns; the server's allowed_tools when it decided
+             * @description The deciding rule's tool patterns; the server's allowed_tools when it decided, and [] when its blocked_tools did
              */
             tools: string[];
         };
@@ -29345,6 +29346,11 @@ export interface components {
              * @description Bearer token; omit to use the stored server's, if any
              */
             authorization_token?: string | null;
+            /**
+             * Blocked Tools
+             * @description The block-list to report the catalog against
+             */
+            blocked_tools?: string[] | null;
             /**
              * Server Id
              * @description A stored server whose credential to use, when `url` is that server's own URL
@@ -29381,6 +29387,11 @@ export interface components {
              * @description Bearer token for the server; requires an https URL. Encrypted at rest, never returned
              */
             authorization_token?: string | null;
+            /**
+             * Blocked Tools
+             * @description Tool names to hide while exposing every other tool, including ones the server adds later. Not allowed beside allowed_tools
+             */
+            blocked_tools?: string[] | null;
             /**
              * @description Whose credential a call carries: 'shared' sends one credential for every caller, authorization_token or the account a manager signs in to for everyone once the server is stored; 'per_user' sends the calling user's own token, which each user gets by signing in to the server, and takes no authorization_token
              * @default shared
@@ -29539,7 +29550,7 @@ export interface components {
             status: "healthy" | "degraded" | "failing";
             /**
              * Tool Count
-             * @description Live tools the allow-list admits; null when the check failed, or when the server answered a request that did not list its tools and no listing is on record
+             * @description Live tools the server's allowed_tools or blocked_tools leaves exposed; null when the check failed, or when the server answered a request that did not list its tools and no listing is on record
              */
             tool_count?: number | null;
             /**
@@ -29565,6 +29576,11 @@ export interface components {
              * @description The server's own ceiling; null exposes every tool
              */
             allowed_tools: string[] | null;
+            /**
+             * Blocked Tools
+             * @description Tools the server hides whatever the rule says; null hides none
+             */
+            blocked_tools?: string[] | null;
             /**
              * Decided By
              * @enum {string}
@@ -29710,6 +29726,11 @@ export interface components {
              */
             attach_by_default: boolean;
             /**
+             * Blocked Tools
+             * @description Tool names hidden while every other tool is exposed, including ones the server adds later; null when none are. Never set beside allowed_tools
+             */
+            blocked_tools: string[] | null;
+            /**
              * Caller Access
              * @description On a read of one server or of the list: what the access rules give the caller's own user. 'all' every tool, 'read' the read tools only, 'some' a named subset, 'none' nothing. A key with a rule of its own can differ
              */
@@ -29835,6 +29856,11 @@ export interface components {
             attach_by_default?: boolean;
             /** Authorization Token */
             authorization_token?: string | null;
+            /**
+             * Blocked Tools
+             * @description Tool names to hide while exposing every other tool; null or [] blocks none. To switch between this and allowed_tools, send the other as null
+             */
+            blocked_tools?: string[] | null;
             /** Credential Mode */
             credential_mode?: components["schemas"]["McpCredentialMode"];
             /** Enabled */

@@ -154,7 +154,10 @@ export function keyAccessLabel(access: WorkspaceMcpServerKeyAccess): string {
   const mode = accessMode(tools)
   if (mode === "none") return "No access"
   const ceiling = access.allowed_tools
+  const blocked = access.blocked_tools ?? []
+  const except = blocked.length > 0 ? `, except ${blocked.join(", ")}` : ""
   if (mode === "all") {
+    if (except) return `All tools${except}`
     return ceiling === null ? "All tools" : ceiling.join(", ") || "No access"
   }
   const patterns = expand(tools)
@@ -168,8 +171,10 @@ export function keyAccessLabel(access: WorkspaceMcpServerKeyAccess): string {
               ? [pattern]
               : [],
         )
-  const names = [...new Set(reachable)].join(", ")
-  if (!names) return "No access"
+  const open = reachable.filter((tool) => !blocked.includes(tool))
+  const hasPattern = open.some((tool) => tool.endsWith("*"))
+  const names = [...new Set(open)].join(", ") + (hasPattern ? except : "")
+  if (open.length === 0) return "No access"
   return accessMode(access.tools) === "read" ? `Read tools: ${names}` : names
 }
 

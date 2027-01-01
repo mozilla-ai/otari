@@ -9,12 +9,20 @@ import { RadioGroup, type RadioOption } from "@/design-system/forms/RadioGroup"
 import { SecretField } from "@/design-system/forms/SecretField"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
 import { McpFoldChoices } from "@/features/tools/McpFoldChoices"
-import { ALL_TOOLS, isLiteralToolName } from "@/features/tools/mcpAccess"
+import {
+  ALL_TOOLS,
+  isLiteralToolName,
+  toolNoun,
+} from "@/features/tools/mcpAccess"
 import {
   AVAILABILITY_OPTIONS,
   availabilityFields,
   type McpAvailability,
 } from "@/features/tools/mcpAvailability"
+import {
+  EXPOSURE_OPTIONS,
+  type McpExposure,
+} from "@/features/tools/mcpExposure"
 import {
   defaultFoldIds,
   foldableIds,
@@ -46,6 +54,7 @@ export interface McpServerDraft {
   url: string
   purpose_hint: string | null
   allowed_tools: string[] | null
+  blocked_tools?: string[]
   enabled: boolean
   /** What every key of the workspace may call: `["*"]` or nobody yet, `[]`. */
   everyone_tools: string[]
@@ -154,7 +163,9 @@ export function McpServerDialog({
   const [url, setUrl] = useState("")
   const [token, setToken] = useState("")
   const [hint, setHint] = useState("")
+  const [exposure, setExposure] = useState<McpExposure>("all")
   const [allowedTools, setAllowedTools] = useState("")
+  const [blockedTools, setBlockedTools] = useState("")
   const [availability, setAvailability] =
     useState<McpAvailability>("on_request")
   const [whoCanUse, setWhoCanUse] = useState<WhoCanUse>("everyone")
@@ -189,8 +200,20 @@ export function McpServerDialog({
   const typedToken = !isPerUser && token.trim() !== ""
   // A user's own token travels to a per-user server, so it needs https as one with a token does.
   const urlReason = urlProblem(url, typedToken, isPerUser)
+  const isBlocking = exposure === "except"
+  const toolsText = isBlocking ? blockedTools : allowedTools
+  const setToolsText = isBlocking ? setBlockedTools : setAllowedTools
+  const toolNames = exposure === "all" ? null : parseAllowedTools(toolsText)
+  const toolsLabel = isBlocking ? "Blocked tools" : "Allowed tools"
+  const toolLists = {
+    allowed_tools: isBlocking ? null : toolNames,
+    ...(isBlocking && toolNames ? { blocked_tools: toolNames } : {}),
+  }
   const isInvalid =
-    name.trim() === "" || url.trim() === "" || urlReason !== undefined
+    name.trim() === "" ||
+    url.trim() === "" ||
+    urlReason !== undefined ||
+    (exposure !== "all" && toolNames === null)
   // One predicate naming every field the operator can change, so "is there
   // anything to lose" cannot drift from what the form actually holds.
   const { isDirty } = useDirtySnapshot({
@@ -198,7 +221,9 @@ export function McpServerDialog({
     url,
     token,
     hint,
+    exposure,
     allowedTools,
+    blockedTools,
     availability,
     whoCanUse,
     mode,
@@ -209,8 +234,8 @@ export function McpServerDialog({
 
   const tokenField = typedToken ? token.trim() : undefined
   // A test answers for the URL, token and destination it was run with, and
-  // stops answering once any changes. The allow-list is left out on purpose: the picker below
-  // edits it, and the catalog a test listed does not depend on it.
+  // stops answering once any changes. The tool lists are left out on purpose: the picker below
+  // edits them, and the catalog a test listed does not depend on them.
   const connection = JSON.stringify([
     url.trim(),
     tokenField ?? null,
@@ -223,7 +248,6 @@ export function McpServerDialog({
   const testIsCurrent = testedConnection === connection && !test.isPending
   const tested = testIsCurrent ? test.data : undefined
   const listed = tested?.status === "healthy" ? tested : undefined
-  const allowed = parseAllowedTools(allowedTools) ?? []
   const runTest = () => {
     setTestedConnection(connection)
     test.mutate({
@@ -231,7 +255,7 @@ export function McpServerDialog({
       body: {
         url: url.trim(),
         authorization_token: tokenField,
-        allowed_tools: parseAllowedTools(allowedTools),
+        ...toolLists,
       },
     })
   }
@@ -269,7 +293,7 @@ export function McpServerDialog({
       name: name.trim(),
       url: url.trim(),
       purpose_hint: hint.trim() === "" ? null : hint.trim(),
-      allowed_tools: parseAllowedTools(allowedTools),
+      ...toolLists,
       ...availabilityFields(availability),
       everyone_tools: whoCanUse === "everyone" ? [ALL_TOOLS] : [],
       authorization_token: tokenField,
@@ -468,14 +492,40 @@ export function McpServerDialog({
         placeholder="Use for repository and issue lookups"
         description="Helps the model choose this server's tools."
       />
-      {listed ? null : (
-        <Field
-          label="Allowed tools"
-          value={allowedTools}
-          onChange={setAllowedTools}
+      <RadioGroup
+        label="Exposed tools"
+        value={exposure}
+        isDisabled={isReading}
+        onChange={(next) => setExposure(next as McpExposure)}
+        options={EXPOSURE_OPTIONS}
+      />
+      {exposure === "all" ? null : listed ? (
+        <ToolChecklist
+          key={exposure}
+          label={toolsLabel}
+          tools={(listed.tools ?? []).filter(isLiteralToolName)}
+          descriptions={listed.tool_descriptions ?? {}}
+          isKnown
+          selected={toolNames ?? []}
           isDisabled={isReading}
-          placeholder="All tools"
-          description="Comma separated. Leave blank for every tool."
+          onChange={(next) => setToolsText(next.join(", "))}
+          allowPatterns={false}
+        />
+      ) : (
+        <Field
+          label={toolsLabel}
+          value={toolsText}
+          onChange={setToolsText}
+          isDisabled={isReading}
+          isRequired
+          placeholder={
+            isBlocking ? "delete_issue, delete_repo" : "search_issues, get_file"
+          }
+          description={
+            isPerUser
+              ? "Whole names, comma separated."
+              : "Whole names, comma separated. Test the connection to pick from a list."
+          }
         />
       )}
       <div role="status" className="flex flex-col gap-2">
@@ -486,21 +536,10 @@ export function McpServerDialog({
           </InfoBanner>
         ) : null}
         {listed ? (
-          <div className="flex flex-col gap-2">
-            <p className="text-sm text-muted">
-              Allowed tools. Pick none to allow every tool the server offers.
-            </p>
-            <ToolChecklist
-              label="Allowed tools"
-              tools={(listed.tools ?? []).filter(isLiteralToolName)}
-              descriptions={listed.tool_descriptions ?? {}}
-              isKnown
-              selected={allowed}
-              isDisabled={isReading}
-              onChange={(next) => setAllowedTools(next.join(", "))}
-              allowPatterns={false}
-            />
-          </div>
+          <p className="text-sm text-muted">
+            Connected. The server offers {listed.tools?.length ?? 0}{" "}
+            {toolNoun(listed.tools?.length ?? 0)}.
+          </p>
         ) : null}
       </div>
 
