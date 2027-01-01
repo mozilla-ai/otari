@@ -6,6 +6,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import TypeAdapter
+from starlette.types import Receive, Scope, Send
 
 from gateway.api.deps import (
     BudgetServiceDep,
@@ -32,11 +33,13 @@ from gateway.schemas.files import (
 )
 from gateway.services.api_keys import names_end_user, resolve_user_id
 from gateway.services.files import (
+    FileContent,
     FileDialect,
     FileListing,
     FileScope,
     NewFile,
 )
+from gateway.streaming import close_stream_quietly
 from gateway.types.key_scope import KeyScope
 
 _FILES_BETA = "files-api-2025-04-14"
@@ -340,6 +343,24 @@ async def get_file(
     return OpenAIFileObject.of(record)
 
 
+class _DownloadResponse(StreamingResponse):
+    """Starlette never closes the body it streams, so a client that leaves early would leave it open."""
+
+    def __init__(self, content: FileContent) -> None:
+        super().__init__(
+            content.chunks,
+            media_type=content.mime_type,
+            headers={"Content-Disposition": _content_disposition(content.filename)},
+        )
+        self._chunks = content.chunks
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await close_stream_quietly(self._chunks)
+
+
 @router.get(
     "/files/{file_id}/content",
     response_class=StreamingResponse,
@@ -374,11 +395,7 @@ async def get_file_content(
     content = await files.content(file_id, await _scope(auth_result, user, config, budgets))
     # No Content-Length: the row's byte count could diverge from the storage body, and clients trust
     # that header over what arrives.
-    return StreamingResponse(
-        content.chunks,
-        media_type=content.mime_type,
-        headers={"Content-Disposition": _content_disposition(content.filename)},
-    )
+    return _DownloadResponse(content)
 
 
 @router.delete("/files/{file_id}", openapi_extra=key_scope(KeyScope.FILES_WRITE))
