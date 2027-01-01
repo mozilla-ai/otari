@@ -106,6 +106,13 @@ def _chat(client: TestClient, headers: dict[str, str], model: str) -> Any:
         )
 
 
+def _switch(client: TestClient, organization_id: str) -> None:
+    switched = client.post(
+        f"{API_ROOT}/organizations/me/switch", json={"organization_id": organization_id}, headers=_MASTER_HEADER
+    )
+    assert switched.status_code == status.HTTP_200_OK, switched.text
+
+
 def _listed(client: TestClient, headers: dict[str, str]) -> set[str]:
     listed = client.get(f"{API_ROOT}/models", headers=headers)
     assert listed.status_code == status.HTTP_200_OK, listed.text
@@ -141,6 +148,12 @@ def test_the_provider_name_does_not_reach_a_slugged_key(client: TestClient) -> N
 
 
 def test_another_organizations_slug_is_refused(client: TestClient) -> None:
+    own = client.get(f"{API_ROOT}/organizations/me", headers=_MASTER_HEADER).json()["organization"]["id"]
+    other = client.post(f"{API_ROOT}/organizations", json={"name": "Second"}, headers=_MASTER_HEADER).json()["id"]
+    _switch(client, other)
+    _offer(client, slug=_SLUG, api_base="https://deepseek-proxy.example.com/v1")
+    _switch(client, own)
+
     minted = client.post(
         f"{API_ROOT}/keys",
         json={"key_name": "app", "allowed_models": [f"{_SLUG}:{_MODEL}"]},

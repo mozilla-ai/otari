@@ -302,10 +302,11 @@ def test_naming_a_workspace_keeps_only_the_offerings_it_may_call(
         models = response.json().get("models", []) if response.status_code == status.HTTP_200_OK else []
         return response.status_code, {model["id"]: model for model in models}
 
-    _, required = read("alpha_one")
+    code, required = read("alpha_one")
     _, other = read("alpha_two")
     hidden, _ = read("beta_one")
 
+    assert code == status.HTTP_200_OK
     assert required == {}
     assert [offering["selector"] for offering in other[_CLAUDE]["offerings"]] == [_FIREWORKS, _ANTHROPIC, _BEDROCK]
     assert hidden == status.HTTP_404_NOT_FOUND

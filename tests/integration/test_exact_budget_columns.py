@@ -11,7 +11,6 @@ before the migration starts rather than after an ALTER fails.
 
 import uuid
 from pathlib import Path
-from typing import Any
 
 import pytest
 from alembic import command
@@ -21,6 +20,7 @@ from sqlalchemy import create_engine, text
 
 from gateway.core.config import API_ROOT
 from gateway.models.money import MAX_USD_LIMIT
+from gateway.schemas.budgets import CreateScopedBudgetRequest, UpdateScopedBudgetRequest
 
 _BEFORE_COUNTERS = "f3a5c7e9d1b4"
 _COUNTERS_REVISION = "b3f8d1c6a4e7"
@@ -49,21 +49,12 @@ def test_a_budget_cap_above_the_column_ceiling_is_refused(
     )
 
 
-def test_the_only_cap_surface_is_the_one_that_is_bounded(client: TestClient, master_key_header: dict[str, str]) -> None:
+def test_the_only_cap_surface_is_the_one_that_is_bounded() -> None:
     """A scoped ceiling names a budget rather than carrying its own limit, so
-    the bound on ``/api/v1/budgets`` is the whole of the guard. Asserted rather than
-    assumed: a future surface that reintroduced a cap field would need bounding
-    too, and this is what would notice.
+    the bound on ``/api/v1/budgets`` is the whole of the guard.
     """
-    body: dict[str, Any] = {
-        "scope_type": "workspace",
-        "scope_id": str(uuid.uuid4()),
-        "budget_id": "no-such-budget",
-        "max_budget": _TOO_LARGE,
-    }
-    response = client.post(f"{API_ROOT}/scoped-budgets", json=body, headers=master_key_header)
-    # 404 for the unknown budget, never 200: the cap field is not a field here.
-    assert response.status_code == 404, response.text
+    for request in (CreateScopedBudgetRequest, UpdateScopedBudgetRequest):
+        assert "max_budget" not in request.model_fields, request.__name__
 
 
 def test_the_migration_names_the_row_it_cannot_convert(postgres_url: str) -> None:

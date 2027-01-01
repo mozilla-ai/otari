@@ -24,8 +24,8 @@ from fastapi import status
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from gateway.core.config import API_ROOT
-from gateway.models.routing import RoutingPolicy
+from gateway.core.config import API_ROOT, GatewayConfig
+from gateway.models.routing import PolicySpec, RoutingPolicy
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace, WorkspaceMember
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 
@@ -245,16 +245,16 @@ def test_workspace_id_narrows_the_read_to_that_one_workspace(client: TestClient,
     assert listed.isdisjoint(_ALPHA_TWO_POLICIES)
 
 
-def test_config_policies_survive_a_workspace_filter(client: TestClient, world: _World) -> None:
+def test_config_policies_survive_a_workspace_filter(
+    client: TestClient, world: _World, test_config: GatewayConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """They have no workspace: they are deployment-wide and resolve in every one."""
+    spec = PolicySpec.model_validate({"select": [{"default": "openai:gpt-4o-mini"}]})
+    monkeypatch.setattr(test_config.routing, "policies", {"from-config": spec})
     code, body = _as(client, world, "alpha_owner", workspace_id=world.workspaces["alpha_one"])
     assert code == status.HTTP_200_OK, body
     assert isinstance(body, list)
-    unfiltered = _as(client, world, "alpha_owner")[1]
-    assert isinstance(unfiltered, list)
-    assert {row["name"] for row in body if row["source"] == "config"} == {
-        row["name"] for row in unfiltered if row["source"] == "config"
-    }
+    assert {row["name"] for row in body if row["source"] == "config"} == {"from-config"}
 
 
 def test_another_tenants_workspace_id_lists_nothing_rather_than_reporting_itself(

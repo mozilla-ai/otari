@@ -65,6 +65,7 @@ def _messages_response() -> MessageResponse:
 def _fake_sandbox(**_: Any) -> Any:
     backend = AsyncMock()
     backend.purpose_hints = lambda: []
+    backend.openai_tools = [{"type": "function", "function": {"name": "sandbox_probe", "parameters": {}}}]
     return AsyncMock(__aenter__=AsyncMock(return_value=backend), __aexit__=AsyncMock(return_value=None))
 
 
@@ -161,11 +162,11 @@ def test_geminis_own_declaration_runs_on_the_sandbox_when_the_request_asks_for_o
         response, direct = _post_chat(client, headers, _chat_body(_NATIVE))
 
     assert response.status_code == 200, response.text
-    sent = [*seen, direct] if direct else seen
-    assert sent
-    for kwargs in sent:
-        assert _NATIVE not in (kwargs.get("tools") or [])
-        assert _BARE not in (kwargs.get("tools") or [])
+    assert seen and not direct
+    assert "sandbox_probe" in [tool.get("function", {}).get("name") for tool in seen[0]["tools"]]
+    for kwargs in seen:
+        assert _NATIVE not in kwargs["tools"]
+        assert _BARE not in kwargs["tools"]
 
 
 def test_a_gemini_native_tool_reaches_the_provider_untouched_on_messages(

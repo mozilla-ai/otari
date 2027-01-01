@@ -287,7 +287,7 @@ def test_alias_target_is_priced_by_name_though_the_listing_hides_it(
     # Still withheld from the listing: answering about it by name is not the
     # same as advertising it.
     listing = default_priced_client.get(f"{API_ROOT}/models", headers=HEADERS)
-    assert "anthropic:claude-opus-4" not in {m["id"] for m in listing.json()["data"]}
+    assert {m["id"] for m in listing.json()["data"]} == {"myopusmodel", "housemodel"}
 
 
 def test_unknown_model_is_still_404_when_nothing_can_price_it(
@@ -373,9 +373,8 @@ def test_discovered_alias_target_is_hidden_from_the_listing(alias_config: Gatewa
 
     assert resp.status_code == 200
     ids = {m["id"] for m in resp.json()["data"]}
-    # The alias display name is listed; the discovered target it points at is not.
-    assert "myopusmodel" in ids
-    assert "anthropic:claude-opus-4" not in ids
+    # The alias display names are listed; the discovered target one points at is not.
+    assert ids == {"myopusmodel", "housemodel"}
 
 
 def test_pricing_on_unaliased_model_still_lists_it(client: TestClient) -> None:

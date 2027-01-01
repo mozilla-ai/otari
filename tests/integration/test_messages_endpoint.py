@@ -340,7 +340,7 @@ def test_messages_endpoint_bearer_auth(
         response = client.post(
             f"{API_ROOT}/messages",
             json=messages_request_body,
-            headers={API_KEY_HEADER: f"Bearer {api_key_obj['key']}"},
+            headers={"Authorization": f"Bearer {api_key_obj['key']}"},
         )
 
     assert response.status_code == 200

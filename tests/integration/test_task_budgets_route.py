@@ -437,8 +437,6 @@ def test_the_list_adds_only_the_callers_own_budget_to_the_branches_they_worked_o
         _spend(db, one, owner, "mine", "3")
         _spend(db, one, admin, "mine", "10")
         _spend(db, one, admin, "theirs", "20")
-        # A branch only the owner set a budget for, with no spend in the list's window.
-        _spend(db, one, owner, "planned", "0", minutes_ago=60 * 24 * 40)
         _history(db, one, owner, ["1", "2", "3", "4", "5"])
     assert _put_own(client, world, "alpha_owner", 6, branch="mine").status_code == 200
     # The admin's own budget on the same branch is nobody else's to read.
@@ -499,12 +497,13 @@ def test_a_budget_alone_does_not_put_a_branch_in_another_callers_list(
         owner = _gateway_user(db, world, "alpha_owner")
         admin = _gateway_user(db, world, "alpha_admin")
         _spend(db, one, admin, "shared", "4")
-        _spend(db, one, owner, "shared", "1")
-    _put_own(client, world, "alpha_owner", 2, branch="shared")
+        _spend(db, one, owner, "planned", "1", minutes_ago=60 * 24 * 40)
+    assert _put_own(client, world, "alpha_owner", 2, branch="planned").status_code == 200
 
     response = _dashboard(client, world, "alpha_admin", "GET", f"{_RECEIPTS}?with_budget=true")
 
     [item] = response.json()["items"]
+    assert item["branch"] == "shared"
     assert item["budget"]["limit_usd"] is None
     assert item["budget"]["spent_usd"] == pytest.approx(4.0)
 

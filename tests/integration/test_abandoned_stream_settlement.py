@@ -265,4 +265,4 @@ def test_hanging_up_on_a_model_that_does_not_reason_closes_the_stream_and_bills_
     assert read_on == []
     # The prompt's estimate and the one visible character, never the output limit.
     assert (row.status, row.stream_cut_by, row.completion_tokens) == ("incomplete", "client", 1)
-    assert _user_spend(db_session_factory, user_id) < Decimal("0.001")
+    assert Decimal(0) < _user_spend(db_session_factory, user_id) < Decimal("0.001")

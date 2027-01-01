@@ -1,5 +1,6 @@
 """Tests for transaction safety: rollback on commit failure and narrowed exception handling."""
 
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -17,6 +18,10 @@ from gateway.services.budgets._reservations import _cas_reset_user_budget, _is_m
 from .conftest import drain_last_used_bumps
 
 
+def _spy_on_rollback() -> Any:
+    return patch.object(AsyncSession, "rollback", autospec=True, side_effect=AsyncSession.rollback)
+
+
 def test_create_user_rollback_on_commit_failure(
     client: TestClient,
     master_key_header: dict[str, str],
@@ -27,9 +32,12 @@ def test_create_user_rollback_on_commit_failure(
     # provisioning commits outside the handler's own rollback.
     assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == 200
 
-    with patch(
-        "gateway.api.routes.users.AsyncSession.commit",
-        side_effect=OperationalError("db", {}, Exception("connection lost")),
+    with (
+        _spy_on_rollback() as rollback,
+        patch(
+            "gateway.api.routes.users.AsyncSession.commit",
+            side_effect=OperationalError("db", {}, Exception("connection lost")),
+        ),
     ):
         resp = client.post(
             f"{API_ROOT}/users",
@@ -37,6 +45,7 @@ def test_create_user_rollback_on_commit_failure(
             headers=master_key_header,
         )
     assert resp.status_code == 500
+    rollback.assert_awaited()
 
 
 def test_delete_user_rollback_on_commit_failure(
@@ -71,9 +80,12 @@ def test_create_key_rollback_on_commit_failure(
     # and first-boot provisioning commits, which the patch below would otherwise
     # fail outside the handler's own rollback.
     assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == 200
-    with patch(
-        "gateway.api.routes.keys.AsyncSession.commit",
-        side_effect=OperationalError("db", {}, Exception("connection lost")),
+    with (
+        _spy_on_rollback() as rollback,
+        patch(
+            "gateway.api.routes.keys.AsyncSession.commit",
+            side_effect=OperationalError("db", {}, Exception("connection lost")),
+        ),
     ):
         resp = client.post(
             f"{API_ROOT}/keys",
@@ -81,6 +93,7 @@ def test_create_key_rollback_on_commit_failure(
             headers=master_key_header,
         )
     assert resp.status_code == 500
+    rollback.assert_awaited()
 
 
 def test_create_budget_rollback_on_commit_failure(
@@ -88,9 +101,14 @@ def test_create_budget_rollback_on_commit_failure(
     master_key_header: dict[str, str],
 ) -> None:
     """create_budget rolls back on commit failure."""
-    with patch(
-        "gateway.api.routes.budgets.AsyncSession.commit",
-        side_effect=OperationalError("db", {}, Exception("connection lost")),
+    # Provisioned before the patch, or first-boot provisioning fails on it and the handler never runs.
+    assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == 200
+    with (
+        _spy_on_rollback() as rollback,
+        patch(
+            "gateway.api.routes.budgets.AsyncSession.commit",
+            side_effect=OperationalError("db", {}, Exception("connection lost")),
+        ),
     ):
         resp = client.post(
             f"{API_ROOT}/budgets",
@@ -98,6 +116,7 @@ def test_create_budget_rollback_on_commit_failure(
             headers=master_key_header,
         )
     assert resp.status_code == 500
+    rollback.assert_awaited()
 
 
 def test_set_pricing_rollback_on_commit_failure(
@@ -105,9 +124,12 @@ def test_set_pricing_rollback_on_commit_failure(
     master_key_header: dict[str, str],
 ) -> None:
     """set_pricing rolls back on commit failure."""
-    with patch(
-        "gateway.api.routes.pricing.AsyncSession.commit",
-        side_effect=OperationalError("db", {}, Exception("connection lost")),
+    with (
+        _spy_on_rollback() as rollback,
+        patch(
+            "gateway.api.routes.pricing.AsyncSession.commit",
+            side_effect=OperationalError("db", {}, Exception("connection lost")),
+        ),
     ):
         resp = client.post(
             f"{API_ROOT}/pricing",
@@ -119,6 +141,7 @@ def test_set_pricing_rollback_on_commit_failure(
             headers=master_key_header,
         )
     assert resp.status_code == 500
+    rollback.assert_awaited()
 
 
 @pytest.mark.asyncio

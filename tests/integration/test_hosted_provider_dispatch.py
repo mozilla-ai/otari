@@ -234,6 +234,7 @@ def test_neither_a_model_switched_off_nor_one_the_roster_never_listed_is_served(
     client: TestClient, master_key_header: dict[str, str]
 ) -> None:
     _create_user(client, master_key_header)
+    _price(client, master_key_header, "openai:gpt-4o-mini")
     _hosted_openai(client, master_key_header)
     models = client.get(f"{API_ROOT}/hosted-providers/openai/models", headers=master_key_header).json()["data"]
     [mini] = [row for row in models if row["model"] == "gpt-4o-mini"]
@@ -255,6 +256,7 @@ def test_neither_a_model_switched_off_nor_one_the_roster_never_listed_is_served(
 
 def test_a_provider_switched_off_stops_serving(client: TestClient, master_key_header: dict[str, str]) -> None:
     _create_user(client, master_key_header)
+    _price(client, master_key_header, "openai:gpt-4o")
     _hosted_openai(client, master_key_header)
     assert (
         client.patch(
@@ -294,6 +296,7 @@ def test_a_model_not_switched_on_is_refused_as_not_offered_rather_than_unconfigu
 ) -> None:
     """The refusal neither points at an environment variable nor names anything of the deployment's."""
     _create_user(client, master_key_header)
+    _price(client, master_key_header, "openai:gpt-4o-mini")
     _hosted_openai(client, master_key_header)
     models = client.get(f"{API_ROOT}/hosted-providers/openai/models", headers=master_key_header).json()["data"]
     [mini] = [row for row in models if row["model"] == "gpt-4o-mini"]

@@ -403,6 +403,8 @@ def test_gateway_internal_fields_are_stripped_from_upstream_kwargs(
                 "max_tokens": 100,
                 "tools_header": "Tools available:",
                 "max_tool_iterations": 3,
+                "mcp_servers": [],
+                "mcp_server_ids": [],
             },
             headers=api_key_header,
         )

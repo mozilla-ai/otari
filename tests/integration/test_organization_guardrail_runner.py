@@ -172,7 +172,7 @@ async def test_a_definition_that_was_deleted_is_dropped(async_db: AsyncSession, 
     await async_db.flush()
     await _refresh(async_db)
 
-    assert runner.build_state(organization.id, definition_id, datetime.now(UTC)) == "pending"
+    assert runner.handle(organization.id, definition_id) is None
 
 
 async def test_one_row_that_will_not_build_does_not_cost_the_others_theirs(

@@ -74,13 +74,20 @@ def test_messages_and_responses_served_on_sponsored_terms_say_so(sponsored: tupl
 def test_a_request_the_port_offered_no_terms_does_not_say_it_was_sponsored(
     sponsored: tuple[TestClient, ModuleType],  # noqa: F811
     stream: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, probe = sponsored
     probe.STATE["offer"] = False
+
+    async def admit(self: object, **_: object) -> None:
+        return None
+
+    monkeypatch.setattr(probe.ProbeBilling, "require_funds_on_deposit", admit)
     headers = _world(client)
     fields: dict[str, Any] = {"stream": True} if stream else {}
     provider = AsyncMock(side_effect=_provider(ASKED.split(":", 1)[1], stream=stream))
 
     response, _ = _chat(client, headers, provider=provider, **fields)
 
+    assert response.status_code == status.HTTP_200_OK, response.text
     assert SPONSORED_HEADER not in response.headers

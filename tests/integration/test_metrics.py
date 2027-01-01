@@ -200,6 +200,7 @@ def test_cost_metric_recorded_with_pricing(metrics_client: TestClient) -> None:
 
     cost_labels = {"provider": "openai", "model": "gpt-4o-mini"}
     before = _sample("gateway_request_cost_dollars_count", cost_labels)
+    sum_before = _sample("gateway_request_cost_dollars_sum", cost_labels)
 
     async def mock_acompletion(**kwargs: Any) -> ChatCompletion:
         return mock_response
@@ -211,7 +212,7 @@ def test_cost_metric_recorded_with_pricing(metrics_client: TestClient) -> None:
     assert _sample("gateway_request_cost_dollars_count", cost_labels) - before == 1.0
     cost_sum_after = _sample("gateway_request_cost_dollars_sum", cost_labels)
     # Expected cost: (1M / 1M) * 1.0 + (500K / 1M) * 2.0 = 1.0 + 1.0 = 2.0
-    assert cost_sum_after > 0
+    assert cost_sum_after - sum_before == pytest.approx(2.0)
 
 
 def test_rate_limit_hit_metric(metrics_rate_limit_client: TestClient) -> None:

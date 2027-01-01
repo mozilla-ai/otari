@@ -196,10 +196,12 @@ def test_no_prompt_text_reaches_the_trace(
         response = client.post(
             f"{API_ROOT}/chat/completions", json={"model": MODEL_NAME, "messages": _MESSAGES}, headers=api_key_header
         )
+    assert response.status_code == 200
     request_id = response.headers[REQUEST_ID_HEADER]
 
     spans = _wait_for_spans(db_session_factory, request_id, 2)
 
+    assert set(_by_kind(spans)) == {"step", "llm"}
     stored = repr([(span.name, span.attributes, span.error_class, span.model) for span in spans])
     assert "quarterly" not in stored
     assert "Acme" not in stored

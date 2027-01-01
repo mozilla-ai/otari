@@ -8,6 +8,7 @@ work, and doing them there is also what lets the page ask for one row at a time.
 
 import uuid
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -286,7 +287,9 @@ async def test_the_spend_figures_are_withheld_from_a_non_operator(async_db: Asyn
 
 
 @pytest.mark.asyncio
-async def test_the_roster_asks_for_the_placements_of_its_page_only(async_db: AsyncSession) -> None:
+async def test_the_roster_asks_for_the_placements_of_its_page_only(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The window still bounds the work: a page of one resolves one member's
     workspaces, not the organization's."""
 
@@ -296,7 +299,18 @@ async def test_the_roster_asks_for_the_placements_of_its_page_only(async_db: Asy
         await _member(async_db, organization, full_name=f"Bbb Member {index}")
     await _workspace(async_db, organization, name="Engineering", owner=owner)
 
+    asked: list[uuid.UUID] = []
+    real_placements = OrganizationMemberRepository.placements_for_users
+
+    async def record(self: OrganizationMemberRepository, organization_id: uuid.UUID, user_ids: Any) -> Any:
+        asked.extend(user_ids)
+        return await real_placements(self, organization_id, user_ids)
+
+    monkeypatch.setattr(OrganizationMemberRepository, "placements_for_users", record)
+
     page = await _service(async_db).list_active_organization_members_for_user(user=owner, limit=1)
+
+    assert asked == [owner.id]
 
     assert page.count == 6
     assert len(page.data) == 1

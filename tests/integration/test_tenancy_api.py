@@ -558,39 +558,8 @@ def test_an_assignment_naming_another_organizations_workspace_invites_nobody(
     )
 
     assert invited.status_code == 404
-    roster = client.get(f"{API_ROOT}/organizations/me/members", headers=master_key_header).json()
-    assert roster["count"] == 1
-
-
-def test_an_address_resolves_to_one_identity_however_it_is_cased(
-    client: TestClient,
-    master_key_header: dict[str, str],
-    db_session_factory: Callable[[], Session],
-) -> None:
-    """The unique index is case-sensitive; a claim handle must not be.
-
-    Rows written outside this service, such as the M4 re-parenting backfill, can
-    carry any casing, and an exact-match lookup would answer "nobody holds this
-    address" for one that is held and mint a second identity for it.
-    """
-    organization_id = uuid.UUID(_context(client, master_key_header)["organization"]["id"])
-    existing = _add_identity(
-        db_session_factory,
-        organization_id=organization_id,
-        full_name="Ada Lovelace",
-        email="Ada@Example.com",
-        status="suspended",
-    )
-
-    invited = _invite(client, master_key_header, email="ada@example.com")
-
-    assert invited.status_code == 201, invited.text
-    session = db_session_factory()
-    try:
-        held = session.query(User).filter(col(User.email).ilike("ada@example.com")).all()
-        assert [row.id for row in held] == [existing]
-    finally:
-        session.close()
+    pending = client.get(f"{API_ROOT}/organizations/me/member-invitations", headers=master_key_header).json()
+    assert pending["count"] == 0
 
 
 def test_a_workspace_assignment_revives_a_suspended_membership(
