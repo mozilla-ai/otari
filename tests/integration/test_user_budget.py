@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from gateway.core.config import API_KEY_HEADER, API_ROOT, REQUEST_ID_HEADER, GatewayConfig
+from gateway.core.config import API_ROOT, REQUEST_ID_HEADER
 from gateway.models.users import User
 from gateway.services.budgets._periods import seconds_until
 
@@ -282,7 +282,6 @@ def test_key_without_user_attaches_to_default(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_obj: dict[str, Any],
-    test_config: GatewayConfig,
 ) -> None:
     """A key created without a user_id attaches to the shared 'default' user."""
     user_response = client.get(f"{API_ROOT}/users/default", headers=master_key_header)
@@ -290,16 +289,7 @@ def test_key_without_user_attaches_to_default(
     user = user_response.json()
     assert user["user_id"] == "default"
     assert user["alias"] == "Default"
-
-    api_key_header = {API_KEY_HEADER: f"Bearer {api_key_obj['key']}"}
-    client.post(
-        f"{API_ROOT}/chat/completions",
-        json={
-            "model": "openai:gpt-4o",
-            "messages": [{"role": "user", "content": "Hello"}],
-        },
-        headers=api_key_header,
-    )
+    assert api_key_obj["user_id"] == "default"
 
 
 def test_master_key_requires_user(

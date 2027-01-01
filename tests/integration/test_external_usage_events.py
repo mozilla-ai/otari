@@ -255,9 +255,8 @@ def test_accepts_and_prices_with_cache(
     assert row.counts_toward_budget is False
     assert row.source_label == "project:otari"
     # 1200 input + 450 output + 8000 cache-read + 1024 cache-write, all additive.
-    # Cost must be > the input/output-only cost, proving cache tokens were priced.
-    io_only = (1200 / 1e6) * 3.0 + (450 / 1e6) * 15.0
-    assert row.cost is not None and row.cost > io_only
+    expected = (1200 * 3.0 + 450 * 15.0 + 8000 * 0.3 + 1024 * 3.75) / 1e6
+    assert row.cost is not None and float(row.cost) == pytest.approx(expected)
     assert row.billing_meters and row.billing_meters.get("cache_read_tokens") == 8000
 
 

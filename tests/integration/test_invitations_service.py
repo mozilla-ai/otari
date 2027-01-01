@@ -5,6 +5,7 @@ import re
 import time
 import uuid
 from collections.abc import Collection, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -133,6 +134,8 @@ async def test_two_bulk_invites_that_share_an_address(postgres_url: str, monkeyp
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     store = InMemoryRateLimitStore()
     shared_address = "shared@example.com"
+    # Room for both racers and no more, so the probe below needs the loser's admission back.
+    policy = replace(_POLICY, per_address_per_day=2)
 
     # Whichever call's batched insert reaches the shared address first holds its row open here.
     # The other call's own insert then blocks on Postgres's unique index until this one commits.
@@ -155,7 +158,7 @@ async def test_two_bulk_invites_that_share_an_address(postgres_url: str, monkeyp
     monkeypatch.setattr(OrganizationInvitationRepository, "add_many", add_many_that_pauses_the_first_arrival)
 
     async def invite_many(session: AsyncSession, by: ActingMember, emails: list[str]) -> BulkInvitations:
-        service = _invitations(session, store=store)
+        service = _invitations(session, store=store, policy=policy)
         return await service.invite_many(by, emails, InvitationOffer(role="member", workspaces=()))
 
     async def release_once_the_other_call_waits(*racing: asyncio.Task[BulkInvitations]) -> None:
@@ -204,7 +207,7 @@ async def test_two_bulk_invites_that_share_an_address(postgres_url: str, monkeyp
     probe_limits = InvitationLimits(
         store,
         per_day=_POLICY.per_day,
-        per_address_per_day=_POLICY.per_address_per_day,
+        per_address_per_day=policy.per_address_per_day,
         per_address_everywhere_per_day=None,
     )
     probe = await probe_limits.admit(account_id=uuid.uuid4(), email=shared_address, organization_id=organization.id)

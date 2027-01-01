@@ -404,3 +404,4 @@ def test_api_get_stays_below_the_api_root(client: TestClient, world: _World) -> 
     assert members["isError"] is False
     escaped = _call_tool(client, token, "api_get", {"path": "/../../dashboard-build.json"})
     assert escaped["isError"] is True
+    assert "plain path below /api/v1" in escaped["content"][0]["text"]

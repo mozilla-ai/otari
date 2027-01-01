@@ -9,7 +9,7 @@ from any_llm.types.responses import Response
 from fastapi.testclient import TestClient
 from openai.types.responses import ResponseCompletedEvent, ResponseCreatedEvent
 
-from gateway.core.config import API_KEY_HEADER, API_ROOT
+from gateway.core.config import API_ROOT
 
 
 class _FakeUsage:
@@ -271,7 +271,7 @@ def test_responses_endpoint_bearer_auth(
 ) -> None:
     """Standard Bearer auth header is accepted."""
 
-    headers = {API_KEY_HEADER: f"Bearer {api_key_obj['key']}"}
+    headers = {"Authorization": f"Bearer {api_key_obj['key']}"}
 
     body = {k: v for k, v in responses_request_body.items() if k != "user"}
 

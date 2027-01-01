@@ -1551,13 +1551,12 @@ def test_a_job_recorded_on_a_key_named_after_a_hosted_provider_keeps_its_outputs
         assert created.status_code == 200, created.text
         headers = {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
         private = "http://10.0.0.7/v.mp4"
-        with _dialing_download(own, headers, private) as (response, _dialed):
+        with _dialing_download(own, headers, private) as (response, dialed):
             pass
 
     assert response.status_code == 502, response.text
     assert private not in response.text
-    # The gateway allows private hosts, so the record is the only thing that says not to.
-    assert test_config.provider_allow_private_hosts is True
+    assert dialed == []
 
 
 @pytest.mark.usefixtures("_secret_key")

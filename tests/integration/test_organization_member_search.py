@@ -131,6 +131,7 @@ async def test_a_wildcard_in_the_term_is_matched_literally(async_db: AsyncSessio
     organization = await _organization(async_db, slug="acme-search-wildcard")
     caller = await _member(async_db, organization, full_name="Owner", role="owner")
     await _member(async_db, organization, full_name="100% Cotton")
+    await _member(async_db, organization, full_name="1000 Cotton")
     await _member(async_db, organization, full_name="Grace Hopper")
 
     matched = await _service(async_db).list_active_organization_members_for_user(user=caller, search="100%")

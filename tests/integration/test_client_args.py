@@ -105,4 +105,5 @@ async def test_provider_config_without_client_args(
             headers=master_key_header,
         )
 
-    assert "client_args" not in captured_kwargs or captured_kwargs.get("client_args") is None
+    assert captured_kwargs["api_key"] == "test-openai-key"
+    assert captured_kwargs.get("client_args") is None

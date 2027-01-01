@@ -997,7 +997,6 @@ def test_maintenance_mode_freezes_an_oauth_sign_in_before_the_exchange(
 
 def test_the_callback_body_carries_the_code_and_nothing_else_the_server_trusts(
     client: TestClient,
-    test_config: GatewayConfig,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     seed_member: SeedMember,
@@ -1007,6 +1006,15 @@ def test_the_callback_body_carries_the_code_and_nothing_else_the_server_trusts(
     # now and is honored; this asserts only that ``redirect_uri`` is not.)
     seed_member(email="ada@example.com")
     stub_exchange(monkeypatch)
+    stubbed = vars(auth_oauth)["exchange_code"]
+    used: list[GatewayConfig] = []
+
+    async def exchange(config: GatewayConfig, provider: str, **kwargs: Any) -> ProviderIdentity:
+        used.append(config)
+        identity: ProviderIdentity = await stubbed(config, provider, **kwargs)
+        return identity
+
+    monkeypatch.setattr("gateway.api.routes.auth_oauth.exchange_code", exchange)
 
     response = client.post(
         f"{API_ROOT}/auth/oauth/google/callback",
@@ -1020,7 +1028,8 @@ def test_the_callback_body_carries_the_code_and_nothing_else_the_server_trusts(
     assert response.status_code == 200, response.text
     # The extra fields were ignored rather than honored: the URI this deployment
     # would send is still its own, whatever the body asked for.
-    assert oauth_service.redirect_uri(test_config, "google") == f"{ORIGIN}/auth/google/callback"
+    [config] = used
+    assert oauth_service.redirect_uri(config, "google") == f"{ORIGIN}/auth/google/callback"
 
 
 def test_an_oversized_code_is_refused_before_any_outbound_call(

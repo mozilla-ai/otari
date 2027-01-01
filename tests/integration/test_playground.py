@@ -215,6 +215,16 @@ def _request(
         client.cookies.clear()
 
 
+def _join(session_factory: Callable[[], Session], world: _World, who: str, workspace: str) -> None:
+    with session_factory() as session:
+        session.add(
+            WorkspaceMember(
+                workspace_id=world.workspaces[workspace], user_id=world.users[who], role="member", status="active"
+            )
+        )
+        session.commit()
+
+
 def _ws(world: _World, name: str = "alpha_one") -> dict[str, Any]:
     """The query string that scopes a read to one of the fixture's workspaces."""
     return {"workspace_id": str(world.workspaces[name])}
@@ -621,9 +631,12 @@ def test_duplicates_collapse_to_first_occurrence(client: TestClient, world: _Wor
     assert body["model_keys"] == ["a", "b"]
 
 
-def test_pins_are_per_workspace_and_per_identity(client: TestClient, world: _World) -> None:
+def test_pins_are_per_workspace_and_per_identity(
+    client: TestClient, world: _World, db_session_factory: Callable[[], Session]
+) -> None:
     """A pin belongs to one person looking at one workspace's catalog."""
-    _request(
+    _join(db_session_factory, world, "member", "alpha_two")
+    saved, _ = _request(
         client,
         world,
         "member",
@@ -632,10 +645,12 @@ def test_pins_are_per_workspace_and_per_identity(client: TestClient, world: _Wor
         json={"model_keys": ["a"]},
         params=_ws(world),
     )
+    assert saved == status.HTTP_200_OK
 
-    code, body = _request(client, world, "colleague", "GET", f"{_PREFIX}/favorite-models", params=_ws(world))
-    assert code == status.HTTP_200_OK
-    assert body["model_keys"] == []
+    for who, workspace in (("colleague", "alpha_one"), ("member", "alpha_two")):
+        code, body = _request(client, world, who, "GET", f"{_PREFIX}/favorite-models", params=_ws(world, workspace))
+        assert code == status.HTTP_200_OK
+        assert body["model_keys"] == [], (who, workspace)
 
 
 def test_too_many_pins_are_refused(client: TestClient, world: _World) -> None:
@@ -1389,7 +1404,7 @@ def test_the_tools_read_reports_that_files_can_be_attached(client: TestClient, w
 
 
 def test_an_upload_lists_for_its_owner_in_its_workspace_only(
-    client: TestClient, world: _World, _file_store: None
+    client: TestClient, world: _World, _file_store: None, db_session_factory: Callable[[], Session]
 ) -> None:
     """The owner predicate and the workspace predicate both bind, as on every other Playground row."""
     code, uploaded = _upload(client, world, "member")
@@ -1405,6 +1420,11 @@ def test_an_upload_lists_for_its_owner_in_its_workspace_only(
     code, theirs = _request(client, world, "colleague", "GET", f"{_PREFIX}/files", params=_ws(world))
     assert code == status.HTTP_200_OK
     assert theirs["data"] == []
+
+    _join(db_session_factory, world, "member", "alpha_two")
+    code, elsewhere = _request(client, world, "member", "GET", f"{_PREFIX}/files", params=_ws(world, "alpha_two"))
+    assert code == status.HTTP_200_OK
+    assert elsewhere["data"] == []
 
 
 def test_a_viewer_cannot_upload(client: TestClient, world: _World, _file_store: None) -> None:

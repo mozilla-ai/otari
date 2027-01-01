@@ -167,7 +167,7 @@ def test_list_models_excludes_env_only_provider(
 
     assert resp.status_code == 200
     ids = [m["id"] for m in resp.json()["data"]]
-    assert "anthropic:claude-3-5-sonnet" not in ids
+    assert ids == []
 
 
 def test_list_models_includes_keyless_local_provider(

@@ -126,7 +126,7 @@ def test_omitted_changed_paths_blocks_rather_than_passing(
 def test_unsupported_gate_type_is_rejected_not_skipped(client: TestClient, master_key_header: dict[str, str]) -> None:
     policy = (
         'schema_version: "1.0"\npolicy:\n  id: x\ngates:\n'
-        "  - id: g\n    type: judge\n    runs: [stop.session]\n    enforcement: required\n    message: m\n"
+        "  - id: g\n    type: nonsense\n    runs: [stop.session]\n    enforcement: required\n    message: m\n"
     )
     response = client.post(
         f"{API_ROOT}/hooks/check",
@@ -134,16 +134,18 @@ def test_unsupported_gate_type_is_rejected_not_skipped(client: TestClient, maste
         headers=master_key_header,
     )
     assert response.status_code == 422
+    assert "unsupported type" in response.json()["detail"]
 
 
 def test_duplicate_yaml_keys_are_rejected(client: TestClient, master_key_header: dict[str, str]) -> None:
-    policy = 'schema_version: "1.0"\nschema_version: "1.0"\npolicy:\n  id: x\ngates: []\n'
+    policy = 'schema_version: "1.0"\n' + _VALID_POLICY
     response = client.post(
         f"{API_ROOT}/hooks/check",
         json={"policy_yaml": policy},
         headers=master_key_header,
     )
     assert response.status_code == 422
+    assert "duplicate key" in response.json()["detail"]
 
 
 def test_extra_top_level_field_is_rejected(client: TestClient, master_key_header: dict[str, str]) -> None:

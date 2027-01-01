@@ -113,10 +113,13 @@ def test_the_history_keeps_only_the_newest_snapshots(
         assert confirmed.status_code == 200, confirmed.text
 
     try:
-        for _ in range(3):
-            accept()
+        accept()
+        [oldest] = client.get(f"{API_ROOT}/pricing/snapshots", headers=master_key_header).json()
+        accept()
+        accept()
         history = client.get(f"{API_ROOT}/pricing/snapshots", headers=master_key_header).json()
         assert len(history) == 2
+        assert oldest["id"] not in [row["id"] for row in history]
         assert history[0]["accepted_at"] >= history[1]["accepted_at"]
     finally:
         refresh.reset_price_refresh_state()

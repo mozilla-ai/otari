@@ -25,7 +25,7 @@ from any_llm.types.completion import (
 )
 from any_llm.types.messages import MessageResponse, MessageUsage, TextBlock
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import false, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -35,7 +35,6 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import NotAuthorizedError
 from gateway.exceptions.tools_exceptions import WebSearchKeyDefaultConflictError, WebSearchKeyNotFoundError
 from gateway.models.tenancy import User, Workspace
-from gateway.models.tools import OrgWebSearchKey
 from gateway.models.usage import UsageLog
 from gateway.repositories.tenancy import (
     OrganizationMemberRepository,
@@ -46,8 +45,8 @@ from gateway.repositories.tenancy import (
 )
 from gateway.repositories.tools import (
     OrgWebSearchKeyRepository,
-    WebSearchKeyConflict,
     WorkspaceWebSearchKeyOverrideRepository,
+    web_search_key_repository,
 )
 from gateway.schemas.tools import OrgWebSearchKeyCreateRequest, WorkspaceWebSearchKeyOverrideRequest
 from gateway.services.secret_box import generate_secret_key
@@ -674,17 +673,10 @@ def test_one_default_per_kind(client: TestClient, master_key_header: dict[str, s
 
 
 @pytest.mark.asyncio
-async def test_two_defaults_of_one_kind_at_once_end_in_the_conflict_error(async_db: AsyncSession) -> None:
+async def test_two_defaults_of_one_kind_at_once_end_in_the_conflict_error(
+    async_db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The index arbitrates: a writer that did not clear the other default meets it there."""
-
-    class _NotClearing(OrgWebSearchKeyRepository):
-        async def set_org_default(self, key: OrgWebSearchKey) -> OrgWebSearchKey:
-            key.is_org_default = True
-            try:
-                await self.db.flush()
-            except Exception:
-                raise WebSearchKeyConflict from None
-            return key
 
     owner, _, _ = await _tenant(async_db)
     service = _service(async_db)
@@ -695,11 +687,11 @@ async def test_two_defaults_of_one_kind_at_once_end_in_the_conflict_error(async_
         user=owner, request=OrgWebSearchKeyCreateRequest(provider="mojeek", name="b", api_key="mjk-1")
     )
     await service.set_default(user=owner, key_id=first.id)
-    racing = _service(async_db)
-    racing.keys = _NotClearing(racing.uow)
+    # The other default is left set, as a writer that lost the race would leave it.
+    monkeypatch.setattr(web_search_key_repository, "update", lambda model: update(model).where(false()))
 
     with pytest.raises(WebSearchKeyDefaultConflictError):
-        await racing.set_default(user=owner, key_id=second.id)
+        await service.set_default(user=owner, key_id=second.id)
 
 
 def test_pinning_a_key_unpins_only_the_workspaces_other_key_of_its_kind(

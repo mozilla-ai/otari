@@ -1,5 +1,8 @@
 """Tests for transaction safety: rollback on commit failure and narrowed exception handling."""
 
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -17,6 +20,37 @@ from gateway.services.budgets._reservations import _cas_reset_user_budget, _is_m
 from .conftest import drain_last_used_bumps
 
 
+@contextmanager
+def _commits_fail_and_are_rolled_back() -> Iterator[None]:
+    """Every commit fails, and every session it failed on has to be rolled back.
+
+    By session, because a background refresh can fail and roll back its own session at the same time.
+    """
+    failed: list[AsyncSession] = []
+    rolled_back: list[AsyncSession] = []
+    rollback = AsyncSession.rollback
+
+    async def failing(session: AsyncSession) -> None:
+        failed.append(session)
+        raise OperationalError("db", {}, Exception("connection lost"))
+
+    async def recorded(session: AsyncSession) -> None:
+        rolled_back.append(session)
+        await rollback(session)
+
+    def not_rolled_back() -> list[AsyncSession]:
+        return [session for session in failed if not any(session is other for other in rolled_back)]
+
+    with patch.object(AsyncSession, "commit", failing), patch.object(AsyncSession, "rollback", recorded):
+        yield
+        # The request's own rollback is done by now; a background one may still be on its way.
+        deadline = time.monotonic() + 2
+        while not_rolled_back() and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert failed
+    assert not_rolled_back() == []
+
+
 def test_create_user_rollback_on_commit_failure(
     client: TestClient,
     master_key_header: dict[str, str],
@@ -27,10 +61,7 @@ def test_create_user_rollback_on_commit_failure(
     # provisioning commits outside the handler's own rollback.
     assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == 200
 
-    with patch(
-        "gateway.api.routes.users.AsyncSession.commit",
-        side_effect=OperationalError("db", {}, Exception("connection lost")),
-    ):
+    with _commits_fail_and_are_rolled_back():
         resp = client.post(
             f"{API_ROOT}/users",
             json={"user_id": "fail-user"},
@@ -43,7 +74,7 @@ def test_delete_user_rollback_on_commit_failure(
     client: TestClient,
     master_key_header: dict[str, str],
 ) -> None:
-    """delete_user rolls back both the API key deactivation and soft-delete on commit failure."""
+    """delete_user returns 500 and leaves the user when its commit fails."""
     client.post(f"{API_ROOT}/users", json={"user_id": "del-fail-user"}, headers=master_key_header)
     # Provisioned before the patch, for the reason the create-key case below
     # states: this route resolves the caller's organization now, and first-boot
@@ -57,7 +88,6 @@ def test_delete_user_rollback_on_commit_failure(
         resp = client.delete(f"{API_ROOT}/users/del-fail-user", headers=master_key_header)
     assert resp.status_code == 500
 
-    # User should still be active because the commit was rolled back
     resp = client.get(f"{API_ROOT}/users/del-fail-user", headers=master_key_header)
     assert resp.status_code == 200
 
@@ -71,10 +101,7 @@ def test_create_key_rollback_on_commit_failure(
     # and first-boot provisioning commits, which the patch below would otherwise
     # fail outside the handler's own rollback.
     assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == 200
-    with patch(
-        "gateway.api.routes.keys.AsyncSession.commit",
-        side_effect=OperationalError("db", {}, Exception("connection lost")),
-    ):
+    with _commits_fail_and_are_rolled_back():
         resp = client.post(
             f"{API_ROOT}/keys",
             json={"key_name": "fail-key"},
@@ -88,10 +115,9 @@ def test_create_budget_rollback_on_commit_failure(
     master_key_header: dict[str, str],
 ) -> None:
     """create_budget rolls back on commit failure."""
-    with patch(
-        "gateway.api.routes.budgets.AsyncSession.commit",
-        side_effect=OperationalError("db", {}, Exception("connection lost")),
-    ):
+    # Provisioned before the patch, or first-boot provisioning fails on it and the handler never runs.
+    assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == 200
+    with _commits_fail_and_are_rolled_back():
         resp = client.post(
             f"{API_ROOT}/budgets",
             json={"max_budget": 100.0},
@@ -105,10 +131,7 @@ def test_set_pricing_rollback_on_commit_failure(
     master_key_header: dict[str, str],
 ) -> None:
     """set_pricing rolls back on commit failure."""
-    with patch(
-        "gateway.api.routes.pricing.AsyncSession.commit",
-        side_effect=OperationalError("db", {}, Exception("connection lost")),
-    ):
+    with _commits_fail_and_are_rolled_back():
         resp = client.post(
             f"{API_ROOT}/pricing",
             json={

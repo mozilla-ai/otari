@@ -53,6 +53,8 @@ WRITTEN_TABLES = (
     "hosted_providers",
     "hosted_provider_regions",
     "hosted_provider_models",
+    "hosted_provider_disabled_vendors",
+    "provider_credentials",
     "model_pricing",
     "organization_model_pricing",
 )
@@ -329,6 +331,7 @@ def test_a_non_operator_is_refused_by_every_route_and_changes_nothing(
     client = mode_client
     world = _build_world(client, test_config.master_key or "", db_session_factory)
     model_id = _seed(client, world.headers["master_key"])
+    _seed_leftover(db_session_factory)
     before = _state(db_session_factory)
     expected = 401 if principal in REFUSED_UNAUTHENTICATED else 404
     if expected == 404:

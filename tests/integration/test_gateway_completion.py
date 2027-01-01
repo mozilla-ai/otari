@@ -1,8 +1,10 @@
 import json
 import os
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 import pytest
+from any_llm.types.completion import ChatCompletion, ChatCompletionMessage, Choice, CompletionUsage, Reasoning
 from fastapi.testclient import TestClient
 
 from gateway.core.config import API_ROOT
@@ -79,22 +81,36 @@ async def test_chat_completion_streaming(
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not _HAS_GEMINI_KEY, reason="requires GEMINI_API_KEY or GOOGLE_API_KEY")
 async def test_chat_completion_with_reasoning(
     client: TestClient,
-    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
     test_user: dict[str, Any],
 ) -> None:
     """Test that reasoning content is preserved in responses."""
-    response = client.post(
-        f"{API_ROOT}/chat/completions",
-        json={
-            "model": MODEL_NAME,
-            "messages": [{"role": "user", "content": "What is 2+2? Think step by step."}],
-            "user": test_user["user_id"],
-        },
-        headers=api_key_header,
+    completion = ChatCompletion(
+        id="chatcmpl-reasoning",
+        object="chat.completion",
+        created=0,
+        model=MODEL_NAME,
+        choices=[
+            Choice(
+                index=0,
+                message=ChatCompletionMessage(role="assistant", content="4", reasoning=Reasoning(content="2+2=4")),
+                finish_reason="stop",
+            )
+        ],
+        usage=CompletionUsage(prompt_tokens=5, completion_tokens=2, total_tokens=7),
     )
+    with patch("gateway.api.routes.chat.acompletion", return_value=completion):
+        response = client.post(
+            f"{API_ROOT}/chat/completions",
+            json={
+                "model": MODEL_NAME,
+                "messages": [{"role": "user", "content": "What is 2+2? Think step by step."}],
+                "user": test_user["user_id"],
+            },
+            headers=master_key_header,
+        )
 
     assert response.status_code == 200
     data = response.json()
@@ -103,10 +119,7 @@ async def test_chat_completion_with_reasoning(
     message = data["choices"][0]["message"]
     assert "content" in message
 
-    if message.get("reasoning"):
-        assert isinstance(message["reasoning"], dict)
-        assert "content" in message["reasoning"]
-        assert len(message["reasoning"]["content"]) > 0
+    assert message["reasoning"] == "2+2=4"
 
 
 @pytest.mark.asyncio

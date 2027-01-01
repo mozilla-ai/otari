@@ -153,19 +153,24 @@ def test_an_operator_cannot_block_their_own_address(
 
 
 def test_a_non_operator_is_told_the_list_does_not_exist(
-    client: TestClient, db_session_factory: Callable[[], Session], organization_id: uuid.UUID
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    organization_id: uuid.UUID,
 ) -> None:
+    entry = _block(client, master_key_header, "kept.example")
     _, token = _session_for(db_session_factory, organization_id=organization_id, email="ada@example.com")
     client.cookies.set(SESSION_COOKIE_NAME, token)
     try:
         listed = client.get(_BLOCKED)
         created = client.post(_BLOCKED, json={"value": "spam.example"})
-        removed = client.delete(f"{_BLOCKED}/{uuid.uuid4()}")
+        removed = client.delete(f"{_BLOCKED}/{entry['id']}")
     finally:
         client.cookies.clear()
     assert listed.status_code == 404, listed.text
     assert created.status_code == 404, created.text
     assert removed.status_code == 404, removed.text
+    assert entry["id"] in [row["id"] for row in client.get(_BLOCKED, headers=master_key_header).json()["data"]]
 
 
 # =============================================================================

@@ -1759,9 +1759,11 @@ def test_an_upload_to_a_store_never_moved_is_not_cut_for_the_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("gateway.api.routes._vector_store_ingestion.model_context_window", lambda *_args: 50)
-    _attach(client, api_key_header, ready)
+    file_id = _attach(client, api_key_header, ready)
     _work(client, worker)
-    assert not [p for p in (_collection(fake_db, ready, 1) or {}).values() if p.metadata.get("chunk_part")]
+    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
+    points = _points_of(fake_db, ready, 1, file_id)
+    assert points and all("chunk_part" not in p.metadata for p in points)
 
 
 def _unsearched(client: TestClient, databases: SearchFakeDatabases, store_id: str) -> UnsearchedFiles:

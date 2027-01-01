@@ -512,7 +512,16 @@ async def test_workspaces_list_newest_first_with_a_total(async_db: AsyncSession)
     page, count = await repository.get_by_organization(organization.id, limit=2)
 
     assert count == 3
-    assert len(page) == 2
+    assert [row.name for row in page] == ["third", "second"]
+
+
+async def test_an_address_resolves_to_one_identity_however_it_is_cased(async_db: AsyncSession) -> None:
+    organization = await _organization(async_db)
+    stored = await _identity(async_db, organization, email="Ada@Example.com")
+
+    found = await UserRepository(async_db).get_by_email("ada@example.com")
+
+    assert found is not None and found.id == stored.id
 
 
 async def test_deleting_a_workspace_cascades_to_its_members(async_db: AsyncSession) -> None:

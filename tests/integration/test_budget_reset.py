@@ -1,16 +1,14 @@
-import os
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
+from any_llm.types.completion import ChatCompletion, ChatCompletionMessage, Choice, CompletionUsage
 from fastapi.testclient import TestClient
 
 from gateway.core.config import API_ROOT
 from gateway.services.budgets import period_window
 
 from .conftest import MODEL_NAME
-
-_HAS_GEMINI_KEY = bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
 
 
 def test_a_rolling_period_ends_a_duration_after_it_starts() -> None:
@@ -133,14 +131,20 @@ def test_nonexistent_budget_returns_404(client: TestClient, master_key_header: d
     assert "not found" in response.json()["detail"].lower()
 
 
-@pytest.mark.skipif(not _HAS_GEMINI_KEY, reason="requires GEMINI_API_KEY or GOOGLE_API_KEY")
 def test_budget_actually_resets_when_duration_passes(
     client: TestClient,
     master_key_header: dict[str, str],
-    api_key_header: dict[str, str],
     test_messages: list[dict[str, str]],
 ) -> None:
     """Test that budget actually resets when duration passes - THE CRITICAL TEST."""
+    completion = ChatCompletion(
+        id="chatcmpl-reset",
+        object="chat.completion",
+        created=0,
+        model=MODEL_NAME,
+        choices=[Choice(index=0, message=ChatCompletionMessage(role="assistant", content="hi"), finish_reason="stop")],
+        usage=CompletionUsage(prompt_tokens=1000, completion_tokens=500, total_tokens=1500),
+    )
     budget_response = client.post(
         f"{API_ROOT}/budgets",
         json={"max_budget": 100.0, "budget_duration_sec": 60},
@@ -180,22 +184,24 @@ def test_budget_actually_resets_when_duration_passes(
         with patch("gateway.api.routes._pipeline.datetime") as mock_datetime_chat:
             mock_datetime_chat.now.return_value = initial_time
 
-            response = client.post(
-                f"{API_ROOT}/chat/completions",
-                json={
-                    "model": MODEL_NAME,
-                    "messages": test_messages,
-                    "user": "test-user-1",
-                },
-                headers=api_key_header,
-            )
+            with patch("gateway.api.routes.chat.acompletion", return_value=completion):
+                response = client.post(
+                    f"{API_ROOT}/chat/completions",
+                    json={
+                        "model": MODEL_NAME,
+                        "messages": test_messages,
+                        "user": "test-user-1",
+                    },
+                    headers=master_key_header,
+                )
 
     assert response.status_code == 200, f"Response: {response.json()}"
 
     user_response = client.get(f"{API_ROOT}/users/test-user-1", headers=master_key_header)
     user_data = user_response.json()
     spend_before_reset = user_data["spend"]
-    assert spend_before_reset > 0.0
+    # 1000 tokens at $2.50 and 500 at $10, per million.
+    assert spend_before_reset == pytest.approx(0.0075)
 
     time_after_reset = initial_time + timedelta(seconds=61)
 
@@ -205,15 +211,16 @@ def test_budget_actually_resets_when_duration_passes(
         with patch("gateway.api.routes._pipeline.datetime") as mock_datetime_chat:
             mock_datetime_chat.now.return_value = time_after_reset
 
-            response = client.post(
-                f"{API_ROOT}/chat/completions",
-                json={
-                    "model": MODEL_NAME,
-                    "messages": test_messages,
-                    "user": "test-user-1",
-                },
-                headers=api_key_header,
-            )
+            with patch("gateway.api.routes.chat.acompletion", return_value=completion):
+                response = client.post(
+                    f"{API_ROOT}/chat/completions",
+                    json={
+                        "model": MODEL_NAME,
+                        "messages": test_messages,
+                        "user": "test-user-1",
+                    },
+                    headers=master_key_header,
+                )
 
     assert response.status_code == 200, f"Response: {response.json()}"
 
@@ -221,8 +228,7 @@ def test_budget_actually_resets_when_duration_passes(
     user_data = user_response.json()
     spend_after_reset = user_data["spend"]
 
-    assert spend_after_reset > 0.0
-    assert spend_after_reset < (spend_before_reset * 2)
+    assert spend_after_reset == pytest.approx(spend_before_reset)
 
 
 def test_per_user_reset_schedules_with_actual_reset(client: TestClient, master_key_header: dict[str, str]) -> None:

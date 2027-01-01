@@ -715,7 +715,7 @@ def test_an_expired_link_answers_the_same_way_every_time(
     assert first.json()["detail"] == second.json()["detail"]
 
 
-def test_a_deactivated_account_can_be_invited_and_is_refused_when_it_tries_to_join(
+def test_a_deactivated_account_can_be_invited_and_the_invitation_alone_does_not_join_it(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session: Session,
@@ -724,8 +724,7 @@ def test_a_deactivated_account_can_be_invited_and_is_refused_when_it_tries_to_jo
     """Issuing an invitation looks up no account, so a deactivated one is not visible here.
 
     The admin asking may be another tenant's, and whether an address holds a deactivated account is
-    not theirs to learn. Nothing is granted either way: joining asks about the account in front of
-    it and refuses this one.
+    not theirs to learn.
     """
     seed_member(email="dee@example.com")
     created = client.post(f"{API_ROOT}/organizations", json={"name": "Second"}, headers=master_key_header)

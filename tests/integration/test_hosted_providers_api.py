@@ -19,10 +19,12 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from gateway.core.config import API_ROOT
+from gateway.models.providers import ProviderCredential
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User
+from gateway.services import pricing_refresh_service
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.model_discovery_service import ProviderDiscovery
-from gateway.services.secret_box import generate_secret_key
+from gateway.services.secret_box import encrypt_secret, generate_secret_key
 
 PATH = f"{API_ROOT}/hosted-providers"
 KEY = "sk-live-hosted-1234"
@@ -83,7 +85,9 @@ def _create(client: TestClient, headers: dict[str, str], provider: str = "openai
     return body
 
 
-def _walk(client: TestClient, headers: dict[str, str]) -> list[tuple[str, int, str]]:
+def _walk(
+    client: TestClient, headers: dict[str, str], session_factory: Callable[[], Session]
+) -> list[tuple[str, int, str]]:
     """Every route once, in the order the page uses them, returning each response body."""
     seen: list[tuple[str, int, str]] = []
 
@@ -107,6 +111,29 @@ def _walk(client: TestClient, headers: dict[str, str]) -> list[tuple[str, int, s
     record("POST", f"{PATH}/openai/models/reset-prices", json={"dry_run": True})
     record("POST", f"{PATH}/openai/models/refresh")
     record("POST", f"{PATH}/catalog-update", json={})
+    record("POST", f"{PATH}/test", json={"provider": "openai", "api_key": KEY})
+    record("POST", f"{PATH}/reencrypt")
+    record("POST", f"{PATH}/catalog-update/preview", json={})
+    # A stored deployment provider named after another provider, which the move reports and leaves.
+    with session_factory() as db:
+        db.add(ProviderCredential(instance="groq", provider_type="openai", encrypted_api_key=encrypt_secret(KEY)))
+        db.commit()
+    record("GET", f"{PATH}/migration")
+    record("POST", f"{PATH}/migration")
+    record("DELETE", f"{PATH}/migration/groq")
+    record(
+        "POST",
+        f"{PATH}/openai/regions",
+        json={
+            "slug": "sg",
+            "label": "Southeast Asia",
+            "api_base": "https://sg.example.com/v1",
+            "api_key": "sk-live-region-1111",
+            "client_args": {"aws_secret_access_key": "shh-region"},
+        },
+    )
+    record("PATCH", f"{PATH}/openai/regions/sg", json={"api_key": "sk-live-region-2222"})
+    record("DELETE", f"{PATH}/openai/regions/sg")
     record("PATCH", f"{PATH}/openai", json={"api_key": "sk-live-rotated-9876", "enabled": False})
     record("DELETE", f"{PATH}/openai/models/{model['id']}")
     record("POST", f"{PATH}/openai/models/remove-delisted", json={})
@@ -115,9 +142,16 @@ def _walk(client: TestClient, headers: dict[str, str]) -> list[tuple[str, int, s
 
 
 def test_no_response_body_anywhere_in_the_walk_carries_key_material(
-    client: TestClient, master_key_header: dict[str, str]
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for call, status_code, body in _walk(client, master_key_header):
+    async def _no_prices(_self: object) -> None:
+        return None
+
+    monkeypatch.setattr(pricing_refresh_service.ModelsDevPriceUpdates, "fetch", _no_prices)
+    for call, status_code, body in _walk(client, master_key_header, db_session_factory):
         assert status_code < 300, (call, body)
         assert "sk-live" not in body, call
         assert "shh" not in body, call

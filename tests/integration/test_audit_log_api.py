@@ -192,6 +192,9 @@ def test_filters_narrow_by_workspace_actor_and_time_and_refuse_naive_times(
         )
     )
     assert [event["resource_id"] for event in by_actor["data"]] == [budget["budget_id"]]
+    for excluding in ({"actor_user_id": str(uuid.uuid4())}, {"since": after.isoformat()}):
+        params = {"resource_type": "budgets", "resource_id": budget["budget_id"], **excluding}
+        assert _ok(client.get(EVENTS, params=params))["data"] == [], excluding
 
     by_other_workspace = _ok(client.get(EVENTS, params={"resource_type": "budgets", "workspace_id": str(workspace_id)}))
     assert by_other_workspace["data"] == []
