@@ -60,6 +60,7 @@ _MARKED_HARNESSES = (
         "openclaw", (("originator", "openclaw"), ("user-agent", "openclaw/")), ("session_id", "x-session-affinity")
     ),
     _MarkedHarness("oh-my-pi", (("user-agent", "omp/"),), ("x-session-id",)),
+    _MarkedHarness("deepseek-harness", (("user-agent", "deepseek-harness/"),), ("session-id",)),
 )
 
 _HARNESS_PRODUCTS: Mapping[str, str] = {
