@@ -1258,25 +1258,48 @@ async def _copying_produced_files(
         await close_stream_quietly(stream)
 
 
-async def _log_guardrail_refusal(adapter: FormatAdapter[Any, Any], ctx: RequestContext, exc: RequestRefused) -> None:
-    profiles = ", ".join(f"'{profile}'" for profile in exc.profiles)
-    noun = "profile" if len(exc.profiles) == 1 else "profiles"
-    resolved = ctx.resolved_provider
+async def _log_tool_rejection(
+    adapter: FormatAdapter[Any, Any],
+    ctx: RequestContext,
+    *,
+    model: str,
+    provider: str | None,
+    detail: str,
+    status_code: int,
+    error_code: str,
+    **extra: Any,
+) -> None:
     await log_gateway_rejection(
         db=ctx.db,
         log_writer=ctx.log_writer,
         api_key_id=ctx.api_key_id,
         user_id=ctx.user_id,
-        model=resolved.model if resolved else ctx.requested_model or "",
+        model=model,
         requested_model=ctx.requested_model,
-        provider=resolved.instance if resolved else None,
+        provider=provider,
         endpoint=adapter.endpoint,
-        detail=f"Request blocked by guardrail {noun} {profiles}.",
-        status_code=status.HTTP_403_FORBIDDEN,
-        error_code=GUARDRAIL_VIOLATION,
+        detail=detail,
+        status_code=status_code,
+        error_code=error_code,
         started_at=ctx.started_at,
         request_id=ctx.request_id,
         tags=ctx.tags,
+        **extra,
+    )
+
+
+async def _log_guardrail_refusal(adapter: FormatAdapter[Any, Any], ctx: RequestContext, exc: RequestRefused) -> None:
+    profiles = ", ".join(f"'{profile}'" for profile in exc.profiles)
+    noun = "profile" if len(exc.profiles) == 1 else "profiles"
+    resolved = ctx.resolved_provider
+    await _log_tool_rejection(
+        adapter,
+        ctx,
+        model=resolved.model if resolved else ctx.requested_model or "",
+        provider=resolved.instance if resolved else None,
+        detail=f"Request blocked by guardrail {noun} {profiles}.",
+        status_code=status.HTTP_403_FORBIDDEN,
+        error_code=GUARDRAIL_VIOLATION,
         workspace_id=ctx.workspace_id,
         source_label=ctx.source_label,
         safety_identifier=ctx.upstream_user,
@@ -1293,21 +1316,14 @@ async def _log_unpriced_tool_rejection(adapter: FormatAdapter[Any, Any], ctx: Re
     else:
         provider, model = GATEWAY_TOOL_PRICING_PROVIDER, gateway_tool_pricing_key(tool.name)
     logger.warning("Rejecting request: gateway tool '%s' has no pricing for %s", tool.name, describe_rate_key(rate_key))
-    await log_gateway_rejection(
-        db=ctx.db,
-        log_writer=ctx.log_writer,
-        api_key_id=ctx.api_key_id,
-        user_id=ctx.user_id,
+    await _log_tool_rejection(
+        adapter,
+        ctx,
         model=model,
-        requested_model=ctx.requested_model,
         provider=provider,
-        endpoint=adapter.endpoint,
         detail=unpriced_tool_detail(tool.name, rate_key, enrichment=tool.enrichment),
         status_code=status.HTTP_402_PAYMENT_REQUIRED,
         error_code=GatewayToolPricingRequiredError.error_code,
-        started_at=ctx.started_at,
-        request_id=ctx.request_id,
-        tags=ctx.tags,
     )
 
 
