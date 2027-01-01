@@ -84,8 +84,9 @@ def test_tokens_on_a_pass_through_endpoint_reach_their_context_override() -> Non
 
 
 def test_the_estimate_reads_the_override_its_estimated_prompt_reaches() -> None:
-    short = estimate_cost(_LONG_CONTEXT, prompt_chars=4000, max_output_tokens=0, default_output_tokens=0)
-    long = estimate_cost(_LONG_CONTEXT, prompt_chars=4004, max_output_tokens=0, default_output_tokens=0)
+    before = PriceFacts(at=_BEFORE)
+    short = estimate_cost(_LONG_CONTEXT, prompt_chars=4000, max_output_tokens=0, default_output_tokens=0, facts=before)
+    long = estimate_cost(_LONG_CONTEXT, prompt_chars=4004, max_output_tokens=0, default_output_tokens=0, facts=before)
 
     assert (short, long) == (Decimal("0.001000"), Decimal("0.002002"))
 
