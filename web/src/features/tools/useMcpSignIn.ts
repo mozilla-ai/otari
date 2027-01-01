@@ -33,7 +33,7 @@ export const CANCELLED_NOTICE = "Sign-in canceled. Nothing was connected."
  * connection, if any, is left alone), or to set up a Shared server's one
  * account for everyone.
  */
-export type McpSignInPurpose = "connect" | "check" | "shared"
+type McpSignInPurpose = "connect" | "check" | "shared"
 
 function leaveFor(url: string) {
   window.location.assign(url)
@@ -43,7 +43,7 @@ function leaveFor(url: string) {
  * The notice a finished sign-in leaves on the page: one for a sign-in that was
  * canceled or failed, none for one that worked, since the page shows that.
  */
-export function noticeFor(
+function noticeFor(
   result: McpSignInResult,
 ): McpConnectionNotice | undefined {
   switch (result.outcome) {

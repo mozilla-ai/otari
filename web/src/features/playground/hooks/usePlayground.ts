@@ -55,7 +55,7 @@ import { usePlaygroundStream } from "./usePlaygroundStream"
 import { usePlaygroundToolSelection } from "./usePlaygroundToolSelection"
 
 /** What the page asked for and is waiting on a retention grant to do. */
-export type PendingConsent =
+type PendingConsent =
   | { kind: "conversation" }
   | { kind: "comparison"; preference: PlaygroundComparisonPreference }
 
@@ -63,7 +63,7 @@ export type PendingConsent =
 const RATING_ACKNOWLEDGEMENT_MS = 3000
 
 /** The most files one question carries, which is what a saved turn may record. */
-export const MAX_ATTACHMENTS = 10
+const MAX_ATTACHMENTS = 10
 
 /** A file on the next question: still uploading, or uploaded and named by its id. */
 export type PendingAttachment = {

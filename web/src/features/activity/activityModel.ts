@@ -280,7 +280,7 @@ export function calledPath(
 // is ~98% cache read, so every row shows a large, similar-looking figure. The
 // row shows input and output apart, and Input names its cache share.
 
-export interface TokenComposition {
+interface TokenComposition {
   // Input tokens billed at the full input rate (the prompt minus whatever was
   // served from, or written to, the cache).
   fresh: number
@@ -330,7 +330,7 @@ export function buildTokenComposition(
 // A row's gateway-run tool calls, read out of the reserved `tools` meter namespace.
 // Nested under one key so a caller-named MCP tool can never collide with a token
 // meter (which the billed-token SQL and `buildTokenComposition` both read by name).
-export type ToolUsage = {
+type ToolUsage = {
   tool: string
   billed: number
   errors: number

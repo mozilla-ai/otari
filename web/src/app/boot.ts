@@ -43,7 +43,7 @@ export const BOOTSTRAP_ATTEMPT_TIMEOUT_MS = 8_000
 const FIRST_RETRY_DELAY_MS = 1_000
 const MAX_RETRY_DELAY_MS = 30_000
 
-export type BootState =
+type BootState =
   | { status: "loading" }
   | { status: "ready"; bootstrap: WireBootstrap }
   | {

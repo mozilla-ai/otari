@@ -1,6 +1,6 @@
 import type { ModelObject } from "@/client"
 
-export interface FirstModel {
+interface FirstModel {
   id: string
   name: string
 }

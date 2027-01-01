@@ -6,7 +6,7 @@ import { ErrorBanner } from "./ErrorBanner"
 // A controlled confirm dialog for destructive bulk actions (delete a set of
 // rows, etc.). Controlled via `isOpen` so a page can open it from a bulk-action
 // button rather than a Trigger element.
-export interface ConfirmDialogProps {
+interface ConfirmDialogProps {
   isOpen: boolean
   onOpenChange: (open: boolean) => void
   heading: string

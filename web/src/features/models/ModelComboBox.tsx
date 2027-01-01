@@ -14,7 +14,7 @@ import { useDebounced } from "@/shared/hooks/useDebounced"
 const MAX_VISIBLE = 50
 
 /** Where a picker's suggestions come from. */
-export type ModelSource = "discovery" | "catalog"
+type ModelSource = "discovery" | "catalog"
 
 /**
  * The model source behind the picker: the options to offer and what to say about

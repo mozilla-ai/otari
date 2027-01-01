@@ -26,7 +26,7 @@ import { limitLabel, scopeLabel } from "./organizationBudget"
 // identity while carrying its spend, which is a delete and a create. So an edit
 // shows them as read-only facts and offers only the label and the budget.
 
-export interface SpendCeilingDraft {
+interface SpendCeilingDraft {
   scope_type: "organization" | "workspace"
   scope_id: string
   provider_key_id: string | null
@@ -34,7 +34,7 @@ export interface SpendCeilingDraft {
   name: string | null
 }
 
-export interface SpendCeilingDialogProps {
+interface SpendCeilingDialogProps {
   isOpen: boolean
   onOpenChange: (open: boolean) => void
   /** The ceiling being edited; absent means this is an add. */

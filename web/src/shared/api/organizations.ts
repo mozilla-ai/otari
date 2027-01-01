@@ -575,7 +575,7 @@ export function useOrganizationInvitations(
 }
 
 /** The addresses a lookup asked about, beside what it found for them. */
-export interface InvitationsTo {
+interface InvitationsTo {
   addresses: readonly string[]
   invitations: readonly OrganizationInvitation[]
 }

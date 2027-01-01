@@ -9,7 +9,7 @@ import { providerDisplayName } from "@/shared/helpers/providers"
 
 export type RoutingMove = "fallback" | "pinned" | "routed"
 
-export const ROUTING_MOVES: readonly RoutingMove[] = [
+const ROUTING_MOVES: readonly RoutingMove[] = [
   "fallback",
   "pinned",
   "routed",
@@ -40,7 +40,7 @@ function number(span: TraceSpan, key: string): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null
 }
 
-export function firstChoiceOf(span: TraceSpan): string | null {
+function firstChoiceOf(span: TraceSpan): string | null {
   const value = span.attributes["otari.routing.first_choice"]
   return typeof value === "string" ? value : null
 }
@@ -94,7 +94,7 @@ function at(span: TraceSpan): string {
 }
 
 /** The gateway's model requests that answered, in the order they started. */
-export function servedCalls(detail: TraceDetail): TraceSpan[] {
+function servedCalls(detail: TraceDetail): TraceSpan[] {
   return detail.spans
     .filter(
       (span) =>
@@ -134,7 +134,7 @@ export interface ServedByRow {
   atFirstChoice: number | null
 }
 
-export interface RequestTally {
+interface RequestTally {
   requests: number
   /** Every call to a provider, failed ones included. */
   attempts: number
@@ -171,7 +171,7 @@ export function gatewayOutcome(
   )
 }
 
-export function requestTally(detail: TraceDetail): RequestTally {
+function requestTally(detail: TraceDetail): RequestTally {
   const groups = new Map<string, TraceSpan[]>()
   for (const span of detail.spans) {
     if (span.origin !== "gateway" || span.kind !== "llm") continue

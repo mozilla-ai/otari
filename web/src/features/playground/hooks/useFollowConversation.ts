@@ -10,7 +10,7 @@ import {
 import { shouldFollowToBottom } from "../helpers/playgroundTurns"
 import type { ChatTurn } from "../helpers/playgroundTypes"
 
-export interface FollowConversation {
+interface FollowConversation {
   /**
    * Put this on an empty element after the conversation.
    *
