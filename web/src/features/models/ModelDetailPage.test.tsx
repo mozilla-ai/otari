@@ -112,6 +112,7 @@ function offering(overrides: Partial<CatalogOffering>): CatalogOffering {
     provider: "nebius",
     provider_type: "nebius",
     credential: "deployment",
+    metadata_override_owner: "deployment",
     discovered: true,
     provider_filtered: false,
     zero_data_retention: false,
@@ -861,7 +862,10 @@ describe("ModelDetailPage", () => {
     // a rate without the action to set it.
     const user = userEvent.setup()
     mockApi()
-    GLM_DETAIL.offerings[0] = offering({ credential: "organization" })
+    GLM_DETAIL.offerings[0] = offering({
+      credential: "organization",
+      metadata_override_owner: "organization",
+    })
     renderPage(<ModelDetailPage modelId="z-ai/glm-5.3" />)
 
     await pressRowAction(user, "Set your rate for Nebius zai-org/GLM-5.3")
@@ -880,7 +884,10 @@ describe("ModelDetailPage", () => {
     })
     // An offering on the organization's own key: the deployment does not settle
     // that upstream bill, so the override is the organization's to set.
-    GLM_DETAIL.offerings[0] = offering({ credential: "organization" })
+    GLM_DETAIL.offerings[0] = offering({
+      credential: "organization",
+      metadata_override_owner: "organization",
+    })
     renderPage(<ModelDetailPage modelId="z-ai/glm-5.3" />)
 
     await screen.findByRole("grid", { name: "Offerings of GLM-5.3" })
@@ -948,6 +955,85 @@ describe("ModelDetailPage", () => {
     expect(await screen.findByText("Set by the operator")).toBeInTheDocument()
   })
 
+  describe.each(["organization", "deployment"] as const)(
+    "a hosted offering with %s metadata",
+    (owner) => {
+      it.each([
+        ["creates", null, 8192],
+        ["edits", 8192, 16384],
+        ["clears", 8192, null],
+      ] as const)(
+        "%s the override without offering a rate change",
+        async (_, before, after) => {
+          const user = userEvent.setup()
+          const org = owner === "organization"
+          const context = organizationContext({
+            role: org ? "admin" : "owner",
+            deployment_operator: !org,
+          })
+          const row = offering({
+            credential: "hosted",
+            metadata_override_owner: owner,
+            metadata_override:
+              before === null ? null : { context_window: before },
+          })
+          const fetchSpy = mockApi({
+            context,
+            detail: { ...GLM_DETAIL, offerings: [row] },
+          })
+          renderPage(<ModelDetailPage modelId="z-ai/glm-5.3" />)
+
+          expect(
+            await screen.findByText("Deployment priced"),
+          ).toBeInTheDocument()
+          if (before === null) {
+            expect(screen.queryByText(/^Set by /)).toBeNull()
+          } else {
+            expect(
+              screen.getByText(
+                org ? "Set by your organization" : "Set by the operator",
+              ),
+            ).toBeInTheDocument()
+          }
+          expect(await findRowMenuItem(user, /^Set your rate/)).toBeNull()
+          await pressRowAction(user, /^Edit details for /)
+          expect(screen.getByRole("dialog")).toHaveTextContent(
+            org
+              ? `Applies to everyone in ${context.organization.name} who uses ${row.selector}.`
+              : `Applies to everyone who uses ${row.selector}.`,
+          )
+          const field = screen.getByLabelText("Context window")
+          expect(field).toHaveValue(before?.toString() ?? "")
+          await user.clear(field)
+          if (after !== null) await user.type(field, String(after))
+          await user.click(screen.getByRole("button", { name: "Save details" }))
+
+          await waitFor(() => {
+            const puts = fetchSpy.mock.calls.filter(
+              ([, init]) => init?.method === "PUT",
+            )
+            expect(puts).toHaveLength(1)
+            const [url, init] = puts[0]!
+            const path = org
+              ? "/organizations/me/model-overrides"
+              : "/model-overrides"
+            expect(String(url)).toBe(
+              `${API_ROOT}${path}/${encodeURIComponent(row.selector)}`,
+            )
+            expect(JSON.parse(String(init?.body))).toEqual({
+              context_window: after,
+              max_output_tokens: null,
+              tool_call: null,
+              reasoning: null,
+              structured_output: null,
+              input_modalities: null,
+            })
+          })
+        },
+      )
+    },
+  )
+
   it("lets an organization admin set the details of its own offering only", async () => {
     const user = userEvent.setup()
     const fetchSpy = mockApi({
@@ -958,19 +1044,26 @@ describe("ModelDetailPage", () => {
       detail: {
         ...GLM_DETAIL,
         offerings: [
-          offering({ credential: "organization" }),
+          offering({
+            credential: "organization",
+            metadata_override_owner: "organization",
+          }),
           offering({
             selector: "together:zai-org/GLM-5.3",
             provider: "together",
             credential: "deployment",
+          }),
+          offering({
+            selector: "fireworks:zai-org/GLM-5.3",
+            provider: "fireworks",
+            credential: "hosted",
+            metadata_override_owner: "deployment",
           }),
         ],
       },
     })
     renderPage(<ModelDetailPage modelId="z-ai/glm-5.3" />)
 
-    // The deployment's offering has nothing for an admin to do, so only the
-    // organization's own row carries a menu.
     await screen.findByRole("grid", { name: "Offerings of GLM-5.3" })
     await waitFor(() => expect(rowMenuTriggers()).toHaveLength(1))
     await pressRowAction(user, /^Edit details for /)
@@ -1276,19 +1369,25 @@ describe("ModelDetailPage", () => {
   })
 
   it("keeps the page read-only for a member", async () => {
-    // A member, stated as one: the fixture's default role is owner, and an owner
-    // now gets the rate action whether or not they operate the deployment, so a
-    // context that only cleared `deployment_operator` would be asserting the
-    // opposite of what this test is named for.
     mockApi({
       context: organizationContext({
         role: "member",
         deployment_operator: false,
       }),
+      detail: {
+        ...GLM_DETAIL,
+        offerings: [
+          offering({
+            credential: "hosted",
+            metadata_override_owner: "organization",
+          }),
+        ],
+      },
     })
     renderPage(<ModelDetailPage modelId="z-ai/glm-5.3" />)
 
     await screen.findByRole("grid", { name: "Offerings of GLM-5.3" })
+    expect(rowMenuTriggers()).toHaveLength(0)
     expect(screen.queryByRole("link", { name: "Edit rate" })).toBeNull()
     expect(screen.queryByRole("link", { name: "Add a provider" })).toBeNull()
     expect(screen.queryByRole("link", { name: "Providers" })).toBeNull()

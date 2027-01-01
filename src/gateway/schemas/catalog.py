@@ -304,7 +304,7 @@ class CatalogProviderDetail(CatalogProviderSummary):
 
 
 class CatalogCredential(StrEnum):
-    """Whose key serves a catalog offering, which also says who may price it."""
+    """The credential that determines who may price a catalog offering."""
 
     DEPLOYMENT = "deployment"
     ORGANIZATION = "organization"

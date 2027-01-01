@@ -32,6 +32,7 @@ from gateway.services.catalog import (
 from gateway.services.identity import DeploymentAdministrationAccess
 from gateway.services.model_access import is_model_allowed, resolve_request_allowlist, workspace_serves_target
 from gateway.services.model_discovery_service import background_discovery_enabled, discover_all_models
+from gateway.services.organization_pricing_service import OrganizationPricingService
 from gateway.services.organizations import BootstrapOperatorMarker
 from gateway.services.policy_store import effective_policies
 from gateway.services.pricing_service import (
@@ -168,8 +169,14 @@ class ModelObject(BaseModel):
     description: str | None = None
     release_date: str | None = None
     knowledge_cutoff: str | None = None
-    # An alias or policy is a name, not a model, so always False.
-    deployment_managed: bool = False
+    deployment_managed: bool = Field(
+        default=False,
+        description=(
+            "Whether the deployment pays for this model in at least one of the caller's organization's "
+            "workspaces, so the organization may not set its own rate for it. True for a configured provider "
+            "instance regardless of caller. False for an alias or policy, which is a name rather than a model."
+        ),
+    )
     private_inference: "list[PrivateOffering] | None" = None
     private_only: bool | None = None
     own_key: bool | None = Field(
@@ -200,11 +207,13 @@ ModelObject.model_rebuild()
 
 
 def mark_deployment_managed(
-    config: GatewayConfig, model: ModelObject, *, deployment_supplied_providers: frozenset[str]
+    config: GatewayConfig, model: ModelObject, *, deployment_supplied_models: HostedModels
 ) -> ModelObject:
-    split = split_selector(model.id)
-    model.deployment_managed = is_deployment_instance_key(config, model.id) or (
-        split is not None and split[0] in deployment_supplied_providers
+    # The roster answer, for a caller with no organization whose rate the flag
+    # could withhold. A caller with one is marked by
+    # ``mark_deployment_managed_models`` from the rate gate's own decision.
+    model.deployment_managed = is_deployment_instance_key(config, model.id) or served_on_deployment_key(
+        deployment_supplied_models, model.id
     )
     return model
 
@@ -427,8 +436,14 @@ class CatalogScope:
     which is where its own writes land.
     """
 
-    deployment_supplied_providers: frozenset[str]
-    """Hosted providers the deployment pays for in at least one of the organization's workspaces."""
+    deployment_supplied_models: HostedModels
+    """Hosted models the deployment pays for in at least one of the organization's workspaces.
+
+    The pricing question, decided organization-wide and per model. What the caller
+    reaches on the deployment's key from where they dispatch is
+    ``deployment_key_models``; the two differ for a workspace that calls the same
+    provider on the organization's own key.
+    """
 
     offered_keys: frozenset[str]
     """Selectors the caller's organization offers on its own provider keys.
@@ -490,12 +505,24 @@ class CatalogScope:
 
     The hosted roster less every provider the organization's own key serves
     wherever this caller dispatches from. Wider than
-    ``deployment_supplied_providers`` for an operator, who may price a hosted
+    ``deployment_supplied_models`` for an operator, who may price a hosted
     model and so sees it unflagged, but still does not hold its key.
     """
 
     organization_id: uuid.UUID | None = None
     """The organization whose ``offered_keys`` these are, whose own keys say how their servers serve each model."""
+
+    deployment_supplied_organization_id: uuid.UUID | None = None
+    """The organization whose rate the flag withholds, when there is one.
+
+    Set for a session answered as an organization and for a non-master API
+    key, whose flag must agree with the rate gate. An operator who selected
+    a workspace is answered as that workspace's organization, so it is set
+    for them too and their hosted models are flagged as the organization's
+    are. Left unset for an operator viewing the deployment as a whole, a
+    master key and a visitor, who are marked from the roster in
+    ``deployment_supplied_models``.
+    """
 
 
 def served_on_deployment_key(hosted_models: HostedModels, model_key: str) -> bool:
@@ -522,6 +549,50 @@ def _listed_hosted_keys(hosted_models: HostedModels) -> frozenset[str]:
 
 def _without(hosted_models: HostedModels, providers: frozenset[str]) -> HostedModels:
     return {provider: roster for provider, roster in hosted_models.items() if provider not in providers}
+
+
+async def mark_deployment_managed_models(
+    db: AsyncSession,
+    config: GatewayConfig,
+    models: Sequence[ModelObject],
+    *,
+    scope: CatalogScope,
+    model_provider: ModelProviderPort | None,
+    unflagged_ids: frozenset[str] = frozenset(),
+) -> None:
+    """Flag each model from the same per-model decision as the rate gate.
+
+    The roster answers for the models it names: ``deployment_supplied_models``
+    already drops a provider the organization's own key serves in every
+    workspace, so a roster model in it is the deployment's to price. Only a
+    model the roster does not name needs the gate's per-model decision, since
+    a hosted provider that serves unlisted models supplies a model its roster
+    does not name and a roster flag would offer a rate edit the gate then
+    refuses. Asking the port about every listed model instead would cost a
+    query per hosted model on each catalog read. ``unflagged_ids`` are
+    aliases and policies, which are names rather than models.
+    """
+    organization_id = scope.deployment_supplied_organization_id
+    if organization_id is None:
+        for model in models:
+            mark_deployment_managed(config, model, deployment_supplied_models=scope.deployment_supplied_models)
+            if model.id in unflagged_ids:
+                model.deployment_managed = False
+        return
+    keys = {
+        model.id: normalize_pricing_key(config, model.id)
+        for model in models
+        if model.id not in unflagged_ids and split_selector(model.id) is not None
+    }
+    supplied = {
+        key for key in keys.values() if served_on_deployment_key(scope.deployment_supplied_models, key)
+    }
+    unlisted = set(keys.values()) - supplied
+    if unlisted:
+        pricing = OrganizationPricingService(db, config, model_provider=model_provider)
+        supplied |= await pricing.deployment_supplied_keys(organization_id, unlisted)
+    for model in models:
+        model.deployment_managed = keys.get(model.id) in supplied
 
 
 def withheld_as_unadvertised(config: GatewayConfig, scope: CatalogScope, model_key: str) -> bool:
@@ -602,7 +673,7 @@ async def catalog_scope(
         return CatalogScope(
             allowlist=sorted(allowlist),
             reads_workspace_layer=False,
-            deployment_supplied_providers=hosted,
+            deployment_supplied_models=hosted_models,
             offered_keys=frozenset(),
             hosted_keys=_listed_hosted_keys(hosted_models),
             deployment_key_models=hosted_models,
@@ -626,7 +697,7 @@ async def catalog_scope(
             return CatalogScope(
                 allowlist=None,
                 reads_workspace_layer=True,
-                deployment_supplied_providers=frozenset(),
+                deployment_supplied_models={},
                 offered_keys=await _operator_offered_keys(db, session_identity) if include_offered else frozenset(),
                 organization_id=organization_id,
                 hosted_models=hosted_models,
@@ -644,17 +715,24 @@ async def catalog_scope(
         return CatalogScope(
             allowlist=scope.allowlist,
             reads_workspace_layer=scope.reads_default_workspace,
-            deployment_supplied_providers=scope.deployment_supplied_providers,
+            deployment_supplied_models=scope.deployment_supplied_models,
             offered_keys=scope.offered_keys if include_offered else frozenset(),
             hosted_keys=scope.hosted_keys,
+            deployment_key_models=scope.deployment_key_models,
             organization_id=session_identity.active_organization_id,
+            deployment_supplied_organization_id=session_identity.active_organization_id,
         )
     api_key, is_master_key = auth
-    # An API key's hosted models stay unflagged: its organization is resolved to ask the port, not
-    # to say who pays.
     workspace_id = api_key.workspace_id if api_key is not None else None
     organization_id = None if workspace_id is None else await organization_for_workspace_id(db, workspace_id)
     hosted_models = await resolve_hosted_models(model_provider, None if is_master_key else organization_id)
+    # Decided before the workspace narrowing below, as the session path decides it: the flag says
+    # whether the organization may price the model, which is an organization-wide question. A
+    # master key stays unflagged, because an operator may price any model.
+    deployment_supplied_models: HostedModels = {}
+    if not is_master_key and organization_id is not None and hosted_models:
+        organization_byo_providers = await OrgProviderKeyService(db).get_byo_providers(organization_id=organization_id)
+        deployment_supplied_models = _without(hosted_models, organization_byo_providers)
     if not is_master_key:
         await load_request_provider_filter(db, organization_id, workspace_id)
         hosted_models = narrow_hosted_models(hosted_models, workspace_id)
@@ -679,7 +757,7 @@ async def catalog_scope(
         organization_id=organization_id if include_offered else None,
         allowlist=None if is_master_key else await resolve_request_allowlist(db, api_key),
         reads_workspace_layer=True,
-        deployment_supplied_providers=frozenset(),
+        deployment_supplied_models=deployment_supplied_models,
         # A master key lands in the default workspace; a real key is shown what its own workspace's
         # organization offers.
         offered_keys=(
@@ -695,6 +773,7 @@ async def catalog_scope(
         withhold_unserved=withhold_unserved,
         deployment_key_models=deployment_key_models,
         hosted_keys=_listed_hosted_keys(deployment_key_models),
+        deployment_supplied_organization_id=None if is_master_key else organization_id,
     )
 
 
@@ -958,8 +1037,14 @@ async def build_merged_catalog(
             if mid in aliases or mid in dynamic_policies or org_filter_admits(normalize_pricing_key(config, mid))
         }
 
-    for obj in merged.values():
-        mark_deployment_managed(config, obj, deployment_supplied_providers=scope.deployment_supplied_providers)
+    await mark_deployment_managed_models(
+        db,
+        config,
+        list(merged.values()),
+        scope=scope,
+        model_provider=model_provider,
+        unflagged_ids=frozenset(aliases) | frozenset(dynamic_policies),
+    )
 
     return MergedCatalog(
         models=merged,

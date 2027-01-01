@@ -115,6 +115,7 @@ function offering(overrides: Partial<CatalogOffering>): CatalogOffering {
     provider: "nebius",
     provider_type: "nebius",
     credential: "deployment",
+    metadata_override_owner: "deployment",
     discovered: true,
     provider_filtered: false,
     zero_data_retention: false,
