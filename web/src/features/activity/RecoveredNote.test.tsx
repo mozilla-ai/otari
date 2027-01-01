@@ -62,6 +62,9 @@ describe("RecoveredNote", () => {
     mockApi({ groupRows: [limited, { ...served, status: "error" }] })
     renderPage(noteAndLookup)
     await flushRouter()
+    expect(
+      screen.queryByText(/answered the fallback attempt/),
+    ).not.toBeInTheDocument()
     await screen.findByText("lookup: success")
 
     expect(
@@ -74,6 +77,9 @@ describe("RecoveredNote", () => {
     mock.mockImplementation(async () => new Response("boom", { status: 500 }))
     renderPage(noteAndLookup)
     await flushRouter()
+    expect(
+      screen.queryByText(/answered the fallback attempt/),
+    ).not.toBeInTheDocument()
     await screen.findByText("lookup: error")
 
     expect(

@@ -63,7 +63,7 @@ const OFFERED = catalogResponse(
   ].map((id) => catalogModelSummary({ id, selectors: [id] })),
 )
 
-// The discovery read, which the dialog asks which models the deployment supplies.
+// The model list, which the dialog asks which models the deployment supplies.
 const CATALOG = {
   object: "list",
   data: [

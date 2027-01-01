@@ -106,6 +106,9 @@ describe("McpServerRequestsBlock", () => {
   it("is absent while nobody is waiting", async () => {
     const calls = mockApi([])
     const { client } = renderBlock()
+    expect(
+      screen.queryByRole("heading", { name: /Requests/ }),
+    ).not.toBeInTheDocument()
 
     await waitFor(() => {
       expect(calls).toHaveLength(1)

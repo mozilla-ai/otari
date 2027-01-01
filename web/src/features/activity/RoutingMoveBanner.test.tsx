@@ -97,6 +97,9 @@ describe("RoutingMoveBanner", () => {
       </>,
     )
     await flushRouter()
+    expect(
+      screen.getByText("Fireworks AI answered after routing moved on"),
+    ).toBeInTheDocument()
     await screen.findByText("lookup: error")
 
     expect(

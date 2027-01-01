@@ -201,19 +201,23 @@ describe("UpdateCheckPrompt", () => {
       fetchMock.mock.calls.filter(([url]) =>
         String(url).endsWith("/activation"),
       ).length
-    const readsBefore = activationReads()
-    const later = renderPrompt()
-    await waitFor(() => {
-      expect(activationReads()).toBeGreaterThan(readsBefore)
-      expect(later.client.isFetching()).toBe(0)
-    })
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    const closedAt = Date.now()
+    const day = 24 * 60 * 60 * 1000
+    const now = vi.spyOn(Date, "now")
+    for (const days of [0, 6]) {
+      now.mockReturnValue(closedAt + days * day)
+      const readsBefore = activationReads()
+      const later = renderPrompt()
+      await waitFor(() => {
+        expect(activationReads()).toBeGreaterThan(readsBefore)
+        expect(later.client.isFetching()).toBe(0)
+      })
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+      later.unmount()
+    }
 
     // A week on, the snooze has run out and the question comes back.
-    later.unmount()
-    vi.spyOn(Date, "now").mockReturnValue(
-      Date.now() + 7 * 24 * 60 * 60 * 1000 + 1,
-    )
+    now.mockReturnValue(closedAt + 7 * day + 1)
     renderPrompt()
     expect(
       await screen.findByRole("dialog", { name: TITLE }),

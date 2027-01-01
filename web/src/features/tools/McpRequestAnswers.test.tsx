@@ -210,6 +210,9 @@ describe("McpRequestAnswers", () => {
   it("renders nothing with nothing to say", async () => {
     mockApi([request({ status: "pending", server_id: null })])
     const { client } = renderAnswers()
+    expect(
+      screen.queryByRole("region", { name: "Answers to your requests" }),
+    ).not.toBeInTheDocument()
 
     await waitFor(() => {
       expect(globalThis.fetch).toHaveBeenCalled()

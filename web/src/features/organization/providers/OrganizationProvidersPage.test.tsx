@@ -1173,7 +1173,8 @@ describe("OrganizationProvidersPage", () => {
   })
 
   it("makes a key the organization default", async () => {
-    const requests = mockApi({ keys: [orgProviderKey()] })
+    const key = orgProviderKey()
+    const requests = mockApi({ keys: [key] })
     const user = userEvent.setup()
     await renderPage(<OrganizationProvidersPage />)
 
@@ -1183,7 +1184,8 @@ describe("OrganizationProvidersPage", () => {
       expect(
         requests.some(
           (request) =>
-            request.method === "POST" && request.url.endsWith("/default"),
+            request.method === "POST" &&
+            request.url.endsWith(`/${key.id}/default`),
         ),
       ).toBe(true)
     })

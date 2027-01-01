@@ -777,6 +777,17 @@ describe("the key on the request step", () => {
     )
   })
 
+  it("says so when a coding tool's key cannot be switched to any user", async () => {
+    const user = userEvent.setup()
+    await renderPage(
+      { hosted: ["openai"], keySwitchStatus: 500 },
+      { hasProvider: true },
+    )
+    await user.click(await screen.findByText("Use Otari in my coding agent"))
+
+    expect(await screen.findByText("Down")).toBeInTheDocument()
+  })
+
   it("lights the key line again once a new key replaces the one already set", async () => {
     const user = userEvent.setup()
     await renderPage(
