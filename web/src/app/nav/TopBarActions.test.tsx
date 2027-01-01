@@ -1,13 +1,18 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { WalletNavSlot } from "@/app/nav/overlayWalletSlot"
 import { TopBarActions } from "@/app/nav/TopBarActions"
 import type { DeploymentBootstrap } from "@/client"
+import { useDeploymentOperator } from "@/shared/api/organizations"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { bootstrap, organizationContext } from "@/tests/fixtures"
 import { AppProviders } from "@/tests/providers"
 import { renderWithRouter } from "@/tests/router"
+
+function MembershipAnswer() {
+  return <p>membership: {useDeploymentOperator().answer}</p>
+}
 
 // The cluster holds a router Link, so it needs a real router; `renderWithRouter`
 // mounts it at "/" and resolves the first location before the assertions run.
@@ -19,6 +24,7 @@ function renderActions(
     <AppProviders>
       <DeploymentProvider value={bootstrap(overrides)}>
         <TopBarActions onOpenFeedback={onOpenFeedback} />
+        <MembershipAnswer />
       </DeploymentProvider>
     </AppProviders>,
   )
@@ -56,6 +62,7 @@ describe("TopBarActions", () => {
 
   it("omits Playground when the deployment does not serve it", async () => {
     await renderActions({ surfaces: [] })
+    await screen.findByText("membership: operator")
     expect(
       screen.queryByRole("link", { name: "Playground" }),
     ).not.toBeInTheDocument()
@@ -68,11 +75,10 @@ describe("TopBarActions", () => {
     )
     await renderActions()
 
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("link", { name: "Playground" }),
-      ).not.toBeInTheDocument(),
-    )
+    await screen.findByText("membership: no-organization")
+    expect(
+      screen.queryByRole("link", { name: "Playground" }),
+    ).not.toBeInTheDocument()
     expect(await cluster()).toHaveTextContent("Docs")
     vi.restoreAllMocks()
   })

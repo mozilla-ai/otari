@@ -1011,7 +1011,11 @@ describe("ProviderAccessControl: a workspace", () => {
     mockApi()
     renderGuardrail({ scope: PLATFORM })
 
-    await screen.findByText("Restriction mode")
+    // Enabled once the policy read, which carries the organization's lists, answers.
+    const add = await screen.findByRole("button", {
+      name: "Add blocked providers",
+    })
+    await waitFor(() => expect(add).toBeEnabled())
     expect(screen.queryByText(/your organization only allows/i)).toBeNull()
     expect(screen.queryByText("Blocked by your organization")).toBeNull()
   })

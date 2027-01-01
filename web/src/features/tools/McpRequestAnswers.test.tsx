@@ -88,7 +88,7 @@ function renderAnswers({
       />
     </QueryClientProvider>,
   )
-  return onConnect
+  return { client, onConnect }
 }
 
 describe("McpRequestAnswers", () => {
@@ -146,7 +146,7 @@ describe("McpRequestAnswers", () => {
     })
     const acknowledged = mockApi([approved, declined])
     const user = userEvent.setup()
-    const onConnect = renderAnswers()
+    const { onConnect } = renderAnswers()
 
     const answers = await screen.findByRole("region", {
       name: "Answers to your requests",
@@ -209,9 +209,15 @@ describe("McpRequestAnswers", () => {
 
   it("renders nothing with nothing to say", async () => {
     mockApi([request({ status: "pending", server_id: null })])
-    renderAnswers()
+    const { client } = renderAnswers()
+    expect(
+      screen.queryByRole("region", { name: "Answers to your requests" }),
+    ).not.toBeInTheDocument()
 
-    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
+    await waitFor(() => {
+      expect(globalThis.fetch).toHaveBeenCalled()
+      expect(client.isFetching()).toBe(0)
+    })
     expect(
       screen.queryByRole("region", { name: "Answers to your requests" }),
     ).not.toBeInTheDocument()

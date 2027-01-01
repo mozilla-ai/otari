@@ -63,7 +63,7 @@ describe("EndpointAuthMark", () => {
   it("reports a passed date without hiding the date itself", () => {
     render(
       <EndpointAuthMark
-        auth={auth({ state: "expired", expires_at: "2020-01-01T00:00:00Z" })}
+        auth={auth({ state: "expired", expires_at: "2020-06-15T12:00:00Z" })}
         isUnreadable={false}
       />,
     )

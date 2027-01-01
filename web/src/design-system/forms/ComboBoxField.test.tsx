@@ -331,5 +331,8 @@ describe("ComboBoxField", () => {
     expect(
       await screen.findByText("Name a model before saving."),
     ).toBeInTheDocument()
+    expect(
+      screen.getByRole("combobox", { name: "Serves" }),
+    ).toHaveAccessibleDescription(/Name a model before saving\./)
   })
 })

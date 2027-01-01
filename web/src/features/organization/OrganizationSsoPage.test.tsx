@@ -792,13 +792,14 @@ describe("OrganizationSsoPage", () => {
       screen.getByRole("button", { name: "Refresh from provider" }),
     )
 
-    await waitFor(() => {
-      expect(
-        screen.getByRole("checkbox", {
-          name: "Require sign-in through this connection",
-        }),
-      ).toBeChecked()
-    })
+    await screen.findByText(
+      /Another administrator changed this while you were editing/,
+    )
+    expect(
+      screen.getByRole("checkbox", {
+        name: "Require sign-in through this connection",
+      }),
+    ).toBeChecked()
   })
 
   it("says a save would overwrite a change made while the draft was open", async () => {

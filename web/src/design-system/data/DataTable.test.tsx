@@ -873,18 +873,25 @@ describe('DataTable on a phone with mobileLayout="cards"', () => {
     stubPhone(true)
     const user = userEvent.setup()
     const onSelectionChange = vi.fn()
-    render(
+    const table = (selected: string[]) => (
       <DataTable
         {...base({
           columns,
           mobileLayout: "cards",
           selectionMode: "multiple",
-          selectedKeys: new Set<string>(["elsewhere", "a", "b", "c"]),
+          selectedKeys: new Set(selected),
           onSelectionChange,
         })}
-      />,
+      />
+    )
+    const { rerender } = render(table(["elsewhere"]))
+
+    await user.click(screen.getByRole("checkbox", { name: "Select all rows" }))
+    expect(onSelectionChange).toHaveBeenLastCalledWith(
+      new Set(["elsewhere", "a", "b", "c"]),
     )
 
+    rerender(table(["elsewhere", "a", "b", "c"]))
     await user.click(screen.getByRole("checkbox", { name: "Select all rows" }))
     expect(onSelectionChange).toHaveBeenLastCalledWith(new Set(["elsewhere"]))
   })

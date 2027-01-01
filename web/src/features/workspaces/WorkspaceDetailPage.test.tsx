@@ -209,10 +209,19 @@ describe("WorkspaceDetailPage", () => {
 
   it("holds Save until something changed", async () => {
     mockApi()
+    const user = userEvent.setup()
     renderPage()
 
-    await screen.findByLabelText("Name")
-    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+    const name = await screen.findByLabelText<HTMLInputElement>("Name")
+    const saved = name.value
+    const save = screen.getByRole("button", { name: "Save" })
+    await user.type(name, "x")
+    // Enabled once every other hold on Save has cleared.
+    await waitFor(() => expect(save).toBeEnabled())
+
+    await user.clear(name)
+    await user.type(name, saved)
+    expect(save).toBeDisabled()
   })
 
   it("confirms before removing a per-provider budget default", async () => {

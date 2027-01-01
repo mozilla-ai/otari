@@ -85,11 +85,18 @@ describe("normalizeBootstrap", () => {
     // A published `false` and a published empty list are answers, not absences,
     // and neither may be overwritten by the default that stands in for one.
     const completed = normalizeBootstrap(
-      bootstrap({ maintenance_mode: false, sign_in_methods: [] }),
+      bootstrap({
+        maintenance_mode: false,
+        sign_in_methods: [],
+        passkeys_enabled: false,
+        organization_oidc_enabled: false,
+      }),
     )
 
     expect(completed.maintenance_mode).toBe(false)
     expect(completed.sign_in_methods).toEqual([])
+    expect(completed.passkeys_enabled).toBe(false)
+    expect(completed.organization_oidc_enabled).toBe(false)
   })
 
   it("leaves an older deployment reading as it did before `mail` existed", () => {

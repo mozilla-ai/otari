@@ -1173,16 +1173,21 @@ describe("OrganizationProvidersPage", () => {
   })
 
   it("makes a key the organization default", async () => {
-    const requests = mockApi({ keys: [orgProviderKey()] })
+    const key = orgProviderKey()
+    const requests = mockApi({ keys: [key] })
     const user = userEvent.setup()
     await renderPage(<OrganizationProvidersPage />)
 
     await pressRowAction(user, "Make default provider")
 
     await waitFor(() => {
-      expect(requests.some((request) => request.url.endsWith("/default"))).toBe(
-        true,
-      )
+      expect(
+        requests.some(
+          (request) =>
+            request.method === "POST" &&
+            request.url.endsWith(`/${key.id}/default`),
+        ),
+      ).toBe(true)
     })
   })
 

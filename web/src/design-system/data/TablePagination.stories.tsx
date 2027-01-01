@@ -1,13 +1,17 @@
 import type { Meta, StoryObj } from "@storybook/react-vite"
 import { useState } from "react"
 
-import { PAGE_SIZE_OPTIONS, TablePagination } from "./TablePagination"
+import {
+  PAGE_SIZE_OPTIONS,
+  rowsOnPageOf,
+  TablePagination,
+} from "./TablePagination"
 
 const meta = {
   title: "Design system/Data/TablePagination",
   component: TablePagination,
   args: {
-    page: 1,
+    page: 0,
     pageSize: 25,
     total: 412,
     rowsOnPage: 25,
@@ -29,7 +33,7 @@ export const MiddlePage: Story = {
 
 /** The last page, where "next" has nothing to go to. */
 export const LastPage: Story = {
-  args: { page: 17, rowsOnPage: 12 },
+  args: { page: 16, rowsOnPage: 12 },
 }
 
 /** One page of results: both arrows are inert and the range covers everything. */
@@ -66,13 +70,10 @@ export const Fetching: Story = {
 /** Wired up, so the page-size select and the arrows actually move. */
 export const Interactive: Story = {
   render: (args) => {
-    const [page, setPage] = useState(1)
+    const [page, setPage] = useState(0)
     const [pageSize, setPageSize] = useState(25)
     const total = 412
-    const rowsOnPage = Math.max(
-      0,
-      Math.min(pageSize, total - (page - 1) * pageSize),
-    )
+    const rowsOnPage = rowsOnPageOf(total, page, pageSize) ?? 0
     return (
       <TablePagination
         {...args}
@@ -83,7 +84,7 @@ export const Interactive: Story = {
         onPageChange={setPage}
         onPageSizeChange={(size) => {
           setPageSize(size)
-          setPage(1)
+          setPage(0)
         }}
         pageSizeOptions={PAGE_SIZE_OPTIONS}
       />

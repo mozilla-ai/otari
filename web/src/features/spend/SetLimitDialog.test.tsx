@@ -31,13 +31,22 @@ const target = limitOn(TEN_DAYS)
  * Wei's budget, `b-wei`, named by `ceilingCount` ceilings: Wei's alone by
  * default, so its amount changes in place. A budget made here is `b-new`.
  */
-function mockApi({ ceilingCount = 1 }: { ceilingCount?: number } = {}) {
+function mockApi({
+  ceilingCount = 1,
+  bodies = [],
+}: {
+  ceilingCount?: number
+  bodies?: unknown[]
+} = {}) {
   const writes: string[] = []
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const method = (init?.method ?? "GET").toUpperCase()
     const path = String(input).replace(API_ROOT, "").split("?")[0]
     if (method !== "GET") {
       writes.push(`${method} ${path}`)
+      bodies.push(
+        typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      )
       return Response.json({
         budget_id: path === "/organizations/me/budgets" ? "b-new" : "b-wei",
       })
@@ -115,7 +124,8 @@ describe("SetLimitDialog on a period the form cannot name", () => {
   })
 
   it("changes only the amount when no period is picked", async () => {
-    const writes = mockApi()
+    const bodies: unknown[] = []
+    const writes = mockApi({ bodies })
     const user = await renderDialog()
     const dialog = await screen.findByRole("dialog")
     const amount = within(dialog).getByRole("textbox", { name: /spend limit/i })
@@ -125,6 +135,7 @@ describe("SetLimitDialog on a period the form cannot name", () => {
     await waitFor(() =>
       expect(writes).toEqual(["PATCH /organizations/me/budgets/b-wei"]),
     )
+    expect(bodies).toEqual([{ max_budget: 45 }])
   })
 })
 

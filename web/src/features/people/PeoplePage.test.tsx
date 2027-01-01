@@ -405,6 +405,12 @@ describe("People", () => {
     const table = await screen.findByRole("grid", { name: "People" })
     expect(await within(table).findByText("Wei")).toBeVisible()
     expect(within(table).queryByText("Hana")).toBeNull()
+
+    act(() => selection.select("ws-mobile"))
+
+    const roster = screen.getByRole("grid", { name: "People" })
+    expect(await within(roster).findByText("Hana")).toBeVisible()
+    expect(within(roster).queryByText("Wei")).toBeNull()
   })
 
   it("shows the workspace role, not the organization role", async () => {

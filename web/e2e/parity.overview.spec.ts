@@ -12,6 +12,8 @@ test.describe("Activity and Traces", () => {
     page,
   }) => {
     await login(page)
+    // Idle, so the reads the getting-started strip waits on have answered.
+    await page.goto("/", { waitUntil: "networkidle" })
     await expect(
       page.getByRole("main").getByRole("heading", { name: "Activity" }),
     ).toBeVisible()

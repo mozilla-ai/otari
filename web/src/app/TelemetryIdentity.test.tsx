@@ -1,9 +1,11 @@
-import { render, waitFor } from "@testing-library/react"
+import { render, screen, waitFor } from "@testing-library/react"
+import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { Provider } from "@/app/provider"
 import { TelemetryIdentity } from "@/app/TelemetryIdentity"
 import type { DeploymentBootstrap } from "@/client"
+import { useOrganizationContext } from "@/shared/api/organizations"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { bootstrap, organizationContext } from "@/tests/fixtures"
 import {
@@ -19,9 +21,14 @@ vi.mock("@/shared/telemetry/overlayTelemetry", async () => {
   return { useTelemetry: vi.fn(() => telemetrySpy) }
 })
 
+function OrganizationName() {
+  return <p>{useOrganizationContext().data?.organization.name}</p>
+}
+
 function renderIdentity(
   deployment: DeploymentBootstrap = bootstrap(),
   context: Parameters<typeof organizationContext>[0] = {},
+  children?: ReactNode,
 ) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
     Response.json(organizationContext(context)),
@@ -30,6 +37,7 @@ function renderIdentity(
     <Provider>
       <DeploymentProvider value={deployment}>
         <TelemetryIdentity />
+        {children}
       </DeploymentProvider>
     </Provider>,
   )
@@ -67,22 +75,18 @@ describe("TelemetryIdentity", () => {
     // something durable about a person is never made.
     setTelemetryConsent("unknown")
 
-    renderIdentity()
+    renderIdentity(bootstrap(), {}, <OrganizationName />)
 
-    await waitFor(() => {
-      expect(globalThis.fetch).toHaveBeenCalled()
-    })
+    await screen.findByText("Default Organization")
     expect(identify).not.toHaveBeenCalled()
   })
 
   it("withholds it on a refusal too", async () => {
     setTelemetryConsent("denied")
 
-    renderIdentity()
+    renderIdentity(bootstrap(), {}, <OrganizationName />)
 
-    await waitFor(() => {
-      expect(globalThis.fetch).toHaveBeenCalled()
-    })
+    await screen.findByText("Default Organization")
     expect(identify).not.toHaveBeenCalled()
   })
 
@@ -175,11 +179,9 @@ describe("TelemetryIdentity", () => {
     // a tracker to forget an actor it was never given.
     setTelemetryConsent("unknown")
 
-    renderIdentity()
+    renderIdentity(bootstrap(), {}, <OrganizationName />)
 
-    await waitFor(() => {
-      expect(globalThis.fetch).toHaveBeenCalled()
-    })
+    await screen.findByText("Default Organization")
     expect(identify).not.toHaveBeenCalled()
   })
 })

@@ -492,9 +492,10 @@ describe("SettingsPage", () => {
     // Auth rides the HttpOnly session cookie (re-minted server-side by the
     // rotation response), so requests carry no Authorization header at all.
     await user.click(screen.getByRole("switch", { name: "default_pricing" }))
-    const patch = fetchMock.mock.calls.find(
-      ([, init]) => (init?.method ?? "") === "PATCH",
-    )
+    const patched = () =>
+      fetchMock.mock.calls.find(([, init]) => (init?.method ?? "") === "PATCH")
+    await waitFor(() => expect(patched()).toBeDefined())
+    const patch = patched()
     expect(new Headers(patch?.[1]?.headers).get("Authorization")).toBeNull()
   })
 

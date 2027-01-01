@@ -134,10 +134,10 @@ describe("publicAuthPath", () => {
   })
 
   it("recognizes the two paths the gateway itself mails", () => {
-    // `services/tenancy/user_service.py` builds `/#/verify-email?token=…` and
-    // `/#/reset-password?token=…`; a rename here breaks a link already sent.
-    expect(publicAuthPath("/verify-email?token=t")).toBe("/verify-email")
-    expect(publicAuthPath("/reset-password?token=t")).toBe("/reset-password")
+    // `services/tenancy/user_service.py` builds `/verify-email#token=…` and
+    // `/reset-password#token=…`; a rename here breaks a link already sent.
+    expect(publicAuthPath("/verify-email#token=t")).toBe("/verify-email")
+    expect(publicAuthPath("/reset-password#token=t")).toBe("/reset-password")
   })
 
   it("claims nothing it does not own", () => {

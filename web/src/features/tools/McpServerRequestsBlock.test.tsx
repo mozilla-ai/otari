@@ -90,11 +90,12 @@ function renderBlock(onAdd: (pick: CatalogPick) => void = () => {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <McpServerRequestsBlock workspaceId={WORKSPACE} onAdd={onAdd} />
     </QueryClientProvider>,
   )
+  return { ...view, client }
 }
 
 describe("McpServerRequestsBlock", () => {
@@ -104,9 +105,15 @@ describe("McpServerRequestsBlock", () => {
 
   it("is absent while nobody is waiting", async () => {
     const calls = mockApi([])
-    renderBlock()
+    const { client } = renderBlock()
+    expect(
+      screen.queryByRole("heading", { name: /Requests/ }),
+    ).not.toBeInTheDocument()
 
-    await waitFor(() => expect(calls).toHaveLength(1))
+    await waitFor(() => {
+      expect(calls).toHaveLength(1)
+      expect(client.isFetching()).toBe(0)
+    })
     expect(
       screen.queryByRole("heading", { name: /Requests/ }),
     ).not.toBeInTheDocument()

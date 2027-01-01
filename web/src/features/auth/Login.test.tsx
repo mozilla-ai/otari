@@ -1426,6 +1426,7 @@ describe("Login with a passkey", () => {
       ).toBeInTheDocument(),
     )
     expect(screen.queryByText(/did not sign you in/)).not.toBeInTheDocument()
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 
   // The sign-in funnel landed while this branch was in flight, so the passkey

@@ -757,7 +757,7 @@ describe("the key on the request step", () => {
     created_at: "2026-01-01T00:00:00+00:00",
   }
 
-  it("keeps the minted key when switching it to any user fails, and says so", async () => {
+  it("keeps the minted key when switching it to any user fails", async () => {
     const user = userEvent.setup()
     const gateway = await renderPage(
       { hosted: ["openai"], keySwitchStatus: 500 },
@@ -772,6 +772,20 @@ describe("the key on the request step", () => {
     expect(gateway.calls).toContain(
       `POST /workspaces/${WORKSPACE}/activation/key`,
     )
+    expect(gateway.calls).toContain(
+      "PATCH /organizations/me/keys/88888888-8888-8888-8888-888888888888",
+    )
+  })
+
+  it("says so when a coding tool's key cannot be switched to any user", async () => {
+    const user = userEvent.setup()
+    await renderPage(
+      { hosted: ["openai"], keySwitchStatus: 500 },
+      { hasProvider: true },
+    )
+    await user.click(await screen.findByText("Use Otari in my coding agent"))
+
+    expect(await screen.findByText("Down")).toBeInTheDocument()
   })
 
   it("lights the key line again once a new key replaces the one already set", async () => {
