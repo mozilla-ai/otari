@@ -1381,10 +1381,15 @@ def _create_lifespan(*, worker_only: bool = False) -> Callable[[FastAPI], Any]:
             rate_limit_store: RateLimitStorePort | None = getattr(app.state, "rate_limit_store", None)
             if rate_limit_store is not None:
                 await rate_limit_store.aclose()
-            # After the log writer, whose final flush is the last thing to need
-            # a session.
-            await dispose_db()
-            forget_local_secret_key()
+            file_store: FileStoragePort | None = app.state.file_store
+            try:
+                if file_store is not None:
+                    await file_store.aclose()
+            finally:
+                # After the log writer, whose final flush is the last thing to need
+                # a session.
+                await dispose_db()
+                forget_local_secret_key()
 
     return lifespan
 

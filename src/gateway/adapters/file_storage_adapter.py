@@ -12,6 +12,7 @@ a deployment on a store the other two do not name still has a backend.
 from __future__ import annotations
 
 import asyncio
+import gc
 import tempfile
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
@@ -182,6 +183,9 @@ class LocalDirFileStore(FileStoragePort):
                 pass
 
         await asyncio.to_thread(_unlink)
+
+    async def aclose(self) -> None:
+        return None
 
 
 @contextmanager
@@ -376,6 +380,9 @@ class S3FileStore(FileStoragePort):
         with _translate_s3_errors(storage_ref):
             await asyncio.to_thread(self._client.delete_object, Bucket=self._bucket, Key=storage_ref)
 
+    async def aclose(self) -> None:
+        await asyncio.to_thread(self._client.close)
+
 
 @contextmanager
 def _translate_fsspec_errors(storage_ref: str) -> Iterator[None]:
@@ -423,8 +430,11 @@ class FsspecFileStore(FileStoragePort):
             msg = "FsspecFileStore requires fsspec. Install the fsspec extra: uv sync --extra fsspec"
             raise ImportError(msg) from exc
 
-        fs, root = url_to_fs(url, **dict(storage_options or {}))
-        self._fs = fs
+        # fsspec caches instances for the life of the process and shares them, so a cached one
+        # could be neither released nor safely closed by this store. In a chained URL this covers
+        # the outer filesystem only; the inner one stays cached until the process exits.
+        fs, root = url_to_fs(url, **{**(storage_options or {}), "skip_instance_cache": True})
+        self._fs: Any = fs
         self._root = root.rstrip("/")
 
     def _resolve(self, storage_ref: str) -> str:
@@ -541,6 +551,13 @@ class FsspecFileStore(FileStoragePort):
 
         with _translate_fsspec_errors(storage_ref):
             await asyncio.to_thread(_rm)
+
+    async def aclose(self) -> None:
+        """fsspec has no common close: an implementation closes its client when its filesystem is
+        finalized, and those filesystems hold reference cycles, so only a collection finalizes one.
+        """
+        self._fs = None
+        await asyncio.to_thread(gc.collect)
 
 
 def build_file_storage_port(config: GatewayConfig) -> FileStoragePort:

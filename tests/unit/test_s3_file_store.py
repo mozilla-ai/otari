@@ -419,6 +419,16 @@ async def test_put_stream_cleanup_gives_up_on_a_stuck_upload(
     assert "gave up waiting for upload" in caplog.text
 
 
+@pytest.mark.asyncio
+async def test_aclose_closes_the_client(s3_store: S3FileStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    closed: list[bool] = []
+    monkeypatch.setattr(s3_store._client, "close", lambda: closed.append(True))
+
+    await s3_store.aclose()
+
+    assert closed == [True]
+
+
 def test_missing_boto3_names_the_extra_to_install(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "boto3", None)
 

@@ -59,6 +59,8 @@ class _MemoryStore:
     async def delete(self, storage_ref: str) -> None:
         self.blobs.pop(storage_ref, None)
 
+    async def aclose(self) -> None: ...
+
 
 class _FakeDb:
     def __init__(self) -> None:

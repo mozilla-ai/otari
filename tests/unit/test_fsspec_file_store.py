@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import threading
+import weakref
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -219,6 +220,21 @@ async def test_a_cancelled_fsspec_upload_removes_the_blob_after_its_close_upload
         await task
     assert await asyncio.to_thread(fs.close_finished.wait, 5)
     assert not fs.blobs
+
+
+@pytest.mark.asyncio
+async def test_aclose_finalizes_the_filesystem_and_leaves_another_store_alone(memory_root: str) -> None:
+    store, other = FsspecFileStore(memory_root), FsspecFileStore(memory_root)
+    # The cycle stands in for the ones an implementation with a client has.
+    store._fs.cycle = store._fs
+    released: list[bool] = []
+    weakref.finalize(store._fs, released.append, True)
+
+    await store.aclose()
+
+    assert released == [True]
+    await other.put("ab/file-abcdef0123", b"still open")
+    assert await other.get("ab/file-abcdef0123") == b"still open"
 
 
 def test_missing_fsspec_names_the_extra_to_install(monkeypatch: pytest.MonkeyPatch) -> None:

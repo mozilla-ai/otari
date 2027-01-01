@@ -34,3 +34,9 @@ class FileStoragePort(Protocol):
         ...
 
     async def delete(self, storage_ref: str) -> None: ...
+
+    async def aclose(self) -> None:
+        """Release any client the store holds. Every implementation, an overlay's included, must
+        define this, as a no-op if it holds none. Called once at shutdown, after the last use.
+        """
+        ...
