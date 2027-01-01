@@ -294,6 +294,38 @@ async def test_shutdown_closes_the_file_store_after_the_workers_that_use_it(
     assert events == ["worker stopped", "file store closed"]
 
 
+@pytest.mark.asyncio
+async def test_a_file_store_that_fails_to_close_does_not_keep_the_database_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    disposed: list[bool] = []
+
+    async def failing_aclose(_self: LocalDirFileStore) -> None:
+        raise OSError("close failed")
+
+    async def recording_dispose_db() -> None:
+        disposed.append(True)
+        await dispose_db()
+
+    monkeypatch.setattr(LocalDirFileStore, "aclose", failing_aclose)
+    monkeypatch.setattr(gateway_main, "dispose_db", recording_dispose_db)
+    config = GatewayConfig(
+        database_url=f"sqlite:///{tmp_path / 'lifespan.db'}",
+        master_key="sk-test-master",
+        files_local_dir=str(tmp_path / "files"),
+    )
+    app = FastAPI()
+    app.state.config = config
+    app.state.enabled_features = ()
+    app.state.container = build_container(config=config)
+
+    with pytest.raises(OSError, match="close failed"):
+        async with _create_lifespan()(app):
+            pass
+
+    assert disposed == [True]
+
+
 def _recording_refresher(name: str, started: list[str]) -> Callable[..., Coroutine[Any, Any, None]]:
     """A stand-in refresher that records when it is called, not when it is awaited.
 

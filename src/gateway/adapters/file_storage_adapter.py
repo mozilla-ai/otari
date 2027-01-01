@@ -431,7 +431,8 @@ class FsspecFileStore(FileStoragePort):
             raise ImportError(msg) from exc
 
         # fsspec caches instances for the life of the process and shares them, so a cached one
-        # could be neither released nor safely closed by this store.
+        # could be neither released nor safely closed by this store. In a chained URL this covers
+        # the outer filesystem only; the inner one stays cached until the process exits.
         fs, root = url_to_fs(url, **{**(storage_options or {}), "skip_instance_cache": True})
         self._fs: Any = fs
         self._root = root.rstrip("/")
