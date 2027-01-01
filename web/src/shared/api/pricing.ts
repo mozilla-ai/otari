@@ -37,7 +37,7 @@ export function usePricing(enabled = true) {
 }
 
 /** One key of one kind, as `GET /pricing/{model_key}?kind=` names it. */
-export interface PricedKey {
+interface PricedKey {
   kind: PricingResponse["kind"]
   modelKey: string
 }

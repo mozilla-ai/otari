@@ -67,7 +67,7 @@ function usageParams(filters: UsageFilters): URLSearchParams {
 // The base is in every query key, so two callers never share cached rows.
 // `"organization"` pins the narrow surface, where `/usage` would count every
 // tenant.
-export type UsageScope = "caller" | "organization"
+type UsageScope = "caller" | "organization"
 
 export function useUsageScope(scope: UsageScope = "caller"): {
   base: string

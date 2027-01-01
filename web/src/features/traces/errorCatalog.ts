@@ -6,7 +6,7 @@
 // A new entry goes above any broader one it overlaps, with its provider's own
 // message added to errorCatalog.test.ts.
 
-export interface CatalogEntry {
+interface CatalogEntry {
   id: string
   /** any-llm provider ids; any provider when absent. */
   provider?: readonly string[]
@@ -29,7 +29,7 @@ export interface CatalogInput {
   message: string
 }
 
-export interface CatalogMatch {
+interface CatalogMatch {
   id: string
   explanation: string
   next: string

@@ -5,7 +5,7 @@ import { DismissChip } from "../indicators/DismissChip"
 import { FieldMessages } from "./FieldMessages"
 import { INPUT_CLASS } from "./inputClass"
 
-export interface MultiSelectOption {
+interface MultiSelectOption {
   id: string
   label: string
   /**

@@ -85,7 +85,7 @@ export function turnsFromSavedMessages(
   }))
 }
 
-export interface RatedExchange {
+interface RatedExchange {
   question: string
   answerA: string
   answerB: string

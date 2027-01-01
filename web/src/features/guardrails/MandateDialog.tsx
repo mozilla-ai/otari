@@ -35,7 +35,7 @@ import { REDACTED_SECRET } from "@/shared/helpers/redaction"
 
 type Mode = "block" | "monitor"
 /** Who runs the check: Otari, from a definition, or a guardrails service. */
-export type MandateShape = "definition" | "remote"
+type MandateShape = "definition" | "remote"
 
 const MODE_OPTIONS = [
   { value: "monitor", label: "Monitor" },
@@ -64,7 +64,7 @@ const UNAVAILABLE_WORDS: Record<
   },
 }
 
-export function mandateShape(mandate: OrganizationGuardrail): MandateShape {
+function mandateShape(mandate: OrganizationGuardrail): MandateShape {
   return mandate.definition_id ? "definition" : "remote"
 }
 

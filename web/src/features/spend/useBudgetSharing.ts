@@ -13,7 +13,7 @@ import {
 
 const NO_IDS: string[] = []
 
-export interface BudgetSharing {
+interface BudgetSharing {
   /** What saving also changes, or "" when the budget is this workspace's alone. */
   words: string
   isShared: boolean

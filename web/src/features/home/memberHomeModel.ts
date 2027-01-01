@@ -58,7 +58,7 @@ interface LimitState {
 }
 
 /** A cap on how many requests or tokens, with what counts against it now. */
-export interface CountCap {
+interface CountCap {
   unit: "requests" | "tokens"
   max: number
   used: number
@@ -126,7 +126,7 @@ const capsAnything = (one: OwnSpendCeiling) =>
   one.max_budget != null || one.request_limit != null || one.token_limit != null
 
 /** "100 requests", "1.2M tokens": a count cap as its figure. */
-export function capFigure(cap: Pick<CountCap, "unit" | "max">): string {
+function capFigure(cap: Pick<CountCap, "unit" | "max">): string {
   if (cap.unit === "tokens") return `${formatTokensCompact(cap.max)} tokens`
   return `${formatCount(cap.max)} ${cap.max === 1 ? "request" : "requests"}`
 }

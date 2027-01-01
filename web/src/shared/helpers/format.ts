@@ -266,7 +266,7 @@ const usdTwoSignificant = new Intl.NumberFormat("en-US", {
 })
 
 /** The smallest charge `formatMoney` writes as a figure. */
-export const MONEY_FLOOR = 0.0001
+const MONEY_FLOOR = 0.0001
 
 // Money in Traces and its request log, one way everywhere, so a session's header,
 // its row, its panel and an event name a charge with the same figure: cents from

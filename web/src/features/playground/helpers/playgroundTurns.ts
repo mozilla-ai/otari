@@ -184,7 +184,7 @@ export function shouldFollowToBottom(params: {
  * The turns without replies that have no text: some providers refuse a request
  * holding an empty assistant message.
  */
-export function withoutFailedReplies(turns: ChatTurn[]): ChatTurn[] {
+function withoutFailedReplies(turns: ChatTurn[]): ChatTurn[] {
   return turns.filter(
     (turn) => turn.role !== "assistant" || turn.content !== "",
   )

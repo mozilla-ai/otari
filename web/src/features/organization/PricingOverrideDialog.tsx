@@ -40,7 +40,7 @@ import {
 // row wholesale, so an edit sends every field exactly as an add does, and a
 // shared form is what keeps that true.
 
-export interface PricingOverrideDraft {
+interface PricingOverrideDraft {
   model_key: string
   input_price_per_million: number
   output_price_per_million: number
@@ -122,7 +122,7 @@ function rateToInput(value: number | null | undefined): string {
   return value === null || value === undefined ? "" : String(value)
 }
 
-export interface PricingOverrideDialogProps {
+interface PricingOverrideDialogProps {
   isOpen: boolean
   onOpenChange: (open: boolean) => void
   /** The row being edited; absent means this is an add. */
