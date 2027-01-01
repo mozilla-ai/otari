@@ -43,6 +43,7 @@ from gateway.services.budgets import (
     reserve_budget,
 )
 from gateway.services.budgets import _ledger as budget_ledger
+from gateway.services.budgets import _service as budget_service_module
 from gateway.services.budgets._periods import seconds_until
 from gateway.types.attempt import Attempt
 
@@ -2079,6 +2080,65 @@ async def test_a_moves_new_row_whose_commit_landed_but_reported_failure_is_kept(
     assert handle.reservation_id is not None
     assert handle.scoped_budget_ids == (anthropic_id,)
     assert await _counters(async_db, anthropic_id) == (0.0, 3.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failures", [1, 2, 3])
+async def test_a_move_from_a_request_that_held_nothing_holds_the_new_cap_after_lock_errors(
+    async_db: AsyncSession, tenancy: Fixture, monkeypatch: pytest.MonkeyPatch, failures: int
+) -> None:
+    """Each failed attempt leaves a released fence under its reservation ID, so the next one needs a new ID."""
+    anthropic_id = (await _anthropic_cap(async_db, tenancy, max_budget=5.0)).id
+    handle = await reserve_budget(async_db, tenancy.user_id, 3.0, scope=tenancy.scope("openai"))
+    assert handle.reservation_id is None
+    monkeypatch.setattr(budget_service_module, "_MOVE_RETRY_BACKOFF", 0.0)
+    add = ReservationRepository.add
+    calls = 0
+
+    async def locked_then_add(self: ReservationRepository, *args: Any, **kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls <= failures:
+            raise OperationalError("INSERT INTO budget_reservations", {}, Exception("database is locked"))
+        await add(self, *args, **kwargs)
+
+    monkeypatch.setattr(ReservationRepository, "add", locked_then_add)
+
+    await move(async_db, handle, "anthropic", cost=3.0)
+
+    assert await _counters(async_db, anthropic_id) == (0.0, 3.0)
+    assert await _request_counters(async_db, anthropic_id) == (0, 1)
+    assert calls == failures + 1
+    assert handle.reservation_id is not None
+    assert handle.scoped_budget_ids == (anthropic_id,)
+    row = await async_db.get_one(BudgetReservation, handle.reservation_id)
+    assert row.status == "active"
+
+    await reconcile_reservation(async_db, handle, 2.0)
+
+    assert await _counters(async_db, anthropic_id) == (2.0, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_move_from_a_request_that_held_nothing_is_refused_when_the_lock_outlasts_its_retries(
+    async_db: AsyncSession, tenancy: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    anthropic_id = (await _anthropic_cap(async_db, tenancy, max_budget=5.0)).id
+    handle = await reserve_budget(async_db, tenancy.user_id, 3.0, scope=tenancy.scope("openai"))
+    monkeypatch.setattr(budget_service_module, "_MOVE_RETRY_BACKOFF", 0.0)
+
+    async def locked(*_args: Any, **_kwargs: Any) -> None:
+        raise OperationalError("INSERT INTO budget_reservations", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(ReservationRepository, "add", locked)
+
+    with pytest.raises(OperationalError):
+        await move(async_db, handle, "anthropic", cost=3.0)
+
+    assert handle.reservation_id is None
+    assert handle.scoped_budget_ids == ()
+    assert await _counters(async_db, anthropic_id) == (0.0, 0.0)
+    assert await _request_counters(async_db, anthropic_id) == (0, 0)
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 
@@ -476,7 +477,7 @@ class BudgetService:
         )
         if move is None:
             return
-        outcome = await self._apply_move(handle, move)
+        outcome, move = await self._apply_move(handle, move)
         if outcome.refusal is not None:
             raise outcome.refusal
         if outcome.reclaimed:
@@ -508,23 +509,33 @@ class BudgetService:
                 raise
         raise AssertionError("unreachable")  # pragma: no cover
 
-    async def _apply_move(self, handle: ReservationHandle, move: ReservationMove) -> MoveOutcome:
+    async def _apply_move(
+        self, handle: ReservationHandle, move: ReservationMove
+    ) -> tuple[MoveOutcome, ReservationMove]:
+        """Returns the move that was applied, whose reservation ID differs from the planned one when
+        an attempt that was to write the row failed.
+        """
         for retry in range(_MOVE_RETRIES + 1):
             try:
                 async with self._uow:
-                    return await self._moves.apply(handle, move)
+                    return await self._moves.apply(handle, move), move
             except DATA_ERRORS:
                 raise
             except DATABASE_IO_ERRORS as exc:
                 landed = await self._move_landed(handle, move)
                 if landed is True:
-                    return MoveOutcome()
-                if landed is False and retry < _MOVE_RETRIES:
+                    return MoveOutcome(), move
+                # With no reservation row to read, a commit that landed looks the same as one that did not.
+                checkable = move.writes_row or handle.reservation_id is not None
+                if landed is False and checkable and retry < _MOVE_RETRIES:
                     logger.warning(
                         "Reservation move failed for %s, retrying: %s",
                         move.reservation_id,
                         describe_database_error(exc),
                     )
+                    if move.writes_row:
+                        # The landing check left a released row under this ID, so the row cannot be written under it.
+                        move = replace(move, reservation_id=str(uuid.uuid4()))
                     await asyncio.sleep(_MOVE_RETRY_BACKOFF * 2**retry)
                     continue
                 raise
