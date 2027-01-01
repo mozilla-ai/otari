@@ -50,9 +50,7 @@ def test_a_budget_cap_above_the_column_ceiling_is_refused(
 
 
 def test_the_only_cap_surface_is_the_one_that_is_bounded() -> None:
-    """A scoped ceiling names a budget rather than carrying its own limit, so
-    the bound on ``/api/v1/budgets`` is the whole of the guard.
-    """
+    """A scoped ceiling names a budget rather than carrying its own limit, so only a budget's needs a bound."""
     for request in (CreateScopedBudgetRequest, UpdateScopedBudgetRequest):
         assert "max_budget" not in request.model_fields, request.__name__
 

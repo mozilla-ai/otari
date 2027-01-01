@@ -1010,11 +1010,8 @@ def test_breakdown_fold_reconciles_billed_output_with_divergent_meters(
     _make_log(db_session, user_id="divg", timestamp=ts, model="plain", cost=1.0)
     db_session.commit()
 
-    body = client.get(
-        SUMMARY_PATH,
-        headers=master_key_header,
-        params={"user_id": "divg", "start_date": "2025-07-01T00:00:00Z", "end_date": "2025-07-02T00:00:00Z"},
-    ).json()
+    params = {"user_id": "divg", "start_date": "2025-07-01T00:00:00Z", "end_date": "2025-07-02T00:00:00Z"}
+    body = client.get(SUMMARY_PATH, headers=master_key_header, params=params).json()
     totals = body["totals"]
     # Billed output prefers the meter (40) over the NULL column, plus the plain
     # row's raw 5.
@@ -1025,6 +1022,10 @@ def test_breakdown_fold_reconciles_billed_output_with_divergent_meters(
     assert (by_model[None]["is_other"], by_model[None]["tokens"]) == (True, 10 + 40)
     assert by_model["plain"]["tokens"] == 10 + 5
     assert sum(r["tokens"] for r in body["by_model"]) == totals["billed_input_tokens"] + totals["billed_output_tokens"]
+
+    monkeypatch.setitem(usage_service_module._SUMMARY_DIMENSIONS, "model", 2)
+    named = client.get(SUMMARY_PATH, headers=master_key_header, params=params).json()["by_model"]
+    assert {r["key"]: r["tokens"] for r in named} == {"metered": 10 + 40, "plain": 10 + 5}
 
 
 def test_grouped_series_requires_master_key_and_group_by(client: TestClient) -> None:

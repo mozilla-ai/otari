@@ -32,6 +32,7 @@ from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.budgets import RESERVATION_ACTIVE, BudgetReservation, ScopedBudget
 from gateway.models.tenancy import Organization
 from gateway.models.users import User
+from gateway.services import pricing_service
 from gateway.services.budgets import _ledger as ledger
 from gateway.services.budgets import increase_reservation, refund_reservation, reserve_budget
 
@@ -181,6 +182,8 @@ def gateway(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.
     (tmp_path / f"{MODULE}.py").write_text(HOLDING_BOOTSTRAP)
     monkeypatch.syspath_prepend(str(tmp_path))
     sys.modules.pop(MODULE, None)
+    # A test counts one request's database calls against the next one's, and can outlast the cache between them.
+    monkeypatch.setattr(pricing_service, "PRICING_CACHE_TTL_SECONDS", 3600.0)
     on_sqlite = request.param == "sqlite"
     if on_sqlite:
         url = f"sqlite:///{tmp_path / 'gateway.db'}"

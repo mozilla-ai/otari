@@ -295,23 +295,26 @@ async def test_the_roster_asks_for_the_placements_of_its_page_only(
 
     organization = await _organization(async_db, slug="acme-join-window")
     owner = await _member(async_db, organization, full_name="Aaa Owner", role="owner")
-    for index in range(5):
-        await _member(async_db, organization, full_name=f"Bbb Member {index}")
+    others = [await _member(async_db, organization, full_name=f"Bbb Member {index}") for index in range(5)]
     await _workspace(async_db, organization, name="Engineering", owner=owner)
+    await _workspace(async_db, organization, name="Research", owner=others[0])
 
     asked: list[uuid.UUID] = []
+    answered: list[uuid.UUID] = []
     real_placements = OrganizationMemberRepository.placements_for_users
 
     async def record(self: OrganizationMemberRepository, organization_id: uuid.UUID, user_ids: Any) -> Any:
         asked.extend(user_ids)
-        return await real_placements(self, organization_id, user_ids)
+        placements = await real_placements(self, organization_id, user_ids)
+        answered.extend(placements)
+        return placements
 
     monkeypatch.setattr(OrganizationMemberRepository, "placements_for_users", record)
 
     page = await _service(async_db).list_active_organization_members_for_user(user=owner, limit=1)
 
     assert asked == [owner.id]
-
+    assert answered == [owner.id]
     assert page.count == 6
     assert len(page.data) == 1
     assert [p.workspace_name for p in page.data[0].workspaces] == ["Engineering"]

@@ -19,8 +19,8 @@ from .conftest import _to_async_url
 
 
 @pytest.mark.asyncio
-async def test_spend_update_uses_sql_expression(async_db: AsyncSession) -> None:
-    """Test that reconcile_reservation updates spend atomically via SQL, not Python read-modify-write."""
+async def test_a_settled_cost_is_added_to_spend_exactly(async_db: AsyncSession) -> None:
+    """reconcile_reservation adds the cost to the spend already there, to the micro-dollar."""
     # Set up user with initial spend
     user = User(user_id="atomic-user", spend=5.0)
     async_db.add(user)
