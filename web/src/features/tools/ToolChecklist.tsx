@@ -10,6 +10,7 @@ import {
   toolNoun,
   toolsMatching,
 } from "@/features/tools/mcpAccess"
+import { ToolDescription } from "@/features/tools/ToolDescription"
 
 /**
  * Picks tool names for a server: what goes on its allow-list, which tools are
@@ -17,7 +18,7 @@ import {
  * each reads the same.
  *
  * Once a check has listed the server's tools (`isKnown`), they are the list:
- * each with the first line of its own description, a search over both, and
+ * each with a preview of its own description, a search over both, and
  * Select all / Select none over what the search shows. A pattern such as
  * `create_*` can still be typed, and says how many of the known tools it
  * matches; an entry that matches none of them is flagged, since it would allow
@@ -43,7 +44,7 @@ export function ToolChecklist({
   label: string
   /** The server's tools, as its last passing check listed them. */
   tools: readonly string[]
-  /** The first line of each tool's own description, where it has one. */
+  /** Each tool's own description, where it has one. */
   descriptions?: Readonly<Record<string, string>>
   /** Whether a passing check listed the tools; false before any check. */
   isKnown: boolean
@@ -155,9 +156,7 @@ export function ToolChecklist({
                         {name}
                       </span>
                       {descriptionOf(name) ? (
-                        <span className="text-caption break-words">
-                          {descriptionOf(name)}
-                        </span>
+                        <ToolDescription text={descriptionOf(name)} />
                       ) : null}
                     </span>
                   </Checkbox>

@@ -45,6 +45,18 @@ def _tool(name: str, **overrides: Any) -> MCPTool:
     return MCPTool(**fields)
 
 
+def test_catalog_keeps_full_descriptions_within_the_discovery_limit() -> None:
+    description = "Search " * 50 + "\nMore detail."
+    check = mcp_stateless.catalog_of(
+        [
+            _tool("search", description=description),
+            _tool("blank", description="  "),
+            _tool("oversized", description="x" * (mcp_stateless.TOOL_DESCRIPTION_MAX_BYTES + 1)),
+        ]
+    )
+    assert check.descriptions == {"search": description}
+
+
 class _FakeSession:
     def __init__(self, tools: list[MCPTool]) -> None:
         self._tools = tools

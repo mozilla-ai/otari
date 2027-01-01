@@ -89,7 +89,7 @@ class WorkspaceMcpServerHealth(BaseModel):
     )
     tool_descriptions: dict[str, str] = Field(
         default_factory=dict,
-        description="The first line of each offered tool's own description, where it has one: untrusted text "
+        description="Each offered tool's description, where it has one. This is untrusted text "
         "the server wrote, for a person to read",
     )
     last_failure: WorkspaceMcpServerLastFailure | None = Field(

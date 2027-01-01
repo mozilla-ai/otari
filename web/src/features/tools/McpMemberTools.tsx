@@ -8,12 +8,13 @@ import {
   SettingsBlock,
   SettingsGroup,
 } from "@/design-system/layout/SettingsGroup"
+import { ToolDescription } from "@/features/tools/ToolDescription"
 import { useMyMcpConnections, useMyMcpServerTools } from "@/shared/api/tools"
 import { formatDateTime } from "@/shared/helpers/format"
 
 /**
  * The tools this member may use on a server, under the access rules that apply
- * to them, with each tool's own one-line description where the server gave
+ * to them, with each tool's own description where the server gave
  * one, a Read-only chip on the tools labeled read, and a search over names and
  * descriptions. Says plainly when the list is not known yet, and why.
  */
@@ -84,7 +85,9 @@ export function McpMemberTools({
         ) : (
           <ul
             aria-label={`Your tools on ${server.name}`}
-            className="flex max-h-96 flex-col overflow-y-auto"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard focus expands descriptions and lets the user scroll the list
+            tabIndex={0}
+            className="group focus-visible:otari-focus-ring flex max-h-96 flex-col overflow-y-auto"
           >
             {shown.map((tool) => (
               <li
@@ -98,9 +101,7 @@ export function McpMemberTools({
                   {tool.read_only ? <Chip tone="info">Read-only</Chip> : null}
                 </span>
                 {tool.description ? (
-                  <span className="text-caption break-words">
-                    {tool.description}
-                  </span>
+                  <ToolDescription text={tool.description} />
                 ) : null}
               </li>
             ))}

@@ -42,6 +42,45 @@ function Harness({
 const selected = () => screen.getByLabelText("Selected").textContent
 
 describe("ToolChecklist", () => {
+  it("shows the full description only while hovering a clipped preview", async () => {
+    const user = userEvent.setup()
+    const text = `${"Search all issues. ".repeat(20)}Include closed issues.`
+    render(
+      <ToolChecklist
+        label="Tools"
+        tools={TOOLS}
+        descriptions={{ create_issue: text }}
+        isKnown
+        selected={[]}
+        onChange={vi.fn()}
+      />,
+    )
+    const preview = screen.getByText(text)
+    // jsdom does not lay out clamped text.
+    Object.defineProperties(preview, {
+      clientHeight: { value: 38, configurable: true },
+      scrollHeight: { value: 114 },
+    })
+    await user.hover(preview)
+    const tip = await screen.findByRole("tooltip")
+    expect(tip.textContent).toBe(text)
+    await user.unhover(preview)
+    expect(screen.queryByRole("tooltip")).toBeNull()
+
+    Object.defineProperty(preview, "clientHeight", { value: 114 })
+    await user.hover(preview)
+    expect(screen.queryByRole("tooltip")).toBeNull()
+  })
+
+  it("skips tooltips for short and missing descriptions", async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.hover(screen.getByText("Open a new issue."))
+    expect(screen.queryByRole("tooltip")).toBeNull()
+    await user.hover(screen.getByText("create_pr"))
+    expect(screen.queryByRole("tooltip")).toBeNull()
+  })
+
   it("searches a tool named like an object's own machinery without crashing", async () => {
     const user = userEvent.setup()
     render(

@@ -780,21 +780,12 @@ def catalog_of(tools: Iterable[MCPTool]) -> ServerCheck:
         read_only_hinted=[
             tool.name for tool in listed if tool.annotations is not None and tool.annotations.read_only_hint is True
         ],
-        descriptions={tool.name: summary for tool in listed if (summary := tool_summary(tool.description)) is not None},
+        descriptions={
+            tool.name: text
+            for tool in listed
+            if (text := (tool.description or "").strip()) and not _oversized(text, TOOL_DESCRIPTION_MAX_BYTES)
+        },
     )
-
-
-TOOL_SUMMARY_MAX_LENGTH = 200
-"""Longest one-line summary of a tool's description that a check keeps."""
-
-
-def tool_summary(description: str | None) -> str | None:
-    if not description:
-        return None
-    line = next((line.strip() for line in description.splitlines() if line.strip()), "")
-    if not line:
-        return None
-    return line if len(line) <= TOOL_SUMMARY_MAX_LENGTH else line[: TOOL_SUMMARY_MAX_LENGTH - 1].rstrip() + "…"
 
 
 async def execute_stored_tool(
