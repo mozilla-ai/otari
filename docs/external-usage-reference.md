@@ -59,6 +59,8 @@ POST /otlp/v1/metrics   content-free coding-agent outcome metrics
 ```
 
 - OTLP over HTTP only, protobuf or JSON, optionally gzipped. No gRPC.
+- An export body is at most 8 MiB, after decompression as well; a larger one is
+  refused with `413`.
 - Only a budget-exempt API key works. The master key is refused, because OTLP
   records carry no trustworthy user. With any other key, usage is refused and
   spans are not kept.
