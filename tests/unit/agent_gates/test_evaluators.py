@@ -128,11 +128,10 @@ def test_long_literal_suffix_after_a_single_star_resolves_quickly() -> None:
     made the two-pointer version measure seconds against just a few paths.
     """
     pattern = "*" + "a" * 2048 + "b"
-    paths = tuple(f"path{i}.txt" for i in range(10))
     start = time.time()
-    results = [_segment_matches(pattern, path) for path in paths]
+    result = _segment_matches(pattern, "a" * 20_000)
     assert time.time() - start < 0.1
-    assert not any(results)
+    assert result is False
 
 
 # --- _segments_match: '**' crossing directories -----------------------------

@@ -268,11 +268,11 @@ def test_a_later_bind_replaces_an_earlier_one() -> None:
 
 def test_bindings_is_a_snapshot_not_a_live_view() -> None:
     container = build_container()
-    before = dict(container.bindings())
+    view = container.bindings()
 
     container.bind(BillingPort, _ReboundBilling)
 
-    assert before[BillingPort] is not dict(container.bindings())[BillingPort]
+    assert dict(view)[BillingPort] is not _ReboundBilling
 
 
 def test_bootstrap_rebinds_a_port_and_contributes_a_router(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

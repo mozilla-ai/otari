@@ -628,11 +628,11 @@ class TestDiscoveryStallGuards:
         cache = ModelCache()
         order: list[str] = []
 
-        async def fake_discover(name: str, cfg: GatewayConfig) -> tuple[str, list[Model]]:
+        async def fake_discover(name: str, cfg: GatewayConfig) -> tuple[list[Model], None]:
             if name == "slow":
                 await asyncio.sleep(0.3)
             order.append(name)
-            return name, [_make_model(f"{name}-m", owned_by=name)]
+            return [_make_model(f"{name}-m", owned_by=name)], None
 
         slow_cfg = self._config({"slow": {"api_key": "x"}})
         fast_cfg = self._config({"fast": {"api_key": "y"}})
@@ -644,9 +644,10 @@ class TestDiscoveryStallGuards:
         ):
             slow_task = asyncio.create_task(discover_all_models(slow_cfg))
             fast_task = asyncio.create_task(discover_all_models(fast_cfg))
-            await asyncio.gather(slow_task, fast_task)
+            slow, fast = await asyncio.gather(slow_task, fast_task)
 
         assert order[0] == "fast"
+        assert slow and fast
 
     @pytest.mark.asyncio
     async def test_failure_is_negatively_cached(self) -> None:

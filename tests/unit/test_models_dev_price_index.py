@@ -140,17 +140,14 @@ def test_provider_alias_maps_to_models_dev_id(index: ModelsDevPriceIndex) -> Non
     assert price.provider_id == "togetherai"
 
 
-def test_implementation_behind_instance_is_scoped_before_fallback(index: ModelsDevPriceIndex) -> None:
-    price = index.resolve("aws-prod", "anthropic.claude-sonnet-4-20250514-v1:0", implementation="bedrock")
+def test_implementation_behind_instance_is_scoped_before_fallback(raw: dict[str, Any]) -> None:
+    model = "anthropic.claude-sonnet-4-20250514-v1:0"
+    raw = json.loads(json.dumps(raw))
+    raw["other"] = {"id": "other", "models": {model: {"id": model, "cost": {"input": 7, "output": 9}}}}
+    price = ModelsDevPriceIndex.from_document(raw).resolve("aws-prod", model, implementation="bedrock")
     assert price is not None
     assert price.provider_id == "amazon-bedrock"
     assert price.input == Decimal("3")
-
-
-def test_implementation_beats_unambiguous_agnostic_match(index: ModelsDevPriceIndex) -> None:
-    price = index.resolve("my-bedrock", "anthropic.claude-sonnet-4-20250514-v1:0", implementation="bedrock")
-    assert price is not None
-    assert price.provider_id == "amazon-bedrock"
 
 
 @pytest.mark.parametrize(

@@ -19,7 +19,6 @@ import gateway.api.routes._pipeline as pipeline
 import gateway.services.traces as traces
 from gateway.api.routes import chat, messages, responses
 from gateway.core.config import GatewayConfig
-from gateway.services.budgets import MissingUsageSettlement
 from gateway.services.inference import EmptyCompletionError
 from gateway.services.log_writer import _llm_call
 from gateway.services.mcp_loop import MaxToolIterationsExceeded
@@ -290,11 +289,6 @@ async def test_every_stream_settlement_branch_binds_the_same_capture(
 
     monkeypatch.setattr(pipeline, "streaming_generator", generator)
     monkeypatch.setattr(pipeline, "bills_per_request", AsyncMock(return_value=ending == "no_usage_request"))
-    monkeypatch.setattr(
-        pipeline,
-        "_missing_usage_settlement",
-        AsyncMock(return_value=MissingUsageSettlement(None, None, ending == "no_usage_free")),
-    )
     monkeypatch.setattr(pipeline, "reconcile_reservation", AsyncMock())
     monkeypatch.setattr(pipeline, "refund_reservation", AsyncMock())
     rows = []
@@ -311,7 +305,7 @@ async def test_every_stream_settlement_branch_binds_the_same_capture(
         stream=cast(Any, object()),
         provider="openai",
         model="m",
-        config=GatewayConfig(),
+        config=GatewayConfig(stream_missing_usage_policy="allow_free" if ending == "no_usage_free" else "estimate"),
         db=cast(Any, object()),
         log_writer=writer,
         report_refusal=lambda _: None,

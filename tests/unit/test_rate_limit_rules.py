@@ -96,6 +96,18 @@ async def test_per_user_and_per_deployment_count_what_they_name() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_request_a_deployment_rule_refuses_is_counted_by_no_caller_rule() -> None:
+    store = InMemoryRateLimitStore()
+    rules = _rules(store, {"name": "all", "per": "deployment", "rpm": 1}, {"name": "keys", "per": "key", "rpm": 1})
+
+    await _admit(rules, key_id="k1")
+    with pytest.raises(HTTPException, match="'all'"):
+        await _admit(rules, key_id="k2")
+
+    assert (await store.hit("rule:keys:k2:rpm", 1, 60)).handle is not None
+
+
+@pytest.mark.asyncio
 async def test_a_refused_request_is_counted_by_no_rule() -> None:
     """Rules are all-or-nothing, so a retry does not use up the limits the refused attempt fit."""
     store = InMemoryRateLimitStore()

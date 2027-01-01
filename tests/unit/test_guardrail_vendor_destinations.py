@@ -181,8 +181,10 @@ def _refused_by_the_pinned_client(exc: BaseException) -> bool:
 
 def test_an_address_from_the_operators_environment_is_left_to_the_vendor(monkeypatch: pytest.MonkeyPatch) -> None:
     """Only an address the definition names is the tenant's; one the environment supplies is the operator's."""
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://10.0.0.5/v1")
     guardrail = _create(GuardrailName.OPENAI_MODERATION, {"api_key": "sk-mod"})
 
+    assert str(guardrail.client.base_url) == "http://10.0.0.5/v1/"  # type: ignore[attr-defined]
     assert not isinstance(guardrail.client._client._transport, OwnedEndpointSyncTransport)  # type: ignore[attr-defined]  # noqa: SLF001
 
 

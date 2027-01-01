@@ -82,12 +82,19 @@ async def test_the_poll_touches_nothing_while_the_sync_is_off(monkeypatch: pytes
         if polls == 3:
             raise _Stop
 
+    opened: list[bool] = []
+
+    def unit_of_work() -> Any:
+        opened.append(True)
+        raise RuntimeError("a Unit of Work was opened while the sync is off")
+
     def never(_uow: Any) -> Any:
         raise AssertionError("a service was built while the sync is off")
 
     monkeypatch.setattr(asyncio, "sleep", count_then_stop)
-    monkeypatch.setattr(_service, "create_unit_of_work", never)
+    monkeypatch.setattr(_service, "create_unit_of_work", unit_of_work)
     with pytest.raises(_Stop):
         await _poll(never, config, interval=0)
 
     assert polls == 3
+    assert opened == []

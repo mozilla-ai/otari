@@ -3272,7 +3272,7 @@ async def test_native_max_uses_is_not_spent_by_a_failed_search(
 async def test_native_max_uses_leaves_no_state_on_the_shared_strategy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An uncapped request keeps reusing the module-level strategy, which holds no count.
+    """The module-level strategy holds no count, after an uncapped request or a capped one.
 
     A per-request counter on the shared instance would accumulate across every
     request the process ever serves, and a later capped request reaching it would
@@ -3296,6 +3296,14 @@ async def test_native_max_uses_leaves_no_state_on_the_shared_strategy(
     )
 
     assert pool.calls == [("web_search", {"query": "first"})]
+
+    responses.append(_message_response(stop_reason="end_turn", content=[_text_block("done")]))
+    await anthropic_tool_loop(
+        completion_kwargs={"model": "fake", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 100},
+        pool=cast(Any, pool),
+        max_iterations=5,
+        use_budget=_use_budget(1),
+    )
     assert messages_loop_module._MESSAGES_STRATEGY._budget is None
 
 

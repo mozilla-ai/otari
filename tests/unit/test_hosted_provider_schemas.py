@@ -4,16 +4,10 @@ from sqlmodel import SQLModel
 
 import gateway.schemas.providers as schemas
 
-RESPONSE_SHAPES = (
-    schemas.HostedProviderPublic,
-    schemas.HostedProvidersPublic,
-    schemas.HostedModelPublic,
-    schemas.HostedModelsPublic,
-    schemas.HostedModelsRefreshPublic,
-    schemas.HostedCatalogProviderRefreshPublic,
-    schemas.HostedCatalogKeptGroupPublic,
-    schemas.HostedCatalogRefreshPublic,
-    schemas.HostedAvailableModelsPublic,
+RESPONSE_SHAPES = tuple(
+    shape
+    for name, shape in vars(schemas).items()
+    if name.startswith(("Hosted", "WorkspaceHosted")) and name.endswith(("Public", "Summary", "Rates"))
 )
 
 

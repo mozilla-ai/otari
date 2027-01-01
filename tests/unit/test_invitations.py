@@ -1138,7 +1138,8 @@ async def test_page_refuses_a_negative_skip(store: _Store) -> None:
         await store.invitations().page(by, skip=-1, limit=10)
 
 
-async def test_page_bounds_a_non_positive_or_excessive_limit(store: _Store) -> None:
+async def test_page_bounds_a_non_positive_or_excessive_limit(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("gateway.services.organizations._invitations.MAX_INVITATION_PAGE_SIZE", 1)
     organization_id = await store.organization()
     by = await store.actor(organization_id)
     service = store.invitations()
@@ -1148,9 +1149,10 @@ async def test_page_bounds_a_non_positive_or_excessive_limit(store: _Store) -> N
     assert len(entries) == 1
     assert total == 1
 
+    await service.invite(by, "grace@example.com", _offer())
     entries, total = await service.page(by, skip=0, limit=10_000_000)
     assert len(entries) == 1
-    assert total == 1
+    assert total == 2
 
 
 async def test_a_resend_is_offered_once_its_wait_has_passed(store: _Store) -> None:

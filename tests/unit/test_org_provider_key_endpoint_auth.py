@@ -1,6 +1,7 @@
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -24,6 +25,7 @@ from gateway.services.model_discovery_service import (
     _is_credential_rejection,
     _short_error,
 )
+from gateway.services.providers import _org_provider_model_service as provider_models
 from gateway.services.providers._org_provider_model_service import OrgProviderModelService
 from gateway.services.secret_box import SecretDecryptionError, decrypt_secret, encrypt_secret, generate_secret_key
 from gateway.services.tenancy import org_provider_key_service as store
@@ -294,7 +296,8 @@ def test_the_engine_probe_reads_its_headers_from_the_client_arguments() -> None:
     assert _default_headers(None) is None
 
 
-def test_discovery_sends_the_endpoint_credential() -> None:
+@pytest.mark.asyncio
+async def test_discovery_sends_the_endpoint_credential(monkeypatch: pytest.MonkeyPatch) -> None:
     row = OrgProviderKey(
         organization_id=uuid.uuid4(),
         provider="openai",
@@ -308,7 +311,23 @@ def test_discovery_sends_the_endpoint_credential() -> None:
         endpoint_auth_expires_at=LATER,
     )
 
-    assert endpoint_auth_headers(row) == {"Fastly-Key": "edge-s3cret"}
+    dialed: dict[str, Any] = {}
+
+    async def admitted(_provider: str, _api_base: str) -> None:
+        return None
+
+    async def discover(provider: str, **kwargs: Any) -> ProviderDiscovery:
+        dialed.update(kwargs)
+        return ProviderDiscovery(provider=provider, models=[], error="unreachable")
+
+    monkeypatch.setattr(provider_models, "_endpoint_refusal", admitted)
+    monkeypatch.setattr(provider_models, "test_provider_credentials", discover)
+    credential = provider_models._DialCredential(api_key="sk-1", client_args={})
+
+    await object.__new__(OrgProviderModelService)._dial(row, credential, timeout=1.0)
+
+    assert dialed["client_args"]["default_headers"] == {"Fastly-Key": "edge-s3cret"}
+    assert "edge-s3cret" in dialed["sent_values"]
 
 
 def test_a_stored_value_that_will_not_decrypt_yields_no_headers(monkeypatch: pytest.MonkeyPatch) -> None:

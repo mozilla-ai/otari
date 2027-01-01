@@ -1,5 +1,6 @@
 """Unit tests for module-level state reset helpers."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
@@ -8,7 +9,7 @@ from fastapi import Request
 
 from gateway.api.deps import get_config, reset_config, set_config
 from gateway.core.config import GatewayConfig
-from gateway.core.database import reset_db
+from gateway.core.database import init_db, reset_db
 
 
 def _request_without_app_config() -> Request:
@@ -57,8 +58,13 @@ def test_two_apps_hold_independent_configs() -> None:
     reset_config()
 
 
-def test_reset_db_allows_reinit() -> None:
+def test_reset_db_allows_reinit(tmp_path: Path) -> None:
     from gateway.core import database
+
+    config = GatewayConfig(database_url=f"sqlite+aiosqlite:///{tmp_path / 'otari.db'}", auto_migrate=False)
+    init_db(config)
+    first = database._engine
+    assert first is not None
 
     reset_db()
 
@@ -68,3 +74,8 @@ def test_reset_db_allows_reinit() -> None:
     # or a re-init leaves the usage-log writer bound to a disposed one.
     assert database._log_engine is None
     assert database._LogSessionLocal is None
+
+    init_db(config)
+    assert database._engine is not None
+    assert database._engine is not first
+    reset_db()

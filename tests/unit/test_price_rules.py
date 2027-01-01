@@ -138,8 +138,10 @@ def test_all_any_and_not_combine() -> None:
 
 
 def test_min_items_counts_a_list_value() -> None:
-    # No fact holds a list today, so the operator reads a scalar as not holding.
+    # No fact holds a list today, so only the comparison itself can take one.
     assert _input_price(_on({"context": {"min_items": 1}}), context=5) == 1
+    assert price_rules._meets(["a"], {"min_items": 1}) is True
+    assert price_rules._meets(["a"], {"min_items": 2}) is False
 
 
 def test_matching_overrides_merge_field_by_field_in_order() -> None:

@@ -382,6 +382,7 @@ def test_without_an_address_it_says_to_set_up(home: Path) -> None:
     result = CliRunner().invoke(limit, [])
 
     assert result.exit_code == 1
+    assert "otari setup" in result.output
 
 
 @pytest.mark.parametrize("amount", ["0", "-3", "abc", "nan"])

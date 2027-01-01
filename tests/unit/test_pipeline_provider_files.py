@@ -93,7 +93,11 @@ async def test_events_read_on_after_the_client_left_copy_and_store_nothing() -> 
     async def store_inline_outputs(reply_dialect: str, reply: Any) -> None:
         copied.append("stored")
 
-    result = {"type": "code_execution_result", "content": [], "inline_outputs": [{"mime_type": "image/png"}]}
+    result = {
+        "type": "code_execution_result",
+        "content": [{"type": "code_execution_output", "file_id": "file_01abc"}],
+        "inline_outputs": [{"mime_type": "image/png"}],
+    }
     event = SimpleNamespace(
         type="content_block_start", index=0, content_block={"type": "code_execution_tool_result", "content": result}
     )

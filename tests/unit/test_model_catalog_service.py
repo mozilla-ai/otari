@@ -158,6 +158,7 @@ async def test_a_read_the_refresher_keeps_warm_never_fetches() -> None:
     with (
         patch.object(mcs, "_fallback", return_value=EMPTY),
         patch.object(mcs, "_download", new=AsyncMock(return_value=CATALOG)) as download,
+        patch.object(mcs, "_fetch", new=AsyncMock(return_value=CATALOG)) as fetch,
     ):
         assert await mcs.load_models_dev_catalog(config, serve_stale=True) is EMPTY
         await mcs.fetch_models_dev_document(fill_cache=True)
@@ -165,6 +166,7 @@ async def test_a_read_the_refresher_keeps_warm_never_fetches() -> None:
         assert await mcs.load_models_dev_catalog(config, serve_stale=True) is CATALOG
 
     assert download.await_count == 1
+    fetch.assert_not_awaited()
 
 
 @pytest.mark.asyncio

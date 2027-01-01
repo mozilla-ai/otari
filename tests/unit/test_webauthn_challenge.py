@@ -14,9 +14,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel, col
+from webauthn.helpers import bytes_to_base64url
 
 import gateway.models  # noqa: F401  imports every model module, so create_all sees the whole schema
 from gateway.exceptions.identity_exceptions import PasskeyCeremonyError
@@ -153,6 +154,8 @@ def test_issuing_a_challenge_sweeps_expired_ones(tmp_path: Path) -> None:
             await db.commit()
 
         async with factory() as db:
+            rows = (await db.execute(select(col(WebAuthnChallenge.challenge)))).scalars().all()
+            assert rows == [bytes_to_base64url(OTHER_CHALLENGE)]
             with pytest.raises(PasskeyCeremonyError):
                 await webauthn_service._spend_challenge(db, CHALLENGE, ceremony="authentication")
 
