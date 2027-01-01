@@ -7,9 +7,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from conftest import seed_workspace_id
 from gateway.auth.models import API_KEY_PREFIX, hash_key
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.models.api_keys import APIKey
+from gateway.models.usage import UsageLog
 from gateway.models.users import User
 
 from .conftest import MODEL_NAME, drain_last_used_bumps
@@ -386,6 +388,38 @@ def test_delete_api_key(client: TestClient, master_key_header: dict[str, str]) -
 
     get_response = client.get(f"{API_ROOT}/keys/{key_id}", headers=master_key_header)
     assert get_response.status_code == 404
+
+
+def test_delete_api_key_with_usage_history_keeps_the_history(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    """Usage rows are audit history: deleting their key nulls the reference, not the row."""
+    create_response = client.post(
+        f"{API_ROOT}/keys",
+        json={"key_name": "delete-me-with-history"},
+        headers=master_key_header,
+    )
+    key_id = create_response.json()["id"]
+    db_session.add(
+        UsageLog(
+            id="usage-before-key-delete",
+            workspace_id=seed_workspace_id(db_session),
+            api_key_id=key_id,
+            timestamp=datetime.now(UTC),
+            model=MODEL_NAME,
+            endpoint="/v1/chat/completions",
+            status="success",
+        )
+    )
+    db_session.commit()
+
+    delete_response = client.delete(f"{API_ROOT}/keys/{key_id}", headers=master_key_header)
+    assert delete_response.status_code == 204, delete_response.text
+
+    db_session.expire_all()
+    assert db_session.query(APIKey).filter(APIKey.id == key_id).first() is None
+    log = db_session.query(UsageLog).filter(UsageLog.id == "usage-before-key-delete").one()
+    assert log.api_key_id is None
 
 
 def test_delete_nonexistent_api_key(client: TestClient, master_key_header: dict[str, str]) -> None:
