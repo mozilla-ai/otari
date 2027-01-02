@@ -78,6 +78,19 @@ function invalidateProviderModels(
   void queryClient.invalidateQueries({ queryKey: [HOSTED_PROVIDERS, "models"] })
 }
 
+// A deployment price changes the priced catalog everything else reads from.
+function invalidateDeploymentPricing(
+  queryClient: ReturnType<typeof useQueryClient>,
+) {
+  void queryClient.invalidateQueries({ queryKey: [PRICING] })
+  void queryClient.invalidateQueries({ queryKey: [MODELS] })
+  void queryClient.invalidateQueries({ queryKey: [CATALOG] })
+  void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
+  // The search and fetch tool listing carries each tool's price.
+  void queryClient.invalidateQueries({ queryKey: [SEARCH_TOOLS] })
+  invalidateProviderModels(queryClient)
+}
+
 export function useSetPricing() {
   const queryClient = useQueryClient()
   return useMutation({
@@ -86,15 +99,7 @@ export function useSetPricing() {
         method: "POST",
         body: JSON.stringify(body),
       }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: [PRICING] })
-      void queryClient.invalidateQueries({ queryKey: [MODELS] })
-      void queryClient.invalidateQueries({ queryKey: [CATALOG] })
-      void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
-      // The search and fetch tool listing carries each tool's price.
-      void queryClient.invalidateQueries({ queryKey: [SEARCH_TOOLS] })
-      invalidateProviderModels(queryClient)
-    },
+    onSuccess: () => invalidateDeploymentPricing(queryClient),
   })
 }
 
@@ -115,15 +120,7 @@ export function useDeletePricing() {
         if (error instanceof ApiError && error.status === 404) return
         throw error
       }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: [PRICING] })
-      void queryClient.invalidateQueries({ queryKey: [MODELS] })
-      void queryClient.invalidateQueries({ queryKey: [CATALOG] })
-      void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
-      // The search and fetch tool listing carries each tool's price.
-      void queryClient.invalidateQueries({ queryKey: [SEARCH_TOOLS] })
-      invalidateProviderModels(queryClient)
-    },
+    onSuccess: () => invalidateDeploymentPricing(queryClient),
   })
 }
 

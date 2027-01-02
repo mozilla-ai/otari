@@ -113,6 +113,8 @@ export function EditHostedProviderForm({
       ? provider.name
       : `${provider.name} (${provider.provider})`
   const parsedClientArgs = parseClientArgs(draft.clientArgs)
+  const clientArgs = clientArgsOf(draft)
+  const openedClientArgs = clientArgsOf(opened)
   const countries = parseCountries(draft.supportedCountries)
   const apiBaseChanged = draft.apiBase.trim() !== opened.apiBase.trim()
   // Compared as text, so a list the field cannot show (an empty one, set
@@ -133,7 +135,7 @@ export function EditHostedProviderForm({
     apiBaseChanged &&
     movesToAnotherOrigin(provider.api_base ?? "", draft.apiBase)
   const clientArgsChanged =
-    JSON.stringify(clientArgsOf(draft)) !== JSON.stringify(clientArgsOf(opened))
+    JSON.stringify(clientArgs) !== JSON.stringify(openedClientArgs)
   // Saved now, a typed credential would go to an address this dialog never
   // showed.
   const hasMoved =
@@ -165,7 +167,7 @@ export function EditHostedProviderForm({
       name: provider.name,
       ...(draft.apiKey === "" ? {} : { api_key: draft.apiKey }),
       ...(sendsApiBase ? { api_base: draft.apiBase.trim() || null } : {}),
-      ...(sendsClientArgs ? { client_args: clientArgsOf(draft) } : {}),
+      ...(sendsClientArgs ? { client_args: clientArgs } : {}),
     }
   }
 
@@ -173,7 +175,6 @@ export function EditHostedProviderForm({
     if (!canSubmit || !parsedClientArgs.ok || !countries.ok) return
     // A stored secret the form was never shown rides back as the mask, which
     // the server reads as "keep what is stored".
-    const clientArgs = clientArgsOf(draft)
     update.mutate(
       {
         provider: provider.name,

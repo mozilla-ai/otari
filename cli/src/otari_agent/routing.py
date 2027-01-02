@@ -252,29 +252,29 @@ def _key_that_may_ask(
     return new_key
 
 
-def _claude_plugin_installed() -> bool:
-    done = _tool(["claude", "plugin", "list", "--json"])
-    # An answer this cannot read counts as installed: keeping a plugin beats removing the user's own.
+def _claude_lists(argv: list[str], field: str, expected: str) -> bool:
+    done = _tool(argv)
+    # An answer this cannot read counts as present: keeping a plugin or marketplace beats removing
+    # one the user relies on.
     if done.returncode != 0:
         return True
     try:
         listed = json.loads(done.stdout or "[]")
     except ValueError:
         return True
-    return any(isinstance(entry, dict) and entry.get("id") == PLUGIN for entry in listed)
+    return any(isinstance(entry, dict) and entry.get(field) == expected for entry in listed)
+
+
+def _claude_plugin_installed() -> bool:
+    return _claude_lists(["claude", "plugin", "list", "--json"], "id", PLUGIN)
 
 
 def _claude_marketplace_known() -> bool:
-    done = _tool(["claude", "plugin", "marketplace", "list", "--json"])
-    # An answer this cannot read counts as known: keeping a marketplace beats removing one the user
-    # relies on.
-    if done.returncode != 0:
-        return True
-    try:
-        listed = json.loads(done.stdout or "[]")
-    except ValueError:
-        return True
-    return any(isinstance(entry, dict) and entry.get("name") == MARKETPLACE_NAME for entry in listed)
+    return _claude_lists(
+        ["claude", "plugin", "marketplace", "list", "--json"],
+        "name",
+        MARKETPLACE_NAME,
+    )
 
 
 def _drop_empty_marketplace_list() -> None:

@@ -113,6 +113,20 @@ def provider_failure_http_exc(
     )
 
 
+def _provider_answers(errors: Sequence[BaseException]) -> list[HTTPException]:
+    return [provider_failure_http_exc(error, fallback_detail="") for error in errors]
+
+
+def _shared_answer_code(answers: Sequence[HTTPException]) -> str | None:
+    codes = {error_code_of(answer.headers) for answer in answers}
+    return codes.pop() if len(codes) == 1 else None
+
+
+def _shared_answer_detail(answers: Sequence[HTTPException], fallback: str | None = None) -> str | None:
+    reasons = {answer.detail for answer in answers}
+    return reasons.pop() if len(reasons) == 1 else fallback
+
+
 def _timeout_detail(failures: Sequence[AttemptFailure]) -> str:
     earlier = [failure.error for failure in failures[:-1]]
     timed_out = sum(1 for error in earlier if upstream_exception_shape(error)[0] == "timeout")
@@ -204,7 +218,7 @@ def get_shared_rejection(errors: Sequence[BaseException]) -> HTTPException | Non
             detail=no_credential_accepted_detail(len(errors)),
             headers=error_headers(PROVIDER_CREDENTIAL_REJECTED),
         )
-    answers = [provider_failure_http_exc(error, fallback_detail="") for error in errors]
+    answers = _provider_answers(errors)
     statuses = {answer.status_code for answer in answers}
     if statuses == {status.HTTP_404_NOT_FOUND}:
         return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=no_attempt_served_detail(len(errors)))
@@ -216,26 +230,26 @@ def get_shared_rejection(errors: Sequence[BaseException]) -> HTTPException | Non
         )
     if statuses != {status.HTTP_400_BAD_REQUEST}:
         return None
-    codes = {error_code_of(answer.headers) for answer in answers}
-    if codes == {CONTEXT_LENGTH_EXCEEDED}:
+    code = _shared_answer_code(answers)
+    if code == CONTEXT_LENGTH_EXCEEDED:
         return HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=prompt_too_long_for_every_attempt_detail(len(errors)),
             headers=error_headers(CONTEXT_LENGTH_EXCEEDED),
         )
-    if codes == {UNSUPPORTED_CONTENT}:
+    if code == UNSUPPORTED_CONTENT:
         return HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=no_attempt_accepts_images_detail(len(errors)),
             headers=error_headers(UNSUPPORTED_CONTENT),
         )
-    if codes == {STRUCTURED_OUTPUT_FAILED}:
+    if code == STRUCTURED_OUTPUT_FAILED:
         return HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=structured_output_failed_for_every_attempt_detail(len(errors)),
             headers=error_headers(STRUCTURED_OUTPUT_FAILED),
         )
-    if codes == {UNSUPPORTED_PARAMETER}:
+    if code == UNSUPPORTED_PARAMETER:
         parameters = (UpstreamFailure(error).unsupported_parameter_name for error in errors)
         named = {name for name in parameters if name is not None}
         return HTTPException(
@@ -245,8 +259,7 @@ def get_shared_rejection(errors: Sequence[BaseException]) -> HTTPException | Non
         )
     # Some 400s are the gateway's fault (a provider rejecting a model ID it does not serve), but the
     # status cannot tell them apart.
-    reasons = {answer.detail for answer in answers}
-    shared = reasons.pop() if len(reasons) == 1 else None
+    shared = _shared_answer_detail(answers)
     return HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
         detail=all_attempts_rejected_detail(len(errors), None if shared == ProviderDetail.BAD_REQUEST else shared),
@@ -260,11 +273,9 @@ def get_lasting_refusal(errors: Sequence[BaseException]) -> HTTPException | None
     others = [error for error in errors if error not in refusals]
     if not refusals or not all(_fails_until_the_operator_acts(error) for error in others):
         return None
-    answers = [provider_failure_http_exc(error, fallback_detail="") for error in refusals]
-    codes = {error_code_of(answer.headers) for answer in answers}
-    code = codes.pop() if len(codes) == 1 else None
-    reasons = {answer.detail for answer in answers}
-    shared = reasons.pop() if len(reasons) == 1 else _reason_for_code(code, refusals)
+    answers = _provider_answers(refusals)
+    code = _shared_answer_code(answers)
+    shared = _shared_answer_detail(answers, _reason_for_code(code, refusals))
     reason = None if shared == ProviderDetail.BAD_REQUEST else shared
     return HTTPException(
         status_code=answers[0].status_code if code is not None else status.HTTP_400_BAD_REQUEST,
