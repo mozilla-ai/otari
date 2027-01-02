@@ -1,0 +1,21 @@
+{
+  "status": 200,
+  "body": {
+    "id": "search_phldo2an7d",
+    "created": 1798421001,
+    "metadata": {},
+    "query": "python release schedule",
+    "object": "search",
+    "credits_consumed": 15,
+    "storage": {
+      "expires_in": "7d"
+    },
+    "result": {
+      "json_content": null,
+      "json_hosted_url": "https://olostep-storage.s3.us-east-1.amazonaws.com/search_phldo2an7d.json",
+      "links": [],
+      "size_exceeded": false,
+      "credits_consumed": 15
+    }
+  }
+}

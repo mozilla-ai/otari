@@ -1,0 +1,12 @@
+{
+  "status": 401,
+  "body": {
+    "object": "error",
+    "id": "error_01a2ba3e-a979-725f-99fa-cf1068c39435",
+    "code": "invalid_api_key",
+    "type": "https://docs.olostep.com/errors/invalid_api_key",
+    "status": 401,
+    "title": "Invalid or missing API key",
+    "detail": "Your API key is invalid. Try double-checking it or reaching out to info@olostep.com if you're facing issues."
+  }
+}

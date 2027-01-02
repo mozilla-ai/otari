@@ -962,7 +962,7 @@ its own side:
   and may not be `localhost` or a non-public IP address in any of its forms.
 - Other hostnames are the provider's to resolve; Otari does not check where
   they lead, as the built-in fetcher does.
-- DeepSeek, Exa, Tabstack and You.com answer with the URL as asked even after
+- DeepSeek, Exa, Olostep, Tabstack and You.com answer with the URL as asked even after
   a redirect (`reports_final_url` is false in the provider catalog), so a
   redirect they follow escapes the domain policy. Where a workspace's domain
   lists must hold on every hop, keep the fetch tool, and enrichment, on
@@ -1013,6 +1013,18 @@ Each provider's limits are in the
   private address, fails the fetch, and a site's error page comes back as its text.
   Firecrawl may spend up to 60 seconds on a page unless the instance's `options`
   set its `timeout` (milliseconds), so give the instance a `timeout` to match.
+- **Olostep** (`olostep`) needs an API key, read from the instance's `api_key`,
+  such as `${OLOSTEP_API_KEY}`, the key an Olostep search tool takes too. Name the
+  instance apart from an Olostep search tool, such as `olostep-fetch`, since names
+  are unique across `search_tools` and `fetch_tools`. It reports Olostep credits
+  and an estimate in dollars, so a fetch is billed at the instance's own rate (its
+  `price_per_call`, or a `fetch` price set on the dashboard's Web search page or
+  through the API). Olostep's [pricing](https://www.olostep.com/pricing), read
+  2026-12-28, and [docs](https://docs.olostep.com/features/scrapes) put a page at 1
+  Olostep credit, which costs from $0.00035 (the Growth+ plan) to $0.0025 (the
+  smallest credit pack). Olostep renders each page's scripts and may spend about 55
+  seconds on a page, so give the instance a `timeout` of 60. A site's error page
+  comes back as its text.
 - **Tabstack** (`tabstack`) needs an API key, read from the instance's
   `api_key`, such as `${TABSTACK_API_KEY}`. It reports no cost, so a fetch is
   billed at the instance's own rate (its `price_per_call`, or a `fetch` price set
@@ -1353,8 +1365,8 @@ search on it returns, on a direct call and in the loop: a request or a workspace
 can lower the count, never raise it, and a direct call that names no count gets
 that many. Set it on a tool whose options read pages, and set the tool's rate
 for that many; the startup log names a tool that sets Firecrawl's
-`scrapeOptions` or You.com's `extraction` and no `max_results`. To offer a
-search with page text beside one without, configure
+`scrapeOptions`, Olostep's `scrape_options` or You.com's `extraction` and no
+`max_results`. To offer a search with page text beside one without, configure
 one tool for each, at its own price. The `max_results` in an organization key's
 options caps the searches on that key the same way. A provider's own count
 option, such as Exa's `numResults`, sets the count of a direct call that names
@@ -1481,6 +1493,22 @@ refuse such a value when a tool is saved.
   plan, £3 on Business, Enterprise by arrangement; set the rate in dollars at what
   your plan costs you. A search returns at most 10 results, the Startup plan's
   limit, whatever the plan, and its hits carry a snippet but no page text.
+- **Olostep** (`olostep`) needs an API key, read from the tool's `api_key`, such as
+  `${OLOSTEP_API_KEY}`. It reports Olostep credits, not dollars, so a search is
+  billed at the tool's own rate (its `price_per_call`, or a `search` price set on
+  the dashboard's Web search page or through the API). Olostep's
+  [docs](https://docs.olostep.com/features/search), read 2026-12-28, put a search at
+  15 Olostep credits, whatever the number of results, and its
+  [pricing](https://www.olostep.com/pricing) puts a credit from $0.00035 (the
+  Growth+ plan) to $0.0025 (the smallest credit pack), so a search costs from
+  $0.00525 to $0.0375. `scrape_options`, which returns each result's page as text,
+  adds 1 Olostep credit per page, so a scraped search for 25 results costs 40. It is
+  operator-only, so only a tool's or an organization key's options set it; a
+  workspace or a request cannot override it. A search returns 12 results unless
+  asked for another number, and at most 25. Olostep takes no date filter, so a
+  `time_range` drops the results dated before it and keeps the undated ones.
+  `zero_data_retention: true` has Olostep store neither the query nor the results;
+  Olostep refuses it together with `scrape_options`.
 - **Perplexity** (`perplexity`) needs an API key, read from the tool's `api_key`,
   such as `${PERPLEXITY_API_KEY}`, the key Perplexity's models take too. It
   reports no cost, so a search is billed at the tool's own rate (its

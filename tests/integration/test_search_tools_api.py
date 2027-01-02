@@ -552,6 +552,7 @@ def test_search_catalog_serves_the_library_metadata(
         "firecrawl",
         "keenable",
         "mojeek",
+        "olostep",
         "perplexity",
         "searchapi",
         "searxng",
@@ -637,7 +638,7 @@ def test_searxng_is_listed_from_its_adapter(catalog_client: TestClient, master_k
 def test_fetch_catalog_serves_any_fetch(catalog_client: TestClient, master_key_header: dict[str, str]) -> None:
     catalog = _catalog(catalog_client, "fetch", headers=master_key_header)
     # builtin serves only the implicit builtin_fetch tool, and fake exists for tests.
-    assert list(catalog) == ["deepseek", "exa", "firecrawl", "tabstack", "youdotcom"]
+    assert list(catalog) == ["deepseek", "exa", "firecrawl", "olostep", "tabstack", "youdotcom"]
     exa = catalog["exa"]
     metadata = any_fetch.AnyFetch.get_provider_metadata("exa")
     assert exa["kind"] == "fetch"

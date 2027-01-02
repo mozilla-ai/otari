@@ -78,6 +78,7 @@ _SEARCH_OPTIONS: dict[str, frozenset[str]] = {
             "fe",
         }
     ),
+    "olostep": frozenset({"include_domains", "exclude_domains", "fast_mode", "zero_data_retention"}),
     "perplexity": frozenset(
         {
             "search_recency_filter",
@@ -177,12 +178,14 @@ _FETCH_OPTIONS: dict[str, frozenset[str]] = {
             "storeInCache",
         }
     ),
+    "olostep": frozenset({"wait_before_scraping", "country", "transformer", "remove_images"}),
     "tabstack": frozenset({"content", "effort", "geo_target", "nocache"}),
     "youdotcom": frozenset({"full_page", "extraction_source", "timeout"}),
 }
 
 _CHARGED_PER_RESULT: dict[str, frozenset[str]] = {
     "firecrawl": frozenset({"scrapeOptions"}),
+    "olostep": frozenset({"scrape_options"}),
     "youdotcom": frozenset({"extraction"}),
 }
 

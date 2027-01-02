@@ -57,7 +57,7 @@ def _replay(provider: str, case: str) -> Callable[[httpx.Request], httpx.Respons
 
 
 # A provider that signals no error inside a successful response leaves "in_body_error" out. Only one
-# in NO_EMPTY_PAGE, which fails the call rather than answer a page with no text, leaves "empty" out.
+# in NO_EMPTY_PAGE, which never answers a page with no text, leaves "empty" out.
 SCENARIOS: dict[str, dict[Case, Scenario]] = {
     "deepseek": {
         "normal": Scenario(handler=_replay("deepseek", "normal")),
@@ -81,6 +81,10 @@ SCENARIOS: dict[str, dict[Case, Scenario]] = {
         "error": Scenario({"error": "http_status", "error_status": 404}),
         "in_body_error": Scenario({"in_body_error": "crawl_not_found"}),
     },
+    "olostep": {
+        "normal": Scenario(handler=_replay("olostep", "normal")),
+        "error": Scenario(handler=_replay("olostep", "error")),
+    },
     "tabstack": {
         "normal": Scenario(handler=_replay("tabstack", "normal")),
         "empty": Scenario(handler=_replay("tabstack", "empty")),
@@ -94,8 +98,8 @@ SCENARIOS: dict[str, dict[Case, Scenario]] = {
     },
 }
 
-# Seen live: the entries test_live.py marks missing_page="fails".
-NO_EMPTY_PAGE = {"deepseek"}
+# Seen live: DeepSeek fails the call, and Olostep answers with the HTML of a page whose body is empty.
+NO_EMPTY_PAGE = {"deepseek", "olostep"}
 
 PROVIDERS = AnyFetch.get_supported_providers()
 # The test tier answers from memory, and builtin is the host's.

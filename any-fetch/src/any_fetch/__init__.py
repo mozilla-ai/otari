@@ -1,5 +1,5 @@
 # Set before the imports: ``_http`` reads it while this package is still importing.
-__version__ = "0.5.1"
+__version__ = "0.6.0"
 
 from any_fetch._api import DEFAULT_TIMEOUT, SHARED_PARAMETERS, AnyFetch, afetch, shared_parameter_problems
 from any_fetch._errors import (

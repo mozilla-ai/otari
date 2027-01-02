@@ -62,6 +62,8 @@ EXPECTED: dict[str, Expected] = {
     ),
     # Mojeek returns no page text, so the snippet is all a hit says; it dates hits by default (date=1).
     "mojeek": Expected(dated={}, snippets=True),
+    # Olostep returns a snippet, page text only under scrape_options, and dates the hits it knows a day for.
+    "olostep": Expected(dated={}, snippets=True),
     # Perplexity returns page text and no snippet, and dates the hits it knows a day for.
     "perplexity": Expected(dated={}),
     # SearchApi returns Google's snippet and no page text, and dates no hit: a result's date is display text.

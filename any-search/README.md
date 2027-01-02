@@ -356,6 +356,40 @@ request (`timestamp` with `date=1`), so neither is required: the date is read fr
 is present and not 0, else from `timestamp`, and the field read must be a Unix time. A `timestamp`
 behind a usable `pdate` is not read. Fields the adapter does not read are ignored.
 
+## Olostep
+
+`olostep` calls Olostep's [Search API](https://docs.olostep.com/features/search),
+`POST /v1/searches`, with the key as a Bearer token, read from `OLOSTEP_API_KEY` when not passed.
+The query travels in the JSON body. Its base URL is `https://api.olostep.com`.
+
+| `SearchHit` | From Olostep |
+|---|---|
+| `url`, `title` | `url`, `title` of each item in `result.links`; a result without an http or https `url` is dropped |
+| `snippet` | `description`, passages of the page that can run to a few thousand characters |
+| `text` | `markdown_content`, the page as Markdown, only when `scrape_options` asks Olostep to scrape the results |
+| `published` | `published_at`, an ISO 8601 day or time, read as UTC when it has no zone; `None` when Olostep sends none or one that does not parse, which stays in `raw` |
+
+`max_results` becomes `limit`, at most 25; without it the adapter sends Olostep's own default, 12.
+Olostep takes no date filter, so `time_range` is applied to its answer: a hit dated before the
+range's first day is dropped and an undated one is kept, so a search can return fewer hits than
+asked for. The native options are Olostep's own: `include_domains`, `exclude_domains`, `fast_mode`,
+`zero_data_retention` and `scrape_options`; `--describe olostep` lists them. An option set to `None`
+is not sent. Olostep refuses `zero_data_retention` together with `scrape_options`; without it, Olostep
+stores the results for 7 days. Each page `scrape_options` scrapes adds Olostep credits, so it is marked
+operator-only for hosts that enforce that metadata. `category`, which searches people or companies
+instead of pages, is not offered: those answers come back in fields of their own.
+
+Olostep reports Olostep credits (`credits_consumed`), not dollars, so it reports no cost; the figure
+stays in `raw`.
+
+Any status from 400 raises `ProviderError`, tagged with the body's `code`, such as `invalid_api_key`
+(401), `credits_exhausted` (402) or `validation_error` (400), else `http_error`. The `detail`
+sentence, which can quote the request, never reaches the error.
+
+Every field read from a successful answer is checked: an answer without `result.links`, or with an
+item lacking `url` or `title`, or with any field in the table of the wrong type, raises
+`ProviderError` with the tag `unexpected_response`. Fields the adapter does not read are ignored.
+
 ## Perplexity
 
 `perplexity` calls Perplexity's [Search API](https://docs.perplexity.ai/api-reference/search-post),

@@ -55,7 +55,7 @@ def test_every_supported_provider_resolves_to_its_own_metadata() -> None:
 
 
 def test_only_a_fetcher_that_follows_redirects_itself_reports_the_final_url() -> None:
-    """DeepSeek, Exa, Tabstack and You.com answer with the URL as asked even after a redirect.
+    """DeepSeek, Exa, Olostep, Tabstack and You.com answer with the URL as asked even after a redirect.
 
     So a caller cannot check where a redirect the provider followed led. Firecrawl answers with the URL it
     found the page at.
@@ -69,6 +69,7 @@ def test_only_a_fetcher_that_follows_redirects_itself_reports_the_final_url() ->
         "exa": False,
         "fake": True,
         "firecrawl": True,
+        "olostep": False,
         "tabstack": False,
         "youdotcom": False,
     }
