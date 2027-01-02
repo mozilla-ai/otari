@@ -34,6 +34,7 @@ from gateway.api.routes._helpers import (
     InferenceBodyLimitRoute,
     billed_input_chars,
     opening_digest,
+    requested_cache_write_ttl,
     routing_signal,
     with_retry_hint,
 )
@@ -619,6 +620,7 @@ async def run_chat_completion(
             estimate_prompt_chars=_prompt_chars(),
             estimate_max_output_tokens=output_cap,
             estimate_choices=max(request.n or 1, 1),
+            estimate_cache_write_ttl=requested_cache_write_ttl(request.messages, request.tools),
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
             user_forbidden_detail=USER_MISMATCH_METADATA_DETAIL,
             session_principal=session_principal,

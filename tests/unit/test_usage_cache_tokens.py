@@ -10,8 +10,9 @@ from any_llm.types.completion import (
     PromptTokensDetails,
 )
 
+from gateway.api.routes._helpers import requested_cache_write_ttl
 from gateway.api.routes.chat import _ChatAdapter
-from gateway.api.routes.messages import _messages_stream_usage, _MessagesAdapter, _requested_cache_write_ttl
+from gateway.api.routes.messages import _messages_stream_usage, _MessagesAdapter
 from gateway.api.routes.responses import _usage_to_completion_usage
 from gateway.core.metered_pricing import calculate_metered_cost
 from gateway.core.usage import (
@@ -33,16 +34,61 @@ def test_gateway_usage_defaults_to_zero() -> None:
 
 
 def test_requested_cache_write_ttl_detects_nested_and_top_level_controls() -> None:
-    assert _requested_cache_write_ttl({"type": "ephemeral"}) == "5m"
-    assert _requested_cache_write_ttl([{"cache_control": {"type": "ephemeral", "ttl": "1h"}}]) == "1h"
+    assert requested_cache_write_ttl({"type": "ephemeral"}) == "5m"
+    assert requested_cache_write_ttl([{"cache_control": {"type": "ephemeral", "ttl": "1h"}}]) == "1h"
     assert (
-        _requested_cache_write_ttl(
+        requested_cache_write_ttl(
             {"cache_control": {"type": "ephemeral"}},
             [{"cache_control": {"type": "ephemeral", "ttl": "1h"}}],
         )
         == "1h"
     )
-    assert _requested_cache_write_ttl({"type": "text", "text": "uncached"}) is None
+    assert requested_cache_write_ttl({"type": "text", "text": "uncached"}) is None
+    assert (
+        requested_cache_write_ttl(
+            [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "set_mode",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "mode": {
+                                    "type": "object",
+                                    "default": {"type": "ephemeral", "ttl": "1h"},
+                                }
+                            },
+                        },
+                    },
+                }
+            ]
+        )
+        is None
+    )
+    assert (
+        requested_cache_write_ttl(
+            [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "set_mode",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "mode": {
+                                    "type": "object",
+                                    "default": {"cache_control": {"type": "ephemeral", "ttl": "1h"}},
+                                }
+                            },
+                        },
+                    },
+                }
+            ]
+        )
+        is None
+    )
+    assert requested_cache_write_ttl([{"name": "Bash", "cache_control": {"type": "ephemeral"}}]) == "5m"
 
 
 def test_from_completion_usage_reads_cached_tokens_fallback() -> None:
