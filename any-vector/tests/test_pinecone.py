@@ -172,6 +172,24 @@ async def test_a_remembered_index_is_dropped_when_the_collection_moved() -> None
 
 
 @pytest.mark.asyncio
+async def test_a_search_finds_a_collection_made_again_elsewhere_at_another_width() -> None:
+    service = FakePinecone(lag=0)
+    async with _store(service) as store:
+        await store.create_collection("docs", dimension=2)
+        remembered = dict(pinecone._locations._found)
+        await store.drop_collection("docs")
+        await store.create_collection("docs", dimension=3)
+        await store.upsert("docs", [Point(id="a", vector=[1.0, 0.0, 0.0])])
+        # What a process that saw neither the drop nor the new collection remembers.
+        pinecone._locations._found.update(remembered)
+        with pytest.raises(DimensionMismatchError) as caught:
+            await store.search("docs", [1.0], limit=1)
+        assert (caught.value.expected, caught.value.actual) == (3, 1)
+        pinecone._locations._found.update(remembered)
+        assert [hit.id for hit in await store.search("docs", [1.0, 0.0, 0.0], limit=1)] == ["a"]
+
+
+@pytest.mark.asyncio
 async def test_locations_are_kept_apart_by_key_and_label() -> None:
     mine, theirs = FakePinecone(), FakePinecone()
     async with _store(mine) as store:

@@ -631,6 +631,9 @@ class PineconeProvider(AnyVector):
         index = await self._index_of(collection)
         for clause in score_by:
             if clause["type"] == "dense_vector":
+                if len(clause["values"]) != index.dimension:
+                    # Another process may have made the collection again at this width.
+                    index, _ = await self._located(collection)
                 _check_width(index, clause["values"])
         body: dict[str, Any] = {"score_by": score_by, "top_k": min(limit, MAX_TOP_K), "include_fields": _HIT_FIELDS}
         if len(score_by) > 1:

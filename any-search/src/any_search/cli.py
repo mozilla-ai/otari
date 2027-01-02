@@ -1,15 +1,26 @@
 import argparse
 import asyncio
 import json
+import math
 import sys
 import textwrap
 from collections.abc import Sequence
 from typing import Any, get_args
 
-from any_search._api import AnySearch, asearch
+from any_search._api import DEFAULT_TIMEOUT, AnySearch
 from any_search._errors import AnySearchError
 from any_search._logging import install as install_log_filter
 from any_search._types import OptionSpec, ProviderMetadata, SearchResult, TimeRange
+
+
+def _seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a number of seconds") from None
+    if not 0 < seconds < math.inf:
+        raise argparse.ArgumentTypeError("must be a finite number above 0")
+    return seconds
 
 
 def _option(text: str) -> tuple[str, Any]:
@@ -113,6 +124,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-results", type=_positive, metavar="N")
     parser.add_argument("--time-range", choices=get_args(TimeRange))
     parser.add_argument(
+        "--timeout",
+        type=_seconds,
+        default=DEFAULT_TIMEOUT,
+        metavar="SECONDS",
+        help="how long to wait for each answer of the provider (default: %(default)s)",
+    )
+    parser.add_argument(
         "-o",
         "--option",
         type=_option,
@@ -151,16 +169,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     options = dict(args.option)
     if shared := {"max_results", "time_range"} & options.keys():
         parser.error(f"use --{sorted(shared)[0].replace('_', '-')} for a shared parameter")
+
+    async def search() -> SearchResult:
+        # Every -o value is a native option of the provider, even one named like an argument of asearch.
+        async with AnySearch.create(args.provider, timeout=args.timeout) as engine:
+            return await engine.search(args.query, max_results=args.max_results, time_range=args.time_range, **options)
+
     try:
-        result = asyncio.run(
-            asearch(
-                args.provider,
-                args.query,
-                max_results=args.max_results,
-                time_range=args.time_range,
-                **options,
-            )
-        )
+        result = asyncio.run(search())
     except AnySearchError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

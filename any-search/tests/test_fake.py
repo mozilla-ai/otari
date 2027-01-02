@@ -69,6 +69,14 @@ async def test_an_option_of_the_wrong_type_raises_a_library_error() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_hit_of_the_wrong_type_raises_a_library_error_without_the_value() -> None:
+    with pytest.raises(ProviderError) as raised:
+        await _search(hits=[{"url": "https://a.example/", "published": "nope sentinel"}])
+    assert (raised.value.provider, raised.value.tag, raised.value.status) == ("fake", "invalid_option", None)
+    assert "sentinel" not in str(raised.value)
+
+
+@pytest.mark.asyncio
 async def test_in_body_error_is_returned_not_raised() -> None:
     result = await _search(in_body_error="engine_unavailable")
     assert result.hits == []

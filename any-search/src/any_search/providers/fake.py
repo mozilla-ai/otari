@@ -131,18 +131,21 @@ class FakeProvider(AnySearch):
                 raw={"request": request, "results": []},
             )
         items = [dict(item) for item in (CANNED_HITS if parsed.hits is None else parsed.hits)]
-        hits = [
-            SearchHit(
-                url=item["url"],
-                title=item.get("title") or "",
-                snippet=item.get("snippet") or "",
-                text=item.get("text"),
-                published=item.get("published"),
-                raw=item,
-            )
-            for item in items
-            if item.get("url")
-        ]
+        try:
+            hits = [
+                SearchHit(
+                    url=item["url"],
+                    title=item.get("title") or "",
+                    snippet=item.get("snippet") or "",
+                    text=item.get("text"),
+                    published=item.get("published"),
+                    raw=item,
+                )
+                for item in items
+                if item.get("url")
+            ]
+        except ValidationError:
+            raise ProviderError(self.METADATA.name, None, "invalid_option") from None
         limit = min(max_results or self.METADATA.max_results, self.METADATA.max_results)
         return SearchResult(
             provider=self.METADATA.name,
