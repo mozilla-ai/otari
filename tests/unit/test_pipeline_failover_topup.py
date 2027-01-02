@@ -774,3 +774,40 @@ async def test_move_reservation_does_not_retry_a_move_it_cannot_check(monkeypatc
         )
 
     assert calls["apply"] == 1
+
+
+@pytest.mark.asyncio
+async def test_move_reservation_does_not_retry_a_failed_pricing_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Planning queries pricing on the request's session, which a failed statement leaves aborted on PostgreSQL."""
+    from gateway.services.budgets import _service as budget_service_module
+
+    monkeypatch.setattr(budget_service_module, "_MOVE_RETRY_BACKOFF", 0.0, raising=False)
+    calls = {"plan": 0}
+
+    class _PricingFails:
+        async def plan(self, *_args: Any, price_of: Any, **_kwargs: Any) -> Any:
+            calls["plan"] += 1
+            return await price_of("deepseek", "deepseek-v4-flash")
+
+        async def apply(self, *_args: Any) -> Any:
+            raise AssertionError("should not apply")
+
+    service = _make_budget_service_with_moves(_PricingFails())
+    handle = ReservationHandle(
+        user_id="user-1",
+        estimate=Decimal(1),
+        reserved=True,
+        strategy="for_update",
+        scope_ceilings=(),
+        reservation_id="res-1",
+    )
+
+    async def _locked_price(_i: str, _m: str) -> None:
+        raise OperationalError("SELECT model_pricing", {}, Exception("database is locked"))
+
+    with pytest.raises(OperationalError):
+        await service.move_reservation(
+            handle, _attempt(2, "deepseek", "deepseek-v4-flash"), estimate_inputs=None, price_of=_locked_price
+        )
+
+    assert calls["plan"] == 1

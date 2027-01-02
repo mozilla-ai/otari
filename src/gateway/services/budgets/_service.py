@@ -466,14 +466,10 @@ class BudgetService:
     ) -> None:
         if handle.row_unconfirmed:
             await self._retry_move_step(lambda: self._confirm_row(handle))
-        move = await self._retry_move_step(
-            lambda: self._moves.plan(
-                handle,
-                attempt,
-                estimate_inputs=estimate_inputs,
-                price_of=price_of,
-                ceiling_instance=ceiling_instance,
-            )
+        # Not retried: its only query is the pricing lookup on the request's session, and on PostgreSQL a
+        # failed statement aborts that session's transaction, so each retry would fail the same way.
+        move = await self._moves.plan(
+            handle, attempt, estimate_inputs=estimate_inputs, price_of=price_of, ceiling_instance=ceiling_instance
         )
         if move is None:
             return
