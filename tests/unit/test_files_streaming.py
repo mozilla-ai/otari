@@ -8,13 +8,16 @@ for that).
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+import asyncio
+from collections.abc import AsyncGenerator, AsyncIterator
 
 import pytest
 from fastapi import FastAPI
+from starlette.types import Message
 
-from gateway.api.routes.files import router
+from gateway.api.routes.files import _DownloadResponse, router
 from gateway.core.config import API_ROOT
+from gateway.services.files import FileContent
 from gateway.services.files._service import _primed
 
 
@@ -36,7 +39,7 @@ async def _iter(chunks: list[bytes]) -> AsyncGenerator[bytes, None]:
         yield chunk
 
 
-async def _collect(chunks: AsyncGenerator[bytes, None]) -> bytes:
+async def _collect(chunks: AsyncIterator[bytes]) -> bytes:
     collected = bytearray()
     async for chunk in chunks:
         collected.extend(chunk)
@@ -111,4 +114,49 @@ async def test_primed_closes_inner_source_on_early_close() -> None:
     assert closed["value"] is False  # not yet, only the first chunk was read
 
     await primed.aclose()
+    assert closed["value"] is True
+
+
+@pytest.mark.asyncio
+async def test_primed_closes_source_if_never_started() -> None:
+    closed = {"value": False}
+
+    async def _source() -> AsyncGenerator[bytes, None]:
+        try:
+            yield b"first"
+            yield b"second"
+        finally:
+            closed["value"] = True
+
+    primed = await _primed(_source())
+    await primed.aclose()
+
+    assert closed["value"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails_on", ["http.response.start", "http.response.body"])
+async def test_download_closes_source_if_client_leaves(fails_on: str) -> None:
+    closed = {"value": False}
+
+    async def _source() -> AsyncGenerator[bytes, None]:
+        try:
+            yield b"first"
+            yield b"second"
+        finally:
+            closed["value"] = True
+
+    async def _receive() -> Message:
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    async def _send(message: Message) -> None:
+        if message["type"] == fails_on:
+            raise OSError("client gone")
+
+    primed = await _primed(_source())
+    response = _DownloadResponse(FileContent(chunks=primed, filename="a.bin", mime_type="application/octet-stream"))
+    with pytest.raises(OSError, match="client gone"):
+        await response({"type": "http", "asgi": {"spec_version": "2.3"}}, _receive, _send)
+
     assert closed["value"] is True

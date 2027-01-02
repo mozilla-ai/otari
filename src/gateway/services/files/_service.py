@@ -116,7 +116,7 @@ class FilePage:
 
 @dataclass(frozen=True)
 class FileContent:
-    chunks: AsyncGenerator[bytes, None]
+    chunks: PrimedChunks
     filename: str
     mime_type: str
 
@@ -572,21 +572,28 @@ async def _within_allowance(chunks: AsyncIterator[bytes], allowance: int) -> Asy
         yield chunk
 
 
-async def _primed(chunks: AsyncGenerator[bytes, None]) -> AsyncGenerator[bytes, None]:
-    try:
-        first: bytes | None = await chunks.__anext__()
-    except StopAsyncIteration:
-        first = None
+class PrimedChunks(AsyncIterator[bytes]):
+    """A class rather than a generator because closing an unstarted generator runs none of its body,
+    which would leave the store's file handle open.
+    """
 
-    async def _rest() -> AsyncGenerator[bytes, None]:
-        # A reader that stops early closes the outer generator but not ``chunks``, so without this
-        # try/finally the store's file handle leaks.
-        try:
-            if first is not None:
-                yield first
-                async for chunk in chunks:
-                    yield chunk
-        finally:
-            await chunks.aclose()
+    def __init__(self, first_chunk: bytes | None, source: AsyncGenerator[bytes, None]) -> None:
+        self._first_chunk = first_chunk
+        self._source = source
 
-    return _rest()
+    async def __anext__(self) -> bytes:
+        chunk = self._first_chunk
+        self._first_chunk = None
+
+        if chunk is not None:
+            return chunk
+        else:
+            return await self._source.__anext__()
+
+    async def aclose(self) -> None:
+        self._first_chunk = None
+        await self._source.aclose()
+
+
+async def _primed(chunks: AsyncGenerator[bytes, None]) -> PrimedChunks:
+    return PrimedChunks(await anext(chunks, None), chunks)
