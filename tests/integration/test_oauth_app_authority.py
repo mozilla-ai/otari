@@ -31,6 +31,11 @@ from .test_oauth_apps import test_config as test_config
 from .test_organization_member_keys import _World
 from .test_organization_member_keys import world as world
 
+# Only ends a wait that would otherwise hang: a loaded runner takes several seconds to answer one request.
+_PATIENCE_SECONDS = 60
+# A held request outlasts every wait made while it is held, so the test reports the step that stalled.
+_HOLD_SECONDS = 90
+
 
 def _session(world: _World, who: str) -> dict[str, str]:
     return {"Cookie": f"{SESSION_COOKIE_NAME}={world.sessions[who]}"}
@@ -137,7 +142,7 @@ def test_exchange_serializes_with_authority_changes(
         result = await original_get_locked(self, user_id)
         if user_id == world.users["alpha_member"]:
             held.set()
-            assert await asyncio.to_thread(release.wait, 10), "test did not release identity lock"
+            assert await asyncio.to_thread(release.wait, _HOLD_SECONDS), "test did not release identity lock"
         return result
 
     async def pointed(self: UserRepository, organization_id: uuid.UUID) -> list[uuid.UUID]:
@@ -151,7 +156,7 @@ def test_exchange_serializes_with_authority_changes(
     with ThreadPoolExecutor(max_workers=2) as executor:
         exchange = executor.submit(redeem, client, code)
         try:
-            assert held.wait(5), "exchange did not lock the approving identity"
+            assert held.wait(_PATIENCE_SECONDS), "exchange did not lock the approving identity"
             if operation == "deactivate":
                 mutation = executor.submit(_deactivate, client, world)
             elif operation == "delete_organization":
@@ -164,11 +169,11 @@ def test_exchange_serializes_with_authority_changes(
                     f"{API_ROOT}/organizations/me/members/{membership_id}",
                     headers=_session(world, "alpha_owner"),
                 )
-            assert mutation_started.wait(5), "authority change did not reach its serialization point"
+            assert mutation_started.wait(_PATIENCE_SECONDS), "authority change did not reach its serialization point"
         finally:
             release.set()
-        result = exchange.result(timeout=10)
-        changed = mutation.result(timeout=10)
+        result = exchange.result(timeout=_PATIENCE_SECONDS)
+        changed = mutation.result(timeout=_PATIENCE_SECONDS)
     assert result.status_code == 200, result.text
     assert changed.status_code == (409 if operation == "delete_organization" else 200), changed.text
     with db_session_factory() as db:
@@ -191,24 +196,24 @@ def test_exchange_identity_lock_allows_workspace_membership_foreign_keys(
         identity = await original(self, user_id)
         if user_id == world.users["alpha_member"]:
             held.set()
-            assert await asyncio.to_thread(release.wait, 10), "test did not release identity lock"
+            assert await asyncio.to_thread(release.wait, _HOLD_SECONDS), "test did not release identity lock"
         return identity
 
     monkeypatch.setattr(UserRepository, "get_locked", get_locked)
     with ThreadPoolExecutor(max_workers=2) as executor:
         pending = executor.submit(redeem, client, code)
         try:
-            assert held.wait(5), "exchange did not lock the approving identity"
+            assert held.wait(_PATIENCE_SECONDS), "exchange did not lock the approving identity"
             joining = executor.submit(
                 client.post,
                 f"{API_ROOT}/workspaces/{world.workspaces['alpha_two']}/members/{world.users['alpha_member']}",
                 headers=_session(world, "alpha_owner"),
             )
-            joined = joining.result(timeout=5)
+            joined = joining.result(timeout=_PATIENCE_SECONDS)
             assert joined.status_code == 201, joined.text
         finally:
             release.set()
-        issued = pending.result(timeout=10)
+        issued = pending.result(timeout=_PATIENCE_SECONDS)
     assert issued.status_code == 200, issued.text
 
 
@@ -229,14 +234,14 @@ def test_owner_created_and_revoked_between_lookups_is_not_revived(
         descriptions = getattr(statement, "column_descriptions", ())
         if not read.is_set() and descriptions and descriptions[0].get("expr") is BillingUser:
             read.set()
-            assert await asyncio.to_thread(release.wait, 10), "test did not release owner lookup"
+            assert await asyncio.to_thread(release.wait, _HOLD_SECONDS), "test did not release owner lookup"
         return result
 
     monkeypatch.setattr(AsyncSession, "execute", execute)
     with ThreadPoolExecutor(max_workers=1) as executor:
         pending = executor.submit(redeem, client, code)
         try:
-            assert read.wait(5), "exchange did not read its attribution owner"
+            assert read.wait(_PATIENCE_SECONDS), "exchange did not read its attribution owner"
             with db_session_factory() as db:
                 db.add(
                     BillingUser(
@@ -248,7 +253,7 @@ def test_owner_created_and_revoked_between_lookups_is_not_revived(
                 db.commit()
         finally:
             release.set()
-        refused = pending.result(timeout=10)
+        refused = pending.result(timeout=_PATIENCE_SECONDS)
     assert refused.status_code == 400, refused.text
     assert refused.json()["error"] == "invalid_grant"
     with db_session_factory() as db:
@@ -273,7 +278,7 @@ def test_owner_deletion_waits_for_issuance_then_revokes_the_new_key(
 
     async def issue(self: ApiKeyRepository, **kwargs: Any) -> None:
         held.set()
-        assert await asyncio.to_thread(release.wait, 10), "test did not release issuance"
+        assert await asyncio.to_thread(release.wait, _HOLD_SECONDS), "test did not release issuance"
         await original_issue(self, **kwargs)
 
     async def load(*args: Any, **kwargs: Any) -> BillingUser:
@@ -285,17 +290,17 @@ def test_owner_deletion_waits_for_issuance_then_revokes_the_new_key(
     with ThreadPoolExecutor(max_workers=2) as executor:
         pending = executor.submit(redeem, client, code)
         try:
-            assert held.wait(5), "exchange did not validate its owner"
+            assert held.wait(_PATIENCE_SECONDS), "exchange did not validate its owner"
             deletion = executor.submit(
                 client.delete,
                 f"{API_ROOT}/users/{world.users['alpha_member']}",
                 headers=_session(world, "alpha_operator"),
             )
-            assert deletion_started.wait(5), "deletion did not try to load its owner"
+            assert deletion_started.wait(_PATIENCE_SECONDS), "deletion did not try to load its owner"
         finally:
             release.set()
-        issued = pending.result(timeout=10)
-        deleted = deletion.result(timeout=10)
+        issued = pending.result(timeout=_PATIENCE_SECONDS)
+        deleted = deletion.result(timeout=_PATIENCE_SECONDS)
     assert issued.status_code == 200, issued.text
     assert deleted.status_code == 204, deleted.text
     with db_session_factory() as db:

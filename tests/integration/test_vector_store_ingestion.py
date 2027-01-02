@@ -1741,7 +1741,7 @@ def test_an_embedding_call_that_stalls_is_given_up_and_tried_again(
 ) -> None:
     file_id = _attach(client, api_key_header, ready)
     # Short enough that the job's own limit, which fails the file instead, answers when the call has none.
-    worker = _worker(client, fake_db, provider_request_timeout_seconds=0.05, vector_store_ingestion_job_timeout_sec=5)
+    worker = _worker(client, fake_db, provider_request_timeout_seconds=0.05, vector_store_ingestion_job_timeout_sec=60)
 
     async def stall() -> None:
         await asyncio.sleep(3600)
@@ -1771,7 +1771,7 @@ def test_file_bytes_that_never_arrive_are_given_up_and_tried_again(
 
     monkeypatch.setattr(LocalDirFileStore, "get", stall)
     monkeypatch.setattr(_ingestion, "_READ_SECONDS", 0.05)
-    assert _run(client, _worker(client, fake_db, vector_store_ingestion_job_timeout_sec=5)) is True
+    assert _run(client, _worker(client, fake_db, vector_store_ingestion_job_timeout_sec=60)) is True
 
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
     assert (job.status, job.last_error) == ("queued", "The file's bytes could not be read.")

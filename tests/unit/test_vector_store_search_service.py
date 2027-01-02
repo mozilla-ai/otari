@@ -283,8 +283,9 @@ def _search(
     *,
     timeout: float = 30.0,
     database: bool = True,
-    clock: Callable[[], float] | None = None,
+    clock: Callable[[], float] = lambda: 0.0,
 ) -> VectorStoreSearch:
+    """A search whose reading of Otari's records takes no time, unless ``clock`` says it does."""
     world = world or _World()
     settings: dict[str, Any] = {"vector_store_search_timeout_sec": timeout}
     if database:
@@ -296,7 +297,7 @@ def _search(
         config=config,
         databases=cast(Any, _Opener(client)),
         files=world,
-        **({"clock": clock} if clock is not None else {}),
+        clock=clock,
     )
 
 

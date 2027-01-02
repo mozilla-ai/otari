@@ -79,7 +79,8 @@ async def _absorbs_cancellation() -> None:
 async def skipped_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     """Time in this test's loop moves only by what the loop would wait, so a slow machine adds nothing."""
     loop = cast(Any, asyncio.get_running_loop())
-    now = loop.time()
+    # From zero: at some real clock readings, ``(now + 5) - now`` rounds to just under 5.
+    now = 0.0
     select = loop._selector.select
 
     def skip(timeout: float | None = None) -> Any:
